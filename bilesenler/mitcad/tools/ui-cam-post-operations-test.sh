@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserController.cpp app/browser/DocumentHost.hpp app/cam/MainWindowCam.cpp
-# check-all sources: core/cam/src/turning core/model/src/document/cam.rs core/model/src/document/cam tools/cli
+# check-all sources: core/cam/src/turning core/model-cam/src/document/cam.rs core/model-cam/src/document/cam tools/cli
 # check-all sources: tools/ui-scripts/cam-post-operations.mitcad-ui tools/ui-scripts/cam-post-operations.json
 # Post Process… on an operation's Browser row (mitcad#2806, GitHub
 # mitcad/Mitcad#875; app/COMMANDS.md "The CNC group"), the input script
@@ -21,10 +21,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-post-operations.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-post-operations.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-post-operations.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-post-operations.json" --save "$WORK/cam-post-operations.mitcad" > "$WORK/cli.log" 2>&1 ||

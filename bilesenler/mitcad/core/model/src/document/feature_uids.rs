@@ -11,7 +11,8 @@
 //! here the next number is the uid asked for while the feature is added and
 //! afterwards the larger of the old next number and one past that uid, so
 //! counting on never gives a uid twice. The state the add's undo step keeps
-//! has the next number it had before.
+//! has the next number it had before. The uid asked for may also be one
+//! that a saved file has had (`parameter_numbers.rs`): the caller names it.
 //!
 //! Such a feature may also come with what it remembers of the pieces of
 //! its splits (mitcad#408, `features/pieces.rs`), as the design file keeps
@@ -71,16 +72,20 @@ impl<K: Kernel> Document<K> {
         let before = self.state.next_uid;
         let depth = self.undo.len();
         self.state.next_uid = uid.0;
+        // The numbers saved files have had do not move the one asked for
+        // (mitcad#6877); those after it count on from them.
+        let saved = self.saved_numbers.take_features();
         let result = add(self);
+        self.saved_numbers.note_features(saved);
         match &result {
             Ok(_) => {
-                self.state.next_uid = before.max(uid.0 + 1);
+                self.state.next_uid = before.max(uid.0 + 1).max(saved);
                 // The state before the add, which undo brings back, counts
                 // on from where it did.
                 if self.undo.len() > depth
                     && let Some(step) = self.undo.last_mut()
                 {
-                    step.state.next_uid = before;
+                    Arc::make_mut(&mut step.state).next_uid = before;
                 }
             }
             Err(_) => self.state.next_uid = before,
@@ -125,7 +130,11 @@ impl<K: Kernel> Document<K> {
                 if self.undo.len() > depth
                     && let Some(step) = self.undo.last_mut()
                 {
-                    put_back(&mut step.state.split_pieces, uid, before);
+                    put_back(
+                        &mut Arc::make_mut(&mut step.state).split_pieces,
+                        uid,
+                        before,
+                    );
                 }
             }
             Err(_) => put_back(&mut self.state.split_pieces, uid, before),

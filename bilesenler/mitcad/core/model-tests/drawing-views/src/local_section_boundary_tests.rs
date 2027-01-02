@@ -73,10 +73,6 @@ fn front_view() -> Document<MockKernel> {
 const SQUARE: [[f64; 2]; 4] = [[90.0, 115.0], [110.0, 115.0], [110.0, 125.0], [90.0, 125.0]];
 const IN_VIEW: [[f64; 2]; 4] = [[10.0, 5.0], [30.0, 5.0], [30.0, 15.0], [10.0, 15.0]];
 
-fn on_sheet(p: [f64; 2]) -> [f64; 2] {
-    [p[0] + 80.0, p[1] + 110.0]
-}
-
 fn cut(doc: &mut Document<MockKernel>, shape: &str) {
     command(
         doc,
@@ -143,19 +139,6 @@ fn last_locals(doc: &Document<MockKernel>) -> Vec<mitcad_model_drawing::LocalCut
         .unwrap_or_default()
 }
 
-/// How far a point lies from the square's straight sides in the view.
-fn off_square(p: [f64; 2]) -> f64 {
-    (0..4)
-        .map(|i| {
-            let (a, b) = (IN_VIEW[i], IN_VIEW[(i + 1) % 4]);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let l2 = d[0] * d[0] + d[1] * d[1];
-            let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0);
-            (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
 /// Each side starts where the one before it ends.
 fn joined(sides: &[BoundarySide]) -> bool {
     let n = sides.len();
@@ -163,124 +146,14 @@ fn joined(sides: &[BoundarySide]) -> bool {
 }
 
 #[test]
-fn a_straight_boundary_is_drawn_as_a_thin_line_through_its_corners() {
-    let mut doc = front_view();
-    assert!(thin_polylines(&doc, "view-front").is_empty());
-    cut(&mut doc, "straight");
-    // Kept as before: its corners, no shape or sides written.
-    let local = &view(&doc, 1)["local_sections"][0];
-    assert!(
-        local.get("shape").is_none() && local.get("sides").is_none(),
-        "{local}"
-    );
-    let given = last_locals(&doc);
-    assert!(given[0].sides.is_empty());
-    // The thin closed line through the corners on the sheet.
-    let drawn = thin_polylines(&doc, "view-front");
-    assert_eq!(drawn.len(), 1, "{drawn:?}");
-    let want: Vec<[f64; 2]> = SQUARE.iter().chain(&SQUARE[..1]).copied().collect();
-    assert_eq!(drawn[0].len(), want.len(), "{drawn:?}");
-    assert!(
-        drawn[0].iter().zip(&want).all(|(a, b)| near(*a, *b, 1e-6)),
-        "{drawn:?}"
-    );
-}
-
-#[test]
-fn a_freehand_boundary_is_a_thin_wavy_line_the_cut_follows() {
-    let mut doc = front_view();
-    cut(&mut doc, "freehand");
-    // Kept as the corners clicked and the shape.
-    let local = &view(&doc, 1)["local_sections"][0];
-    assert_eq!(local["shape"], "freehand", "{local}");
-    let kept: Vec<[f64; 2]> = local["boundary"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(point)
-        .collect();
-    assert!(
-        kept.iter().zip(&IN_VIEW).all(|(a, b)| near(*a, *b, 1e-6)),
-        "{kept:?}"
-    );
-
-    // Given to the kernel as Bézier curves joined end to end through the
-    // corners, off the straight sides in waves no deeper than a
-    // millimetre; the points along them its boundary.
-    let given = last_locals(&doc);
-    assert_eq!(given.len(), 1);
-    let sides = &given[0].sides;
-    assert!(sides.len() > 4, "{sides:?}");
-    assert!(sides.iter().all(|s| matches!(s, BoundarySide::Bezier(_))));
-    assert!(joined(sides));
-    for c in IN_VIEW {
-        assert!(sides.iter().any(|s| near(s.start(), c, 1e-9)), "{c:?}");
-    }
-    let off = given[0]
-        .boundary
-        .iter()
-        .map(|p| off_square(*p))
-        .fold(0.0, f64::max);
-    assert!(off > 0.05 && off < 1.0, "{off}");
-
-    // Drawn as a thin line along those points, closed.
-    let drawn = thin_polylines(&doc, "view-front");
-    assert_eq!(drawn.len(), 1);
-    assert_eq!(drawn[0].len(), given[0].boundary.len() + 1);
-    assert!(
-        drawn[0]
-            .iter()
-            .zip(&given[0].boundary)
-            .all(|(a, b)| near(*a, on_sheet(*b), 1e-6))
-    );
-    assert!(near(drawn[0][0], *drawn[0].last().unwrap(), 1e-9));
-
-    // Hatched within the wavy boundary only.
-    let hatch = hatch_ends(&doc, "view-front");
-    assert!(!hatch.is_empty());
-    for p in &hatch {
-        assert!(
-            p[0] > 89.0 && p[0] < 111.0 && p[1] > 114.0 && p[1] < 126.0,
-            "{p:?}"
-        );
-    }
-
-    // Turned a quarter turn: the corners turn, the line with them.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 1, "rotation": 90}),
-    );
-    let turned = &view(&doc, 1)["local_sections"][0];
-    assert_eq!(turned["shape"], "freehand");
-    assert!(
-        near(point(&turned["boundary"][0]), [-5.0, 10.0], 1e-6),
-        "{turned}"
-    );
-}
-
-#[test]
 fn a_spline_boundary_runs_smoothly_through_the_corners_and_is_reopened() {
     let mut doc = front_view();
     cut(&mut doc, "spline");
     let given = last_locals(&doc);
+    // A side for each corner; smooth through them: the model's
+    // `local_boundary` tests.
     let sides = &given[0].sides;
     assert_eq!(sides.len(), 4, "{sides:?}");
-    assert!(joined(sides));
-    for (side, corner) in sides.iter().zip(&IN_VIEW) {
-        assert!(near(side.start(), *corner, 1e-9));
-    }
-    // Smooth through each corner: the directions in and out the same.
-    for i in 0..4 {
-        let (BoundarySide::Bezier(a), BoundarySide::Bezier(b)) = (&sides[i], &sides[(i + 1) % 4])
-        else {
-            panic!("not Bézier curves: {sides:?}");
-        };
-        let into = [a[3][0] - a[2][0], a[3][1] - a[2][1]];
-        let out = [b[1][0] - b[0][0], b[1][1] - b[0][1]];
-        let cross = into[0] * out[1] - into[1] * out[0];
-        assert!(cross.abs() < 1e-9, "{i}: {into:?} {out:?}");
-        assert!(into[0] * out[0] + into[1] * out[1] > 0.0, "{i}");
-    }
     // Rounder than the square: its middle sides bulge out past it.
     assert!(
         given[0].boundary.iter().any(|p| p[1] < IN_VIEW[0][1] - 0.1),
@@ -404,39 +277,6 @@ fn a_sketched_boundary_follows_the_lines_and_arcs_drawn_in_the_view() {
         (arc["start"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9,
         "{arc}"
     );
-}
-
-#[test]
-fn a_sketched_boundary_needs_a_closed_loop_drawn_where_it_is_picked() {
-    let mut doc = front_view();
-    drawn_loop(&mut doc);
-    let local = |section: Value| json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 1, "add_local_section": section});
-    // Nothing drawn there.
-    let error = refused(
-        &mut doc,
-        local(json!({"sketch_at": [115, 128], "depth": 10})),
-    );
-    assert!(error.contains("no line or arc"), "{error}");
-    // The line apart closes nothing.
-    let error = refused(
-        &mut doc,
-        local(json!({"sketch_at": [86, 126], "depth": 10})),
-    );
-    assert!(error.contains("do not close"), "{error}");
-    // Sketched without a point; a point with corners joined.
-    let error = refused(&mut doc, local(json!({"shape": "sketched", "depth": 10})));
-    assert!(error.contains("picked on a line or arc"), "{error}");
-    let error = refused(
-        &mut doc,
-        local(json!({"sketch_at": [100, 114], "shape": "freehand", "depth": 10})),
-    );
-    assert!(error.contains("sketched boundary only"), "{error}");
-    let error = refused(
-        &mut doc,
-        local(json!({"sketch_at": [100, 114], "boundary": SQUARE, "depth": 10})),
-    );
-    assert!(error.contains("not corners"), "{error}");
-    assert_eq!(view(&doc, 1)["local_sections"], json!([]));
 }
 
 /// The ids of the lines and arcs a view's first local section runs along

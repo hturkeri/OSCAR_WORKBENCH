@@ -9,10 +9,11 @@
 #     lifted to y = 10, drawn in the view and listed under Construction in
 #     the Browser, its light bulb hiding and showing it;
 #   - the preview (mitcad#1496): the arc and a line beyond its reach
-#     refused with the model's message and no preview curve; the arc and
-#     the line previewed as the lifted half circle ("Preview curve: N
-#     point(s) from (20, 10, 0) to (-20, 10, 0)", either way round) before
-#     Cancel and before OK, none after Cancel, and nothing added;
+#     refused with the model's message and no preview curve, and nothing
+#     added by Cancel; the arc and the line previewed as the lifted half
+#     circle ("Preview curve: N point(s) from (20, 10, 0) to (-20, 10, 0)",
+#     either way round) before OK and when the curve is edited, none after
+#     that edit's Cancel;
 #   - a 4 mm circle on YZ swept along it, the path picked on the timeline:
 #     a half ring, pi 2^2 times the half circle's 20 pi (Pappus);
 #   - the file keeps the sweep's path as the curve's feature; the sweep and
@@ -23,8 +24,9 @@
 #     Project takes IntersectionCurve1 on its Browser row and Sketch1
 #     clicked on the timeline as a whole sketch (a timeline click on a
 #     sketch picks the sketch as before), the curve's ends fixed points at
-#     (20, 10) and (-20, 10); in Sketch5 on YZ Intersect takes the curve on
-#     the timeline and Sketch1 on its Browser row, fixed points where the
+#     (20, 10) and (-20, 10); in Sketch5 on YZ Intersect with Options…
+#     (mitcad#4128) takes the curve on the timeline and Sketch1 on its
+#     Browser row, previewed together, fixed points where the
 #     plane crosses each: the curve's top (0, 10, -20) at (10, -20), the
 #     arc's (0, 0, -20) at (0, -20) (Create Sketch stands a sketch on YZ
 #     upright: its x along +Y, its y along +Z, unlike Sketch3's).
@@ -34,7 +36,7 @@
 # check-all sources: tools/cli
 # check-all sources: app/commands/SketchCommands.cpp app/framework/SelectionScope.cpp app/framework/Selection.cpp
 # check-all sources: app/framework/CommandSession.cpp core/model/src/features/sketch.rs
-# check-all sources: core/model/src/document/intersection_curves.rs app/sketch
+# check-all sources: core/model-commands/src/document/intersection_curves.rs app/sketch
 # check-all sources: core/model/src/document/datums.rs app/framework/ModelShapes.cpp app/framework/CommandSessionHold.cpp
 
 source "$(dirname "$0")/ui-test-lib.sh"
@@ -118,25 +120,9 @@ echo "ok   the model's message: the curves do not cross"
 grep -qE "Preview curve: [0-9]" < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") &&
   ui_fail "a failed preview drew a curve"
 echo "ok   no preview curve for the failure"
-ui_step "cancel (Esc)"                     ui_key Escape
-ui_expect_new "Command Intersection Curve cancelled" "nothing added"
-
-echo "--- The preview curve while the panel is open, none after Cancel (mitcad#1496)"
-ui_mark
-ui_step "intersection curve (search)"      ui_command "Intersection Curve"
-ui_expect_new "Command Intersection Curve started" "the command started"
-ui_step "the first curves input"           ui_click_logged "Panel Intersection Curve input first"
-ui_step "pick the arc"                     ui_click_logged "Sketch entity F1/c1"
-ui_expect_new "Intersection Curve First Curves: 1 sketch curve [sketch curve c1 of F1]" "the arc picked"
-ui_step "the second curves input"          ui_click_logged "Panel Intersection Curve input second"
-ui_step "pick the line"                    ui_click_logged "Sketch entity F2/c1"
-ui_expect_new "Intersection Curve Second Curves: 1 sketch curve [sketch curve c1 of F2]" "the line picked"
-ui_expect_new "Preview Intersection Curve: ok" "previewed"
-expect_preview_curve "before Cancel"
 ui_mark
 ui_step "cancel (Esc)"                     ui_key Escape
 ui_expect_new "Command Intersection Curve cancelled" "cancelled"
-ui_expect_new "Preview curve: none" "no preview curve after Cancel"
 ui_sync
 grep -qE "Added intersection curve|Construction shown: IntersectionCurve" < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") &&
   ui_fail "Cancel left a curve"
@@ -226,8 +212,10 @@ ui_expect_new "Intersection Curve First Curves: 1 sketch curve [sketch curve c1 
 ui_expect_new "Intersection Curve Second Curves: 1 sketch curve [sketch curve c1 of F2]" "the line"
 ui_expect_new "Preview Intersection Curve: ok" "previewed as it is"
 expect_preview_curve "editing IntersectionCurve1"
+ui_mark
 ui_step "cancel (Esc)"                     ui_key Escape
 ui_expect_new "Command Intersection Curve cancelled" "nothing changed"
+ui_expect_new "Preview curve: none" "no preview curve after Cancel"
 
 # fixed_at x y what: a drag of the edited sketch at (x, y) finds a fixed
 # point there (it does not move, or it is put back where it was).
@@ -282,16 +270,17 @@ ui_step "create sketch on YZ"              ui_create_sketch yz
 ui_step "fit (F6)"                         ui_key F6
 ui_sync
 ui_mark
-ui_step "intersect (search)"               ui_command "Intersect"
-ui_expect_new "Command search chose sketch.intersect" "Intersect started"
+# Intersect with Options… (mitcad#4128): both picks previewed together.
+ui_step "intersect with options (search)"  ui_command "Intersect with Options"
+ui_expect_new "Command search chose sketch.intersect_with_options" "Intersect with Options… started"
 ui_expect_log "Browser Root/Construction/IntersectionCurve1 at" "the curve's row in the Browser"
 ui_step "pick IntersectionCurve1's row"    ui_click_logged "Browser Root/Construction/IntersectionCurve1"
-ui_expect_new "Intersect Geometry: 1 feature [feature F4]" "the curve went to Intersect"
+ui_expect_new "Intersect with Options… Geometry: 1 feature [feature F4]" "the curve went to Intersect"
 ui_expect_log "Browser Root/Sketches/Sketch1 at" "Sketch1 in the browser"
 ui_step "pick Sketch1 in the browser"      ui_click_logged "Browser Root/Sketches/Sketch1"
-ui_expect_new "Intersect Geometry: 1 sketch, 1 feature [feature F4; sketch F1]" \
+ui_expect_new "Intersect with Options… Geometry: 1 sketch, 1 feature [feature F4; sketch F1]" \
   "a sketch picked in the browser goes in whole, as before"
-ui_expect_new "Preview Intersect: ok" "the crossings previewed"
+ui_expect_new "Preview Intersect with Options…: ok" "the crossings previewed"
 ui_wait_idle
 ui_focus_main
 ui_mark

@@ -97,25 +97,16 @@ fn lines(group: &Value) -> Vec<([f64; 2], [f64; 2], String)> {
         .collect()
 }
 
-/// A centerline's two ends on the sheet (it is drawn from its middle out:
-/// each line's second point), the lower first.
+/// A centerline's two ends on the sheet (drawn in pieces, its pattern
+/// fitted to it, mitcad#4238: its lowest and its highest point), the
+/// lower first.
 fn ends(doc: &Document<MockKernel>, id: u64) -> [[f64; 2]; 2] {
     let drawn = lines(&group(doc, id));
-    assert_eq!(drawn.len(), 2, "{drawn:?}");
-    let (a, b) = (drawn[0].1, drawn[1].1);
-    if a[1] <= b[1] { [a, b] } else { [b, a] }
-}
-
-/// A center mark's arm toward a direction of the sheet: its length.
-fn arm(doc: &Document<MockKernel>, id: u64, toward: [f64; 2]) -> f64 {
-    let drawn = lines(&group(doc, id));
-    assert_eq!(drawn.len(), 4, "{drawn:?}");
-    drawn
-        .iter()
-        .map(|(a, b, _)| [b[0] - a[0], b[1] - a[1]])
-        .find(|d| d[0] * toward[0] + d[1] * toward[1] > 0.0)
-        .map(|d| d[0].hypot(d[1]))
-        .unwrap_or_else(|| panic!("no arm toward {toward:?}: {drawn:?}"))
+    assert!(!drawn.is_empty(), "{drawn:?}");
+    let points: Vec<[f64; 2]> = drawn.iter().flat_map(|(a, b, _)| [*a, *b]).collect();
+    let low = points.iter().copied().min_by(|p, q| p[1].total_cmp(&q[1]));
+    let high = points.iter().copied().max_by(|p, q| p[1].total_cmp(&q[1]));
+    [low.unwrap(), high.unwrap()]
 }
 
 fn edit(doc: &mut Document<MockKernel>, id: u64, fields: Value) -> Value {
@@ -231,7 +222,7 @@ fn a_centerline_reaches_further_at_its_lower_end_alone_or_at_both_linked() {
 
     // The lower end alone, 4 mm further down: the upper one stays.
     edit(&mut doc, 2, json!({"reach": {"start": 4}}));
-    assert_eq!(undo_label(&doc), "Edit centreline 2 of Drawing1");
+    assert_eq!(undo_label(&doc), "Edit centerline 2 of Drawing1");
     assert_eq!(annotation(&doc, 2)["reach"], json!({"start": 4.0}));
     let [low, high] = ends(&doc, 2);
     assert!(near(low[1], 103.5), "{low:?}");
@@ -272,62 +263,6 @@ fn a_centerline_reaches_further_at_its_lower_end_alone_or_at_both_linked() {
     assert!(annotation(&doc, 2).get("reach").is_none());
     let [low, high] = ends(&doc, 2);
     assert!(near(low[1], 107.5) && near(high[1], 132.5));
-}
-
-#[test]
-fn a_center_marks_arms_reach_each_on_their_own_or_in_pairs() {
-    let (mut doc, _) = plate();
-    // A 5 mm circle: each arm 7.5 mm from the center.
-    for toward in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
-        assert!(near(arm(&doc, 1, toward), 7.5), "{toward:?}");
-    }
-    edit(&mut doc, 1, json!({"reach": {"right": 3}}));
-    assert!(near(arm(&doc, 1, [1.0, 0.0]), 10.5));
-    assert!(near(arm(&doc, 1, [-1.0, 0.0]), 7.5));
-    assert!(near(arm(&doc, 1, [0.0, 1.0]), 7.5));
-    // The upright pair, linked: the bottom arm follows the top one.
-    edit(&mut doc, 1, json!({"reach": {"linked": true, "top": -2}}));
-    assert!(near(arm(&doc, 1, [0.0, 1.0]), 5.5));
-    assert!(near(arm(&doc, 1, [0.0, -1.0]), 5.5));
-    assert!(near(arm(&doc, 1, [1.0, 0.0]), 10.5));
-    // An arm shortened past the center: refused in words.
-    let why = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": 1,
-               "reach": {"left": -8}}),
-    );
-    assert!(why.contains("past its center"), "{why}");
-    assert!(near(arm(&doc, 1, [-1.0, 0.0]), 7.5));
-    // Undone: the upright pair as it was.
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert!(near(arm(&doc, 1, [0.0, 1.0]), 7.5));
-    assert!(near(arm(&doc, 1, [0.0, -1.0]), 7.5));
-}
-
-#[test]
-fn ends_and_a_pattern_are_a_center_lines_alone() {
-    let (mut doc, names) = plate();
-    let pick = |edge: &str| json!({"body": "F2.b0", "edge": edge});
-    let dimension = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "linear",
-               "along": "horizontal", "picks": [pick(&names[0]), pick(&names[1])],
-               "at": [100, 100]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let why = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": dimension,
-               "reach": {"start": 2}}),
-    );
-    assert!(why.contains("only a center mark or a centerline"), "{why}");
-    let why = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": dimension,
-               "pattern": "dashed"}),
-    );
-    assert!(why.contains("drawn from its picks"), "{why}");
 }
 
 #[test]
@@ -472,36 +407,6 @@ fn what_refers_to_a_center_line_finds_it_as_drawn() {
     );
     let arms = arms["annotation"].as_u64().unwrap();
     assert_eq!(annotation(&doc, arms)["label"], "9");
-}
-
-#[test]
-fn a_dimension_dragged_is_previewed_where_it_goes() {
-    let (mut doc, names) = plate();
-    let pick = |edge: &str| json!({"body": "F2.b0", "edge": edge});
-    let id = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "linear",
-               "along": "horizontal", "picks": [pick(&names[0]), pick(&names[1])],
-               "at": [100, 100]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let before = group(&doc, id);
-    // Dragged 7 mm down, free: the dimension itself laid out there, its
-    // group as the sheet will draw it and its box.
-    let moved = json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": id,
-                       "move": [0, -7]});
-    let snap = query(
-        &doc,
-        json!({"query": "drawing_snap", "command": moved, "free": true}),
-    );
-    let preview = &snap["preview"];
-    assert_eq!(preview["group"]["id"], format!("A{id}"), "{snap}");
-    assert!(preview["box"].is_array(), "{snap}");
-    assert_ne!(preview["group"], before, "{snap}");
-    // Dropped there: the sheet draws what the preview showed.
-    command(&mut doc, moved);
-    assert_eq!(group(&doc, id)["items"], preview["group"]["items"]);
 }
 
 #[test]

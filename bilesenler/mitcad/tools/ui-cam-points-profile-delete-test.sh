@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserController.cpp app/browser/BrowserPanel.cpp app/cam/CamManualCode.cpp
 # check-all sources: app/cam/MainWindowCam.cpp app/view/CamToolpathOverlay.cpp
-# check-all sources: core/model/src/cam core/model/src/document/cam.rs
+# check-all sources: core/model/src/cam core/model-cam/src/cam core/model-cam/src/document/cam.rs core/model-cam/src/document/cam/paste.rs
 # check-all sources: tools/ui-scripts/cam-points-profile-delete.mitcad-ui tools/ui-scripts/cam-turning.json
 # A lathe setup's points profiles deleted from the Browser (mitcad#2817,
 # app/COMMANDS.md "Points profiles deleted from the Browser"), the input
@@ -12,7 +12,9 @@
 # both; unused profiles go by the Delete key and the menu, one undo step
 # each, the toolpaths up to date; a profile and a block of manual G-code
 # in one selection both go; a profile with the operations that follow it
-# goes after them.
+# goes after them. An operation that follows a profile, pasted or dragged
+# into a setup whose profile has the same number, follows none there and
+# the message names it (mitcad#6638).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-cam-points-profile-delete-test.sh
@@ -22,10 +24,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-points-profile-delete.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-points-profile-delete.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-points-profile-delete.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-turning.json" --save "$WORK/cam-points-profile-delete.mitcad" > "$WORK/cli.log" 2>&1 ||

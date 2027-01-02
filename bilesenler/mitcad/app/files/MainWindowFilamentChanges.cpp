@@ -34,9 +34,11 @@
 #include <QtLogging>
 
 #include "../framework/CommandSession.hpp"
+#include "../framework/DesignWindows.hpp"
 #include "../framework/ModelMessages.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../print/FilamentChangeDialog.hpp"
 #include "../view/OriginPlaneNames.hpp"
 
@@ -453,6 +455,7 @@ void MainWindow::editFilamentChange(int row, const SelectionItem& here) {
   }
   if (!m_filamentChangeDialog) {
     m_filamentChangeDialog = new FilamentChangeDialog(this);
+    markDesignWindow(m_filamentChangeDialog, QStringLiteral("filament change"));
     connect(m_filamentChangeDialog, &FilamentChangeDialog::applied, this,
             [this](int edited, const QJsonObject& changed) {
               QJsonArray events = storedEvents(filamentChangesNow());
@@ -506,7 +509,7 @@ bool MainWindow::setFilamentChanges(const QJsonArray& events, FilamentChangeDial
   }
   if (!runModelCommand(command)) {
     const QString why = modelMessage(lastError());
-    qWarning().noquote() << QStringLiteral("Filament changes refused: %1").arg(why);
+    qWarning().noquote() << QStringLiteral("Filament changes refused: %1").arg(logname::text(why));
     if (dialog != nullptr) {
       dialog->showRefusal(why);
     } else {
@@ -581,9 +584,7 @@ void MainWindow::endFilamentChanges() {
   m_filamentChangesLogged.clear();
   m_filamentPlate.clear();
   m_filamentChangePicking = false;
-  if (m_filamentChangeDialog) {
-    m_filamentChangeDialog->hide();
-  }
+  closeDesignWindow(m_filamentChangeDialog);
   m_viewer->setFilamentChangeOverlay({}, {});
   // A row's plane or face painted while the pointer was over it goes too.
   hoverNoticePlaces(QStringLiteral("panel note"), QJsonArray(), std::vector<BodyDisplay>());

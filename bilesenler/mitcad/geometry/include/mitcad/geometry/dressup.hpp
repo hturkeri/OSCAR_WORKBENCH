@@ -64,8 +64,9 @@
 // leaves a strip that narrow where the face was; the strip is then removed
 // (OCCT's defeaturing extends the faces round it to meet, the dressup's
 // face takes its names), and the result has an info, not a warning, that
-// it is 0.1 % smaller (Shape::infos). When that
-// fails too and every selected edge is a whole circle between two faces of
+// it is 0.1 % smaller (Shape::infos). A size that is larger than fits, by
+// that little, is refused with the size that fits instead (mitcad#8032).
+// When the smaller one fails too and every selected edge is a whole circle between two faces of
 // revolution about its axis with straight sections, the dressup is built
 // as rings (src/ring_dressup.hpp): its cross-section turned about the
 // axis, cut from the body or joined to it, running over any face it meets.
@@ -97,10 +98,17 @@ namespace mitcad::geometry {
 // is gone; its names go onto the rounding's faces.
 enum class FilletSize { Constant, ChordLength, Variable, Asymmetric, Spline, FullRound };
 
-// Edges with one size: the named edges and every edge of the named faces.
+// Which edges of its faces a set rounds (Topology, mitcad#8064): all of them,
+// the outside (convex) ones or the inside (concave) ones.
+enum class FaceEdges { All, Outside, Inside };
+
+// Edges with one size: the named edges and every edge of the named faces, or
+// of those only the ones `face_edges` chooses (src/face_sets.hpp). A variable
+// set of faces with a start vertex tapers along the faces from that corner.
 struct FilletSet {
   std::vector<std::string> edges;
   std::vector<std::string> faces;
+  FaceEdges face_edges = FaceEdges::All;
   FilletSize size = FilletSize::Constant;
   double radius = 0.0;  // Constant; Variable: at the start; Asymmetric: the first distance
   double radius2 = 0.0; // Variable: at the end; Asymmetric: the second distance
@@ -123,7 +131,14 @@ struct FilletSet {
   std::string reference_face;
   bool flip = false;
   // Curvature continuous (G2) cross-sections, shaped by the tangency
-  // weight (0.1 to 2; 1 is the default shape).
+  // weight (0.1 to 2; 1 is the default shape). Without `curvature` a
+  // weight other than 1 on a constant or chord length set (mitcad#4862)
+  // makes its cross-section the conic through the rolling ball's contact
+  // points, tangent to both faces, whose middle weight is the weight times
+  // the circular arc's (fuller towards the edge's corner above 1), built
+  // as asymmetric and G2 sets are; an asymmetric set and a full round take
+  // no weight, and on a tangent set a weight of 0 or less is not given
+  // (the rolling ball).
   bool curvature = false;
   double weight = 1.0;
   // Curvature continuous: cross-sections of two quartic spans instead of
@@ -262,5 +277,59 @@ std::vector<CornerSetback> fillet_setback_corners(const Shape& body, const std::
 // The same for a chamfer's blend corners; empty for the other corner types.
 std::vector<CornerSetback> chamfer_setback_corners(const Shape& body, const std::vector<ChamferSet>& sets,
                                                    ChamferCorner corner);
+
+// --- Chamfers that keep the strips they leave (an importer's, mitcad#5849)
+
+// chamfer() above, except where a bevel built at its exact size goes past a
+// narrow face and leaves a strip of that face beside it, every such strip at
+// least `kept_strip` mm wide: the strips stay, as the exact geometry has
+// them, where chamfer() takes them away with the face (mitcad#1783: a
+// chamfer about as wide as its face takes all of it). An importer's replay
+// asks for it, the file's body keeping such a strip as a face. A chamfer
+// that leaves no such strip is chamfer()'s.
+ShapePtr chamfer_keeping_strips(const std::string& feature, const Shape& body, const std::vector<ChamferSet>& sets,
+                                ChamferCorner corner, const std::vector<CornerSetback>& setbacks, double kept_strip);
+
+// --- Two roundings wider than a narrow face (mitcad#5622)
+
+// Two convex roundings of a strip between parallel faces (the rims of a
+// plate) that together reach across it meet on the strip's middle line,
+// symmetric about it and alike in either order, at every radius above half
+// its width. While one of these lives on this thread, the fillets built on
+// it keep the older section between half and the full width instead: the
+// later rounding rolls on the earlier one's contact line on the strip,
+// lopsided and in the order of the edges (port patch 0016), as the bodies
+// stored in `.f3d` designs are built. Each maker of the fillet is told so
+// itself (port patch 5622's RideOnContactLines): no global state.
+class ContactLineRidesScope {
+public:
+  ContactLineRidesScope();
+  ~ContactLineRidesScope();
+  ContactLineRidesScope(const ContactLineRidesScope&) = delete;
+  ContactLineRidesScope& operator=(const ContactLineRidesScope&) = delete;
+
+private:
+  bool m_previous;
+};
+
+// --- An importer's fillets (mitcad#5974)
+
+// A fillet whose result has an edge whose curve ends away from its vertex
+// by more than a small share of the fillet's smallest radius fails in
+// words (the clean-result check after the kernel). While one of these
+// lives on this thread, such a result is kept instead and says so in its
+// infos (Shape::infos): the bodies stored in imported files have such
+// ends, so an importer's replay keeps the rounding the file has. A result
+// left open still fails.
+class ImporterFilletScope {
+public:
+  ImporterFilletScope();
+  ~ImporterFilletScope();
+  ImporterFilletScope(const ImporterFilletScope&) = delete;
+  ImporterFilletScope& operator=(const ImporterFilletScope&) = delete;
+
+private:
+  bool m_previous;
+};
 
 } // namespace mitcad::geometry

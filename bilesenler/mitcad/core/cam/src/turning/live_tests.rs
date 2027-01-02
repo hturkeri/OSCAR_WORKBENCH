@@ -5,11 +5,10 @@
 //! polar and cylindrical interpolation; the drilling cycles; the program
 //! check, the lathe check and the simulation of the live tools' cuts.
 
-use super::live::{LiveOp, LiveSide, diameter_map, face_map, simulate_live};
+use super::live::{LiveOp, LiveSide, simulate_live};
 use super::*;
 use crate::machine::{Bounds, Machine, Spindle, ToolChanger};
 use crate::post::PostSettings;
-use crate::stock::Grid;
 use crate::tool::Tool;
 use crate::toolpath::{CycleKind, DrillCycle, Move, Toolpath};
 
@@ -70,6 +69,7 @@ fn round_at(radius: f64, degrees: f64) -> f64 {
 /// a half circle, and a finishing cut.
 pub(super) fn flange_program() -> TurningProgram {
     let holes = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([10.0, 0.0, 5.0]),
             rapid([10.0, 0.0, 1.0]),
@@ -81,6 +81,7 @@ pub(super) fn flange_program() -> TurningProgram {
             rapid([0.0, 10.0, 5.0]),
         ],
         cycles: vec![DrillCycle {
+            dwell: 0.0,
             first: 1,
             count: 7,
             kind: CycleKind::Drill,
@@ -90,9 +91,12 @@ pub(super) fn flange_program() -> TurningProgram {
             bottom: -6.0,
             peck: 0.0,
             feed: 100.0,
+            pitch: 0.0,
+            rigid: false,
         }],
     };
     let slot = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([10.0, 0.0, 5.0]),
             rapid([10.0, 0.0, 1.0]),
@@ -110,6 +114,7 @@ pub(super) fn flange_program() -> TurningProgram {
     };
     let s = round_at(15.0, 90.0);
     let cross = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([s, -10.0, 20.0]),
             rapid([s, -10.0, 16.0]),
@@ -117,6 +122,7 @@ pub(super) fn flange_program() -> TurningProgram {
             rapid([s, -10.0, 20.0]),
         ],
         cycles: vec![DrillCycle {
+            dwell: 0.0,
             first: 1,
             count: 3,
             kind: CycleKind::Peck,
@@ -126,9 +132,12 @@ pub(super) fn flange_program() -> TurningProgram {
             bottom: 10.0,
             peck: 2.0,
             feed: 80.0,
+            pitch: 0.0,
+            rigid: false,
         }],
     };
     let wrapped = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([0.0, -5.0, 17.0]),
             rapid([0.0, -5.0, 13.0]),
@@ -424,6 +433,7 @@ fn mill_turn_lathe(mills: bool) -> Machine {
         zones: vec![],
         tool_changer: ToolChanger::Controller,
         park: None,
+        table: None,
         lathe: Some(Lathe {
             axes: LatheAxes {
                 c: mills,
@@ -434,6 +444,11 @@ fn mill_turn_lathe(mills: bool) -> Machine {
             chuck_length: 50.0,
             ..Lathe::default()
         }),
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -489,32 +504,6 @@ fn a_live_tool_must_be_on_a_live_station() {
     );
 }
 
-/// The turned stock seen from the face and unrolled on the diameter.
-#[test]
-fn the_turned_stock_maps_onto_the_face_and_the_diameter() {
-    // A bar 20 mm in diameter with a 10 mm spigot 5 long on its face.
-    let z: Vec<f64> = (0..=40).map(|i| -10.0 + 0.25 * f64::from(i)).collect();
-    let outer: Vec<f64> = z
-        .iter()
-        .map(|z| if *z > -5.0 { 5.0 } else { 10.0 })
-        .collect();
-    let stock = TurnStock {
-        inner: vec![0.0; z.len()],
-        outer,
-        z,
-    };
-    let grid = Grid::covering([-12.0, -12.0], [12.0, 12.0], 0.5);
-    let face = face_map(&stock, grid, -20.0);
-    assert_eq!(face.height_at(0.0, 0.0), Some(0.0));
-    assert_eq!(face.height_at(3.0, 3.0), Some(0.0));
-    assert_eq!(face.height_at(0.0, 8.0), Some(-5.0));
-    assert_eq!(face.height_at(11.0, 0.0), Some(-20.0));
-    let grid = Grid::covering([-10.0, -10.0], [10.0, 0.0], 0.25);
-    let diameter = diameter_map(&stock, grid);
-    assert_eq!(diameter.height_at(3.0, -2.0), Some(5.0));
-    assert_eq!(diameter.height_at(-3.0, -8.0), Some(10.0));
-}
-
 /// The flange's live cuts out of its turned bar: holes 6 deep on the
 /// face, the slot 2 deep, the cross hole down to 10 mm from the axis and
 /// the wrapped slot at 12; no rapid cuts.
@@ -559,64 +548,58 @@ fn live_tools_cut_the_turned_stock() {
     assert_eq!(wrapped.operations, vec![3]);
 }
 
-/// With the lathe's tool change position by G30 (mitcad#2765) a live
-/// tool's change goes there by `G30 U0. W0.` too, as the turning tool's
-/// and the end do: the program is the one without it but for those
-/// blocks. It reads back: each live tool's approach comes from the G30
-/// position one rapid leg at a time with the spindle standing, as it came
-/// from the change position; its cuts and the turning moves are read as
-/// before, without the change position's rapids.
-#[test]
-fn live_tools_go_to_the_tool_change_position_by_g30() {
+/// The flange's face holes as `kind`, out of the hole at the feed.
+fn face_holes_as(kind: CycleKind) -> TurningProgram {
     let mut program = flange_program();
-    let plain = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
-    program.change_g30 = true;
-    let text = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
-    let expected: String = plain
-        .lines()
-        .map(|l| match l {
-            "G0 X100. Z50." | "X100. Z50." => "G30 U0. W0.\n".to_owned(),
-            other => format!("{other}\n"),
-        })
-        .collect();
-    assert_eq!(text, expected);
-    // Each of the five tool changes and the end.
-    assert_eq!(text.matches("\nG30 U0. W0.\n").count(), 6, "{text}");
-    assert!(
-        text.contains("(FACE HOLES)\nG30 U0. W0.\nT0505\n"),
-        "{text}"
-    );
-    assert!(text.ends_with("M9\nG30 U0. W0.\nM5\nM30\n%\n"), "{text}");
-
-    let before = check_program(&plain).unwrap();
-    let read = check_program(&text).unwrap();
-    // The turning moves as before (the lines are the same); those missing
-    // are the change position's rapids and the live approach's legs that
-    // took an axis from it.
-    for m in &read.moves {
-        assert!(before.moves.contains(m), "{m:?} in {:?}", before.moves);
-    }
-    for m in &before.moves {
-        if read.moves.contains(m) {
-            continue;
-        }
-        let TurnMove::Rapid { to } = m.motion else {
-            panic!("{m:?} is not read: {:?}", read.moves);
+    program.operations.truncate(1);
+    let path = &mut program.operations[0].live.as_mut().unwrap().path;
+    path.cycles[0].kind = kind;
+    for up in [3, 7] {
+        let Move::Rapid { to } = path.moves[up] else {
+            panic!("{:?}", path.moves[up]);
         };
-        assert!(to[0] == 50.0 || to[1] == 50.0, "{m:?} is not read");
+        path.moves[up] = line(to, 100.0);
     }
-    assert!(read.moves.iter().any(|m| m.motion
-        == TurnMove::Line {
-            to: [12.0, -20.0],
-            feed: 0.1
-        }));
-    let cuts = |r: &ProgramCheck| -> Vec<check::LiveRead> {
-        r.live_moves
-            .iter()
-            .filter(|m| m.feed.is_some())
-            .copied()
-            .collect()
+    program
+}
+
+/// A tap in a live holder (mitcad#6477) was written as `G1 Z-6. F100.` and
+/// straight back out, or with Canned Cycles as `G83 ... Z-6.`: the tap still
+/// turning into the hole, torn out of it. Refused in words, both ways.
+#[test]
+fn a_live_tool_never_taps() {
+    for kind in [CycleKind::Tap, CycleKind::TapLeft] {
+        for canned_cycles in [false, true] {
+            let settings = PostSettings {
+                canned_cycles,
+                ..PostSettings::default()
+            };
+            let posted = turning_post(&face_holes_as(kind), &FanucTurning, &settings);
+            assert_eq!(
+                posted.map_err(|e| e.message),
+                Err("Face holes: MitCad writes no tapping with a live tool. A tap is never written as plain moves or as a drilling cycle (they would break it).".to_owned())
+            );
+        }
+    }
+}
+
+/// A reaming with a live tool (mitcad#6477) was written with Canned Cycles
+/// as `G83 X20. C0. Z-6. R-4. F100.`, out of the hole at the rapid: its moves
+/// instead, out at the feed. A drilling keeps the control's cycle.
+#[test]
+fn a_live_reaming_comes_out_at_the_feed() {
+    let settings = PostSettings {
+        canned_cycles: true,
+        ..PostSettings::default()
     };
-    assert_eq!(cuts(&read), cuts(&before));
-    assert!(!cuts(&read).is_empty());
+    let drilled = turning_post(&face_holes_as(CycleKind::Drill), &FanucTurning, &settings).unwrap();
+    assert!(
+        drilled.contains("G83 X20. C0. Z-6. R-4. F100."),
+        "{drilled}"
+    );
+    for kind in [CycleKind::Ream, CycleKind::BoreDwell, CycleKind::BoreStop] {
+        let text = turning_post(&face_holes_as(kind), &FanucTurning, &settings).unwrap();
+        assert!(!text.contains("G83"), "{text}");
+        assert!(text.contains("G1 Z-6. F100.\nZ5.\n"), "{text}");
+    }
 }

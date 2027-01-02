@@ -2,14 +2,21 @@
 //! Stitch (mitcad#456): bodies' faces sewn into one body where their edges
 //! meet within a tolerance. The first body keeps its id and becomes the
 //! sewn body, a solid where the faces close up, else a surface body; the
-//! others are consumed. The faces keep their names.
+//! others are consumed. The faces keep their names. Several bodies none of
+//! which the kernel sews to another, a solid (which has no open edges)
+//! among them, fail with [`KernelError::STITCH_NOTHING_SEWN`], which names
+//! Combine, rather than becoming one body of separate pieces (mitcad#4246).
+//! Surface bodies alone that meet nowhere still become one body.
+//!
+//! [`KernelError::STITCH_NOTHING_SEWN`]: crate::kernel::KernelError::STITCH_NOTHING_SEWN
 
 use serde::{Deserialize, Serialize};
 
 use super::face_refs::kernel_error;
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
@@ -22,6 +29,11 @@ pub struct StitchDef<P = ParamId> {
     pub bodies: Vec<BodyUid>,
     /// Edges this close are sewn (mm); 0 for the kernel's own precision.
     pub tolerance: P,
+    /// Keep Appearances (mitcad#5763): the faces of the other bodies keep
+    /// their looks in the sewn body (as Combine's, mitcad#5759). Left out
+    /// or false: the sewn body shows the first body's look alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_appearances: bool,
 }
 
 impl<P> StitchDef<P> {
@@ -32,6 +44,7 @@ impl<P> StitchDef<P> {
         StitchDef {
             bodies: clone,
             tolerance: param,
+            keep_appearances: copy,
         }
     }
 }
@@ -71,6 +84,14 @@ impl FeatureInfo for StitchDef {
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
         check_tolerance(value(self.tolerance))
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.bodies.iter().copied())
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for StitchDef {
@@ -90,8 +111,15 @@ impl<K: Kernel> Evaluate<K> for StitchDef {
         let sewn = ctx.kernel.stitch(&refs, tolerance).map_err(kernel_error)?;
         let mut changes = vec![BodyChange::Set(first, sewn)];
         changes.extend(self.bodies[1..].iter().map(|b| BodyChange::Remove(*b)));
+        // The other bodies' faces keep their looks (mitcad#5763).
+        let kept_faces = if self.keep_appearances {
+            super::kept_faces::kept_merged(ctx, &changes)
+        } else {
+            Default::default()
+        };
         Ok(FeatureOutput {
             changes,
+            kept_faces,
             ..FeatureOutput::default()
         })
     }

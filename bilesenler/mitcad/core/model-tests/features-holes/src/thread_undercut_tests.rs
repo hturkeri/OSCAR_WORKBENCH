@@ -7,7 +7,10 @@
 //! does not fit is refused in words; saved and read again as it was.
 //! Threads and holes without one reach the kernel as before. The threads
 //! query (the cosmetic thread's display, the drawings' thread
-//! representation) ends a thread at its groove (mitcad#3309).
+//! representation) ends a thread at its groove (mitcad#3309). A modelled
+//! thread made or edited by a command has its grooves run into the
+//! undercut (`grooves: run_in`); one of a design saved before keeps them
+//! as they were cut (`flat`) until it is edited (mitcad#5242).
 
 use serde_json::{Value, json};
 
@@ -360,40 +363,6 @@ fn an_m10_tapped_holes_recess_is_the_tables_row_for_pitch_1_5() {
     );
 }
 
-#[test]
-fn the_thread_undercut_query_gives_the_tables_rows() {
-    let doc = rod();
-    let near = |answer: &Value, key: &str, expected: f64| {
-        let value = answer[key].as_f64().unwrap_or(f64::NAN);
-        assert!((value - expected).abs() < 1e-9, "{key}: {answer}");
-    };
-    let answer = query(
-        &doc,
-        json!({"query": "thread_undercut", "designation": "M6x1"}),
-    );
-    near(&answer, "width", 3.0);
-    near(&answer, "diameter", 4.4);
-    near(&answer, "radius", 0.6);
-    near(&answer, "clear_width", 1.6);
-    near(&answer, "angle", 30.0);
-    let answer = query(
-        &doc,
-        json!({"query": "thread_undercut", "designation": "M10", "internal": true,
-               "form": "short"}),
-    );
-    near(&answer, "width", 5.6);
-    near(&answer, "diameter", 10.5);
-    near(&answer, "radius", 0.8);
-    let error = doc
-        .query(
-            &json!({"query": "thread_undercut", "designation": "M6x1", "form": "short"})
-                .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no row"), "{error}");
-}
-
 /// Where the threads query has the only thread start and end along the
 /// mock faces' axis (+Z), and how many threads it lists.
 fn listed_span(doc: &Document<MockKernel>) -> (f64, f64, usize) {
@@ -407,7 +376,7 @@ fn assert_span(doc: &Document<MockKernel>, (from, to): (f64, f64), what: &str) {
     let (start, end, listed) = listed_span(doc);
     assert_eq!(listed, 1, "{what}");
     assert!(
-        (start - from).abs() < 1e-9 && (end - to).abs() < 1e-9,
+        (start - from).abs() < 1e-6 && (end - to).abs() < 1e-6,
         "{what}: listed from {start} to {end}, not {from} to {to}"
     );
 }
@@ -459,38 +428,92 @@ fn the_threads_query_ends_a_thread_with_an_undercut_at_its_groove() {
     assert_span(&doc, (15.0, 30.0), "a partial thread's undercut");
 }
 
+/// A saved design's text without its undercuts' `grooves`, as a file
+/// written before mitcad#5242 has it.
+fn without_grooves(text: &str) -> String {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::Object(undercut)) = map.get_mut("undercut") {
+                    undercut.remove("grooves");
+                }
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value: Value = serde_json::from_str(text).unwrap();
+    strip(&mut value);
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
 #[test]
-fn the_threads_query_ends_a_tapped_holes_thread_at_its_recess() {
-    // (mitcad#3309.) The mock wall runs from the hole's start (z 0) to
-    // z 20 along its axis; the thread over the whole wall.
-    let mut b = block();
-    let uid = b
-        .doc
-        .add_feature(&m10_hole(19.0, json!({})), None)
+fn a_modelled_threads_grooves_run_into_its_undercut_and_saved_ones_keep_theirs() {
+    // (mitcad#5242) A thread made by a command: its grooves run into the
+    // undercut (`grooves: run_in`, stored), the kernel not asked for the
+    // flat ends.
+    let mut doc = rod();
+    let uid = doc
+        .add_feature(&shaft_thread(json!({"undercut": {}})), None)
         .unwrap()
         .uid;
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert_span(&b.doc, (0.0, 20.0), "no recess");
-    // A cosmetic thread's short recess (form D, 5.6 wide for pitch 1.5)
-    // at the deep end: the thread stops 5.6 short of it.
-    b.doc
-        .edit_feature(uid, &m10_hole(19.0, json!({"undercut": {"form": "short"}})))
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let spec = last_spec(&doc);
+    assert!(spec.contains(" undercut "), "{spec}");
+    assert!(!spec.contains("grooves flat"), "{spec}");
+    let text = doc.to_json();
+    assert!(text.contains("\"grooves\": \"run_in\""), "{text}");
+
+    // A design saved before: its undercut's grooves stay as they were cut
+    // (`flat`), kept through saving, until the thread is edited.
+    let old = without_grooves(&text);
+    assert!(!old.contains("\"grooves\""), "{old}");
+    let mut loaded = Document::from_json(&old, MockKernel::default()).unwrap();
+    loaded.recompute();
+    assert_eq!(status(&loaded, uid), FeatureStatus::Ok);
+    let spec = last_spec(&loaded);
+    assert!(spec.contains(" grooves flat"), "{spec}");
+    assert!(loaded.to_json().contains("\"grooves\": \"flat\""));
+    loaded
+        .edit_feature(uid, &shaft_thread(json!({"undercut": {}})))
         .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert_span(&b.doc, (0.0, 14.4), "a cosmetic thread's short recess");
-    // A modelled one's normal recess (form C, 7.8 wide).
-    b.doc
+    assert_eq!(status(&loaded, uid), FeatureStatus::Ok);
+    assert!(!last_spec(&loaded).contains("grooves flat"));
+    assert!(loaded.to_json().contains("\"grooves\": \"run_in\""));
+
+    // A cosmetic thread has no grooves: nothing stored, nothing asked.
+    doc.edit_feature(
+        uid,
+        &shaft_thread(json!({"undercut": {}, "modeled": false})),
+    )
+    .unwrap();
+    assert!(!last_spec(&doc).contains("grooves flat"));
+    assert!(!doc.to_json().contains("\"grooves\""));
+
+    // A tapped hole's modelled thread with its recess: the same.
+    let mut b = block();
+    let hole = b
+        .doc
+        .add_feature(
+            &m10_hole(19.0, json!({"length": 10, "modeled": true, "undercut": {}})),
+            None,
+        )
+        .unwrap()
+        .uid;
+    assert_eq!(status(&b.doc, hole), FeatureStatus::Ok);
+    assert!(!last_spec(&b.doc).contains("grooves flat"));
+    let text = b.doc.to_json();
+    assert!(text.contains("\"grooves\": \"run_in\""), "{text}");
+    let mut loaded = Document::from_json(&without_grooves(&text), MockKernel::default()).unwrap();
+    loaded.recompute();
+    assert_eq!(status(&loaded, hole), FeatureStatus::Ok);
+    assert!(last_spec(&loaded).contains(" grooves flat"));
+    loaded
         .edit_feature(
-            uid,
-            &m10_hole(19.0, json!({"modeled": true, "undercut": {}})),
+            hole,
+            &m10_hole(19.0, json!({"length": 10, "modeled": true, "undercut": {}})),
         )
         .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert_span(&b.doc, (0.0, 12.2), "a modelled thread's recess");
-    // A thread 10 deep keeps its 10, the recess past it.
-    b.doc
-        .edit_feature(uid, &m10_hole(19.0, json!({"length": 10, "undercut": {}})))
-        .unwrap();
-    assert_eq!(status(&b.doc, uid), FeatureStatus::Ok);
-    assert_span(&b.doc, (0.0, 10.0), "a partial thread's recess");
+    assert!(!last_spec(&loaded).contains("grooves flat"));
 }

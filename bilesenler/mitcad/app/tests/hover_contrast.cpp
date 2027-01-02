@@ -28,7 +28,7 @@ void check(bool condition, const char* expression, int line) {
 using namespace mitcad;
 
 // The input's hover as CommandSession::activateInput sets it.
-QColor inputHover(int index) { return commandInputColor(index).lighter(130); }
+QColor inputHover(int index, bool dark = false) { return commandInputColor(index, dark).lighter(130); }
 
 void datumOrangeTests() {
   const QColor hover = viewColor(ColorRole::Hover, false);
@@ -71,18 +71,39 @@ void everyInputTests() {
     const QColor hover = viewColor(ColorRole::Hover, dark);
     for (const ColorRole object : objects) {
       const QColor resting = viewColor(object, dark);
-      for (int input = 0; input < 4; ++input) {
-        const QColor shown = readableHoverColor(inputHover(input), resting, hover);
+      for (int input = 0; input < kCommandInputPaletteSize; ++input) {
+        const QColor wanted = inputHover(input, dark);
+        const QColor shown = readableHoverColor(wanted, resting, hover);
         if (contrastRatio(shown, resting) < kHoverContrast) {
           std::fprintf(stderr, "hover_contrast.cpp: input %d over %s (%s): %.2f:1\n", input + 1,
                        qPrintable(colorRoleName(object)), dark ? "dark" : "light", contrastRatio(shown, resting));
           ++failures;
         }
         // The input's colour where it is readable.
-        if (contrastRatio(inputHover(input), resting) >= kHoverContrast) {
-          CHECK(shown.rgb() == inputHover(input).rgb());
+        if (contrastRatio(wanted, resting) >= kHoverContrast) {
+          CHECK(shown.rgb() == wanted.rgb());
         }
       }
+    }
+  }
+}
+
+// What Delete takes away (mitcad#8152): its outline over a copper, a red, a
+// white and a black body, and over one in the red itself.
+void takenAwayTests() {
+  const QColor bodies[] = {QColor(0xc0, 0x6c, 0x3e), QColor(0xc0, 0x20, 0x20), QColor(Qt::white), QColor(Qt::black),
+                           viewColor(ColorRole::PreviewRemove, false)};
+  for (const bool dark : {false, true}) {
+    const QColor red = viewColor(ColorRole::PreviewRemove, dark);
+    for (const QColor& body : bodies) {
+      const QColor outline = takenAwayOutline(body, dark);
+      if (contrastRatio(outline, body) < kHoverContrast) {
+        std::fprintf(stderr, "hover_contrast.cpp: outline %s over %s: %.2f:1\n", qPrintable(outline.name()),
+                     qPrintable(body.name()), contrastRatio(outline, body));
+        ++failures;
+      }
+      // Still the red: its hue, unless it had to go up to white.
+      CHECK(outline.hsvSaturation() == 0 || qAbs(outline.hsvHue() - red.hsvHue()) <= 2);
     }
   }
 }
@@ -94,6 +115,7 @@ int hoverContrastTests() {
   datumOrangeTests();
   keptTests();
   everyInputTests();
+  takenAwayTests();
   return failures;
 }
 MITCAD_UNIT_TEST(hoverContrastTests);

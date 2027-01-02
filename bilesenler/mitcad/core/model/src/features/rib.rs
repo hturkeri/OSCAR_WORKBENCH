@@ -61,7 +61,8 @@ use super::intersection_curve;
 use super::path::{self, SketchCurves};
 use super::pattern::none;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, ToolUse, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    ToolUse, is_false,
 };
 use crate::ids::{BodyUid, EntityUid, FeatureUid};
 use crate::kernel::{Curve3, Kernel};
@@ -251,6 +252,8 @@ impl RibCurves {
             Self::Feature { feature } => *feature,
         };
         let curve = ctx.feature_curve(feature)?;
+        // In several runs apart it is not one curve to grow from (mitcad#6788).
+        intersection_curve::check_continuous(&curve, &ctx.feature_name(feature))?;
         // Its sketches' normals, which orient its plane.
         let sketches: Vec<FeatureUid> = match ctx.env.feature(feature).map(|e| &e.def) {
             // (Faces and bodies crossed have none, mitcad#1777.)
@@ -315,6 +318,13 @@ macro_rules! thin_feature {
             /// absent: sharp.
             #[serde(default, skip_serializing_if = "is_sharp")]
             pub corners: RibCorners,
+            /// Keep Appearances (mitcad#5765, as an extrusion's join,
+            /// mitcad#5763): where the wall joins several existing bodies
+            /// into one, the faces of the bodies merged into it keep their
+            /// looks. Left out or false: the joined body shows its own look
+            /// alone.
+            #[serde(default, skip_serializing_if = "is_false")]
+            pub keep_appearances: bool,
         }
 
         impl<P> $name<P> {
@@ -351,6 +361,7 @@ macro_rules! thin_feature {
                         .map(|v| f("draft_angle", v))
                         .transpose()?,
                     corners: self.corners,
+                    keep_appearances: self.keep_appearances,
                 })
             }
 
@@ -395,6 +406,19 @@ macro_rules! thin_feature {
                     operation: Operation::Join,
                     participants: self.participants.clone(),
                 })
+            }
+
+            fn keeps_merged_appearances(&self) -> bool {
+                // Always a join.
+                self.keep_appearances
+            }
+
+            fn changed_bodies(&self) -> ChangedBodies {
+                ChangedBodies::by_operation(Operation::Join, &self.participants)
+            }
+
+            fn stored(&self) -> bool {
+                true
             }
         }
 
@@ -991,6 +1015,23 @@ pub(crate) fn moved_curve(t: &Transform, curve: &Curve3) -> Curve3 {
         },
     }
 }
+
+/// What the geometry notes about an end of a rib's or a web's curves it
+/// could not continue (`rib.cpp`'s `stays`), as whole messages, so that each
+/// is a template of the model's messages as
+/// [`super::shell::GEOMETRY_NOTES`] are (mitcad#6141). A test checks that
+/// the geometry still says each of them.
+pub const GEOMETRY_NOTES: [&str; 9] = [
+    "the start of the rib's curves has no bodies to be continued to; it stays where it is drawn",
+    "the start of the rib's curves runs along the rib's direction there and cannot be continued; it stays where it is drawn",
+    "the start of the rib's curves meets no face of the bodies when continued along its curve; it stays where it is drawn",
+    "the end of the rib's curves has no bodies to be continued to; it stays where it is drawn",
+    "the end of the rib's curves runs along the rib's direction there and cannot be continued; it stays where it is drawn",
+    "the end of the rib's curves meets no face of the bodies when continued along its curve; it stays where it is drawn",
+    "an end of the web's curves has no bodies to be continued to; it stays where it is drawn",
+    "an end of the web's curves runs along the web's direction there and cannot be continued; it stays where it is drawn",
+    "an end of the web's curves meets no face of the bodies when continued along its curve; it stays where it is drawn",
+];
 
 #[cfg(test)]
 mod tests {

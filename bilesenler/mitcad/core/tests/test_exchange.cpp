@@ -38,13 +38,18 @@
 //                                       <dir> outside the project
 //                                       (mitcad#2658; CLI and UI tests)
 //   test_exchange --write-rvt <file>   writes the .rvt reader's small test
-//                                       project (--write-rfa: family; CLI
-//                                       and UI tests)
+//                                       project (--write-rfa: family; UI
+//                                       tests)
 //   test_exchange --write-rvt-building <dir>
 //                                       writes the .rvt reader's building
 //                                       test project and its linked model
 //                                       into <dir> (CLI tests)
-//   test_exchange --corpus [dir]        imports every .f3d/.f3z under dir
+//   test_exchange --write-letter <file.step>
+//                                       writes a raised letter "o" on a
+//                                       cylinder of a large radius, dark,
+//                                       and a light plate behind its
+//                                       opening (mitcad#7291; UI tests)
+//   test_exchange --corpus [dir]       imports every .f3d/.f3z under dir
 //                                       (default MITCAD_F3D_CORPUS, else
 //                                       ~/f3d-corpus) bodies only; exits 77
 //                                       (skipped) when it is missing
@@ -78,17 +83,28 @@
 #include <string>
 #include <vector>
 
+#include <BRepLib.hxx>
 #include <BRepMesh_MeshAlgoFactory.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <IMeshTools_MeshAlgo.hxx>
 #include <IMeshTools_MeshAlgoFactory.hxx>
 #include <IMeshTools_Parameters.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_Solid.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
+#include <gp_XY.hxx>
 #include <zlib.h>
 
+#include "../../geometry/tests/letter_ring.hpp"
 #include "bridge/exchange.hpp"
 #include "mitcad/geometry/query.hpp"
 #include "mitcad/io/body.hpp"
 #include "mitcad/io/mesh.hpp"
+#include "mitcad/io/step.hpp"
 #include "mitcad_bridge/brep_import.h"
 #include "mitcad_bridge/kernel/exchange.h"
 #include "mitcad_bridge/lib.h"
@@ -228,7 +244,7 @@ void test_brep_round_trips(const fs::path& dir) {
   const std::string bodies(document->query(R"({"query": "bodies"})"));
   CHECK(contains(bodies, R"j("name":"Bracket (2)","uid":"F4.b0"})j"));
   CHECK(contains(bodies, R"j({"appearance":"custom)j"));
-  CHECK(contains(bodies, R"({"name":"block","uid":"F6.b0"})"));
+  CHECK(contains(bodies, R"({"kind":"solid","name":"block","uid":"F6.b0"})"));
 
   // A fillet on an edge of the imported STEP body.
   const auto imported = document->body_shape("F4.b0");
@@ -495,6 +511,29 @@ void test_ipt_import(const fs::path& dir) {
   CHECK(contains(report, R"("pass": true)"));
   CHECK(contains(report, R"("step_solids": 2)"));
   CHECK(contains(report, R"("format": "ipt")"));
+  // Each body's build step by step (mitcad#5286): healed, oriented, checked
+  // once (valid there, not again) and measured; the build's own box is not
+  // made for the import.
+  CHECK(contains(report, R"("steps": {)"));
+  CHECK(contains(report, R"("healed": )"));
+  CHECK(contains(report, R"("oriented": )"));
+  CHECK(contains(report, R"("checked": )"));
+  CHECK(contains(report, R"("measured": )"));
+  CHECK(!contains(report, R"("checked again": )"));
+  CHECK(!contains(report, R"("boxed": )"));
+  // The import stage by stage (mitcad#5341), adding up to its total: the
+  // conversion, the handing over and the build of each body, the base
+  // features, the comparison with the reference; and the offsets the
+  // conversion made from their definition (none here).
+  CHECK(contains(report, R"("stages": {)"));
+  CHECK(contains(report, R"("read": )"));
+  CHECK(contains(report, R"("converted": )"));
+  CHECK(contains(report, R"("handed over": )"));
+  CHECK(contains(report, R"("added": )"));
+  CHECK(contains(report, R"("reference compared": )"));
+  CHECK(contains(report, R"("total": )"));
+  CHECK(contains(report, R"("offsets": {)"));
+  CHECK(contains(report, R"("checks": 0)"));
   // Against the cube alone, the cylinder has no counterpart.
   const fs::path cube = dir / "part-cube.step";
   run(*document, R"({"cmd": "export", "path": )" + json_path(cube) + R"(, "bodies": ["F1.b0"]})");
@@ -670,6 +709,19 @@ void test_iam_placement_and_locate(const fs::path& dir) {
     CHECK(contains(mixed_report, "replayed: 2 items"));
     CHECK(!contains(mixed_report, "as transformed body copies"));
     CHECK(contains(mixed_report, "1 hidden by the file"));
+  }
+
+  // A part's stored bodies stage by stage (mitcad#5341): the `.ipt`
+  // import's stages, the time outside them and the offsets made.
+  {
+    auto bodies = mitcad::new_document();
+    const std::string report(bodies->import_iam((project / "copies-first.iam").string(), "{}"));
+    CHECK(contains(report, R"("build_steps": {)"));
+    CHECK(contains(report, R"("stages": {)"));
+    CHECK(contains(report, R"("converted": )"));
+    CHECK(contains(report, R"("added": )"));
+    CHECK(contains(report, R"("outside": )"));
+    CHECK(contains(report, R"("offsets": {)"));
   }
 
   auto located = mitcad::new_document();
@@ -1401,6 +1453,20 @@ void test_rvt_import(const fs::path& dir) {
   CHECK(throws_with([&] { family->import_rvt(rvt.string(), R"({"timeline": true})"); }, "unknown field"));
 }
 
+// A STEP file of two bodies for the UI tests (mitcad#7291): Letter, a raised
+// "o" of 0.3 mm (letter_ring.hpp, the reported letters' size and cylinder,
+// the parameter curves of its opening's sides 0.0005 mm apart at the bottom)
+// seen from the front round the origin, and Plate, 2 mm behind it and
+// smaller than the letter, so that from the front only the opening shows it.
+void write_letter(const std::string& path) {
+  const TopoDS_Shape face = letter::face_of(letter::opening(), gp_XY(0.0, 0.0), gp_XY(5e-4, 0.0));
+  TopoDS_Solid ring = TopoDS::Solid(BRepPrimAPI_MakePrism(face, gp_Vec(0.0, 0.3, 0.0)).Shape());
+  BRepLib::OrientClosedSolid(ring);
+  const TopoDS_Shape plate = BRepPrimAPI_MakeBox(gp_Pnt(-1.9, 2.0, -2.7), 3.8, 1.0, 5.4).Shape();
+  mitcad::io::write_step(path, {mitcad::io::Body{"Letter", ring, mitcad::io::Color{0.16, 0.16, 0.16}, {}, {}},
+                                mitcad::io::Body{"Plate", plate, mitcad::io::Color{0.85, 0.85, 0.85}, {}, {}}});
+}
+
 int main(int argc, char** argv) {
   mitcad::runs::no_core_dumps();
   mitcad::io::silence_occt_messages();
@@ -1444,6 +1510,10 @@ int main(int argc, char** argv) {
     }
     if (args.size() == 2 && args[0] == "--write-rvt-building") {
       mitcad::rvt_write_building_test(args[1]);
+      return 0;
+    }
+    if (args.size() == 2 && args[0] == "--write-letter") {
+      write_letter(args[1]);
       return 0;
     }
     if (args.size() == 3 && args[0] == "--corpus-file") {

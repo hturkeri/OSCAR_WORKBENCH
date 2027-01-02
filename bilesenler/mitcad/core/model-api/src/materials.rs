@@ -2,8 +2,9 @@
 //! Commands and queries of materials (mitcad#640, `document/materials.rs`):
 //! the document's own materials, components' default materials, what a
 //! body is made of, and the print key map (`mitcad_model::print_keys`). See
-//! `commands.md`, "Materials".
+//! `reference/app-and-agents.md`, "Materials".
 
+use mitcad_model_commands::prelude::*;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -13,20 +14,22 @@ use super::ApiError;
 use super::dispatch::named_enum;
 use super::prelude::*;
 use mitcad_model::Document;
-use mitcad_model::NameConflict;
+use mitcad_model::european_materials;
 use mitcad_model::ids::BodyUid;
 use mitcad_model::internal::document::{library_kind, with_warnings, writable_library};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::material::{
-    Material, MaterialChange, PRINTING_KEYS, PROPERTY_DEFS, PropertyDef, STRESS_STRAIN_CURVE,
+    CURVE_DEFS, CurveDef, Material, MaterialChange, PRINTING_KEYS, PROPERTY_DEFS, PropertyDef,
+    SN_CURVE,
 };
-use mitcad_model::material_dataset;
+use mitcad_model::material_dataset::{self, Region};
 use mitcad_model::material_exchange::{self, FileFormat, MaterialRow};
 use mitcad_model::material_units::{
     Quantity, ShownUnit, TemperatureUnit, UnitSystem, shown_unit, value_text,
 };
-use mitcad_model::print_keys::{self, Dialect, Form, Kind, PrintSet};
+use mitcad_model::print_keys::{self, Dialect, Form, Kind, PrintSet, full_infill};
 use mitcad_model::print_library::ItemKind;
+use mitcad_model_commands::NameConflict;
 
 named_enum! {
     #[derive(Debug, Deserialize)]
@@ -387,16 +390,21 @@ impl<K: Kernel> MaterialsOps<K> for Document<K> {
                        "unit": unit(Quantity::Temperature)})
             })
             .collect();
-        // The stress–strain curve (mitcad#3353): a table of points under
-        // its group, the strain without a unit, the true stress a stress.
-        let curve = STRESS_STRAIN_CURVE;
-        let curves = vec![json!({
-            "key": curve.key, "name": curve.name, "group": curve.group.id(),
-            "group_title": curve.group.title(), "strain_name": curve.strain_name,
-            "stress_name": curve.stress_name, "strain_quantity": Quantity::Ratio.id(),
-            "stress_quantity": Quantity::Stress.id(), "unit": unit(Quantity::Stress),
-            "max_points": mitcad_model::material::MAX_CURVE_POINTS,
-        })];
+        // The stress–strain curve (mitcad#3353) and the S-N curve
+        // (mitcad#6150): tables of points under their group, the strain and
+        // the cycles without a unit, the stress a stress.
+        let curves: Vec<Value> = CURVE_DEFS
+            .iter()
+            .map(|curve| {
+                json!({
+                    "key": curve.key, "name": curve.name, "group": curve.group.id(),
+                    "group_title": curve.group.title(), "strain_name": curve.strain_name,
+                    "stress_name": curve.stress_name, "strain_quantity": Quantity::Ratio.id(),
+                    "stress_quantity": Quantity::Stress.id(), "unit": unit(Quantity::Stress),
+                    "max_points": mitcad_model::material::MAX_CURVE_POINTS,
+                })
+            })
+            .collect();
         Ok(json!({
             "units": system.id(),
             "temperature": temperature.id(),
@@ -464,6 +472,9 @@ fn add_limits(value: &mut Value, min: f64, max: f64) {
 /// number `min` and `max` (mitcad#746: what its slicers take, each only
 /// where bounded), and `dialects`: `{dialect, key, list}` per slicer that
 /// has it, with the dialect's own `min` and `max` where they are narrower;
+/// the sparse infill's pattern also `full_infill` (mitcad#7719): the
+/// `density` key, the `choices` that print at 100 %, the one that stands
+/// in for another (`stand_in`) and the `dialects` held to it;
 /// and `layout`: per set its categories and their groups in display order
 /// (mitcad#655).
 pub(super) fn print_keys_json(query: &PrintKeysQuery) -> Result<Value, ApiError> {
@@ -549,6 +560,20 @@ pub(super) fn print_keys_json(query: &PrintKeysQuery) -> Result<Value, ApiError>
             if let Some((min, max)) = k.limits() {
                 add_limits(&mut value, min, max);
             }
+            // The patterns that print 100 % infill (mitcad#7719).
+            if k.key == full_infill::PATTERN {
+                let limited: Vec<&str> = Dialect::ALL
+                    .into_iter()
+                    .filter(|d| full_infill::limits(*d))
+                    .map(Dialect::id)
+                    .collect();
+                value["full_infill"] = json!({
+                    "density": full_infill::DENSITY,
+                    "choices": full_infill::PATTERNS,
+                    "stand_in": full_infill::STAND_IN,
+                    "dialects": limited,
+                });
+            }
             value
         })
         .collect();
@@ -589,10 +614,14 @@ pub(crate) struct MaterialUnitsQuery {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MaterialDatasetQuery {
-    /// Words each listed material's name, material, grade or id holds
-    /// (any case); all when left out.
+    /// Words each listed material's name, material, grade, id or other
+    /// names hold (any case); all when left out.
     #[serde(default)]
     search: Option<String>,
+    /// `european` or `american`: only that region's grades (mitcad#7235);
+    /// all, those of no region too, when left out.
+    #[serde(default)]
+    region: Option<String>,
 }
 
 /// The `export_materials` query (mitcad#1213).
@@ -618,7 +647,7 @@ pub(crate) struct ExportMaterialsQuery {
 }
 
 /// A unit system by its id.
-fn system_of(text: &str) -> Result<UnitSystem, ApiError> {
+pub(super) fn system_of(text: &str) -> Result<UnitSystem, ApiError> {
     UnitSystem::from_id(text)
         .ok_or_else(|| ApiError(format!("{text} is no unit system: metric or imperial")))
 }
@@ -642,7 +671,7 @@ fn unit_json(unit: ShownUnit) -> Value {
 /// The fields of a material a query or a library item lists that the
 /// material keeps (the `materials` query adds others: `built_in`,
 /// `bodies`, ...).
-const MATERIAL_FIELDS: [&str; 14] = [
+const MATERIAL_FIELDS: [&str; 15] = [
     "id",
     "name",
     "density",
@@ -657,6 +686,7 @@ const MATERIAL_FIELDS: [&str; 14] = [
     "origin",
     "properties",
     "reference",
+    "machining",
 ];
 
 /// A material given whole, the fields it does not keep left out.
@@ -685,11 +715,11 @@ pub(super) fn material_value_text(
         let unit = shown_unit(Quantity::Density, system, temperature);
         return Some(value_text(material.density, unit, 6));
     }
-    if [STRESS_STRAIN_CURVE.key, STRESS_STRAIN_CURVE.name]
+    if let Some(curve) = CURVE_DEFS
         .iter()
-        .any(|w| w.eq_ignore_ascii_case(word))
+        .find(|d| d.key.eq_ignore_ascii_case(word) || d.name.eq_ignore_ascii_case(word))
     {
-        return curve_text(material, system, temperature);
+        return curve_text(material, curve, system, temperature);
     }
     let def: &PropertyDef = PROPERTY_DEFS
         .iter()
@@ -702,19 +732,32 @@ pub(super) fn material_value_text(
     ))
 }
 
-/// A material's stress–strain curve in a line (mitcad#3353): its first and
-/// its last point, `250 MPa at a strain of 0.00125 to 360 MPa at 0.05`, the
-/// stresses in `system`'s unit; none when it has none.
+/// A material's curve in a line (mitcad#3353): its first and its last
+/// point, `250 MPa at a strain of 0.00125 to 360 MPa at 0.05`, the S-N
+/// curve's (mitcad#6150) `324 MPa at 1000 cycles to 180 MPa at 1000000`,
+/// the stresses in `system`'s unit; none when it has none.
 fn curve_text(
     material: &Material,
+    def: &CurveDef,
     system: UnitSystem,
     temperature: TemperatureUnit,
 ) -> Option<String> {
-    let curve = &material.properties.stress_strain_curve;
+    let curve = material.properties.curve(def.key);
     let unit = shown_unit(Quantity::Stress, system, temperature);
     let strain = |value: f64| mitcad_model::material_units::significant(value, 6);
     let [first_strain, first_stress] = *curve.first()?;
     let first = value_text(first_stress, unit, 6);
+    if def.key == SN_CURVE.key {
+        let start = format!("{first} at {} cycles", strain(first_strain));
+        return Some(match curve.last() {
+            Some(&[cycles, stress]) if curve.len() > 1 => format!(
+                "{start} to {} at {}",
+                value_text(stress, unit, 6),
+                strain(cycles)
+            ),
+            _ => start,
+        });
+    }
     Some(match curve.last() {
         Some(&[last_strain, last_stress]) if curve.len() > 1 => format!(
             "{first} at a strain of {} to {} at {}",
@@ -742,9 +785,11 @@ pub(super) fn material_property_rows(
             Some(json!({"key": d.key, "name": d.name, "group": d.group.id(), "text": text}))
         })
         .collect();
-    // The stress–strain curve's first and last point (mitcad#3353).
-    if let Some(text) = curve_text(material, system, temperature) {
-        let curve = STRESS_STRAIN_CURVE;
+    // Each curve's first and last point (mitcad#3353, mitcad#6150).
+    for curve in &CURVE_DEFS {
+        let Some(text) = curve_text(material, curve, system, temperature) else {
+            continue;
+        };
         let at = rows
             .iter()
             .rposition(|r| r["group"] == curve.group.id())
@@ -766,27 +811,58 @@ pub(super) fn material_property_rows(
 
 /// The `material_dataset` query (mitcad#1213): the bundled dataset's name,
 /// licence and caution, its `sources` (`{name, license}`: the third-party
-/// dataset and MitCad's own woods and panels, mitcad#1552), and its
+/// dataset, MitCad's own woods and panels, mitcad#1552, and MitCad's own
+/// European grades, mitcad#7235), and its
 /// materials a search finds, each with its `id`, `name`, `class`,
-/// `density`, `properties`, `filament` and `reference`, in the model's
-/// units.
-pub(super) fn material_dataset_json(query: &MaterialDatasetQuery) -> Value {
+/// `density`, `properties`, `filament`, `reference`, `machining`
+/// (mitcad#7215, null: none) and `appearance` (the look a material made of
+/// it gets), in the model's units; `region` (where the grade is from,
+/// mitcad#7235) when it is a region's, and a European grade's `other_names`,
+/// `values` (what each value is and its source) and `missing`.
+pub(super) fn material_dataset_json(query: &MaterialDatasetQuery) -> Result<Value, ApiError> {
+    let wanted = match query.region.as_deref() {
+        None => None,
+        Some(text) => Some(
+            Region::from_id(text)
+                .ok_or_else(|| ApiError(format!("{text} is no region: european or american")))?,
+        ),
+    };
     let rows: Vec<&MaterialRow> = material_dataset::search(query.search.as_deref().unwrap_or(""));
-    let materials: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            json!({
-                "id": row.id,
-                "name": row.name,
-                "class": row.class.map(|c| c.id()),
-                "density": row.density,
-                "properties": row.properties,
-                "filament": row.filament,
-                "reference": row.reference,
-            })
-        })
-        .collect();
-    json!({
+    let mut materials: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row.id.as_deref().unwrap_or("");
+        let region = material_dataset::region(id);
+        if wanted.is_some() && region != wanted {
+            continue;
+        }
+        let mut entry = json!({
+            "id": row.id,
+            "name": row.name,
+            "class": row.class.map(|c| c.id()),
+            "density": row.density,
+            "properties": row.properties,
+            "filament": row.filament,
+            "reference": row.reference,
+            "machining": row.machining,
+            "appearance": material_dataset::appearance_of(id),
+        });
+        if let Some(region) = region {
+            entry["region"] = json!(region.id());
+        }
+        if let Some(details) = european_materials::details(id) {
+            let mut values = serde_json::Map::new();
+            for (key, note) in &details.values {
+                let mut value = json!(note);
+                value["source"] = json!(european_materials::sources().get(&note.source));
+                values.insert(key.clone(), value);
+            }
+            entry["other_names"] = json!(details.names);
+            entry["values"] = Value::Object(values);
+            entry["missing"] = json!(details.missing);
+        }
+        materials.push(entry);
+    }
+    Ok(json!({
         "name": material_dataset::NAME,
         "license": material_dataset::LICENSE_ID,
         "caution": material_dataset::CAUTION,
@@ -796,7 +872,7 @@ pub(super) fn material_dataset_json(query: &MaterialDatasetQuery) -> Value {
             .collect::<Vec<_>>(),
         "count": material_dataset::entries().len(),
         "materials": materials,
-    })
+    }))
 }
 
 /// The material a component's rows show (mitcad#1213): the one all its own
@@ -807,12 +883,9 @@ pub(super) fn component_made_of<K: Kernel>(
     component: mitcad_model::ids::ComponentUid,
 ) -> Option<&Material> {
     let mut found: Option<&Material> = None;
-    for body in doc.bodies() {
-        if doc.body_component(body.uid) != Some(component) {
-            continue;
-        }
+    for body in doc.physical_component_bodies(component) {
         // A body without a material makes none of the component's (mitcad#1817).
-        let made_of = doc.body_material_named(body.uid, None)?;
+        let made_of = doc.body_material_named(body, None)?;
         match found {
             Some(other) if other.id != made_of.id => return None,
             _ => found = Some(made_of),
@@ -833,6 +906,8 @@ mod material_value_tests {
         let mut steel = mitcad_model::material::built_in_material("steel")
             .unwrap()
             .clone();
+        // The built-in's own values (mitcad#5713) set aside: these alone.
+        steel.properties = Default::default();
         steel.properties.youngs_modulus = Some(200_000.0);
         steel.properties.max_service_temperature = Some(100.0);
         let c = TemperatureUnit::Celsius;
@@ -888,6 +963,23 @@ mod material_value_tests {
         assert_eq!(
             material_value_text(&steel, "stress_strain_curve", UnitSystem::Metric, c).as_deref(),
             Some("250 MPa at a strain of 0.00125")
+        );
+        // mitcad#6150: the S-N curve after it, the endurance limit a value.
+        steel.properties.endurance_limit = Some(180.0);
+        steel.properties.sn_curve = vec![[1e3, 324.0], [1e6, 180.0]];
+        let rows = material_property_rows(&steel, UnitSystem::Metric, c);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r["key"].as_str().unwrap(), r["text"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            [
+                ("youngs_modulus", "200000 MPa"),
+                ("tensile_strength", "400 MPa"),
+                ("endurance_limit", "180 MPa"),
+                ("stress_strain_curve", "250 MPa at a strain of 0.00125"),
+                ("sn_curve", "324 MPa at 1000 cycles to 180 MPa at 1000000"),
+                ("max_service_temperature", "100 °C"),
+            ]
         );
     }
 }

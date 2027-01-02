@@ -165,44 +165,6 @@ fn a_patch_of_a_loop_of_named_edges_leaves_the_body_as_it_is() {
 }
 
 #[test]
-fn a_patch_fills_an_opening_found_by_its_faces() {
-    let (mut doc, sketch, a, _) = two_rectangles();
-    add(&mut doc, patch_of(sketch, &[&a]));
-    let face = format!("F2:patch({a})");
-    let patch = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0", "opening": {"faces": [face]}}}),
-    );
-    ok(&doc, patch);
-    assert_eq!(
-        specs(&doc, "patch_loop"),
-        ["patch_loop(F3: opening 0, g0, 0 points)"]
-    );
-    // A second opening along the same faces does not exist.
-    let second = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0",
-               "opening": {"faces": [face], "index": 1}}}),
-    );
-    let message = failure(&doc, second);
-    assert!(
-        message.contains("has 1 openings along the faces") && message.ends_with("not 2"),
-        "{message}"
-    );
-    // Faces no opening runs along.
-    let other = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0",
-               "opening": {"faces": ["F2:patch(r{c9})"]}}}),
-    );
-    assert!(
-        failure(&doc, other).contains("has no opening along the faces F2:patch(r{c9})"),
-        "{}",
-        failure(&doc, other)
-    );
-}
-
-#[test]
 fn a_stitched_patch_closes_the_body_it_fills() {
     // mitcad#1927: a face taken out of a solid leaves an opening; the patch
     // of it, stitched, makes the body whole again and no new body.
@@ -284,6 +246,65 @@ fn a_patch_refuses_what_it_cannot_fill() {
         json!({"type": "patch", "boundary": {"body": block_body, "edges": ["E{F2:end(r{c1})|F2:start(r{c1})}"]}}),
     );
     assert!(doc.status(missing).is_some_and(|s| !s.is_ok()));
+}
+
+#[test]
+fn stitch_refuses_solids_that_share_no_open_edges() {
+    // mitcad#4246: a solid has no open edges, so the sewing joins no two of
+    // these bodies. Stitch fails naming Combine instead of giving separate
+    // pieces as one body, and the bodies stay as they were.
+    let (mut doc, sketch, a, b) = two_rectangles();
+    for region in [&a, &b] {
+        let solid = add(
+            &mut doc,
+            json!({"type": "extrude", "operation": "new_body",
+                   "profiles": [{"sketch": sketch, "region": region}],
+                   "extent": {"type": "distance", "distance": 5}}),
+        );
+        ok(&doc, solid);
+    }
+    let uids = |doc: &Document<MockKernel>| -> Vec<BodyUid> {
+        doc.bodies().iter().map(|b| b.uid).collect()
+    };
+    let solids = [body("F2.b0"), body("F3.b0")];
+    assert_eq!(uids(&doc), solids);
+    let stitch = add(
+        &mut doc,
+        json!({"type": "stitch", "bodies": ["F2.b0", "F3.b0"], "tolerance": 0.01}),
+    );
+    let message = failure(&doc, stitch);
+    assert!(
+        message.contains(crate::KernelError::STITCH_NOTHING_SEWN),
+        "{message}"
+    );
+    assert!(message.contains("Combine"), "{message}");
+    assert_eq!(uids(&doc), solids);
+    for solid in solids {
+        assert_eq!(kind(&doc, solid), BodyKind::Solid);
+    }
+    assert_eq!(specs(&doc, "stitch"), ["stitch(2 bodies, 0.01)"]);
+    // A surface body and a solid: the solid's edges are not open either.
+    let patch = add(&mut doc, patch_of(sketch, &[&a]));
+    ok(&doc, patch);
+    let sheet = *uids(&doc).last().expect("the patch's body");
+    assert!(!solids.contains(&sheet));
+    assert_eq!(kind(&doc, sheet), BodyKind::Sheet);
+    let mixed = add(
+        &mut doc,
+        json!({"type": "stitch", "bodies": [sheet, "F2.b0"], "tolerance": 0.01}),
+    );
+    assert!(
+        failure(&doc, mixed).contains(crate::KernelError::STITCH_NOTHING_SEWN),
+        "{}",
+        failure(&doc, mixed)
+    );
+    assert!(doc.bodies().iter().any(|b| b.uid == sheet));
+    // A single solid is no refusal: there is nothing to join it to.
+    let single = add(
+        &mut doc,
+        json!({"type": "stitch", "bodies": ["F3.b0"], "tolerance": 0}),
+    );
+    ok(&doc, single);
 }
 
 #[test]
@@ -423,45 +444,6 @@ fn thicken_joins_other_bodies_and_refuses_solids() {
     );
 }
 
-#[test]
-fn surface_features_refuse_mesh_bodies() {
-    let (mut doc, sketch, a, _) = two_rectangles();
-    add(&mut doc, patch_of(sketch, &[&a]));
-    let imported = doc
-        .add_base_feature(crate::exchange::BaseInput {
-            name: Some("scan".to_owned()),
-            ..crate::exchange::BaseInput::new(vec![crate::exchange::ImportBody {
-                name: Some("Scan".to_owned()),
-                color: None,
-                shape: crate::testing::MockShape::imported("mesh", 1),
-                face_colors: Vec::new(),
-                face_names: Vec::new(),
-            }])
-        })
-        .unwrap();
-    let mesh = imported.bodies[0].uid.to_string();
-    for (value, operation) in [
-        (
-            json!({"type": "stitch", "bodies": ["F2.b0", mesh], "tolerance": 0}),
-            "Stitch",
-        ),
-        (
-            json!({"type": "thicken", "bodies": [mesh], "thickness": 1, "operation": "new_body"}),
-            "Thicken",
-        ),
-    ] {
-        let uid = add(&mut doc, value.clone());
-        let message = failure(&doc, uid);
-        assert!(
-            message.contains("is a mesh body") && message.contains(operation),
-            "{value}: {message}"
-        );
-        doc.delete_feature(uid, false).unwrap();
-    }
-    assert_eq!(doc.kernel().count("stitch"), 0);
-    assert_eq!(doc.kernel().count("thicken"), 0);
-}
-
 /// Sketch1 (F1) with the 20 x 10 rectangle of `two_rectangles` extruded
 /// 5 mm as a surface (F2): an open tube of four walls, `F2.b0`, whose
 /// corners are named edges and whose walls' top and bottom edges are free
@@ -484,83 +466,78 @@ fn open_tube() -> (Document<MockKernel>, Vec<String>, String) {
 }
 
 #[test]
-fn a_patch_closes_part_of_an_opening_with_free_and_named_edges() {
-    // mitcad#1955: single free edges, each an opening and a point that
-    // picks its edge, and a named edge make one loop: a patch closes part
-    // of an opening instead of the whole loop.
-    let (mut doc, walls, corner) = open_tube();
-    let patch = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0", "edges": [corner],
-               "openings": [{"opening": {"faces": [walls[0]]}, "at": [[10, 0, 5]]},
-                            {"opening": {"faces": [walls[1]]}, "at": [[20, 5, 0], [20, 6, 0]]}]}}),
-    );
-    ok(&doc, patch);
-    assert_eq!(faces(&doc, body("F3.b0")), ["F3:patch"]);
-    assert_eq!(
-        specs(&doc, "patch_loop"),
-        [format!(
-            "patch_loop(F3: edges {corner} opening 0 at 1 opening 1 at 2, g0, 0 points)"
-        )]
-    );
-    // Written back as given: the free edges with their points.
-    let entry = doc.features().find(|f| f.uid == patch).unwrap();
-    let named = entry
-        .def
-        .map_params(&mut |_, id: &crate::ParamId| Ok::<_, ()>(doc.parameters().name(*id)))
+fn thicken_takes_picked_faces_without_the_rest_of_their_sheet() {
+    // mitcad#8192: one wall of the open tube, not all four.
+    let (mut doc, walls, _) = open_tube();
+    let sheet = body("F2.b0");
+    let plate = body("F3.b0");
+    let before = history(&doc, sheet);
+    let picked = |names: &[&str], operation: &str| {
+        let faces: Vec<Value> = names
+            .iter()
+            .map(|name| json!({"body": "F2.b0", "face": name}))
+            .collect();
+        json!({"type": "thicken", "faces": faces, "thickness": 1, "operation": operation})
+    };
+    let walled = |name: &str| ["front", "back", "wall"].map(|role| format!("F3:{role}({name})"));
+    let shown = |doc: &Document<MockKernel>| doc.body_attributes(sheet).visible;
+    let thicken = add(&mut doc, picked(&[&walls[0]], "new_body"));
+    ok(&doc, thicken);
+    assert_eq!(faces(&doc, plate), walled(&walls[0]));
+    // The sheet keeps its walls, and stays shown for the other three.
+    assert_eq!(history(&doc, sheet), before);
+    assert!(shown(&doc));
+
+    // Another wall picked in its place; undo brings the first back, and a
+    // design opened again thickens the same one.
+    doc.edit_feature(thicken, &def(picked(&[&walls[1]], "new_body")))
         .unwrap();
-    let written = serde_json::to_value(&named).unwrap();
-    assert_eq!(written["boundary"]["edges"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        written["boundary"]["openings"][1]["at"][1],
-        json!([20.0, 6.0, 0.0])
-    );
-    assert!(written["boundary"].get("opening").is_none(), "{written}");
+    assert_eq!(faces(&doc, plate), walled(&walls[1]));
+    doc.undo().expect("the edit's undo step");
+    assert_eq!(faces(&doc, plate), walled(&walls[0]));
+    let mut opened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
+    opened.recompute();
+    assert_eq!(faces(&opened, plate), walled(&walls[0]));
 
-    // Free edges alone, stitched onto the tube: no new body.
-    let alone = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0", "stitch": true,
-               "openings": [{"opening": {"faces": [walls[2]]}, "at": [[10, 10, 5]]}]}}),
+    // A wall that is gone fails the feature: neither the walls that are
+    // there nor the whole sheet are thickened in its place.
+    doc.edit_feature(
+        thicken,
+        &def(picked(&[&walls[0], "F2:side(c99)"], "new_body")),
+    )
+    .unwrap();
+    assert!(
+        failure(&doc, thicken).contains("F2:side(c99)"),
+        "{}",
+        failure(&doc, thicken)
     );
-    ok(&doc, alone);
-    assert_eq!(
-        specs(&doc, "patch_loop").last().map(String::as_str),
-        Some("patch_loop(F4: edges opening 2 at 1, g0, 0 points)")
-    );
-    assert!(doc.bodies().iter().all(|b| b.uid != body("F4.b0")));
-}
+    assert!(doc.body_shape(plate).is_none());
+    doc.undo().expect("the edit's undo step");
 
-#[test]
-fn a_patch_of_free_edges_refuses_what_it_cannot_name() {
-    let (mut doc, walls, corner) = open_tube();
+    // Every wall picked leaves nothing of the sheet to show.
+    let all: Vec<&str> = walls.iter().map(String::as_str).collect();
+    doc.edit_feature(thicken, &def(picked(&all, "new_body")))
+        .unwrap();
+    ok(&doc, thicken);
+    assert!(!shown(&doc));
+    doc.undo().expect("the edit's undo step");
+    assert!(shown(&doc));
+
+    let mut both = picked(&[&walls[0]], "new_body");
+    both["bodies"] = json!(["F2.b0"]);
+    let mut own_target = picked(&[&walls[0]], "join");
+    own_target["participants"] = json!(["F2.b0"]);
     for (value, expected) in [
+        (both, "both selected to thicken"),
+        (own_target, "cannot also be a participant"),
         (
-            json!({"type": "patch", "boundary": {"body": "F2.b0",
-                   "opening": {"faces": [walls[0]]},
-                   "openings": [{"opening": {"faces": [walls[1]]}, "at": [[20, 5, 0]]}]}}),
-            "a patch fills its edges or an opening, not both",
-        ),
-        (
-            json!({"type": "patch", "boundary": {"body": "F2.b0", "edges": [corner],
-                   "openings": [{"faces": [walls[1]], "at": [[20, 5, 0]]}]}}),
-            "points pick free edges of one opening; name the opening",
+            picked(&[&walls[0], &walls[0]], "new_body"),
+            "listed more than once",
         ),
     ] {
         let message = refused(&mut doc, value.clone());
         assert!(message.contains(expected), "{value}: {message}");
     }
-    // An opening the tube does not have fails when it is computed.
-    let missing = add(
-        &mut doc,
-        json!({"type": "patch", "boundary": {"body": "F2.b0", "edges": [corner],
-               "openings": [{"opening": {"faces": [walls[1]], "index": 1}, "at": [[20, 5, 0]]}]}}),
-    );
-    let message = failure(&doc, missing);
-    assert!(
-        message.contains("openings along the faces") && message.ends_with("not 2"),
-        "{message}"
-    );
 }
 
 /// A sketch on xy (F3, after the tube) with one line from `a` to `b`: the

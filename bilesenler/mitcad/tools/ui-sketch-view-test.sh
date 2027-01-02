@@ -37,7 +37,7 @@
 #     logged ("Sketch dimension halos:"; mitcad#633).
 #   - New sketches open with the design's Z up (mitcad#692): Create Sketch
 #     on XZ, on YZ and on a block's face that faces -Y: each frame's
-#     normal and x axis as commands.md "An upright sketch frame" gives
+#     normal and x axis as reference/sketch-geometry.md "An upright sketch frame" gives
 #     them, and the view shows the sketch's y axis up and its x axis to
 #     the right, level (so a Horizontal line is horizontal on the screen).
 #     The view cube's side each is seen from (mitcad#1060): XZ from FRONT
@@ -280,6 +280,11 @@ expect_colours F2 "c == 4" "both circles fully constrained"
 ui_expect_log "Timeline Sketch1 at" "the timeline is laid out"
 ui_double_click_expect "Timeline Sketch1" "Editing sketch F2 (Sketch1)" "the face's sketch is edited"
 ui_wait_idle
+# Fitted into the room the cards leave (mitcad#5991): the sketch palette's
+# card may lie over the circle beside the block, whose pixels are read
+# below, and its own pixels would be read as the circle's.
+ui_step "fit (F6)"                       ui_key F6
+ui_wait_idle
 ui_sync
 
 # expect_halos "3 dark": within six seconds the last "Sketch halos:" line
@@ -500,9 +505,23 @@ expect_side() {
 # the palette logs its places again when it scrolls. Not to the palette's
 # end: below the groups it has more rows than the short Floating Command
 # card shows (mitcad#3202), and at the end Look At has scrolled away above.
+#
+# The palette keeps its scroll from the round before, so its first row may
+# lie above the Floating Command card's top (mitcad#5991): then the wheel
+# goes in the card's middle height, in the same column of check boxes.
 palette_to_look_at() {
-  local at last
+  local at last card x y top height
   at=$(ui_logged_at "Palette paletteConstruction")
+  card=$(grep -E '^Floating cards: ' "$UI_LOG" | tail -1 | grep -oE 'commandDock [0-9]+,[0-9]+ [0-9]+x[0-9]+')
+  if [ -n "$card" ]; then
+    read -r x y <<< "$at"
+    top=${card#commandDock *,}
+    top=${top%% *}
+    height=${card##*x}
+    if [ "$y" -lt $((top + 12)) ] || [ "$y" -gt $((top + height - 12)) ]; then
+      at="$x $((top + height / 2))"
+    fi
+  fi
   for _ in $(seq 1 15); do
     ui_sync
     last=$(grep -E "^Palette Look At (at |out of sight)" "$UI_LOG" | tail -1)
@@ -719,7 +738,12 @@ centred_round() {
   done
 }
 
-centred_round "Floating" --chrome=floating
-centred_round "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7779).
+if ui_layout_pass floating; then
+  centred_round "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  centred_round "Docked" --chrome=docked
+fi
 
 ui_finish "UI sketch view test"

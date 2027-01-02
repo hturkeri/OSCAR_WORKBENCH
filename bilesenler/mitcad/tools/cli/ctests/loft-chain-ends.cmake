@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Surfaces that continue the faces beside their borders, with the real
-# kernel (core/model-api/src/commands.md "Networks and lofts that continue
+# kernel (core/model-api/src/reference/mihad-additions.md "Networks and lofts that continue
 # the faces beside them"): curvature continuous between two open sheets,
 # measured on the stitched body's exact geometry, following an edit upstream,
 # refused in words (tests/loft_chain_ends.json, saved); reopened and edited

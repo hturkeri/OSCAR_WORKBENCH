@@ -3,6 +3,7 @@
 
 #include "Navigation.hpp"
 #include "../framework/PreferencesPageLayout.hpp"
+#include "../framework/PreferencesRowLayout.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/UiSizes.hpp"
 #include "../platform/MacDialogs.hpp"
@@ -84,7 +85,7 @@ inline QString navigationInputText(const NavigationBinding& binding) {
 
 // A named preset's tooltip (mitcad#3138): what its buttons do, in one line,
 // and what of the program's left-button navigation it leaves out or takes
-// another way (Navigation.hpp has the sources).
+// another way.
 inline QString navigationPresetTip(NavigationPreset preset) {
   switch (preset) {
   case NavigationPreset::Sw:
@@ -94,11 +95,12 @@ inline QString navigationPresetTip(NavigationPreset preset) {
   case NavigationPreset::F:
     return QObject::tr("Middle pans, Shift + middle orbits, Ctrl + Shift + middle zooms; middle double-click fits");
   case NavigationPreset::Fc:
-    return QObject::tr("Middle pans; middle + right (not left) orbits; the wheel zooms; middle click centers the view");
+    return QObject::tr("Middle pans; middle + right, not left, orbits; the wheel zooms; middle click centers the view");
   case NavigationPreset::Bl:
     return QObject::tr("Middle orbits, Shift + middle pans, Ctrl + middle zooms");
   case NavigationPreset::Ca:
-    return QObject::tr("Middle pans; middle + right (not left) orbits; a right tap, then drag, zooms; middle click centers");
+    return QObject::tr("Middle pans; middle + right, not left, orbits; a right tap, then drag, zooms; middle click "
+                       "centers");
   case NavigationPreset::None:
     break;
   }
@@ -126,6 +128,19 @@ inline QString navigationPresetChoiceText(const NavigationPresetSpec& spec) {
   text.replace(QStringLiteral("Ctrl"), QStringLiteral("Command"));
 #endif
   return text;
+}
+
+// The guide's Orbit line (mitcad#5956): the orbit style, Free and
+// Turntable by how they turn.
+inline QString navigationGuideOrbitText(OrbitStyle style) {
+  switch (style) {
+  case OrbitStyle::Turntable: return QObject::tr("Orbit: turn with Z upright");
+  case OrbitStyle::TrackballClassic: return QObject::tr("Orbit: Trackball Classic");
+  case OrbitStyle::Trackball: return QObject::tr("Orbit: Trackball");
+  case OrbitStyle::RoundedArcball: return QObject::tr("Orbit: Rounded Arcball");
+  case OrbitStyle::Free: break;
+  }
+  return QObject::tr("Orbit: turn around the design");
 }
 
 // Pure artwork shared by the Qt guide and its native AppKit image view.
@@ -214,7 +229,7 @@ inline void paintNavigationGuide(QPainter& p, const QSizeF& size, const Navigati
       p.drawArc(QRectF(x, 98, 39, 36), 20 * 16, 285 * 16);
       p.drawLine(QPointF(x + 36, 105), QPointF(x + 37, 99));
       p.drawLine(QPointF(x + 37, 99), QPointF(x + 31, 101));
-      if (settings.constrainedOrbit) {
+      if (settings.constrainedOrbit()) {
         p.drawLine(QPointF(x + 20, 119), QPointF(x + 20, 98));
         p.drawLine(QPointF(x + 20, 98), QPointF(x + 17, 103));
         p.drawLine(QPointF(x + 20, 98), QPointF(x + 23, 103));
@@ -230,8 +245,7 @@ inline void paintNavigationGuide(QPainter& p, const QSizeF& size, const Navigati
       p.drawLine(QPointF(x + 10, 109), QPointF(x + 8, 103));
     }
     p.setPen(colors.color(QPalette::Text));
-    const QString text = i == 0 ? (settings.constrainedOrbit ? QObject::tr("Orbit: turn with Z upright")
-                                                                  : QObject::tr("Orbit: turn around the design"))
+    const QString text = i == 0   ? navigationGuideOrbitText(settings.orbitStyle)
                          : i == 1 ? QObject::tr("Pan: slide the view")
                                   : QObject::tr("Zoom: closer or farther");
     p.drawText(QRectF(x + 47, 96, step - 66, 42), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, text);
@@ -355,7 +369,23 @@ public:
     // ready-made mappings, the named presets among them, and Custom.
     m_scheme->setAccessibleName(tr("Mouse mapping"));
     m_scheme->setToolTip(tr("How the mouse and the trackpad pan, orbit and zoom: a ready-made mapping or Custom"));
-    top->addRow(tr("Mouse mapping:"), m_scheme);
+    // Middle click accepts (mitcad#4136, GitHub mitcad/Mitcad#1374): beside
+    // the mapping, as it is about what the middle button does, so that the
+    // page grows no taller (mitcad#1751's limit). Off by default.
+    auto* mappingRow = new QHBoxLayout;
+    mappingRow->addWidget(m_scheme, 1);
+    auto* middleAccepts = new QCheckBox(tr("Middle click accepts"));
+    middleAccepts->setObjectName(QStringLiteral("navigationMiddleClickAccepts"));
+    middleAccepts->setToolTip(tr("A still middle click in the 3D view is OK in a command and Enter in a sketch tool"));
+    middleAccepts->setChecked(m_settings.middleClickAccepts);
+    connect(middleAccepts, &QCheckBox::toggled, this, [this](bool value) {
+      m_settings.middleClickAccepts = value;
+      notify();
+    });
+    mappingRow->addWidget(middleAccepts);
+    auto* mappingLabel = new QLabel(tr("Mouse mapping:"));
+    mappingLabel->setBuddy(m_scheme);
+    top->addRow(mappingLabel, mappingRow);
     auto* seedRow = new QHBoxLayout;
     seedRow->addWidget(m_seed, 1);
     auto* seed = new QPushButton(tr("Start from"));
@@ -379,8 +409,8 @@ public:
     m_table->setMinimumHeight(NavigationBindingsTable::kMinimumHeight);
     m_table->setAccessibleName(tr("Navigation bindings"));
     layout->addWidget(m_table, 1);
-    auto* reserved = new QLabel(tr("Left drags used for selection and component movement are reserved. "
-                                  "The orientation cube keeps its own gestures."));
+    m_table->setToolTip(tr("What each input does in the view; the orientation cube keeps its own gestures"));
+    auto* reserved = new QLabel(tr("Left drags that select or move components are reserved."));
     reserved->setObjectName(QStringLiteral("navigationConflicts"));
     reserved->setWordWrap(true);
     layout->addWidget(reserved);
@@ -422,6 +452,20 @@ public:
     orbitCenterLabel->setBuddy(orbitCenter);
     turnRow->addWidget(orbitCenterLabel);
     turnRow->addWidget(orbitCenter);
+    // Roll near the edge (mitcad#5006, GitHub mitcad/Mitcad#1650), about
+    // the orbit too, beside its center, so that the page grows no taller
+    // (mitcad#1751's limit). Off by default.
+    auto* edgeRoll = new QCheckBox(tr("Roll near the edge"));
+    edgeRoll->setObjectName(QStringLiteral("navigationOrbitEdgeRoll"));
+    edgeRoll->setToolTip(tr("An orbit begun in the view's outer fifth rolls it about its center; not with the "
+                            "Turntable style"));
+    edgeRoll->setChecked(m_settings.orbitEdgeRoll);
+    connect(edgeRoll, &QCheckBox::toggled, this, [this](bool value) {
+      m_settings.orbitEdgeRoll = value;
+      notify();
+    });
+    turnRow->addSpacing(12);
+    turnRow->addWidget(edgeRoll);
     // View › Turntable's speed (mitcad#3249), in the same row: it applies
     // at once, also to a turn that is on.
     auto* turntable = new QSpinBox;
@@ -450,10 +494,35 @@ public:
       m_settings.orbitCenter = static_cast<OrbitCenter>(orbitCenter->currentData().toInt());
       notify();
     });
-    auto* flags = new QGridLayout;
-    addFlag(flags, 0, 0, tr("Zoom about the cursor"), "navigationZoomToCursor", &NavigationSettings::zoomToCursor);
+    auto* flags = new SettingGridLayout; // fewer columns in a narrow Preferences dialog (mitcad#8166)
+    addFlag(flags, 0, 0, tr("Zoom about the cursor"), "navigationZoomToCursor", &NavigationSettings::zoomToCursor,
+            tr("Zoom keeps the point under the cursor in place; off, the middle of the view"));
     addFlag(flags, 0, 1, tr("Reverse the zoom direction"), "preferencesReverseZoom", &NavigationSettings::reverseZoom);
-    addFlag(flags, 1, 0, tr("Constrained orbit (Z stays up)"), "navigationConstrainedOrbit", &NavigationSettings::constrainedOrbit);
+    // The orbit style (mitcad#5956, GitHub mitcad/Mitcad#1845) in the cell
+    // Constrained orbit (Z stays up) had, which is its Turntable, so that
+    // the page grows no taller (mitcad#1751's limit). Free by default.
+    auto* orbitStyleRow = new QHBoxLayout;
+    auto* orbitStyle = new QComboBox;
+    orbitStyle->setObjectName(QStringLiteral("navigationOrbitStyle"));
+    for (const OrbitStyle style : kOrbitStyles) {
+      orbitStyle->addItem(orbitStyleText(style), int(style));
+      orbitStyle->setItemData(orbitStyle->count() - 1, orbitStyleTip(style), Qt::ToolTipRole);
+    }
+    orbitStyle->setCurrentIndex(std::max(0, orbitStyle->findData(int(m_settings.orbitStyle))));
+    // Not naming the 3D mouse: Preferences search for it shows the 3D
+    // Mouse tab, not this one (preferences-search.mitcad-ui). The cube's
+    // own drag is the user guide's.
+    orbitStyle->setToolTip(tr("How a mouse orbit drag and the trackpad's scroll orbit turn the view; Turntable keeps Z upright"));
+    connect(orbitStyle, &QComboBox::currentIndexChanged, this, [this, orbitStyle] {
+      m_settings.orbitStyle = static_cast<OrbitStyle>(orbitStyle->currentData().toInt());
+      notify();
+    });
+    auto* orbitStyleLabel = new QLabel(tr("Orbit style:"));
+    orbitStyleLabel->setBuddy(orbitStyle);
+    orbitStyleRow->addWidget(orbitStyleLabel);
+    orbitStyleRow->addWidget(orbitStyle);
+    orbitStyleRow->addStretch(1);
+    flags->addLayout(orbitStyleRow, 1, 0);
     // It smooths the mouse wheel's zoom too (mitcad#3367).
     addFlag(flags, 1, 1, tr("Smooth view transitions"), "navigationAnimate", &NavigationSettings::animate,
             tr("View turns, fits and the mouse wheel's zoom glide instead of jumping"));
@@ -477,8 +546,7 @@ public:
             &NavigationSettings::keepZoomOnFaces,
             tr("The cube's faces, edges and corners, the face views and Look At turn the view without fitting it"));
     layout->addLayout(flags);
-    m_hint = new QLabel(tr("Constrained orbit keeps Z upright. Zoom follows the cursor when enabled. "
-                           "The wheel zooms; pinch zooms, rotation rolls, and a two-finger double tap fits."));
+    m_hint = new QLabel(tr("The wheel and a pinch zoom, rotation rolls, and a two-finger double tap fits."));
     m_hint->setObjectName(QStringLiteral("navigationGuideExplanation"));
     m_hint->setWordWrap(true);
     layout->addWidget(m_hint);
@@ -537,6 +605,32 @@ public:
   }
   NavigationSettings chosen() const { return m_settings; }
   std::function<void()> changed;
+  // The Orbit style list's entries (mitcad#5956) and their tooltips: how a
+  // drag turns the view.
+  static QString orbitStyleText(OrbitStyle style) {
+    switch (style) {
+    case OrbitStyle::Free: return tr("Free");
+    case OrbitStyle::Turntable: return tr("Turntable (Z stays up)");
+    case OrbitStyle::TrackballClassic: return tr("Trackball Classic");
+    case OrbitStyle::Trackball: return tr("Trackball");
+    case OrbitStyle::RoundedArcball: return tr("Rounded Arcball");
+    }
+    return {};
+  }
+  static QString orbitStyleTip(OrbitStyle style) {
+    switch (style) {
+    case OrbitStyle::Free:
+      return tr("The view turns by how far the pointer is from where the drag began; back there, it is as before");
+    case OrbitStyle::Turntable: return tr("Left and right turn the view about Z, up and down tilt it; Z stays upright");
+    case OrbitStyle::TrackballClassic:
+      return tr("Each move turns the view about the screen's horizontal and vertical axes; a circle rolls it");
+    case OrbitStyle::Trackball:
+      return tr("The model follows the pointer on a ball in the middle of the view; outside the ball it rolls");
+    case OrbitStyle::RoundedArcball:
+      return tr("The model follows the pointer on a ball in the middle of the view, smoothly past its rim too");
+    }
+    return {};
+  }
   // The 3D mouse's Lock rotation and buttons as changed outside the page
   // (mitcad#1910: Lock Rotation's command, a device's default button): the
   // check box and the button choices show them, without a change of the
@@ -879,10 +973,11 @@ private:
     connect(box, &QCheckBox::toggled, this, [this, field](bool value) { m_settings.*field = value; notify(); });
   }
   // The 3D mouse's tab (mitcad#951): what is connected, a hint while the
-  // vendor's driver runs (mitcad#1981), on or off, its speed, its Navigation
-  // mode, each axis on and reversed, the locks, the dominant axis, its
-  // Lock horizon (mitcad#978), the cross-talk filter (mitcad#1720) and its
-  // buttons' commands.
+  // vendor's driver runs (mitcad#1981) and one while its own Dominant could
+  // not be turned off (mitcad#5095), on or off, its speed, its Navigation
+  // mode, each axis's action (mitcad#6563), on and reversed, the locks, the
+  // dominant axis, its Lock horizon (mitcad#978), the cross-talk filter
+  // (mitcad#1720) and its buttons' commands.
   void addSpaceMouse(QVBoxLayout* layout) {
     auto* group = new QWidget;
     group->setObjectName(QStringLiteral("navigationSpaceMouse"));
@@ -902,6 +997,18 @@ private:
       driver->setObjectName(QStringLiteral("navigationSpaceMouseDriverHint"));
       driver->setWordWrap(true);
       box->addWidget(driver);
+    }
+    // The driver's own Dominant, which MitCad could not turn off, or which
+    // the device's motions show still on (mitcad#5095): with it on the
+    // driver sends only the axis moved most, whatever Dominant axis only
+    // and Ignore weaker axes below say.
+    if (spaceMouseStatus().driverDominant) {
+      auto* dominantHint = new QLabel(tr("The 3D mouse driver may send only the axis moved most: in its settings "
+                                         "for MitCad, turn off Dominant, so the view can move along several axes "
+                                         "at once."));
+      dominantHint->setObjectName(QStringLiteral("navigationSpaceMouseDriverDominantHint"));
+      dominantHint->setWordWrap(true);
+      box->addWidget(dominantHint);
     }
     auto* on = new QCheckBox(tr("Use a 3D mouse"));
     on->setObjectName(QStringLiteral("navigationSpaceMouseOn"));
@@ -936,7 +1043,7 @@ private:
     mode->addItem(tr("Camera"), int(SpaceMouseMode::Camera));
     mode->addItem(tr("Fly"), int(SpaceMouseMode::Fly));
     mode->setCurrentIndex(std::max(0, mode->findData(int(m_settings.spaceMouse.mode))));
-    mode->setToolTip(tr("What follows the cap: the model (Object) or the camera (Camera, Fly)"));
+    mode->setToolTip(tr("What follows the cap: the model for Object, the camera for Camera and Fly"));
     // What Object mode turns the model about (mitcad#4007): the middle of
     // what is shown, or the selection. In the Navigation mode's row, so
     // that the tab grows no taller (mitcad#1751's limit); Camera and Fly
@@ -973,26 +1080,44 @@ private:
       notify();
     });
     connect(speedReset, &QPushButton::clicked, slider, [slider] { slider->setValue(100); });
-    // One row per axis: whether it moves the view, and its direction.
+    // One row per axis: the motion of the view it drives (mitcad#6563, its
+    // own by default), whether it moves the view, and its direction. The
+    // rows stand closer, since the lists are higher than the check boxes,
+    // so that the tab still fits a low screen.
     auto* axes = new QGridLayout;
+    axes->setVerticalSpacing(4);
     axes->addWidget(new QLabel(tr("Axis")), 0, 0);
-    axes->addWidget(new QLabel(tr("On")), 0, 1);
-    axes->addWidget(new QLabel(tr("Reverse")), 0, 2);
+    axes->addWidget(new QLabel(tr("Action")), 0, 1);
+    axes->addWidget(new QLabel(tr("On")), 0, 2);
+    axes->addWidget(new QLabel(tr("Reverse")), 0, 3);
     const QString axisNames[6] = {tr("Pan left and right"), tr("Pan up and down"), tr("Zoom (pull and push)"),
                                   tr("Tilt forward and back"), tr("Spin"), tr("Roll sideways")};
     for (int axis = 0; axis < 6; ++axis) {
       const auto index = static_cast<std::size_t>(axis);
       axes->addWidget(new QLabel(axisNames[axis]), axis + 1, 0);
+      auto* action = new QComboBox;
+      action->setObjectName(QStringLiteral("navigationSpaceMouseAction%1").arg(axis));
+      action->setAccessibleName(tr("%1 action").arg(axisNames[axis]));
+      action->setToolTip(tr("How the view moves when you move the cap along this axis"));
+      for (int motion = 0; motion < 6; ++motion) {
+        action->addItem(axisNames[motion], motion);
+      }
+      action->setCurrentIndex(std::max(0, action->findData(int(m_settings.spaceMouse.actions[index]))));
+      axes->addWidget(action, axis + 1, 1);
       auto* axisOn = new QCheckBox;
       axisOn->setObjectName(QStringLiteral("navigationSpaceMouseAxis%1").arg(axis));
       axisOn->setAccessibleName(tr("%1 on").arg(axisNames[axis]));
       axisOn->setChecked(m_settings.spaceMouse.axisOn[index]);
-      axes->addWidget(axisOn, axis + 1, 1);
+      axes->addWidget(axisOn, axis + 1, 2);
       auto* reverse = new QCheckBox;
       reverse->setObjectName(QStringLiteral("navigationSpaceMouseReverse%1").arg(axis));
       reverse->setAccessibleName(tr("%1 reversed").arg(axisNames[axis]));
       reverse->setChecked(m_settings.spaceMouse.reversed[index]);
-      axes->addWidget(reverse, axis + 1, 2);
+      axes->addWidget(reverse, axis + 1, 3);
+      connect(action, &QComboBox::currentIndexChanged, this, [this, index, action] {
+        m_settings.spaceMouse.actions[index] = static_cast<SpaceMouseMotion>(action->currentData().toInt());
+        notify();
+      });
       connect(axisOn, &QCheckBox::toggled, this, [this, index](bool value) {
         m_settings.spaceMouse.axisOn[index] = value;
         notify();
@@ -1004,7 +1129,7 @@ private:
     }
     axes->setColumnStretch(0, 1);
     box->addLayout(axes);
-    auto* locks = new QGridLayout;
+    auto* locks = new SettingGridLayout;
     const auto lock = [this, locks](int row, int column, const QString& title, const char* name,
                                     bool SpaceMouseSettings::*field) {
       auto* check = new QCheckBox(title);
@@ -1018,7 +1143,13 @@ private:
       return check;
     };
     lock(0, 0, tr("Lock rotation"), "navigationSpaceMouseLockRotation", &SpaceMouseSettings::lockRotation);
-    lock(0, 1, tr("Lock translation"), "navigationSpaceMouseLockTranslation", &SpaceMouseSettings::lockTranslation);
+    // Beside Lock rotation, its row taking a third column so that the tab
+    // grows no taller (mitcad#1751's limit): whether a 2D sketch starts with
+    // the rotation locked (mitcad#4963; on by default, mitcad#1910).
+    lock(0, 1, tr("Lock rotation in sketches"), "navigationSpaceMouseLockRotationInSketch",
+         &SpaceMouseSettings::lockRotationInSketch)
+        ->setToolTip(tr("Each new sketch starts with the rotation locked; Lock Rotation frees it for that sketch"));
+    lock(0, 2, tr("Lock translation"), "navigationSpaceMouseLockTranslation", &SpaceMouseSettings::lockTranslation);
     auto* dominant =
         lock(1, 0, tr("Dominant axis only"), "navigationSpaceMouseDominant", &SpaceMouseSettings::dominantAxis);
     // The axis is held until the cap is released (mitcad#1720).

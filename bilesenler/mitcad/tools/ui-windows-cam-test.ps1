@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam app/view/CamToolpathOverlay.cpp app/view/CamStockOverlay.cpp app/browser/BrowserPanel.cpp
 # check-all sources: app/browser/BrowserController.cpp app/browser/DocumentSnapshot.cpp app/framework/Ribbon.cpp
-# check-all sources: core/model/src/cam core/model/src/document/cam.rs core/model/src/document/cam/ core/model-api/src/cam.rs core/cam tools/cli
+# check-all sources: core/model/src/cam core/model-cam/src/cam core/model-cam/src/document/cam.rs core/model-cam/src/document/cam/ core/model-api/src/cam.rs core/cam tools/cli
 # CAM's CNC group on the Make tab (mitcad#1013) on Windows, the shared
 # input script tools/ui-scripts/cam.mitcad-ui as tools/ui-cam-test.sh runs
 # it on Linux: New Setup, Facing, Contour, Pocket and Drill from their
@@ -59,10 +59,28 @@ if ($count -ne 4) { Ui-Fail "the toolpaths of $count operations logged, not 4" }
 if ($drawn -le 0 -or $drawn -ne $sum) { Ui-Fail "moves drawn $drawn, the operations' moves add up to $sum" }
 Write-Host "ok   the toolpaths drawn: $drawn moves of four operations"
 
-# The program for grbl: its first lines and every operation.
+# The program for grbl, written anyway (the post gate, H8, mitcad#4986):
+# the two problems listed after the notice, as tools/ui-cam-test.sh checks
+# them; without those lines, its first lines and every operation.
 $file = Join-Path $work 'setup1.nc'
 if (-not (Test-Path $file)) { Ui-Fail 'no program written' }
-$lines = @(Get-Content $file)
+$written = @(Get-Content $file)
+if ($written[4] -ne '(WARNING: written although these safety checks failed.)') {
+  Ui-Fail "the program written anyway does not list its problems: $($written[0..8] -join ' | ')"
+}
+if (-not ($written | Where-Object { $_.StartsWith('(- Pocket 1: the tool cuts into the part') })) {
+  Ui-Fail "the pocket's problem is not listed"
+}
+if (-not ($written | Where-Object { $_.StartsWith('(- Drill 1: the tool cuts into the part') })) {
+  Ui-Fail "the drill's problem is not listed"
+}
+# The program's code (setup sheets SS1d) follows the notice: one line.
+$codes = @($written | Where-Object { $_ -match '^\(MitCad program code [2-9A-HJ-NP-Z]{6}\)$' })
+if ($codes.Count -ne 1) { Ui-Fail "the program does not give its code once" }
+$listed = 4
+while ($listed -lt $written.Count -and
+       $written[$listed] -match '^\((WARNING: written|Find each in Simulate|MitCad program code|- |  )') { $listed += 1 }
+$lines = @($written[0..3]) + @($written[$listed..($written.Count - 1)])
 # The notice that CAM is highly experimental, four comments, comes first.
 if ($lines[0] -ne '(WARNING: MitCad CAM is highly experimental.)') {
   Ui-Fail "the program does not start with the notice that CAM is experimental: $($lines[0])"

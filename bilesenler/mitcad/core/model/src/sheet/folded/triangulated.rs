@@ -2406,6 +2406,8 @@ pub(super) fn convert<K: Kernel>(
         overlays: Vec::new(),
         gaps: Vec::new(),
         invalidated: None,
+        cut_walls: Vec::new(),
+        copiers: Vec::new(),
         blockers: Vec::new(),
         approximation: Some(SheetApproximation {
             triangles: layout.triangles,
@@ -2500,6 +2502,8 @@ pub(crate) fn fold_bends<S>(
                 }],
                 tangents: Vec::new(),
                 slits: Vec::new(),
+                crease: Vec::new(),
+                curved: false,
             }
         })
         .collect()

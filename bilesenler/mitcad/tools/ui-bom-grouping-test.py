@@ -12,9 +12,13 @@ import subprocess
 import sys
 import tempfile
 
+from ui_design_locks import fresh_folder
+from ui_own_folders import own_folders
+
 
 def prepare(cli, directory, environment=None):
-    directory.mkdir(parents=True, exist_ok=True)
+    # Without the lock of a run stopped while bom.mitcad was open (mitcad#6030).
+    fresh_folder(directory)
     # A repeated CTest run must exercise writing, not an old export or
     # an unexpected overwrite question. Remove only this fixture's outputs.
     for name in ("grouped.csv", "separate.csv", "grouped.pdf"):
@@ -97,8 +101,7 @@ def workflow(directory):
              "expect-log '^Build parts list columns: Material$'", "mark",
              "button '^Group identical parts$'", "expect-widget-property buildPartsList rowCount 2",
              "expect-log '^Build BOM row: 3 x First$'", "expect-log '^Build BOM row: 1 x Longer$'",
-             "expect-setting build/groupIdenticalParts true",
-             "screenshot-dialog " + quote("bom-grouped.png")]
+             "expect-setting build/groupIdenticalParts true"]
 
     def save_csv(name):
         return ["button '^Save as CSV$'", "focus-dialog '^Save List as CSV$'",
@@ -109,8 +112,7 @@ def workflow(directory):
     lines += save_csv("grouped.csv")
     lines += ["mark", "button '^Group identical parts$'", "expect-widget-property buildPartsList rowCount 4",
               "expect-log '^Build BOM row: 1 x Second$'", "expect-log '^Build BOM row: 1 x Third$'",
-              "button '^Copy as CSV$'", "expect-log '^Build list CSV: 1,First,'",
-              "screenshot-dialog " + quote("bom-separate.png")]
+              "button '^Copy as CSV$'", "expect-log '^Build list CSV: 1,First,'"]
     lines += save_csv("separate.csv")
     lines += ["button '^Group identical parts$'", "expect-widget-property buildPartsList rowCount 2",
               "button '^Save as PDF$'", "focus-dialog '^Save Bill of Materials as PDF$'",
@@ -148,6 +150,7 @@ def run(app, cli, directory, qt_bin=None):
     with tempfile.TemporaryDirectory(prefix="settings-", dir=directory) as temporary:
         for variable in ("SETTINGS", "AUTOSAVE", "PROJECTS", "THUMBNAIL", "CRASH"):
             environment["MITCAD_" + variable + "_DIR"] = str(Path(temporary) / variable.lower())
+        own_folders(environment, temporary, directory)
         environment.update(MITCAD_TEST_INPUT=str(directory / "bom.mitcad-ui"), MITCAD_RESULT_STORE="off",
                            MITCAD_START_PAGE="0", MITCAD_NEW_DESIGN_VIEW="0", MITCAD_LANGUAGE="en", MITCAD_NO_UPDATE_CHECK="1",
                            QT_FORCE_STDERR_LOGGING="1")

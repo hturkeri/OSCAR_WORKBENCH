@@ -97,20 +97,22 @@ pub(super) fn case() -> Document<MockKernel> {
 }
 
 /// The parts list's purchased rows of a view (`list`, `structured`,
-/// `parts`) by name: (component, quantity).
+/// `parts`) by name: (component, quantity). Each name is listed in one
+/// row.
 fn purchased(doc: &Document<MockKernel>, view: &str) -> BTreeMap<String, (Value, u64)> {
-    let rows = query(doc, json!({"query": "parts_list", "view": view}))["rows"].clone();
-    rows.as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["purchased"] == true)
-        .map(|r| {
-            (
-                r["designation"].as_str().unwrap().to_owned(),
-                (r["component"].clone(), r["quantity"].as_u64().unwrap()),
-            )
-        })
-        .collect()
+    let list = query(doc, json!({"query": "parts_list", "view": view}))["rows"].clone();
+    let mut rows = BTreeMap::new();
+    for r in list.as_array().unwrap() {
+        if r["purchased"] != true {
+            continue;
+        }
+        let before = rows.insert(
+            r["designation"].as_str().unwrap().to_owned(),
+            (r["component"].clone(), r["quantity"].as_u64().unwrap()),
+        );
+        assert!(before.is_none(), "{view}: a second row of {r} in {list}");
+    }
+    rows
 }
 
 #[test]
@@ -338,8 +340,9 @@ impl LinkResolver for Library {
     }
 }
 
-#[test]
-fn an_inserted_design_lists_its_items_by_its_options_and_placements() {
+/// A design with the case inserted from the library, its options 150 mm
+/// wide, three cells and magnets on, and the case's component.
+pub(super) fn with_case_of_options() -> (Document<MockKernel>, ComponentUid) {
     let mut doc = Document::new(MockKernel::default());
     doc.set_link_resolver(Some(Arc::new(Library {
         text: case().to_json(),
@@ -351,7 +354,13 @@ fn an_inserted_design_lists_its_items_by_its_options_and_placements() {
                "parameters": {"Width": "150 mm", "Cells": "3", "Magnets": "1"}}),
     )
     .unwrap();
-    let case: ComponentUid = answer["component"].as_str().unwrap().parse().unwrap();
+    let case = answer["component"].as_str().unwrap().parse().unwrap();
+    (doc, case)
+}
+
+#[test]
+fn an_inserted_design_lists_its_items_by_its_options_and_placements() {
+    let (mut doc, case) = with_case_of_options();
     let at = json!(case);
     // The case's rows: its items as its options give them, of its
     // component, once.

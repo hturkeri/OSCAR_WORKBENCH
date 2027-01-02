@@ -6,7 +6,8 @@
 // (around a cylinder at its radius, along a cone's generator), the face's
 // outward normal (into the bore for a bore's wall), the polylines put
 // between their points, a flat profile laid onto the face, and the angle
-// Create Sketch sends for where a face was clicked.
+// Create Sketch sends for where a face was clicked; a general cone or
+// cylinder drawn from the model's lattice (mitcad#4290).
 #include "UnitTests.hpp"
 #include "sketch/SketchSurface.hpp"
 
@@ -205,6 +206,8 @@ void wrapTests() {
   int nodes = 0;
   bool onFace = true;
   double farthest = 0.0;
+  double recorded = 0.0;
+  double deviation = 0.0;
   for (TopExp_Explorer faces(wrapped, TopAbs_FACE); faces.More(); faces.Next()) {
     TopLoc_Location location;
     const occ::handle<Poly_Triangulation> mesh = BRep_Tool::Triangulation(TopoDS::Face(faces.Current()), location);
@@ -218,11 +221,24 @@ void wrapTests() {
       farthest = std::max(farthest, std::atan2(at.Y(), at.X()));
       ++nodes;
     }
+    recorded = std::max(recorded, mesh->Deflection());
+    for (int t = 1; t <= mesh->NbTriangles(); ++t) {
+      int n[3] = {0, 0, 0};
+      mesh->Triangle(t).Get(n[0], n[1], n[2]);
+      for (int i = 0; i < 3; ++i) {
+        const gp_XYZ middle = (mesh->Node(n[i]).XYZ() + mesh->Node(n[(i + 1) % 3]).XYZ()) * 0.5;
+        deviation = std::max(deviation, 10.0 - std::hypot(middle.X(), middle.Y()));
+      }
+    }
   }
   CHECK(nodes > 4);
   CHECK(onFace);
   // 20 mm around a radius of 10: two radians.
   CHECK(isNear(farthest, 2.0, 1e-7));
+  // How far its triangles lie from the face, for the view's test against the
+  // body's own mesh (mitcad#7107).
+  CHECK(recorded > 1e-4 && recorded < 0.01);
+  CHECK(isNear(recorded, deviation, 1e-7));
   CHECK(wrappedFace(TopoDS_Shape(), *surface).IsNull());
 }
 
@@ -279,6 +295,84 @@ void angleTests() {
              kPi / 2.0));
 }
 
+// A general cone or cylinder (mitcad#4290): the model's lattice of 3 by 3
+// sketch points from (-10, -10) to (10, 10) on the plane z = x / 2 (its
+// points (x, y, x / 2), its normal the plane's), which the view draws
+// between; beyond it straight on. A free-form face is one to try, a sphere
+// not; without an axis there is no angle to ask for.
+void generalTests() {
+  QJsonArray points;
+  QJsonArray normals;
+  const gp_Vec up(-0.5, 0.0, 1.0);
+  const gp_Dir normal(up);
+  for (int j = 0; j < 3; ++j) {
+    for (int i = 0; i < 3; ++i) {
+      const double x = -10.0 + 10.0 * i;
+      const double y = -10.0 + 10.0 * j;
+      points.append(xyz(x, y, x / 2.0));
+      normals.append(xyz(normal.X(), normal.Y(), normal.Z()));
+    }
+  }
+  const QJsonObject lattice{{QStringLiteral("from"), QJsonArray{-10.0, -10.0}},
+                            {QStringLiteral("to"), QJsonArray{10.0, 10.0}},
+                            {QStringLiteral("count"), 3},
+                            {QStringLiteral("points"), points},
+                            {QStringLiteral("normals"), normals}};
+  QJsonObject general{
+      {QStringLiteral("kind"), QStringLiteral("general_cone")},
+      {QStringLiteral("axis"),
+       QJsonObject{{QStringLiteral("origin"), xyz(0, 0, 40)}, {QStringLiteral("direction"), xyz(0, 1, 0)}}},
+      {QStringLiteral("radius"), 12.0},
+      {QStringLiteral("internal"), false},
+      {QStringLiteral("frame"), QJsonObject{{QStringLiteral("origin"), xyz(0, 0, 0)},
+                                            {QStringLiteral("x_axis"), xyz(1, 0, 0)},
+                                            {QStringLiteral("y_axis"), xyz(0, 1, 0)}}},
+      {QStringLiteral("lattice"), lattice}};
+  const std::optional<SketchSurface> surface = SketchSurface::fromJson(general);
+  CHECK(surface.has_value());
+  if (surface) {
+    CHECK(surface->kind() == SketchSurface::Kind::GeneralCone);
+    CHECK(surface->describe() == QStringLiteral("general cone, size 12.000 mm"));
+    CHECK(isNear(surface->point(V2{5.0, -2.5}), gp_Pnt(5.0, -2.5, 2.5)));
+    CHECK(isNear(surface->point(V2{14.0, 3.0}), gp_Pnt(14.0, 3.0, 7.0))); // beyond the samples
+    CHECK(surface->outward(V2{1.0, 1.0}).IsEqual(normal, 1e-9));
+    CHECK(surface->turns(V2{1.0, 1.0}).empty());
+    CHECK(isNear(surface->step(), 0.6));
+    // Moved by a placement, the samples move with it.
+    SketchSurface moved = *surface;
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(0, 0, 100));
+    moved.transform(shift);
+    CHECK(isNear(moved.point(V2{5.0, -2.5}), gp_Pnt(5.0, -2.5, 102.5)));
+    CHECK(moved.signature() == surface->signature());
+  }
+  general.insert(QStringLiteral("kind"), QStringLiteral("general_cylinder"));
+  const std::optional<SketchSurface> cylinderLike = SketchSurface::fromJson(general);
+  CHECK(cylinderLike.has_value() && cylinderLike->kind() == SketchSurface::Kind::GeneralCylinder);
+  // Samples that do not fit their count are not read.
+  QJsonObject broken = general;
+  QJsonObject shortened = lattice;
+  shortened.insert(QStringLiteral("count"), 4);
+  broken.insert(QStringLiteral("lattice"), shortened);
+  CHECK(!SketchSurface::fromJson(broken).has_value());
+
+  mitcad::SelectionItem freeForm{mitcad::SelectKind::Face, QStringLiteral("F3.b0"), QStringLiteral("F3:side(c1)"),
+                                 QStringLiteral("other")};
+  CHECK(isDevelopedFace(freeForm));
+  mitcad::SelectionItem ball = freeForm;
+  ball.geometry = QStringLiteral("torus");
+  CHECK(!isDevelopedFace(ball));
+  freeForm.at = std::array<double, 3>{1.0, 2.0, 3.0};
+  bool asked = false;
+  const QJsonObject plane = developedPlane(freeForm, [&asked](const QJsonObject&) {
+    asked = true;
+    return QJsonValue();
+  });
+  CHECK(!asked);
+  CHECK(plane.value(QStringLiteral("face")).toString() == QStringLiteral("F3:side(c1)"));
+  CHECK(isNear(plane.value(QStringLiteral("developed")).toObject().value(QStringLiteral("angle")).toDouble(), 0.0));
+}
+
 } // namespace
 
 int sketchSurfaceTests() {
@@ -289,6 +383,7 @@ int sketchSurfaceTests() {
   densifyTests();
   wrapTests();
   angleTests();
+  generalTests();
   return failures;
 }
 MITCAD_UNIT_TEST(sketchSurfaceTests);

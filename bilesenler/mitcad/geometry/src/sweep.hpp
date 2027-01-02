@@ -7,6 +7,7 @@
 // library.
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
@@ -29,6 +31,7 @@
 
 namespace mitcad::geometry {
 struct HelixSweepSpec;
+struct SweepSpec;
 }
 
 namespace mitcad::geometry::detail {
@@ -50,8 +53,11 @@ std::vector<SweepFace> region_faces(const std::string& feature, const Frame& fra
                                     const std::vector<Region>& regions);
 
 // Touching faces merged into one, as when several profiles of a sketch
-// are swept together; the edges they shared disappear.
-std::vector<SweepFace> merged(const std::vector<SweepFace>& faces);
+// are swept together; the edges they shared disappear. With `join_edges`
+// the edges that then continue each other in their tangents are joined
+// too; without it (mitcad#5615) every edge left stays as it was, for the
+// caller to join what it should.
+std::vector<SweepFace> merged(const std::vector<SweepFace>& faces, bool join_edges = true);
 
 // The walls of a thin extrusion along the regions' loops: one face per loop,
 // edges sweeping <feature>:outer(<segment>) on side 1 and
@@ -110,10 +116,18 @@ bool leans(double taper, const WallTapers* walls);
 ShapePtr distance_side(const SweepFace& face, double distance, double taper, const gp_Dir& along,
                        const NameList& near, const NameList& far, const WallTapers* walls = nullptr);
 
+// The upright shape, tapered along `normal` from the plane through `origin`,
+// sheared so that it runs along `along` (along . normal > 0; extrude.cpp,
+// mitcad#539): x -> x + ((x - origin) . normal) (along / c - normal), c the
+// cosine between the two. Its planes and cones are analytic again where
+// they stay such; the faces keep their names.
+ShapePtr sheared_along(const Shape& upright, const gp_Pnt& origin, const gp_Dir& normal, const gp_Dir& along);
+
 // One side of an extrusion up to its target (extrude.cpp): the face's prism
 // along `along` past the target, tapered by `taper` (a planar face along its
 // normal only; an untapered face may be curved, mitcad#2033), then trimmed
-// where it reaches the target (see `trimmed`, `straight`); the cap at the
+// where it reaches the target (see `trimmed`, `straight`), or an untapered
+// one straight to a plane parallel to the face (`even_reach`); the cap at the
 // face `near`, the target's faces in the result `far`. Throws when the
 // target lies behind the face. With `walls` only those walls lean, each by
 // its own angle (mitcad#3910).
@@ -133,6 +147,9 @@ ShapePtr past_other_end(const Shape& solid, const gp_Pln& start, const gp_Dir& a
 // normal turned along `along`.
 gp_Pln target_plane(const Target& target, const gp_Dir& along);
 
+// Whether the target is a plane, or a planar face continued past its edges.
+bool is_planar_target(const Target& target);
+
 // The faces of a face target (all pieces); throws when there are none.
 std::vector<TopoDS_Face> target_faces(const Target& target);
 
@@ -140,6 +157,13 @@ std::vector<TopoDS_Face> target_faces(const Target& target);
 // must run to pass the target completely. Throws when the target lies
 // behind the start.
 double reach(const Target& target, const gp_Dir& along, const Bnd_Box& start);
+
+// The distance along `along` from the planar face `start` to a plane target
+// (or a planar face continued past its edges) that is parallel to it and
+// lies ahead of it: every line of the sweep ends there after the same length
+// (mitcad#6080). None for any other target, or one not parallel to the face
+// within the modelling tolerance over the face.
+std::optional<double> even_reach(const Target& target, const gp_Dir& along, const TopoDS_Face& start);
 
 // Whether a sweep along `along` from the start (whose bounds are `start`)
 // finds the target wholly behind it, where `reach` throws (mitcad#2118). A
@@ -184,8 +208,14 @@ ShapePtr fused(const std::vector<ShapePtr>& parts, const char* what, bool merge 
 // The shape with its split names numbered (FaceNamer::finish) and checked.
 ShapePtr finished(const Shape& shape, const char* what);
 
-// A point inside the solid.
-gp_Pnt interior_point(const TopoDS_Shape& solid);
+// A point the classifier finds inside the solid (its centre of mass, or one
+// behind a face: a small step, or halfway to the next face where the solid is
+// thinner); none where none is found, a solid thinner than the kernel tells
+// its inside from its faces (mitcad#8038).
+std::optional<gp_Pnt> interior_point(const TopoDS_Shape& solid);
+
+// A point inside the face, near the middle of its parameters.
+gp_Pnt point_inside_face(const TopoDS_Face& face);
 
 // The bounding box of a shape, not enlarged by tolerances.
 Bnd_Box bounds_of(const TopoDS_Shape& shape);
@@ -203,6 +233,33 @@ struct ScrewedWire {
   std::vector<std::pair<TopoDS_Edge, std::vector<TopoDS_Shape>>> faces;
 };
 ScrewedWire screwed_wire(const TopoDS_Wire& wire, const HelixSweepSpec& spec);
+
+// A chain of curves joined into a wire, each edge with its curve's name, in
+// order along the wire.
+struct SweptChain {
+  TopoDS_Wire wire;
+  std::vector<std::pair<TopoDS_Edge, std::string>> edges;
+};
+
+// The walls each chain sweeps by the spec's guide rails, guide surfaces,
+// twist, taper or end scale (path_sweep.cpp, mitcad#6975; its regions are not
+// used, its frame places the chains' plane), without caps, by the solid
+// sweep's laws: a closed chain that bounds an area is swept as a profile and
+// loses its caps; an open one's copies are placed as the profile's
+// (placed_copies) and lofted into a sheet, or a pipe shell turns it with the
+// guide surfaces' normal. An open chain's taper offsets it as a profile's
+// sides lean, away from the area between it and the line joining its ends,
+// or from the path where it bounds none, its ends square to it; round a
+// corner of the path the walls are cut by the plane halving it (mitcad#7216).
+// A twist once round a whole closed path closes the walls on the curves or is
+// refused (mitcad#8200). Faces "<feature>:side(<curve>)".
+std::vector<ShapePtr> swept_walls(const SweepSpec& spec, const std::vector<SweptChain>& chains);
+
+// An open chain moved `distance` (> 0) in `plane` to its left (seen against
+// the plane's normal, along the chain) or right (sweep.cpp): one edge per
+// curve in the chain's order, running as it does, corners sharp, the ends
+// square to it. Throws where a curve or the chain folds up.
+SweptChain offset_chain(const gp_Pln& plane, const SweptChain& chain, double distance, bool left);
 
 // True when the target is a face that is not planar: an extrusion's start
 // the profile is projected onto (mitcad#1848).
@@ -256,9 +313,9 @@ std::vector<std::pair<int, TopoDS_Wire>> offset_outlines(const TopoDS_Face& face
 // A profile offset of one planar area (mitcad#3211, profile_offset.cpp):
 // the outline its outer loop's offset makes and the holes, each offset
 // edge mapped to the edge of the face it comes from (`offset_edges` and
-// `origin`, as offset_outlines maps them). Holes that the inward offset
-// runs into the outline are part of it; a hole the outward offset closes
-// is left out.
+// `origin`, as offset_outlines maps them). A hole the outward offset
+// closes is left out; one the inward offset grows into the outline is
+// refused (mitcad#4079).
 struct OffsetArea {
   TopoDS_Wire outer;
   std::vector<TopoDS_Wire> holes;
@@ -269,9 +326,12 @@ struct OffsetArea {
 // The planar face's area offset in its plane by `distance` (positive:
 // the area grows, its holes shrink), as a profile offset makes it. Throws
 // std::invalid_argument saying in words what is wrong: nothing left of an
-// inward offset, the offset not made, or `split` when the offset splits
-// the area into pieces.
-OffsetArea offset_area(const TopoDS_Face& face, double distance, const char* split);
+// inward offset, the offset not made, `split` when the offset splits the
+// area into pieces, or that a hole would reach the outline of the `area`
+// (the word for it: "profile" or "face") when the inward offset grows a
+// hole into the outline, from the size where that starts when it can be
+// told (mitcad#4079).
+OffsetArea offset_area(const TopoDS_Face& face, double distance, const char* split, const char* area);
 
 // The planar sweep face offset in its plane by `distance` as offset_area
 // makes it (mitcad#3903: a body face's profile offset): a face on the same
@@ -279,5 +339,53 @@ OffsetArea offset_area(const TopoDS_Face& face, double distance, const char* spl
 // edge it comes from (an edge the offset made of none, the names of the
 // edge before it), its regions as they were. Throws as offset_area does.
 SweepFace offset_sweep_face(const SweepFace& face, double distance);
+
+// A profile across the revolve axis (revolve.cpp, mitcad#5888), shared by
+// the revolutions of sketch profiles and of body faces (face_revolve.cpp).
+
+// How far a planar face reaches to each side of the axis line in its
+// plane (mm, `low` on one side as a negative number, `high` on the other;
+// both 0 when the axis is not parallel to the plane). It straddles the
+// axis when it reaches past it on both sides by more than 1e-6 mm; its
+// overhang is then the smaller reach (0 otherwise), the sliver a turn
+// would sweep through the rest.
+struct AxisSides {
+  double low = 0.0;
+  double high = 0.0;
+  bool straddles() const { return low < -1.0e-6 && high > 1.0e-6; }
+  double overhang() const;
+  // For agents and the log: the overhang and both reaches in mm.
+  std::string describe() const;
+};
+AxisSides axis_sides(const TopoDS_Face& face, const gp_Pln& plane, const gp_Ax1& axis);
+
+// Whether the axis is square to a plane with this normal (mitcad#5352,
+// mitcad#6472): every point of a face on the plane then turns within the
+// plane, so the turn sweeps no volume. Its "solid" is flat (all its faces
+// in one plane, the sides built from circles about the axis), and a boolean
+// with one did not return: both revolutions refuse such an axis.
+bool square_to_plane(const gp_Dir& normal, const gp_Ax1& axis);
+
+// A length for a message with its unit, a no-break space between them: two
+// decimals at most, trailing zeros dropped ("0.64 mm", "5 mm"); a length
+// below 0.005 mm with two digits, never an exponent ("0.00001 mm").
+std::string overhang_text(double millimetres);
+
+// The faces (on `plane`) that straddle the axis parted at its line, the
+// others as they are: each part on one side, swept apart from the others
+// (a face that crosses the axis would sweep through itself), looking the
+// way its face does, its edges keeping the names of the edges they come
+// from (the cut along the axis line has none). Only sound while each part
+// turns less than half a turn: the sides then sweep different halves of
+// the space. Throws when a face cannot be parted, in the words of a body's
+// face (`body_face`, the face painted) or of a sketch profile.
+std::vector<SweepFace> split_across_axis(const std::vector<SweepFace>& faces, const gp_Pln& plane,
+                                         const gp_Ax1& axis, bool body_face);
+
+// How far (radians, from 0 below a full turn) the solid turned from the
+// planar `part` about the axis reaches the right-hand way, from the
+// half-plane through the axis and the part: the largest angle of the
+// solid's edges (sampled) about the axis from there.
+double reached_turn(const TopoDS_Shape& solid, const TopoDS_Face& part, const gp_Ax1& axis);
 
 } // namespace mitcad::geometry::detail

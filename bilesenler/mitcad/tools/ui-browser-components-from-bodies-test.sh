@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserController.cpp app/framework/HybridAssembly.cpp
 # check-all sources: app/framework/MoveToComponentDialog.cpp app/framework/TestDriver.cpp
-# check-all sources: core/model/src/document/components.rs core/model/src/document/move_destination.rs tools/cli
+# check-all sources: core/model/src/document/components.rs core/model-commands/src/document/move_destination.rs tools/cli
 # check-all sources: tools/ui-scripts/browser-components-from-bodies.json
 # check-all sources: tools/ui-scripts/browser-components-from-bodies.mitcad-ui
 # The Browser's Create Components from Bodies and Move to Component… on
@@ -26,11 +26,10 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-browser-components-from-bodies.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-browser-components-from-bodies.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 design=$work/browser-components-from-bodies.mitcad
 export MITCAD_TEST_WORK=$work
-export MITCAD_TEST_STEP_MS=100
 "$cli" run "$here/ui-scripts/browser-components-from-bodies.json" --save "$design" > "$work/cli.log" 2>&1 || {
   cat "$work/cli.log"
   ui_fail 'mitcad-cli'

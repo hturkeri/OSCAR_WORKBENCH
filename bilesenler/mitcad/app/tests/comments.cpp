@@ -151,7 +151,7 @@ void lookTests() {
   // The tooltip: the number, the author and the text; what it is on; the
   // resolution; the replies.
   const QString tip = commentTip(*commentById(shown.comments, QStringLiteral("C2")));
-  CHECK(tip.contains(QStringLiteral("Comment 2 (Addressed), claude-code: make this hole")));
+  CHECK(tip.contains(QStringLiteral("To-do 2 (To check), claude-code: make this hole")));
   CHECK(tip.contains(QStringLiteral("On: Body1 › face")));
   CHECK(tip.contains(QStringLiteral("Resolution: Threaded the hole M6")));
   CHECK(tip.contains(QStringLiteral("user: and countersink it")));
@@ -318,7 +318,7 @@ void threadTests() {
   CHECK(details.summary.contains(QStringLiteral("waiting for your answer")));
   CHECK(details.entries.size() == 2);
   if (details.entries.size() == 2) {
-    CHECK(details.entries.at(0).heading.startsWith(QStringLiteral("Comment 5 by user, ")));
+    CHECK(details.entries.at(0).heading.startsWith(QStringLiteral("To-do 5 by user, ")));
     CHECK(details.entries.at(0).text == QStringLiteral("make this hole\nan M6 thread"));
     CHECK(details.entries.at(1).heading.startsWith(QStringLiteral("Reply 1 by claude-code, ")));
     CHECK(details.entries.at(1).text == QStringLiteral("Which material?\n\nAnd which screws?"));
@@ -403,11 +403,12 @@ void imageTests() {
   CHECK(commentsOf(answer()).comments.first().images.isEmpty());
 
   const QStringList lines = commentLogLines(shown);
-  CHECK(lines.contains(QStringLiteral("Comment C7 image A1: capture.png, image/png, 300 x 200")));
-  CHECK(lines.contains(QStringLiteral("Comment C7 reply 1 image A2: result.png, image/png, 640 x 480")));
-  CHECK(lines.contains(QStringLiteral("Comment C7 reply 1 image A3: side.png, image/png, 64 x 48")));
-  // In order: the comment's line, its image, then the reply and its images.
-  CHECK(lines.indexOf(QStringLiteral("Comment C7 image A1: capture.png, image/png, 300 x 200")) == 1);
+  // In order after the comment's line: its image, then the reply and its
+  // images.
+  CHECK(lines.mid(1, 4) == QStringList({QStringLiteral("Comment C7 image A1: capture.png, image/png, 300 x 200"),
+                                        QStringLiteral("Comment C7 reply 1: claude-code: done"),
+                                        QStringLiteral("Comment C7 reply 1 image A2: result.png, image/png, 640 x 480"),
+                                        QStringLiteral("Comment C7 reply 1 image A3: side.png, image/png, 64 x 48")}));
 
   // The details pane: each entry with its own images.
   const CommentDetails thread = commentDetails(c7, 0);

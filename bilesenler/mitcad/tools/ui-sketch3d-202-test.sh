@@ -33,8 +33,6 @@
 #   - Saved: Sketch1 is still a 3D sketch, the pipe's path is its two
 #     curves; the pipe's start face lies at A and its end face at V (the
 #     measure query, mitcad-cli).
-# The Windows test is tools/ui-windows-sketch3d-202-test.ps1, the macOS one
-# tools/ui-macos-sketch3d-202-test.sh (tools/ui-scripts/sketch3d-202.mitcad-ui).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-sketch3d-202-test.sh [screenshot.png]
@@ -45,7 +43,7 @@ SHOT=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sketch3d-202.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sketch3d-202.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 FILE=$WORK/route.mitcad
 
@@ -55,6 +53,39 @@ FILE=$WORK/route.mitcad
 # last_new "sed expression": what the expression prints of the last line
 # logged since the mark that it matches.
 last_new() { tail -n +$((UI_MARK + 1)) "$UI_LOG" | sed -n "$1" | tail -1; }
+
+# palette_click "Palette <name>": a click on a box of the Sketch Palette,
+# wheeled first into the palette's view when it lies outside it: the
+# Command card can be shorter than the palette, which scrolls in it
+# (mitcad#2872, mitcad#5991), and its scroll logs the places again (as
+# tools/ui-sketch-hide-bodies-test.sh and Ui-PaletteReveal do).
+palette_click() {
+  local view vxy vsize vx vy vh y button
+  for _ in $(seq 1 12); do
+    view=$(grep -E '^Palette view at ' "$UI_LOG" | tail -1)
+    y=$(grep -E "^$1 at " "$UI_LOG" | tail -1 | sed 's/.* at [0-9]*,\([0-9]*\)$/\1/')
+    [ -n "$view" ] && [ -n "$y" ] || break
+    read -r _ _ _ vxy _ vsize <<< "$view"
+    vx=${vxy%,*}
+    vy=${vxy#*,}
+    vh=${vsize#*x}
+    if [ "$y" -lt $((vy + 8)) ]; then
+      button=4 # above the view: wheel up
+    elif [ "$y" -gt $((vy + vh - 8)) ]; then
+      button=5 # below it: wheel down
+    else
+      break
+    fi
+    ui_mark
+    # Near its left edge, over the boxes' labels: not over Dimension text's
+    # drop-down or Look At on the right, which would take the wheel.
+    xdotool mousemove $((X + (vx + 12) * UI_SCALE)) $((Y + (vy + vh / 2) * UI_SCALE)) click "$button"
+    ui_expect_new "Palette scrolled to " "the palette scrolled towards ${1#Palette }"
+    ui_sync
+  done
+  ui_mark
+  ui_click_logged "$1"
+}
 
 # esc_tool "Tool": Esc until the 3D sketch tool stops (its typed field, its
 # chain, then the tool, one step back each), the sketch staying open.
@@ -105,7 +136,7 @@ ui_sync
 
 echo "--- 3D Sketch checked: Sketch1 becomes a 3D sketch in place"
 ui_mark
-ui_step "check 3D Sketch"                ui_click_logged "Palette palette3dSketch"
+ui_step "check 3D Sketch"                palette_click "Palette palette3dSketch"
 ui_expect_new "Palette: 3D Sketch checked for F3" "the box asks for the conversion"
 ui_expect_new "Converted Sketch1 (F3) to a 3D sketch: dof " "converted in place"
 CONVERTED=$UI_MARK

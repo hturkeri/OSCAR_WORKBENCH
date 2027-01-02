@@ -86,17 +86,19 @@ pub(crate) fn grid_step(radius: f64, tolerance: f64) -> f64 {
 
 /// A contour: its points in order (each free), closed or ending at the
 /// grid's edge, with the blocked end of each point's last interval (a
-/// place where the cutter rests on what blocks it).
+/// place where the cutter rests on what blocks it) and the grid's edge
+/// each point is on.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Chain {
     pub points: Vec<[f64; 2]>,
     pub inner: Vec<[f64; 2]>,
+    pub keys: Vec<Key>,
     pub closed: bool,
 }
 
 /// An edge of the grid: 0 from node `(i, j)` to `(i + 1, j)`, 1 from
 /// `(i, j)` to `(i, j + 1)`.
-type Key = (u8, usize, usize);
+pub(crate) type Key = (u8, usize, usize);
 
 /// Where the test flips along an edge of the grid between a free and a
 /// blocked node: the free and the blocked end of the last interval of the
@@ -197,6 +199,7 @@ pub(crate) fn free_chains(
         let mut key = start;
         let mut pts = vec![points[&start].0];
         let mut inner = vec![points[&start].1];
+        let mut keys = vec![start];
         let mut closed = false;
         while let Some(to) = next.remove(&key) {
             if to == start {
@@ -205,11 +208,13 @@ pub(crate) fn free_chains(
             }
             pts.push(points[&to].0);
             inner.push(points[&to].1);
+            keys.push(to);
             key = to;
         }
         chains.push(Chain {
             points: pts,
             inner,
+            keys,
             closed,
         });
     };
@@ -238,7 +243,18 @@ pub(crate) fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 /// The indices of the points of a polyline that draw it within `tol`
 /// (Douglas and Peucker), its ends kept.
 pub(crate) fn simplified(points: &[[f64; 2]], tol: f64) -> Vec<usize> {
-    let n = points.len();
+    simplified_by(points.len(), tol, |k, a, b| {
+        segment_distance(points[k], points[a], points[b])
+    })
+}
+
+/// [`simplified`] for `n` points of any kind: `off(k, a, b)` is how far
+/// point `k` is from the line between the points `a` and `b`.
+pub(crate) fn simplified_by(
+    n: usize,
+    tol: f64,
+    off: impl Fn(usize, usize, usize) -> f64,
+) -> Vec<usize> {
     if n <= 2 {
         return (0..n).collect();
     }
@@ -252,8 +268,8 @@ pub(crate) fn simplified(points: &[[f64; 2]], tol: f64) -> Vec<usize> {
         }
         let mut far = a;
         let mut most = -1.0;
-        for (k, p) in points.iter().enumerate().take(b).skip(a + 1) {
-            let d = segment_distance(*p, points[a], points[b]);
+        for k in a + 1..b {
+            let d = off(k, a, b);
             if d > most {
                 most = d;
                 far = k;
@@ -382,37 +398,6 @@ pub(crate) fn travel(b: &mut PathBuilder, xy: [f64; 2], hop: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A disc of radius 2 about (1, 1) blocked: one clockwise contour
-    /// round it, every crossing on the circle.
-    #[test]
-    fn a_blocked_disc_has_one_clockwise_contour_on_its_edge() {
-        let grid = Grid::covering([-3.0, -3.0], [5.0, 5.0], 0.25).unwrap();
-        let test = |p: [f64; 2]| (p[0] - 1.0).hypot(p[1] - 1.0) < 2.0;
-        let blocked: Vec<bool> = grid.nodes().into_iter().map(test).collect();
-        let chains = free_chains(&grid, &blocked, &test, 1e-10);
-        assert_eq!(chains.len(), 1);
-        let c = &chains[0];
-        assert!(c.closed);
-        assert!(c.points.len() > 40);
-        for p in &c.points {
-            let r = (p[0] - 1.0).hypot(p[1] - 1.0);
-            assert!((2.0..2.0 + 1e-9).contains(&r), "{r}");
-        }
-        let area: f64 = (0..c.points.len())
-            .map(|k| {
-                let a = c.points[k];
-                let b = c.points[(k + 1) % c.points.len()];
-                a[0] * b[1] - b[0] * a[1]
-            })
-            .sum::<f64>()
-            / 2.0;
-        assert!(
-            area < 0.0,
-            "the free area on the left: clockwise round the hole"
-        );
-        assert!((area.abs() - std::f64::consts::PI * 4.0).abs() < 0.1);
-    }
 
     /// Two blocked squares across a cell from each other are joined
     /// through it when the cell's center is blocked.

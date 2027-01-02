@@ -1,26 +1,31 @@
 // SPDX-License-Identifier: MIT
 //! The timeline as a script and scripts run into a design (mitcad#2245):
 //! `export_script` gives the steps that rebuild a design on an empty one
-//! (features with their uids and names, parameters with their
-//! expressions, components, groups, the marker and expectations), `upto`
-//! stops at the marker or a feature, `omitted` names what a replay lacks,
-//! a design that cannot be exported is refused in words; `add_feature`
-//! with a `uid`; `run_script` as one undo step that a failing step leaves
-//! undone; a split's pieces keep their ids in the replay (mitcad#2268).
-//! Every CLI script's design (`tools/cli/tests`) is exported and
-//! replayed into an equal design on the mock kernel; with the geometry
-//! kernel the ctests `cli.script_round_trip.<script>` do the same.
+//! (features with their uids and names, parameters with their expressions,
+//! components, groups, the marker and expectations), `upto` stops at the
+//! marker or a feature, `omitted` names what a replay lacks, a design that
+//! cannot be exported is refused in words; `add_feature` with a `uid`;
+//! `run_script` as one undo step that a failing step leaves undone; a
+//! split's pieces keep their ids in the replay (mitcad#2268). The CLI
+//! scripts (`tools/cli/tests`) that bring each command and feature type are
+//! exported and replayed into equal designs on the mock kernel; with the
+//! geometry kernel the ctests `cli.script_round_trip.<script>` do the same
+//! for one script of each feature type.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
-use mitcad_model::Document;
 use mitcad_model::ids::FeatureUid;
 use mitcad_model::kernel::BoundingBox;
+use mitcad_model::test_support::cancelled_leaves_redo;
 use mitcad_model::testing::MockKernel;
+use mitcad_model::{Document, RecomputeMonitor};
 use mitcad_model_api::classes::{ApiClass, command_class_with};
-use mitcad_model_api::script_export::{export_script, round_trip, script_text};
+use mitcad_model_api::script_export::{export_script, round_trip, script_text, unsolved_script};
 use mitcad_model_api::{DocumentApi, ScriptApi};
 
 const REGION: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
@@ -415,6 +420,34 @@ fn run_script_is_one_undo_step_and_a_failing_step_changes_nothing() {
     assert_eq!(doc.undo_label(), Some("Run Script"));
 }
 
+/// Cancelled after its first step, a script leaves nothing of itself: the
+/// design, Undo and the user's Redo step are as before it though the
+/// monitor stays cancelled, the error names the step the cancel stopped,
+/// and the next script runs (mitcad#6795).
+#[test]
+fn a_script_that_is_cancelled_leaves_redo() {
+    // Extrude1 is evaluated by each of the first two steps.
+    let script = json!({"cmd": "run_script", "steps": [
+        {"cmd": "set_parameter", "name": "height", "expression": "30 mm"},
+        {"cmd": "set_parameter", "name": "height", "expression": "35 mm"},
+        {"cmd": "sketch.create"},
+        {"expect": {"bodies": 1}}
+    ]});
+    let text = script.to_string();
+    cancelled_leaves_redo(4, part, |doc| doc.command(&text));
+
+    let mut doc = part();
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.cancel_after(1);
+    doc.set_monitor(Some(monitor));
+    let failed = rejected(&mut doc, script.clone());
+    assert_eq!(failed, "Step 2: the computation was canceled");
+    assert!(doc.monitor().is_some_and(|m| m.is_cancelled()));
+    doc.set_monitor(None);
+    command(&mut doc, script);
+    assert_eq!(doc.undo_label(), Some("Run Script"));
+}
+
 #[test]
 fn scripts_are_not_offered_to_external_clients() {
     for request in [
@@ -430,7 +463,7 @@ fn scripts_are_not_offered_to_external_clients() {
     }
 }
 
-/// The CLI's scripts (`tools/cli/tests/*.json`).
+/// The CLI's scripts (`tools/cli/tests/*.json`), the smallest first.
 fn cli_scripts() -> Vec<PathBuf> {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tools/cli/tests");
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(&folder)
@@ -438,7 +471,10 @@ fn cli_scripts() -> Vec<PathBuf> {
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .collect();
-    scripts.sort();
+    scripts.sort_by_cached_key(|path| {
+        let size = std::fs::metadata(path).map_or(0, |file| file.len());
+        (size, path.clone())
+    });
     scripts
 }
 
@@ -446,7 +482,7 @@ fn cli_scripts() -> Vec<PathBuf> {
 /// to the first one the mock kernel refuses. Expectations (the geometry
 /// kernel's numbers) and commands that read or write files are passed
 /// over. None for a file that is no script.
-fn mock_design(path: &PathBuf) -> Option<Document<MockKernel>> {
+fn mock_design(path: &Path) -> Option<Document<MockKernel>> {
     let text = std::fs::read_to_string(path).ok()?;
     let Ok(Value::Array(steps)) = serde_json::from_str::<Value>(&text) else {
         return None;
@@ -466,35 +502,104 @@ fn mock_design(path: &PathBuf) -> Option<Document<MockKernel>> {
     Some(doc)
 }
 
-#[test]
-fn every_cli_scripts_design_is_exported_and_replayed_into_an_equal_design() {
-    let (mut replayed, mut skipped, mut refused) = (0, 0, 0);
-    let mut failures = Vec::new();
-    for path in cli_scripts() {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let Some(doc) = mock_design(&path) else {
-            continue;
-        };
-        let mut fresh = Document::new(kernel());
-        match round_trip(&doc, &mut fresh) {
-            Ok(found) if found.skipped.is_some() => skipped += 1,
-            Ok(_) => replayed += 1,
-            Err(e)
-                if e.to_string()
-                    .starts_with("cannot export the timeline as a script: ") =>
-            {
-                refused += 1;
-            }
-            Err(e) => failures.push(format!("{name}: {e}")),
+/// What became of a CLI script's design.
+enum Replay {
+    Equal,
+    /// Equal, with imported bodies left out.
+    Skipped,
+    /// Refused in words.
+    Refused,
+    Failed(String),
+}
+
+/// None for a file that is no script.
+fn replay(path: &Path) -> Option<Replay> {
+    let doc = mock_design(path)?;
+    let mut fresh = Document::new(kernel());
+    Some(match round_trip(&doc, &mut fresh) {
+        Ok(found) if found.skipped.is_some() => Replay::Skipped,
+        Ok(_) => Replay::Equal,
+        Err(e)
+            if e.to_string()
+                .starts_with("cannot export the timeline as a script: ") =>
+        {
+            Replay::Refused
+        }
+        Err(e) => {
+            let name = path.file_name().unwrap().to_string_lossy();
+            Replay::Failed(format!("{name}: {e}"))
+        }
+    })
+}
+
+/// Whether a script has a command, or a feature type in one, that no
+/// script before it had: added to `seen`.
+fn brings_a_new_command(path: &Path, seen: &mut BTreeSet<String>) -> bool {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let Ok(Value::Array(steps)) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let mut new = false;
+    for step in &steps {
+        if let Some(cmd) = step["cmd"].as_str() {
+            let kind = step["def"]["type"].as_str().unwrap_or_default();
+            new |= seen.insert(format!("{cmd} {kind}"));
         }
     }
+    new
+}
+
+/// The scripts that bring a command or a feature type, the short ones
+/// first; with the geometry kernel every script goes round
+/// (`cli.script_round_trip.<script>`).
+#[test]
+fn the_cli_scripts_of_each_command_are_exported_and_replayed_into_equal_designs() {
+    // Several at once (mitcad#7469): one after the other, the scripts'
+    // replays kept `core.model.api` waiting for this test alone.
+    const AT_ONCE: usize = 4;
+    let mut seen = BTreeSet::new();
+    let scripts: Vec<PathBuf> = cli_scripts()
+        .into_iter()
+        .filter(|path| brings_a_new_command(path, &mut seen))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let work = || {
+        let mut found = Vec::new();
+        while let Some(path) = scripts.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let now = running.fetch_add(1, Ordering::Relaxed) + 1;
+            most.fetch_max(now, Ordering::Relaxed);
+            found.extend(replay(path));
+            running.fetch_sub(1, Ordering::Relaxed);
+        }
+        found
+    };
+    let found: Vec<Replay> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    let (mut replayed, mut skipped, mut refused) = (0, 0, 0);
+    let mut failures = Vec::new();
+    for one in found {
+        match one {
+            Replay::Equal => replayed += 1,
+            Replay::Skipped => skipped += 1,
+            Replay::Refused => refused += 1,
+            Replay::Failed(why) => failures.push(why),
+        }
+    }
+    failures.sort();
     // The counts for the change's notes: `cargo test -- --nocapture`.
     println!(
         "CLI scripts' designs: {replayed} replayed equal, {skipped} with imported bodies left \
          out, {refused} refused in words"
     );
-    assert!(replayed > 100, "only {replayed} replayed");
+    assert!(replayed > 50, "only {replayed} replayed");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(most.into_inner() > 1, "one script after the other");
 }
 
 /// The cut's pieces of the block as the mock leaves them (bounding boxes
@@ -618,4 +723,144 @@ fn split_pieces_keep_their_ids_in_the_replay() {
     assert_eq!(doc.state().split_pieces_of(nine), None);
     command(&mut doc, json!({"cmd": "redo"}));
     assert!(doc.state().split_pieces_of(nine).is_some());
+}
+
+/// A study of the block held at its start and pushed at its end.
+fn block_study(name: &str, kind: &str, material: &str) -> Value {
+    json!({"cmd": "add_simulation_study", "name": name, "kind": kind, "bodies": ["Block"],
+           "materials": [{"body": "Block", "material": material}],
+           "supports": [{"name": "Wall", "faces": ["F2:start"], "type": "fixed"}],
+           "loads": [{"name": "Push", "faces": ["F2:end"], "type": "force", "force": [0, -300.1, 0.7]}]})
+}
+
+/// The simulation studies go into the script with all of their settings: the
+/// target Lightest of a topology study and of an infill optimisation with
+/// their safety factor and displacement (mitcad#7197).
+#[test]
+fn simulation_studies_replay_with_their_settings() {
+    let mut doc = part();
+    let mut shape = block_study("Shape", "topology", "steel");
+    shape["topology"] = json!({"target": "lightest", "min_safety_factor": 2.3,
+                               "max_displacement": 0.35, "voxel_size": 4});
+    command(&mut doc, shape);
+    let mut print = block_study("Print", "print_strength", "pla");
+    print["infill"] = json!({"target": "lightest", "min_safety_factor": 1.7,
+                             "max_displacement": 0.45, "wall_loops": [2, 3]});
+    command(&mut doc, print);
+    let exported = export_script(&doc, None).unwrap();
+    assert_eq!(exported.studies, ["Shape", "Print"]);
+    assert!(
+        !exported.omitted.iter().any(|line| line.contains("study")),
+        "{:?}",
+        exported.omitted
+    );
+    let mut fresh = Document::new(kernel());
+    let found = round_trip(&doc, &mut fresh).unwrap();
+    assert_eq!(found.skipped, None);
+    assert!(
+        found
+            .report
+            .ends_with(" faces the same, simulation studies the same: 2"),
+        "{}",
+        found.report
+    );
+    let studies = query(&fresh, json!({"query": "simulation_studies"}));
+    let settings = |study: usize, part: &str| {
+        let of = &studies[study][part];
+        (
+            of["target"].clone(),
+            of["min_safety_factor"].clone(),
+            of["max_displacement"].clone(),
+        )
+    };
+    assert_eq!(
+        settings(0, "topology"),
+        (json!("lightest"), json!(2.3), json!(0.35))
+    );
+    assert_eq!(
+        settings(1, "infill"),
+        (json!("lightest"), json!(1.7), json!(0.45))
+    );
+    // A script that ends before the design does has none, and says so.
+    let short = export_script(&doc, Some("marker")).unwrap();
+    assert!(short.studies.is_empty());
+    assert!(
+        short
+            .omitted
+            .iter()
+            .any(|line| line == "the simulation study Shape: not every feature is in the script"),
+        "{:?}",
+        short.omitted
+    );
+}
+
+/// A study the script cannot make again is named with the reason, and the
+/// script runs without it (mitcad#7197).
+#[test]
+fn a_study_the_script_cannot_make_is_named_in_words() {
+    let mut doc = part();
+    command(
+        &mut doc,
+        json!({"cmd": "create_material", "id": "shop_steel", "name": "Shop steel",
+               "density": 7.85, "class": "metal"}),
+    );
+    command(&mut doc, block_study("Own", "static", "shop_steel"));
+    let mut fatigue = json!({"cmd": "add_simulation_study", "name": "Cycles", "kind": "fatigue"});
+    fatigue["fatigue"] = json!({"study": "Own"});
+    command(&mut doc, fatigue);
+    command(&mut doc, block_study("Library", "static", "steel"));
+    let exported = export_script(&doc, None).unwrap();
+    assert_eq!(exported.studies, ["Library"]);
+    for wanted in [
+        "the simulation study Own: it uses a material of the design, which the script does not make",
+        "the simulation study Cycles: it uses the study Own, which the script does not make before it",
+    ] {
+        assert!(
+            exported.omitted.iter().any(|line| line == wanted),
+            "{wanted} in {:?}",
+            exported.omitted
+        );
+    }
+    let mut fresh = Document::new(kernel());
+    let found = round_trip(&doc, &mut fresh).unwrap();
+    assert_eq!(found.skipped, None);
+    let studies = query(&fresh, json!({"query": "simulation_studies"}));
+    assert_eq!(studies.as_array().unwrap().len(), 1, "{studies}");
+}
+
+/// A round trip builds a script's design without the solves of its
+/// simulation studies: they, what keeps and uses their results, the
+/// expectations and the queries are left out, the design's own steps and
+/// the study stay.
+#[test]
+fn a_script_is_built_for_its_round_trip_without_its_solves() {
+    let block = json!({"cmd": "add_parameter", "name": "D", "expression": "20 mm", "unit": "mm"});
+    let study = json!({"cmd": "add_simulation_study", "kind": "airflow", "bodies": ["F1.b0"]});
+    let script = json!([
+        {"comment": "a bar in the wind"},
+        block,
+        study,
+        {"cmd": "solve_simulation_study", "name": "ExternalFlow1", "gpu": false},
+        {"cmd": "keep_simulation_result", "name": "ExternalFlow1", "result": "Thin"},
+        {"expect": {"query": {"query": "simulation_results", "study": "ExternalFlow1"}, "result": {"solved": true}}},
+        {"cmd": "solve_simulation_range", "name": "ExternalFlow1", "parameters": []},
+        {"cmd": "use_simulation_values", "name": "ExternalFlow1", "step": 2},
+        {"cmd": "use_simulation_cooling", "name": "Cooling1", "thermal": "Heat"},
+        {"query": {"query": "report"}},
+        {"cmd": "use_simulation_infill", "name": "ExternalFlow1"},
+    ]);
+    let built = unsolved_script(&script.to_string()).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&built).unwrap(),
+        json!([
+            {"comment": "a bar in the wind"},
+            block,
+            study,
+            {"cmd": "use_simulation_infill", "name": "ExternalFlow1"},
+        ])
+    );
+    // Nothing to leave out: the script runs as it is.
+    let plain = json!([block, {"expect": {"bodies": 0}}]);
+    assert_eq!(unsolved_script(&plain.to_string()).unwrap(), None);
+    assert!(unsolved_script("{}").is_err());
 }

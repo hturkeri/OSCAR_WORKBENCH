@@ -36,8 +36,11 @@
 #include "../framework/AppSettings.hpp"
 #include "../framework/CommandRegistry.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/OpeningDesign.hpp"
+#include "../framework/SavedState.hpp"
 #include "../framework/ResultCache.hpp"
 #include "../WindowManager.hpp"
+#include "../browser/BrowserController.hpp"
 #include "../cloud/CloudController.hpp"
 #include "BackgroundSync.hpp"
 #include "LockController.hpp"
@@ -47,13 +50,14 @@
 #include "StartPage.hpp"
 #include "VersionDialogs.hpp"
 #include "VersionHistory.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
 
 QString qstr(const rust::String& text) { return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())); }
 
-// A version history command (core/model-api/src/commands.md, "Version
+// A version history command (core/model-api/src/reference/documents.md, "Version
 // history"); throws rust::Error when it fails.
 QJsonObject vcs(const Project& project, const QJsonObject& command) {
   return parseObject(project.command(rustStr(compactJson(command))));
@@ -64,6 +68,13 @@ QJsonObject withPath(const char* name, const QString& path) {
 }
 
 QString shortId(const QString& id) { return id.left(7); }
+
+// What `diff_documents` answers without `text`: the text for a person and
+// the CAM's changes (mitcad#7223).
+VersionComparisonAnswer comparisonAnswer(const rust::String& diff) {
+  const QJsonObject answer = parseObject(diff);
+  return {answer.value(QStringLiteral("text")).toString(), answer.value(QStringLiteral("cam")).toObject()};
+}
 
 // The number of versions of a file (its history's length).
 int versionCount(const Project& project, const QString& path) {
@@ -80,10 +91,6 @@ QString projectRoot(const Project& project) {
 
 // The size of a version's preview (its longer side).
 constexpr int kThumbnailSize = 256;
-
-void markDocumentSaved(Document& document) {
-  document.command(rustStr(compactJson({{QStringLiteral("cmd"), QStringLiteral("mark_saved")}})));
-}
 
 // Whether two paths name the same file.
 bool sameFile(const QString& a, const QString& b) {
@@ -137,7 +144,8 @@ void MainWindow::registerVersionCommands() {
   versions.shortcut = QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H);
   versions.keywords = {QStringLiteral("versions"), QStringLiteral("history"), QStringLiteral("compare"),
                        QStringLiteral("restore"), QStringLiteral("older"), QStringLiteral("git"),
-                       QStringLiteral("log"),      QStringLiteral("release"), QStringLiteral("production")};
+                       QStringLiteral("log"),      QStringLiteral("release"), QStringLiteral("production"),
+                       QStringLiteral("milestone"), QStringLiteral("checkpoint")};
   m_registry->add(versions);
   // Remote repositories (P12 remote): Sync, Check for Newer Versions, Open
   // in Browser.
@@ -207,7 +215,8 @@ bool MainWindow::saveVersion() {
     return save();
   }
   if (m_filePath.isEmpty() || !versionedProject(m_filePath, &why)) {
-    qInfo().noquote() << QStringLiteral("Save with Description: no version history for %1").arg(documentName());
+    qInfo().noquote() << QStringLiteral("Save with Description: no version history for %1")
+                             .arg(logname::design(documentName()));
     QMessageBox box(QMessageBox::Question, tr("Save with Description"),
                     tr("%1 has no version history.").arg(documentName()), QMessageBox::Cancel, this);
     box.setInformativeText(tr("Versions are kept for the designs of projects: Save to Project puts it in "
@@ -221,17 +230,24 @@ bool MainWindow::saveVersion() {
     }
     return false;
   }
+  if (refuseMissingFolder(m_filePath)) {
+    return false; // before a description is typed for nothing
+  }
   const QJsonObject changes = queryObject({{QStringLiteral("query"), QStringLiteral("changes_since_saved")}});
   QStringList steps;
   for (const QJsonValue& step : changes.value(QStringLiteral("steps")).toArray()) {
     steps << step.toString();
   }
-  const std::optional<QString> description =
-      askVersionDescription(this, documentName(), automaticVersionMessage(documentName(), steps));
-  if (!description) {
+  const std::optional<VersionDescription> description = askVersionDescription(
+      this, documentName(), automaticVersionMessage(documentName(), steps), milestoneNames(m_filePath));
+  if (!description || !writeFile(m_filePath, description->text)) {
     return false;
   }
-  return writeFile(m_filePath, *description);
+  if (!description->milestone.isEmpty()) {
+    // Where the design is now: a conflict may have saved it elsewhere.
+    markSavedMilestone(m_filePath, description->milestone, description->text);
+  }
+  return true;
 }
 
 std::optional<bool> MainWindow::askVersionConflict(const Project& project, const QString& path, const QString& author,
@@ -298,7 +314,8 @@ std::optional<bool> MainWindow::askVersionConflict(const Project& project, const
           {QStringLiteral("to"), tr("the open design")}};
       const QString text = qstr(diff_documents(*theirs, idleDocument(), rustStr(compactJson(options))));
       QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-      qInfo().noquote() << QStringLiteral("Save conflict: compare: %1").arg(lines.join(QStringLiteral(" | ")));
+      qInfo().noquote() << QStringLiteral("Save conflict: compare: %1")
+                               .arg(logname::text(lines.join(QStringLiteral(" | "))));
       showComparison(this, tr("Compare %1").arg(name), text);
     } catch (const std::exception& e) {
       showError(tr("Could not compare %1: %2").arg(name, errorText(e)));
@@ -323,7 +340,7 @@ QStringList MainWindow::recordRename(const Project& project, const QString& path
       return {};
     }
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(errorText(e)));
   }
   return {from}; // the old path goes with the version of the change
 }
@@ -342,18 +359,18 @@ MainWindow::VersionRecord MainWindow::recordVersion(const Project& project, cons
   } catch (const std::exception& e) {
     // No version was recorded. A caller preserving bytes before overwrite
     // must stop; an ordinary save still keeps the bytes it already wrote.
-    qWarning().noquote() << QStringLiteral("Version failed: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Version failed: %1").arg(logname::text(errorText(e)));
     return {tr("Saved %1, but the version could not be recorded: %2").arg(name, errorText(e)), true, false,
             tr("The version of %1 could not be recorded: %2").arg(name, errorText(e))};
   }
   QStringList warnings;
   for (const QJsonValue& warning : result.value(QStringLiteral("warnings")).toArray()) {
     warnings << mitcad::modelMessage(warning.toString());
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(warning.toString());
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning.toString()));
   }
   const QString skipped = result.value(QStringLiteral("skipped")).toString();
   if (!skipped.isEmpty()) {
-    qWarning().noquote() << QStringLiteral("Version not recorded: %1").arg(skipped);
+    qWarning().noquote() << QStringLiteral("Version not recorded: %1").arg(logname::text(skipped));
     return {tr("Saved %1, but the version was not recorded: %2").arg(name, skipped), true, false,
             tr("The version of %1 was not recorded: %2").arg(name, skipped)};
   }
@@ -361,13 +378,13 @@ MainWindow::VersionRecord MainWindow::recordVersion(const Project& project, cons
   const int number = versionCount(project, path);
   QString status;
   if (commit.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Version unchanged: %1 (v%2)").arg(name).arg(number);
+    qInfo().noquote() << QStringLiteral("Version unchanged: %1 (v%2)").arg(logname::file(name)).arg(number);
     status = number > 0 ? tr("Saved %1, no changes since version %2").arg(name).arg(number) : tr("Saved %1").arg(name);
   } else {
     qInfo().noquote() << QStringLiteral("Version recorded: %1 %2 v%3: %4")
-                             .arg(name, shortId(commit))
+                             .arg(logname::file(name), shortId(commit))
                              .arg(number)
-                             .arg(message.section(QLatin1Char('\n'), 0, 0));
+                             .arg(logname::text(message.section(QLatin1Char('\n'), 0, 0)));
     status = tr("Saved %1 as version %2 (%3)").arg(name).arg(number).arg(shortId(commit));
   }
   if (!warnings.isEmpty()) {
@@ -391,13 +408,14 @@ void MainWindow::rememberVersionBase(const Project& project, const QString& path
 
 void MainWindow::applyVersionRelease(const Project& project, const QString& path) {
   QString release;
-  // A design with unsaved changes is no release's content.
-  if (!isModified()) {
+  // A design with unsaved changes is no release's content; names its opening
+  // took from linked designs (mitcad#7823) are no such change.
+  if (!hasOwnChanges()) {
     try {
       const QJsonObject answer = vcs(project, withPath("release_of", path));
       release = answer.value(QStringLiteral("release")).toObject().value(QStringLiteral("name")).toString();
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Version release not read: %1").arg(errorText(e));
+      qWarning().noquote() << QStringLiteral("Version release not read: %1").arg(logname::text(errorText(e)));
     }
   }
   try {
@@ -409,9 +427,11 @@ void MainWindow::applyVersionRelease(const Project& project, const QString& path
     }
     const QString kept = answer.value(QStringLiteral("release")).toString();
     qInfo().noquote() << QStringLiteral("Version release of %1: %2")
-                             .arg(QFileInfo(path).fileName(), kept.isEmpty() ? QStringLiteral("none") : kept);
+                             .arg(logname::file(QFileInfo(path).fileName()),
+                                  kept.isEmpty() ? QStringLiteral("none") : logname::text(kept));
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Version release not given to the design: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Version release not given to the design: %1")
+                                .arg(logname::text(errorText(e)));
     return;
   }
   // A drawing shown draws its {release} field again.
@@ -427,7 +447,7 @@ VersionReleaseResult MainWindow::markVersionRelease(const QString& file, const F
     return {false, tr("%1 has no version history: %2").arg(fileName, why)};
   }
   // A sync moves the project's branch: the release waits for it.
-  m_remote->waitForBranch();
+  waitForBranchOf(file);
   const std::optional<QString> author = versionAuthor(**project);
   if (!author) {
     qInfo().noquote() << QStringLiteral("Mark as Release cancelled: no author");
@@ -442,19 +462,19 @@ VersionReleaseResult MainWindow::markVersionRelease(const QString& file, const F
                              {QStringLiteral("author"), *author}});
   } catch (const std::exception& e) {
     const QString failure = tr("Could not mark %1 of %2 as a release: %3").arg(version.label(), fileName, errorText(e));
-    qWarning().noquote() << failure;
+    qWarning().noquote() << logname::text(failure);
     return {false, failure};
   }
   for (const QJsonValue& warning : answer.value(QStringLiteral("warnings")).toArray()) {
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(warning.toString());
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning.toString()));
   }
   const QJsonObject release = answer.value(QStringLiteral("release")).toObject();
   const QString releaseName = release.value(QStringLiteral("name")).toString();
   const QString commit = answer.value(QStringLiteral("commit")).toString();
   const bool created = answer.value(QStringLiteral("created")).toBool();
   qInfo().noquote() << QStringLiteral("Release %1: %2 of %3 %4%5")
-                           .arg(created ? QStringLiteral("marked") : QStringLiteral("made current"), releaseName,
-                                fileName, version.labelWithId(),
+                           .arg(created ? QStringLiteral("marked") : QStringLiteral("made current"),
+                                logname::text(releaseName), logname::file(fileName), version.labelWithId(),
                                 commit.isEmpty() ? QString() : QStringLiteral(", recorded as %1").arg(shortId(commit)));
   const QString status = created ? tr("Marked %1 of %2 as release %3, the current release.")
                                        .arg(version.label(), fileName, releaseName)
@@ -462,7 +482,7 @@ VersionReleaseResult MainWindow::markVersionRelease(const QString& file, const F
                                        .arg(releaseName, version.label(), fileName);
   if (!commit.isEmpty()) {
     // Sent to the project's remote, if it has one, as Save's version.
-    m_remote->versionRecorded(file);
+    sendVersionOf(file);
   }
   // The open design, when it is the file and has that content, is that
   // release now.
@@ -473,6 +493,174 @@ VersionReleaseResult MainWindow::markVersionRelease(const QString& file, const F
   return {true, status};
 }
 
+// ---------------------------------------------------------------------------
+// Milestones (mitcad#8118)
+
+VersionMilestoneResult MainWindow::changeMilestone(const QString& file, QJsonObject change, const QString& status,
+                                                   const std::function<QString(const QString& why)>& failure) {
+  const QString fileName = QFileInfo(file).fileName();
+  const QString command = change.value(QStringLiteral("cmd")).toString();
+  QString why;
+  const std::optional<rust::Box<Project>> project = versionedProject(file, &why);
+  if (!project) {
+    return {false, failure(why)};
+  }
+  // A sync moves the project's branch: the milestone waits for it.
+  waitForBranchOf(file);
+  const std::optional<QString> author = versionAuthor(**project);
+  if (!author) {
+    qInfo().noquote() << QStringLiteral("Milestone not changed: no author");
+    return {false, QString()};
+  }
+  change.insert(QStringLiteral("path"), file);
+  change.insert(QStringLiteral("author"), *author);
+  QJsonObject answer;
+  try {
+    answer = vcs(**project, change);
+  } catch (const std::exception& e) {
+    const QString failed = failure(errorText(e));
+    qWarning().noquote() << logname::text(failed);
+    return {false, failed};
+  }
+  for (const QJsonValue& warning : answer.value(QStringLiteral("warnings")).toArray()) {
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning.toString()));
+  }
+  const QJsonObject milestone = answer.value(QStringLiteral("milestone")).toObject();
+  const QString commit = answer.value(QStringLiteral("commit")).toString();
+  const QString done = command == QLatin1String("mark_milestone")     ? QStringLiteral("marked")
+                       : command == QLatin1String("rename_milestone") ? QStringLiteral("renamed")
+                                                                      : QStringLiteral("removed");
+  qInfo().noquote() << QStringLiteral("Milestone %1: %2 of %3 v%4%5")
+                           .arg(done, logname::text(milestone.value(QStringLiteral("name")).toString()),
+                                logname::file(fileName),
+                                QString::number(milestone.value(QStringLiteral("number")).toInt()),
+                                commit.isEmpty() ? QString() : QStringLiteral(", recorded as %1").arg(shortId(commit)));
+  if (!commit.isEmpty()) {
+    // Sent to the project's remote, if it has one, as Save's version.
+    sendVersionOf(file);
+    showMilestonesOfLinks();
+  }
+  return {true, status};
+}
+
+void MainWindow::waitForBranchOf(const QString& file) {
+  const ProjectState place = projectOfFile(file);
+  m_remote->waitForBranch(!place.hasHistory() || isCurrentProject(place) ? QString() : place.root);
+}
+
+void MainWindow::sendVersionOf(const QString& file) {
+  const ProjectState place = projectOfFile(file);
+  if (!place.hasHistory() || isCurrentProject(place)) {
+    m_remote->versionRecorded(file);
+  } else {
+    sendPanelProjectVersions(place.root);
+  }
+}
+
+bool MainWindow::markSavedMilestone(const QString& file, const QString& name, const QString& note) {
+  const QString fileName = QFileInfo(file).fileName();
+  const auto failure = [&](const QString& why) {
+    return tr("Saved %1, but its version could not be marked as the milestone %2: %3").arg(fileName, name, why);
+  };
+  FileVersion latest;
+  QString why;
+  if (const std::optional<rust::Box<Project>> project = versionedProject(file, &why)) {
+    try {
+      const std::vector<FileVersion> versions = fileVersions(vcs(**project, withPath("history", file)));
+      const bool recorded = !vcs(**project, withPath("status", file)).value(QStringLiteral("modified")).toBool(true);
+      if (recorded && !versions.empty()) {
+        latest = versions.front();
+      } else {
+        why = tr("no version of it was recorded");
+      }
+    } catch (const std::exception& e) {
+      why = errorText(e);
+    }
+  }
+  if (latest.id.isEmpty()) {
+    qWarning().noquote() << QStringLiteral("Milestone not marked: %1").arg(logname::text(why));
+    showError(failure(why));
+    return false;
+  }
+  const VersionMilestoneResult result =
+      changeMilestone(file,
+                      {{QStringLiteral("cmd"), QStringLiteral("mark_milestone")},
+                       {QStringLiteral("rev"), latest.id},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("note"), note}},
+                      tr("Saved %1: version %2 is the milestone %3.").arg(fileName, QString::number(latest.number), name),
+                      failure);
+  if (!result.done) {
+    if (!result.message.isEmpty()) {
+      showError(result.message);
+    }
+    return false;
+  }
+  // A problem the save told stays in sight.
+  if (m_statusLevel != NoticeLevel::Error) {
+    showHint(result.message);
+  }
+  return true;
+}
+
+QStringList MainWindow::milestoneNames(const QString& file) const {
+  QStringList names;
+  if (const std::optional<rust::Box<Project>> project = versionedProject(file)) {
+    try {
+      for (const FileMilestone& milestone : fileMilestones(vcs(**project, withPath("milestones", file)))) {
+        names << milestone.name;
+      }
+    } catch (const std::exception& e) {
+      // The mark itself refuses a name that is taken.
+      qWarning().noquote() << QStringLiteral("Milestones not read: %1").arg(logname::text(errorText(e)));
+    }
+  }
+  return names;
+}
+
+QHash<QString, QString> MainWindow::milestonesOfLinks(const QVector<TakenLink>& links) const {
+  QHash<QString, QString> found;
+  // The files a design's links are followed to are in its own project.
+  const std::optional<rust::Box<Project>> project =
+      links.isEmpty() ? std::nullopt : versionedProject(editedDesignFile());
+  if (!project) {
+    return found;
+  }
+  QHash<QString, QString> asked; // by file and digest
+  for (const TakenLink& link : links) {
+    const QString key = link.digest + QLatin1Char(' ') + link.file;
+    if (!asked.contains(key)) {
+      QString name;
+      try {
+        QJsonObject query = withPath("milestone_of", link.file);
+        query.insert(QStringLiteral("digest"), link.digest);
+        name = vcs(**project, query).value(QStringLiteral("milestone")).toObject().value(QStringLiteral("name")).toString();
+      } catch (const std::exception& e) {
+        qWarning().noquote() << QStringLiteral("Milestone of %1 not read: %2")
+                                    .arg(logname::file(QFileInfo(link.file).fileName()), logname::text(errorText(e)));
+      }
+      asked.insert(key, name);
+    }
+    if (const QString name = asked.value(key); !name.isEmpty()) {
+      found.insert(link.component, name);
+    }
+  }
+  return found;
+}
+
+void MainWindow::showMilestonesOfLinks() {
+  QList<MainWindow*> windows;
+  if (m_windowManager != nullptr) {
+    windows = m_windowManager->windows();
+  }
+  if (!windows.contains(this)) {
+    windows << this;
+  }
+  for (MainWindow* window : std::as_const(windows)) {
+    window->followChangedLinks();
+  }
+}
+
 QString MainWindow::followRename(const Project& project, const QString& path) {
   try {
     const QJsonObject answer = vcs(project, withPath("follow_rename", path));
@@ -481,14 +669,36 @@ QString MainWindow::followRename(const Project& project, const QString& path) {
       return {};
     }
     qInfo().noquote() << QStringLiteral("Renamed from %1%2")
-                             .arg(from, answer.value(QStringLiteral("display_moved")).toBool()
+                             .arg(logname::file(from), answer.value(QStringLiteral("display_moved")).toBool()
                                             ? QStringLiteral(": its display state moved along")
                                             : QString());
     return QDir::cleanPath(QDir(projectRoot(project)).filePath(from));
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(errorText(e)));
     return {};
   }
+}
+
+QJsonObject MainWindow::savedVersion() const {
+  if (m_filePath.isEmpty() || isModified()) {
+    return {};
+  }
+  const auto day = [](const QDateTime& time) { return time.toLocalTime().date().toString(Qt::ISODate); };
+  if (const std::optional<rust::Box<Project>> project = versionedProject(m_filePath)) {
+    try {
+      const std::vector<FileVersion> versions = fileVersions(vcs(**project, withPath("history", m_filePath)));
+      const bool recorded =
+          !vcs(**project, withPath("status", m_filePath)).value(QStringLiteral("modified")).toBool(true);
+      if (recorded && !versions.empty() && !versions.front().deleted()) {
+        return {{QStringLiteral("number"), versions.front().number},
+                {QStringLiteral("date"), day(versions.front().time)}};
+      }
+    } catch (const std::exception& e) {
+      qWarning().noquote() << QStringLiteral("Version of the design not read: %1").arg(logname::text(errorText(e)));
+    }
+  }
+  const QFileInfo file(m_filePath);
+  return file.exists() ? QJsonObject{{QStringLiteral("date"), day(file.lastModified())}} : QJsonObject();
 }
 
 void MainWindow::updateVersionStatus() {
@@ -498,9 +708,9 @@ void MainWindow::updateVersionStatus() {
     try {
       const QJsonObject info = vcs(**project, {{QStringLiteral("cmd"), QStringLiteral("info")}});
       const QString root = info.value(QStringLiteral("root")).toString();
-      const QString name = QFileInfo(root).fileName();
+      const QString name = logname::project(QFileInfo(root).fileName());
       const QString branch = info.value(QStringLiteral("branch")).isString()
-                                 ? info.value(QStringLiteral("branch")).toString()
+                                 ? logname::text(info.value(QStringLiteral("branch")).toString())
                                  : QStringLiteral("detached");
       const QJsonArray versions =
           vcs(**project, withPath("history", m_filePath)).value(QStringLiteral("versions")).toArray();
@@ -508,7 +718,7 @@ void MainWindow::updateVersionStatus() {
       logged = versions.isEmpty() ? QStringLiteral("%1, %2, no version").arg(name, branch)
                                   : QStringLiteral("%1, %2, v%3").arg(name, branch).arg(versions.size());
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Version warning: %1").arg(errorText(e));
+      qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(errorText(e)));
     }
   }
   if (logged != m_loggedVersionStatus) {
@@ -531,7 +741,8 @@ void MainWindow::createRemote() {
   RemoteController::Host host;
   host.projectRoot = [this] { return projectRootWithHistory(); };
   host.filePath = [this] { return m_filePath; };
-  host.modified = [this] { return isModified(); };
+  host.modified = [this] { return hasOwnChanges(); }; // (mitcad#7823)
+  host.titleBlockChanged = [this] { return titleBlockChanged(); };
   host.save = [this] { return save(); };
   host.author = [this](const Project& project) { return versionAuthor(project); };
   host.open = [this](const QString& path, QString& error) { return openFile(path, error); };
@@ -540,6 +751,9 @@ void MainWindow::createRemote() {
       rememberVersionBase(**project, m_filePath);
     }
     updateVersionStatus();
+    // The others' milestones came along, without a change of a linked file
+    // (mitcad#8118).
+    showMilestonesOfLinks();
   };
   host.status = [this](const QString& message, bool error) {
     if (error) {
@@ -630,7 +844,8 @@ void MainWindow::createRemote() {
 void MainWindow::showVersionHistory() {
   QString why;
   if (m_filePath.isEmpty() || !versionedProject(m_filePath, &why)) {
-    qInfo().noquote() << QStringLiteral("Version History: no version history for %1").arg(documentName());
+    qInfo().noquote() << QStringLiteral("Version History: no version history for %1")
+                             .arg(logname::design(documentName()));
     QMessageBox box(QMessageBox::Question, tr("Version History"),
                     tr("%1 has no version history.").arg(documentName()), QMessageBox::Cancel, this);
     if (m_filePath.isEmpty() && m_project.hasHistory()) {
@@ -648,9 +863,56 @@ void MainWindow::showVersionHistory() {
     }
     return;
   }
-  const QString file = m_filePath;
+  showVersionsOf(m_filePath);
+}
+
+void MainWindow::showVersionHistory(const QString& design) {
+  const QString file = design; // the window's own path may change below
+  MainWindow* holder = !m_filePath.isEmpty() && sameFile(m_filePath, file) ? this
+                       : m_windowManager != nullptr                        ? m_windowManager->findByPath(file)
+                                                                           : nullptr;
+  if (holder == this) {
+    showVersionHistory();
+    return;
+  }
+  if (holder != nullptr) {
+    // Open in another window or tab: brought forward, its own history.
+    QString error;
+    if (MainWindow* shown = m_windowManager->openFile(this, file, error)) {
+      shown->showVersionHistory();
+    } else if (!error.isEmpty()) {
+      sheetWarning(this, tr("Version History"), error);
+    }
+    return;
+  }
+  if (!QFileInfo(file).isFile()) {
+    sheetWarning(this, tr("Version History"),
+                 tr("Could not open %1:\n%2").arg(QDir::toNativeSeparators(file), tr("The file does not exist.")));
+    return;
+  }
+  QString why;
+  if (!versionedProject(file, &why)) {
+    qInfo().noquote() << QStringLiteral("Version History: no version history for %1").arg(logname::file(file));
+    sheetInformation(this, tr("Version History"),
+                     tr("%1 has no version history: %2").arg(QFileInfo(file).fileName(), why));
+    return;
+  }
+  showVersionsOf(file);
+}
+
+void MainWindow::showVersionsOf(const QString& design) {
+  const QString file = design; // the window's own path may change below
+  // A design that is not this window's is not read: no comparison with it
+  // and no rows of its Browser (mitcad#8207).
+  const bool open = !m_filePath.isEmpty() && sameFile(m_filePath, file);
   VersionHistoryHost host;
-  host.compareWithOpen = [this, file](const FileVersion& version) { return compareWithOpenDesign(file, version); };
+  if (open) {
+    host.compareWithOpen = [this, file](const FileVersion& version) { return compareWithOpenDesign(file, version); };
+    // mitcad#7223.
+    host.selectCam = [this](const QJsonObject& target) {
+      return m_controller != nullptr && m_controller->revealCam(target);
+    };
+  }
   host.compareGeometry = [this, file](const FileVersion* before, const FileVersion& version) {
     return compareVersionGeometry(file, before, version);
   };
@@ -661,12 +923,48 @@ void MainWindow::showVersionHistory() {
   host.markRelease = [this, file](const FileVersion& version, const QString& name) {
     return markVersionRelease(file, version, name);
   };
+  // mitcad#8118.
+  const auto shown = [this](const VersionMilestoneResult& result) {
+    if (result.done) {
+      showHint(result.message);
+    }
+    return result;
+  };
+  const QString fileName = QFileInfo(file).fileName();
+  host.markMilestone = [this, file, fileName, shown](const FileVersion& version, const QString& name,
+                                                     const QString& note) {
+    return shown(changeMilestone(
+        file,
+        {{QStringLiteral("cmd"), QStringLiteral("mark_milestone")},
+         {QStringLiteral("rev"), version.id},
+         {QStringLiteral("name"), name},
+         {QStringLiteral("note"), note}},
+        tr("Marked %1 of %2 as the milestone %3.").arg(version.label(), fileName, name), [&](const QString& why) {
+          return tr("Could not mark %1 of %2 as a milestone: %3").arg(version.label(), fileName, why);
+        }));
+  };
+  host.renameMilestone = [this, file, shown](const FileMilestone& milestone, const QString& name) {
+    return shown(changeMilestone(
+        file,
+        {{QStringLiteral("cmd"), QStringLiteral("rename_milestone")},
+         {QStringLiteral("id"), milestone.id},
+         {QStringLiteral("name"), name}},
+        tr("Renamed the milestone %1 to %2.").arg(milestone.name, name),
+        [&](const QString& why) { return tr("Could not rename the milestone %1: %2").arg(milestone.name, why); }));
+  };
+  host.removeMilestone = [this, file, shown](const FileMilestone& milestone) {
+    return shown(changeMilestone(
+        file,
+        {{QStringLiteral("cmd"), QStringLiteral("remove_milestone")}, {QStringLiteral("id"), milestone.id}},
+        tr("Removed the milestone %1; its version stays.").arg(milestone.name),
+        [&](const QString& why) { return tr("Could not remove the milestone %1: %2").arg(milestone.name, why); }));
+  };
   VersionHistoryDialog::Choice choice = VersionHistoryDialog::Choice::None;
   FileVersion chosen;
   int count = 0;
   {
     // The window and its thread are gone before the choice is carried out.
-    VersionHistoryDialog dialog(this, file, isModified(), host);
+    VersionHistoryDialog dialog(this, file, open && isModified(), host);
     prepareModal(&dialog);
     execDialog(&dialog);
     choice = dialog.choice();
@@ -675,10 +973,14 @@ void MainWindow::showVersionHistory() {
   }
   switch (choice) {
   case VersionHistoryDialog::Choice::Open:
-    openVersion(file, chosen);
+    openChosenVersion(file, chosen, open);
     break;
   case VersionHistoryDialog::Choice::Restore:
-    restoreVersion(file, chosen, count + 1);
+    if (open) {
+      restoreVersion(file, chosen, count + 1);
+    } else {
+      restoreClosedVersion(file, chosen, count + 1);
+    }
     break;
   case VersionHistoryDialog::Choice::None:
     qInfo().noquote() << QStringLiteral("Version History closed");
@@ -686,27 +988,28 @@ void MainWindow::showVersionHistory() {
   }
 }
 
-QString MainWindow::compareWithOpenDesign(const QString& file, const FileVersion& version) {
+VersionComparisonAnswer MainWindow::compareWithOpenDesign(const QString& file, const FileVersion& version) {
   try {
     // Read from its commit, nothing computed; the open design as it is.
     const rust::Box<Project> project = open_project(rustStr(file.toUtf8()));
     const rust::Box<Document> old =
         load_version(*project, rustStr(version.id.toUtf8()), rustStr(file.toUtf8()));
     // For a person (mitcad#1741): names, no internal ids.
-    const QJsonObject options{{QStringLiteral("text"), true}, {QStringLiteral("plain"), true}};
-    return qstr(diff_documents(*old, idleDocument(), rustStr(compactJson(options))));
+    const QJsonObject options{{QStringLiteral("plain"), true}};
+    return comparisonAnswer(diff_documents(*old, idleDocument(), rustStr(compactJson(options))));
   } catch (const std::exception& e) {
-    return tr("Could not compare them: %1").arg(errorText(e));
+    return {tr("Could not compare them: %1").arg(errorText(e)), QJsonObject()};
   }
 }
 
-std::optional<QString> MainWindow::compareVersionGeometry(const QString& file, const FileVersion* before,
-                                                         const FileVersion& version) {
+std::optional<VersionComparisonAnswer> MainWindow::compareVersionGeometry(const QString& file,
+                                                                          const FileVersion* before,
+                                                                          const FileVersion& version) {
   const QByteArray path = file.toUtf8();
   const QByteArray id = version.id.toUtf8();
   const QByteArray beforeId = before != nullptr ? before->id.toUtf8() : QByteArray();
-  const QByteArray options = compactJson(
-      {{QStringLiteral("text"), true}, {QStringLiteral("geometry"), true}, {QStringLiteral("plain"), true}});
+  const QByteArray options =
+      compactJson({{QStringLiteral("geometry"), true}, {QStringLiteral("plain"), true}});
   // The versions take what the result store has (P7d).
   const QByteArray store = resultStoreDirectory().toUtf8();
   const QByteArray buildId = resultStoreBuildId().toUtf8();
@@ -714,12 +1017,13 @@ std::optional<QString> MainWindow::compareVersionGeometry(const QString& file, c
   const QString labels = before != nullptr ? tr("%1 and %2").arg(before->label(), version.label())
                                            : tr("%1 and the open design").arg(version.label());
   Document& open = *m_document;
-  QString text;
+  VersionComparisonAnswer answer;
   const bool done = runJob(QStringLiteral("compare"), tr("Comparing %1").arg(labels), [&](ModelJob& job) {
     // A project of the worker's own: a project is used by one thread.
     const rust::Box<Project> project = open_project(rustStr(path));
     const auto computed = [&](const QByteArray& rev, const QString& name) {
       job.setStage(tr("Computing %1").arg(name));
+      const OpeningDesign opening; // the memory guard's words (mitcad#7468)
       rust::Box<Document> document = load_version(*project, rustStr(rev), rustStr(path));
       document->set_result_store(rustStr(store), rustStr(buildId), rustStr(storeLabel));
       {
@@ -731,23 +1035,44 @@ std::optional<QString> MainWindow::compareVersionGeometry(const QString& file, c
     const rust::Box<Document> to = computed(id, version.label());
     if (before != nullptr) {
       const rust::Box<Document> from = computed(beforeId, before->label());
-      text = qstr(diff_documents(*from, *to, rustStr(options)));
+      answer = comparisonAnswer(diff_documents(*from, *to, rustStr(options)));
     } else {
       // The open design's bodies as last computed; read on the worker,
       // which has the document during the job.
       job.setStage(tr("Comparing %1").arg(labels));
-      text = qstr(diff_documents(*to, open, rustStr(options)));
+      answer = comparisonAnswer(diff_documents(*to, open, rustStr(options)));
     }
   });
   if (!done) {
     return std::nullopt;
   }
-  return text;
+  return answer;
 }
 
-void MainWindow::openVersion(const QString& file, const FileVersion& version) {
+void MainWindow::openChosenVersion(const QString& file, const FileVersion& version, bool open) {
+  const QPointer<MainWindow> guard(this);
+  QString error;
+  if (open || m_windowManager == nullptr) {
+    openVersion(file, version, error);
+  } else {
+    // The design is not this window's: the version goes where the Start
+    // page's Open puts a design (mitcad#8207).
+    m_windowManager->openUnsaved(
+        this, QStringLiteral("%1 %2").arg(QFileInfo(file).completeBaseName(), version.label()),
+        [&file, &version](MainWindow& target, QString& failure) { return target.openVersion(file, version, failure); },
+        error);
+  }
+  if (guard && !error.isEmpty()) {
+    const QString message = tr("Could not open %1 of %2:\n%3").arg(version.label(), QFileInfo(file).fileName(), error);
+    qWarning().noquote() << logname::text(message);
+    sheetWarning(this, tr("MitCad"), message);
+  }
+}
+
+bool MainWindow::openVersion(const QString& file, const FileVersion& version, QString& error) {
+  error.clear();
   if (!maybeSave()) {
-    return;
+    return false;
   }
   const QString name = QStringLiteral("%1 %2").arg(QFileInfo(file).completeBaseName(), version.label());
   const QByteArray path = file.toUtf8();
@@ -770,8 +1095,9 @@ void MainWindow::openVersion(const QString& file, const FileVersion& version) {
     for (const rust::String& warning : document->load_warnings()) {
       warnings << qstr(warning);
     }
-    // As recorded: nothing to save until it changes.
-    markDocumentSaved(*document);
+    // As recorded: nothing to save until it changes. Not marked (logged,
+    // mitcad#4281), it opens as changed.
+    markSavedState(*document, name);
     // The release that has its content (mitcad#3548), for its drawings'
     // {release} field; none for a version no release has.
     try {
@@ -789,50 +1115,93 @@ void MainWindow::openVersion(const QString& file, const FileVersion& version) {
     }
     return document;
   };
-  QString error;
   if (!installDocument(name, QString(), read, error)) {
     if (error.isEmpty()) {
-      qInfo().noquote() << QStringLiteral("Opening %1 cancelled").arg(name);
+      qInfo().noquote() << QStringLiteral("Opening %1 cancelled").arg(logname::file(name));
       showHint(tr("Opening %1 canceled.").arg(name));
-    } else {
-      const QString message =
-          tr("Could not open %1 of %2:\n%3").arg(version.label(), QFileInfo(file).fileName(), error);
-      qWarning().noquote() << message;
-      sheetWarning(this, tr("MitCad"), message);
     }
-    return;
+    return false;
   }
   m_documentName = name;
   // Save As offers the project's folder.
   m_projectDir = root;
   updateWindowTitle();
   for (const QString& warning : std::as_const(warnings)) {
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(warning);
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning));
   }
   qInfo().noquote() << QStringLiteral("Opened version %1 of %2 as %3")
-                           .arg(version.labelWithId(), QFileInfo(file).fileName(), name);
+                           .arg(version.labelWithId(), logname::file(QFileInfo(file).fileName()), logname::file(name));
   if (release.isEmpty()) {
     showHint(tr("Opened %1 of %2 as a new design; Save As keeps it as a file of its own.")
                  .arg(version.label(), QFileInfo(file).fileName()));
   } else {
-    qInfo().noquote() << QStringLiteral("Opened version %1 is release %2").arg(version.label(), release);
+    qInfo().noquote() << QStringLiteral("Opened version %1 is release %2").arg(version.label(), logname::text(release));
     showHint(tr("Opened %1 of %2, release %3, as a new design; Save As keeps it as a file of its own.")
                  .arg(version.label(), QFileInfo(file).fileName(), release));
   }
   // A version saved elsewhere gets its preview here.
   saveVersionThumbnail(version.blob);
+  return true;
 }
 
-void MainWindow::restoreVersion(const QString& file, const FileVersion& version, int next) {
+void MainWindow::restoreClosedVersion(const QString& file, const FileVersion& version, int next) {
+  const QString name = QFileInfo(file).fileName();
+  // Asked before the design is read, which may take long.
+  if (!askRestoreVersion(this, name, version.labelWithId(), version.time.toString(QStringLiteral("yyyy-MM-dd HH:mm")),
+                         next, false)) {
+    return;
+  }
+  // Restore writes the file: the design opens first, where Open puts it, so
+  // that its edit lock, a newer version on the server and the window that
+  // shows the result are those of an open design (mitcad#8207).
+  const QPointer<MainWindow> guard(this);
+  QString error;
+  QPointer<MainWindow> target;
+  if (m_windowManager != nullptr) {
+    target = m_windowManager->openFile(this, file, error);
+  } else if (maybeSave() && openFile(file, error)) {
+    target = this;
+  }
+  if (target == nullptr) {
+    if (guard && !error.isEmpty()) {
+      const QString message = tr("Could not open %1:\n%2").arg(QDir::toNativeSeparators(file), error);
+      qWarning().noquote() << logname::text(message);
+      sheetWarning(this, tr("MitCad"), message);
+    } else if (guard) {
+      showHint(tr("Restore canceled."));
+    }
+    return;
+  }
+  const bool settled = target->m_locks == nullptr || target->m_locks->waitUntilTaken();
+  if (target == nullptr) {
+    return;
+  }
+  if (!settled) {
+    qInfo().noquote() << QStringLiteral("Restore: cancelled while taking the edit lock");
+    target->showHint(tr("Restore canceled."));
+    return;
+  }
+  target->restoreVersion(file, version, next, true);
+}
+
+void MainWindow::restoreVersion(const QString& file, const FileVersion& version, int next, bool asked) {
   // Restore writes the file: not while someone else edits it (mitcad#89).
   if (refuseReadOnly(QStringLiteral("restore %1").arg(version.label()))) {
     return;
   }
+  // The restored design replaces the open one (mitcad#6418).
+  if (sameFile(m_filePath, file) && !mayDropTitleBlock()) {
+    return;
+  }
   const QString name = QFileInfo(file).fileName();
   const bool modified = sameFile(m_filePath, file) && isModified();
+  // Asked before the design opened (restoreClosedVersion): its opening made
+  // no change of the user's to ask about.
   const std::optional<bool> saveFirst =
-      askRestoreVersion(this, name, version.labelWithId(),
-                        version.time.toString(QStringLiteral("yyyy-MM-dd HH:mm")), next, modified);
+      asked && !hasOwnChanges()
+          ? std::optional<bool>(false)
+          : askRestoreVersion(this, name, version.labelWithId(),
+                              version.time.toString(QStringLiteral("yyyy-MM-dd HH:mm")), next, modified);
   if (!saveFirst) {
     return;
   }
@@ -884,7 +1253,8 @@ void MainWindow::restoreVersion(const QString& file, const FileVersion& version,
                       .arg(name, recorded.failure));
         return;
       }
-      qInfo().noquote() << QStringLiteral("Restore: %1 changed outside MitCad, recorded first").arg(name);
+      qInfo().noquote() << QStringLiteral("Restore: %1 changed outside MitCad, recorded first")
+                               .arg(logname::file(name));
     }
   } catch (const std::exception& e) {
     showError(tr("Could not check %1 before restoring: %2. Restore canceled.").arg(name, errorText(e)));
@@ -900,14 +1270,14 @@ void MainWindow::restoreVersion(const QString& file, const FileVersion& version,
                              {QStringLiteral("author"), *author}});
   } catch (const std::exception& e) {
     const QString failure = tr("Could not restore %1 of %2:\n%3").arg(version.label(), name, errorText(e));
-    qWarning().noquote() << failure;
+    qWarning().noquote() << logname::text(failure);
     sheetWarning(this, tr("MitCad"), failure);
     return;
   }
   QStringList warnings;
   for (const QJsonValue& warning : result.value(QStringLiteral("warnings")).toArray()) {
     warnings << mitcad::modelMessage(warning.toString());
-    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(warning.toString());
+    qWarning().noquote() << QStringLiteral("Version warning: %1").arg(logname::text(warning.toString()));
   }
   const QString skipped = result.value(QStringLiteral("skipped")).toString();
   const QString commit = result.value(QStringLiteral("commit")).toString();
@@ -915,16 +1285,16 @@ void MainWindow::restoreVersion(const QString& file, const FileVersion& version,
   QString status;
   bool problem = false;
   if (!skipped.isEmpty()) {
-    qWarning().noquote() << QStringLiteral("Version not recorded: %1").arg(skipped);
+    qWarning().noquote() << QStringLiteral("Version not recorded: %1").arg(logname::text(skipped));
     status = tr("Restored %1 of %2 into the file, but the version was not recorded: %3")
                  .arg(version.label(), name, skipped);
     problem = true;
   } else if (commit.isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Version unchanged: %1 (v%2)").arg(name).arg(number);
+    qInfo().noquote() << QStringLiteral("Version unchanged: %1 (v%2)").arg(logname::file(name)).arg(number);
     status = tr("%1 of %2 is the latest version's design already.").arg(version.label(), name);
   } else {
     qInfo().noquote() << QStringLiteral("Version restored: %1 %2 as v%3 (%4)")
-                             .arg(name, version.labelWithId())
+                             .arg(logname::file(name), version.labelWithId())
                              .arg(number)
                              .arg(shortId(commit));
     status = tr("Restored %1 of %2 as version %3 (%4).").arg(version.label(), name).arg(number).arg(shortId(commit));
@@ -955,7 +1325,7 @@ void MainWindow::restoreVersion(const QString& file, const FileVersion& version,
 void MainWindow::saveVersionCopy(QWidget* parent, const QString& file, const FileVersion& version) {
   const QFileInfo info(file);
   const QString suggested = QStringLiteral("%1 %2.mitcad").arg(info.completeBaseName(), version.label());
-  qInfo().noquote() << QStringLiteral("Save Copy As dialog: %1").arg(suggested);
+  qInfo().noquote() << QStringLiteral("Save Copy As dialog: %1").arg(logname::file(suggested));
   QString chosen;
   // In its project: the project, folder and name chosen in the project
   // picker (mitcad#176); Another Folder... the file dialog.
@@ -1001,47 +1371,61 @@ void MainWindow::saveVersionCopy(QWidget* parent, const QString& file, const Fil
     return;
   }
   // The version as recorded, nothing computed: in a project its B-rep data
-  // goes to the project's store, elsewhere into the file (P12a).
+  // goes to the project's store, elsewhere into the file (P12a). Its links
+  // keep their targets from the copy's folder too (mitcad#6254), or in
+  // another project their copies there, asked first (mitcad#6383).
+  const ProjectState place = projectOfFile(target);
+  CopiedDesignFiles copied{};
   try {
-    const rust::Box<Project> project = open_project(rustStr(file.toUtf8()));
-    const rust::Box<Document> document =
-        load_version(*project, rustStr(version.id.toUtf8()), rustStr(file.toUtf8()));
-    document->save_design(rustStr(target.toUtf8()), "auto");
+    const QByteArray from = file.toUtf8();
+    const QByteArray to = target.toUtf8();
+    const rust::Box<Project> project = open_project(rustStr(from));
+    rust::Box<Document> document = load_version(*project, rustStr(version.id.toUtf8()), rustStr(from));
+    const std::optional<bool> bring =
+        askBringLinked(parent, tr("Save Copy As"), pathList(document->designs_to_bring(rustStr(from), rustStr(to))),
+                       target);
+    if (!bring) {
+      qInfo().noquote() << QStringLiteral("Save Copy As cancelled");
+      return;
+    }
+    if (place.hasHistory()) {
+      // A sync of that project's branch ends first.
+      m_remote->waitForBranch(isCurrentProject(place) ? QString() : place.root);
+    }
+    copied = document->save_design_copy(rustStr(from), rustStr(to), "auto", *bring);
   } catch (const std::exception& e) {
     const QString failure = tr("Could not save %1 of %2 as %3:\n%4")
                                 .arg(version.label(), name, QDir::toNativeSeparators(target), errorText(e));
-    qWarning().noquote() << failure;
+    qWarning().noquote() << logname::text(failure);
     sheetWarning(parent, tr("Save Copy As"), failure);
     return;
   }
-  qInfo().noquote() << QStringLiteral("Saved a copy of %1 %2 as %3").arg(name, version.labelWithId(), target);
+  qInfo().noquote() << QStringLiteral("Saved a copy of %1 %2 as %3")
+                           .arg(logname::file(name), version.labelWithId(), logname::file(target));
   VersionRecord status;
   status.status = tr("Saved %1 of %2 as %3.").arg(version.label(), name, QDir::toNativeSeparators(target));
-  // In a project with version history the copy is a version of its own.
+  // In a project with version history the copy is a version of its own,
+  // with the linked designs brought along.
+  bool recorded = false;
   if (const std::optional<rust::Box<Project>> project = versionedProject(target)) {
     if (const std::optional<QString> author = versionAuthor(**project)) {
       const QString copy = QFileInfo(target).fileName();
-      status = recordVersion(**project, target, {target},
+      status = recordVersion(**project, target, QStringList{target} + pathList(copied.brought),
                              tr("Save %1: a copy of %2 of %3 (%4)").arg(copy, version.label(), name, version.shortId),
                              *author);
+      recorded = true;
     }
   }
-  // The copy in the Projects panel.
-  refreshProjectsPanel();
-  if (status.problem) {
-    showError(status.status);
-  } else {
-    showHint(status.status);
-  }
+  finishDesignCopy(target, copied, status, recorded);
 }
 
-void MainWindow::saveVersionThumbnail(const QString& blob) {
+void MainWindow::saveVersionThumbnail(const QString& blob, const QImage& shown) {
   const QString path = versionThumbnailPath(blob);
   if (path.isEmpty() || QFileInfo::exists(path) || !m_viewer->isVisible()) {
     return;
   }
   // The view as it is now (with Mesa in tests and in session 0 too).
-  const QImage frame = m_viewer->grabFramebuffer();
+  const QImage frame = shown.isNull() ? m_viewer->grabPicture() : shown;
   if (frame.isNull()) {
     return;
   }

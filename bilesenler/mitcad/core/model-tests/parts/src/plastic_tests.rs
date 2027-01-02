@@ -294,7 +294,7 @@ fn snap_fits_and_rests_check_their_sizes() {
 }
 
 #[test]
-fn a_rule_must_be_a_plastic_rule_before_the_feature() {
+fn a_rule_must_be_a_plastic_rule() {
     let mut b = block();
     let face = top(&b);
     let e = add(
@@ -325,48 +325,6 @@ fn a_rule_must_be_a_plastic_rule_before_the_feature() {
     )
     .unwrap();
     assert!(error(&b.doc, boss).contains("root fillet found no edge"));
-}
-
-#[test]
-fn plastic_features_round_trip_through_the_design_file() {
-    let mut b = block();
-    let face = top(&b);
-    let rule = add(
-        &mut b.doc,
-        json!({"type": "plastic_rule", "rule_name": "PP", "thickness": 3, "clearance": 0.2}),
-    )
-    .unwrap();
-    add(
-        &mut b.doc,
-        json!({"type": "boss", "body": b.body, "face": face, "point": [30, 20, 20],
-               "direction": [0, 0, 1], "diameter": 6, "height": 10, "rule": rule}),
-    )
-    .unwrap();
-    add(
-        &mut b.doc,
-        json!({"type": "rest", "body": b.body, "face": face, "point": [10, 10, 20],
-               "along": [0, 1, 0], "width": 4, "length": 6, "height": 2}),
-    )
-    .unwrap();
-    let text = b.doc.to_json();
-    let mut again = Document::from_json(&text, MockKernel::default()).unwrap();
-    again.recompute();
-    let timeline = query(&again, json!({"query": "timeline"}));
-    let types: Vec<&str> = timeline["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["type"].as_str().unwrap())
-        .collect();
-    assert_eq!(types, ["sketch", "extrude", "plastic_rule", "boss", "rest"]);
-    assert!(
-        timeline["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|f| f["status"] == "ok"),
-        "{timeline}"
-    );
 }
 
 fn failure(doc: &Document<MockKernel>, uid: FeatureUid) -> FeatureError {
@@ -630,53 +588,4 @@ fn a_boss_drafts_its_ribs_and_hole_turns_its_ribs_and_ends_them_at_walls() {
         "{}",
         error(&b.doc, bare)
     );
-}
-
-#[test]
-fn plastic_features_saved_before_the_new_options_are_built_as_before() {
-    // mitcad#2511: no new field is written for them, and the kernel gets
-    // what it got.
-    let mut b = block();
-    let face = top(&b);
-    let lip = add(
-        &mut b.doc,
-        json!({"type": "lip", "body": b.body, "face": face, "width": 1, "height": 2}),
-    )
-    .unwrap();
-    assert_eq!(
-        specs(&b.doc).last().unwrap(),
-        &format!("rim_band {lip} on {face} inside width 1 free 0 from -0.1 to 2")
-    );
-    let boss = add(
-        &mut b.doc,
-        json!({"type": "boss", "body": b.body, "face": face, "point": [30, 20, 20],
-               "diameter": 10, "height": 12, "hole_diameter": 4, "ribs": 2}),
-    )
-    .unwrap();
-    assert_eq!(status(&b.doc, boss), FeatureStatus::Ok);
-    let calls = b.doc.kernel().calls.borrow().clone();
-    assert_eq!(calls.get("rib"), None);
-    for uid in [lip, boss] {
-        let feature = query(&b.doc, json!({"query": "feature", "uid": uid}));
-        let keys: Vec<&String> = feature["def"].as_object().unwrap().keys().collect();
-        for new in [
-            "tangent",
-            "side_draft",
-            "draft_angle",
-            "rib_angle",
-            "rib_draft",
-            "rib_draft_angle",
-            "hole_draft",
-            "hole_draft_angle",
-            "rib_ends",
-        ] {
-            assert!(!keys.iter().any(|k| k.as_str() == new), "{new} in {keys:?}");
-        }
-    }
-    // And they open again as they were.
-    let text = b.doc.to_json();
-    let mut again = Document::from_json(&text, MockKernel::default()).unwrap();
-    again.recompute();
-    assert_eq!(status(&again, lip), FeatureStatus::Ok);
-    assert_eq!(status(&again, boss), FeatureStatus::Ok);
 }

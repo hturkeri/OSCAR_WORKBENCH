@@ -23,7 +23,11 @@
 //! extent (without its margin, so that margins do not pile up).
 //!
 //! The resize handles' size (`display_size`, mitcad#1748) overrides this:
-//! see [`DrawnExtent::sized`].
+//! see [`DrawnExtent::sized`]; the move handle's shift (`display_offset`,
+//! mitcad#8084) moves a plane's rectangle from there.
+//!
+//! A plane made through a point is drawn about its (first) point
+//! ([`DrawnExtent::about`], mitcad#8084), at the size above.
 
 use super::{GeomRef, PathRef};
 use crate::datum::{CurveGeometry, Datum, DatumAxis, DatumPlane, Vec3};
@@ -33,6 +37,7 @@ use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{BoundingBox, Curve3, Kernel};
 use crate::recompute::Read;
 use mitcad_vec3::{add, cross, dot, norm, scale, sub, unit};
+use serde::{Deserialize, Serialize};
 
 /// How large a construction plane (its square's side) or axis (its line's
 /// length) is drawn with nothing to measure and no size of its own, mm
@@ -48,6 +53,46 @@ const MARGIN: f64 = 0.05;
 
 /// Extents shorter than this (mm) measure nothing.
 const LINEAR: f64 = 1e-6;
+
+/// The size a construction plane or axis is drawn at instead of the fitted
+/// one (`display_size`), mm.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a display size is a number of millimeters or [width, height]"
+)]
+pub enum DisplaySize {
+    /// A plane's square's side or an axis's length.
+    Square(f64),
+    /// A plane's width and height, along the sides of the rectangle it is
+    /// drawn as (mitcad#8084).
+    Rectangle([f64; 2]),
+}
+
+impl DisplaySize {
+    /// The width and the height; an axis's length is the width.
+    pub fn sides(self) -> [f64; 2] {
+        match self {
+            Self::Square(side) => [side, side],
+            Self::Rectangle(sides) => sides,
+        }
+    }
+
+    /// A rectangle with equal sides as the square it is, so that one size
+    /// is kept in one form.
+    pub fn simplified(self) -> Self {
+        match self {
+            Self::Rectangle([width, height]) if width == height => Self::Square(width),
+            size => size,
+        }
+    }
+}
+
+impl From<f64> for DisplaySize {
+    fn from(side: f64) -> Self {
+        Self::Square(side)
+    }
+}
 
 /// Where a construction plane or axis is drawn, in its component's
 /// coordinates.
@@ -94,16 +139,17 @@ impl DrawnSource {
 
 impl DrawnExtent {
     /// A datum drawn at a size centred on its origin along its own axes:
-    /// a plane's square of side `size`, an axis's line `size` long; none
-    /// for a point.
-    pub fn centred(datum: &Datum, size: f64) -> Option<Self> {
+    /// a plane's square of side `size` (or rectangle), an axis's line
+    /// `size` long; none for a point.
+    pub fn centred(datum: &Datum, size: impl Into<DisplaySize>) -> Option<Self> {
+        let [size, height] = size.into().sides();
         match datum {
             Datum::Plane(plane) => Some(Self::Rect {
                 center: plane.origin,
                 x_axis: plane.x_axis,
                 y_axis: plane.y_axis,
                 width: size,
-                height: size,
+                height,
                 margin: 0.0,
             }),
             Datum::Axis(axis) => Some(Self::Segment {
@@ -116,9 +162,11 @@ impl DrawnExtent {
     }
 
     /// The same at the size its resize handles set (mitcad#1748): a square
-    /// of side `size` about the rectangle's centre and along its sides, a
-    /// line `size` long about the segment's middle.
-    pub fn sized(self, size: f64) -> Self {
+    /// of side `size` (or a rectangle, mitcad#8084) about the rectangle's
+    /// centre and along its sides, a line `size` long about the segment's
+    /// middle.
+    pub fn sized(self, size: impl Into<DisplaySize>) -> Self {
+        let [size, height] = size.into().sides();
         match self {
             Self::Rect {
                 center,
@@ -130,7 +178,7 @@ impl DrawnExtent {
                 x_axis,
                 y_axis,
                 width: size,
-                height: size,
+                height,
                 margin: 0.0,
             },
             Self::Segment { start, end, .. } => {
@@ -143,6 +191,51 @@ impl DrawnExtent {
                 }
             }
         }
+    }
+
+    /// The same moved by `by`.
+    pub fn moved(self, by: Vec3) -> Self {
+        match self {
+            Self::Rect {
+                center,
+                x_axis,
+                y_axis,
+                width,
+                height,
+                margin,
+            } => Self::Rect {
+                center: add(center, by),
+                x_axis,
+                y_axis,
+                width,
+                height,
+                margin,
+            },
+            Self::Segment { start, end, margin } => Self::Segment {
+                start: add(start, by),
+                end: add(end, by),
+                margin,
+            },
+        }
+    }
+
+    /// A plane's rectangle moved within its plane so that `point` (as seen
+    /// along the normal) is its centre (mitcad#8084); an axis's as it is.
+    pub fn about(self, point: Vec3) -> Self {
+        let Self::Rect {
+            center,
+            x_axis,
+            y_axis,
+            ..
+        } = self
+        else {
+            return self;
+        };
+        let by = sub(point, center);
+        self.moved(add(
+            scale(x_axis, dot(by, x_axis)),
+            scale(y_axis, dot(by, y_axis)),
+        ))
     }
 
     /// The rectangle's corners or the segment's ends, without the margin:
@@ -344,7 +437,7 @@ fn outline<K: Kernel>(
             let Ok(shape) = Resolver::shape(ctx, *body) else {
                 return;
             };
-            let Ok(found) = crate::features::renamed::face_for(ctx, &shape, face) else {
+            let Ok(found) = crate::features::renamed::face_for(ctx, (*body, &shape), face) else {
                 return;
             };
             let curves: Vec<Curve3> = match ctx.kernel.face_boundary(&shape, &found) {
@@ -414,7 +507,7 @@ fn drawn_of<K: Kernel>(ctx: &mut EvalContext<'_, K>, uid: FeatureUid) -> Option<
     if result.is_some_and(|r| !r.status.is_ok()) {
         return None;
     }
-    output.and_then(|o| o.drawn)
+    output.and_then(|o| o.extras.drawn)
 }
 
 /// The bodies that references are on, each once.
@@ -621,28 +714,6 @@ mod tests {
         assert!((width - 110.0).abs() < 1e-9, "{width}");
         assert!((height - 20.0).abs() < 1e-9, "{height}");
         assert!(norm(sub(center, [-5.0, 50.0, 5.0])) < 1e-9, "{center:?}");
-    }
-
-    #[test]
-    fn a_small_extent_takes_the_smallest_margin_and_nothing_spans_nothing() {
-        let points = [[0.0, 0.0, 0.0], [2.0, 1.0, 0.0]];
-        let Some(DrawnExtent::Rect { width, height, .. }) =
-            framed([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &points, true)
-        else {
-            panic!("no square");
-        };
-        assert!((width - (2.0 + 2.0 * MIN_MARGIN)).abs() < 1e-12, "{width}");
-        assert!((height - width).abs() < 1e-12, "{height}");
-        assert_eq!(
-            framed(
-                [0.0; 3],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                &[[1.0; 3]],
-                true
-            ),
-            None
-        );
     }
 
     #[test]

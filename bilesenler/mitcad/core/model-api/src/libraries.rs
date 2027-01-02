@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Commands and queries of configuration tables and library parts
-//! (mitcad#64, mitcad#63; `commands.md`, "Libraries and configurations").
+//! (mitcad#64, mitcad#63; `reference/assemblies.md`, "Libraries and configurations").
 //! Inserting a library part is `insert_component` with `library`
 //! (`components.rs`).
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -114,6 +116,15 @@ named_enum! {
     }
 }
 
+/// What the `parts_list` query adds to its rows when asked.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RowExtras {
+    /// `order_parts` (mitcad#6166, `order_list.rs`).
+    pub order: bool,
+    /// `equal_parts` (mitcad#7323, [`add_equal_parts`]).
+    pub equal_parts: bool,
+}
+
 /// The document's methods of this module used across the model, as an
 /// extension trait (mitcad#777): the api can then live in a crate above
 /// the model.
@@ -137,7 +148,8 @@ pub(crate) trait LibrariesCrateOps<K: Kernel> {
     /// each row's `properties` has the text of each key (`Key` or
     /// `Set/Key`) the component has, stored, from its library or computed.
     fn parts_list_with(&self, keys: &[String]) -> Value;
-    fn bom_list_with(&self, keys: &[String], group_identical: bool) -> Value;
+    /// The `parts_list` query's rows, each with the `extras` asked for.
+    fn bom_list_with(&self, keys: &[String], group_identical: bool, extras: RowExtras) -> Value;
 
     /// The `parts_list` query's structured or parts-only view
     /// (mitcad#1985): each row as the list's, with its `level`, `item`
@@ -145,12 +157,14 @@ pub(crate) trait LibrariesCrateOps<K: Kernel> {
     /// design; 0 for a Reference), `placed`, `bom_structure`, `mass` and
     /// `volume` of one; and the `totals`. With `group_identical` the rows
     /// of equal parts are combined (mitcad#2215), each with the
-    /// `group_names` of the rows it holds, as the list's.
+    /// `group_names` of the rows it holds, as the list's; the `extras` as
+    /// the list's.
     fn bom_view_with(
         &self,
         keys: &[String],
         view: mitcad_model::BomView,
         group_identical: bool,
+        extras: RowExtras,
     ) -> Value;
 
     /// The `library_usage` query (mitcad#418, mitcad#518): the library parts
@@ -275,7 +289,7 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
     }
 
     fn library_parts_json(&self) -> Value {
-        let a = self.assembly();
+        let a = self.live_assembly();
         let parts: Vec<Value> = a
             .components
             .iter()
@@ -298,8 +312,14 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
             .collect();
         let mut parts = parts;
         // BUILD's library sources (mitcad#375), with the derived parts
-        // made from them.
-        for source in self.state().library_sources.iter() {
+        // made from them. A section of a sketch of the design (mitcad#5762)
+        // is no library's part: `build_parts` names it (`section`).
+        for source in self
+            .state()
+            .library_sources
+            .iter()
+            .filter(|s| s.section.is_none())
+        {
             let mut uses: Vec<mitcad_model::ids::FeatureUid> = self
                 .features()
                 .filter(|f| matches!(&f.def, mitcad_model::features::FeatureDef::DerivedPart(d) if d.source == source.id))
@@ -347,6 +367,8 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
             .into_iter()
             .map(|row| {
                 let library = row.library.as_ref();
+                let license =
+                    library.and_then(|l| mitcad_model::library::listed_license(&l.license));
                 let mut value = json!({
                     "component": row.component,
                     "name": row.name,
@@ -356,7 +378,12 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                     "library": library.map(|l| l.library.clone()),
                     "version": library.map(|l| l.version_text()),
                     "config": library.and_then(|l| l.config.clone()),
-                    "license": library.map(|l| l.license.clone()),
+                    // None for a component of MitCad's own libraries, which
+                    // asks nothing of the design (mitcad#6936); the
+                    // component's record keeps it.
+                    "license": license,
+                    // The licence as the lists name it (mitcad#6093).
+                    "license_name": license.map(mitcad_model::library::license_name),
                     "authors": library.map(|l| l.authors.clone()),
                     "url": library.map(|l| mitcad_model::library::shown_url(&l.url)),
                     "supplier": row.supplier,
@@ -368,6 +395,10 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                     "supplier_parts_text":
                         mitcad_model::library::supplier_parts_text(&row.supplier_parts),
                 });
+                // One with other values than its row sets (mitcad#8163).
+                if let Some(modified) = &row.modified {
+                    value["modified"] = json!({"from": modified.from, "values": modified.values});
+                }
                 // A component with options (mitcad#801).
                 if let Some(options) = super::component_options::options_json(self, row.component) {
                     value["options"] = options;
@@ -377,6 +408,10 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                 value["kind"] = json!(self.component_kind(row.component, Some(&row)).as_str());
                 value["bom_structure"] =
                     json!(self.bom_structure(row.component, Some(&row)).as_str());
+                // How it is made (mitcad#7292); null for a purchased or
+                // reference one, and where the design does not say.
+                value["manufacturing_method"] =
+                    method_json(self.manufacturing_method(row.component, Some(&row)));
                 // A gear drive's member or housing (mitcad#2827): the
                 // drive's component it is placed in.
                 if let Some((frame, name)) = drives.get(&row.component) {
@@ -389,6 +424,20 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                         properties.insert(key.clone(), json!(text));
                     }
                     value["properties"] = Value::Object(properties);
+                    // The same without thousands separators while the
+                    // design groups digits (mitcad#4791): what the CSV
+                    // export writes.
+                    if self.thousands_separator() {
+                        let plain: serde_json::Map<String, Value> = keys
+                            .iter()
+                            .map(|key| {
+                                let text =
+                                    self.component_property_text_plain(row.component, &row, key);
+                                (key.clone(), json!(text))
+                            })
+                            .collect();
+                        value["properties_plain"] = Value::Object(plain);
+                    }
                 }
                 value
             })
@@ -404,8 +453,16 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
         json!({"rows": rows})
     }
 
-    fn bom_list_with(&self, keys: &[String], group_identical: bool) -> Value {
+    fn bom_list_with(&self, keys: &[String], group_identical: bool, extras: RowExtras) -> Value {
+        let RowExtras { order, equal_parts } = extras;
+        let equal = equal_parts.then(|| self.equal_library_parts());
         let legacy = self.parts_list_with(keys);
+        let ordered = if order { self.parts_list() } else { Vec::new() };
+        let codes = if order {
+            super::order_list::ordered_codes(self)
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let mut rows = Vec::new();
         for row in self.bom_rows(group_identical) {
             let mut value = legacy["rows"]
@@ -440,6 +497,10 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
             if value["bom_structure"].is_null() {
                 value["bom_structure"] =
                     json!(self.bom_structure(row.part.component, None).as_str());
+            }
+            if value["manufacturing_method"].is_null() {
+                value["manufacturing_method"] =
+                    method_json(self.manufacturing_method(row.part.component, None));
             }
             // A Flex item's row says how much of what (mitcad#1713): its
             // routed length, and the type it was copied from.
@@ -495,10 +556,23 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                 }
             }
             add_edit_targets(self, &mut value, &row.owners, keys);
+            if let Some(equal) = &equal {
+                add_equal_parts(self, &mut value, equal, &row.owners);
+            }
+            if order {
+                value["order_parts"] =
+                    super::order_list::order_parts(self, &row.needs, &ordered, &codes);
+            }
             rows.push(value);
         }
         // Purchased hardware has no shape and must not be geometry-grouped.
-        rows.extend(purchased_hardware(&legacy));
+        rows.extend(purchased_hardware(&legacy).into_iter().map(|row| {
+            if order {
+                super::order_list::with_order_part(row)
+            } else {
+                row
+            }
+        }));
         json!({"rows": rows, "group_identical": group_identical})
     }
 
@@ -507,8 +581,17 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
         keys: &[String],
         view: mitcad_model::BomView,
         group_identical: bool,
+        extras: RowExtras,
     ) -> Value {
+        let RowExtras { order, equal_parts } = extras;
+        let equal = equal_parts.then(|| self.equal_library_parts());
         let legacy = self.parts_list_with(keys);
+        let ordered = if order { self.parts_list() } else { Vec::new() };
+        let codes = if order {
+            super::order_list::ordered_codes(self)
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let list = self.bom_view_grouped(view, group_identical);
         // A grouped row's members by name, as the list's tooltips have them
         // (mitcad#2215).
@@ -545,6 +628,8 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                     let mut value = json!({"component": row.component, "name": name,
                                            "designation": name, "body": body,
                                            "kind": self.body_kind(body).as_str(),
+                                           "manufacturing_method": method_json(
+                                               self.manufacturing_method(row.component, None)),
                                            "part_number": own("Part number"),
                                            "supplier": own("Supplier")});
                     if !keys.is_empty() {
@@ -586,6 +671,13 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
                 }
             }
             add_edit_targets(self, &mut value, &owners, keys);
+            if let Some(equal) = &equal {
+                add_equal_parts(self, &mut value, equal, &owners);
+            }
+            if order {
+                value["order_parts"] =
+                    super::order_list::order_parts(self, &row.needs, &ordered, &codes);
+            }
             rows.push(value);
         }
         let mut quantity: usize = list.rows.iter().map(|r| r.quantity).sum();
@@ -604,6 +696,9 @@ impl<K: Kernel> LibrariesCrateOps<K> for Document<K> {
             row["item"] = json!(number.to_string());
             row["placed"] = row["quantity"].clone();
             quantity += row["quantity"].as_u64().unwrap_or(0) as usize;
+            if order {
+                row = super::order_list::with_order_part(row);
+            }
             rows.push(row);
         }
         let view = match view {
@@ -705,6 +800,34 @@ fn add_edit_targets<K: Kernel>(
     });
 }
 
+/// A row's `equal_parts` (mitcad#7323), when its library part has equal ones
+/// in the design, whatever their part numbers: all of them, the row's own
+/// too, in one order in each of their rows, each with its `owner`, its
+/// `part_number` (empty for none) and `edit`, where that is set
+/// (`{set, key}`, or null). A row that combines other parts has none.
+fn add_equal_parts<K: Kernel>(
+    doc: &Document<K>,
+    value: &mut Value,
+    equal: &mitcad_model::EqualParts,
+    owners: &[mitcad_model::properties::PropertyOwner],
+) {
+    let parts = doc.equal_parts_of(equal, owners);
+    if parts.is_empty() {
+        return;
+    }
+    let parts: Vec<Value> = parts
+        .iter()
+        .map(|part| {
+            let edit = doc
+                .bom_cell_target(part.owner, "Part number")
+                .map(|(set, key)| json!({"set": set, "key": key}));
+            json!({"owner": part.owner.to_string(), "part_number": part.part_number,
+                   "edit": edit})
+        })
+        .collect();
+    value["equal_parts"] = json!(parts);
+}
+
 /// A body row's own values (mitcad#3538): its Part number and Supplier
 /// (its component's Supplier while it has none, as the row has it) and
 /// the property columns it stores itself.
@@ -717,13 +840,41 @@ fn add_body_values<K: Kernel>(
     use mitcad_model::properties::PropertyOwner;
     let owner = PropertyOwner::Body(body);
     for key in keys {
+        // A body is made as its component is (mitcad#7292).
+        if mitcad_model::is_method_column(key) {
+            if !value["properties"].is_object() {
+                value["properties"] = json!({});
+            }
+            value["properties"][key.as_str()] = json!(
+                doc.body_component(body)
+                    .map(|component| doc.manufacturing_method(component, None).text())
+            );
+            continue;
+        }
         if let Some(text) = doc.owner_property_text(owner, key) {
             if !value["properties"].is_object() {
                 value["properties"] = json!({});
             }
             value["properties"][key.as_str()] = json!(text);
+            // Ungrouped for the CSV export (mitcad#4791).
+            if doc.thousands_separator() {
+                if !value["properties_plain"].is_object() {
+                    value["properties_plain"] = json!({});
+                }
+                value["properties_plain"][key.as_str()] =
+                    json!(doc.owner_property_text_plain(owner, key));
+            }
         }
     }
+}
+
+/// A component's Manufacturing Method in a parts list's row (mitcad#7292):
+/// `method` and whether it was worked out; null for none.
+pub(super) fn method_json(method: mitcad_model::ComponentMethod) -> Value {
+    method.method().map_or(Value::Null, |m| {
+        json!({"method": m.as_str(), "text": method.text(),
+               "automatic": matches!(method, mitcad_model::ComponentMethod::Automatic(_))})
+    })
 }
 
 /// The hardware to buy for printable bearings (mitcad#577) of a parts
@@ -823,32 +974,181 @@ pub(crate) fn library_source_json<K: Kernel>(
     }))
 }
 
+/// The fields of the `installed_libraries` query (mitcad#7465): without
+/// any, the libraries alone; with one, the components they choose.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstalledLibrariesQuery {
+    /// Every word of it is in the component's name, id or category or its
+    /// library's name or id, in any case.
+    #[serde(default)]
+    search: Option<String>,
+    /// A library's id or name.
+    #[serde(default)]
+    library: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    offset: Option<usize>,
+    /// The most components of the answer, [`LISTED`] when left out.
+    #[serde(default)]
+    limit: Option<usize>,
+    /// Each component's options, published parameters and rows too.
+    #[serde(default)]
+    detail: bool,
+}
+
+/// The components a search answers when it does not say how many.
+const LISTED: usize = 50;
+
+impl InstalledLibrariesQuery {
+    /// Whether it asks for components, not the libraries alone.
+    fn of_components(&self) -> bool {
+        self.search.is_some()
+            || self.library.is_some()
+            || self.category.is_some()
+            || self.offset.is_some()
+            || self.limit.is_some()
+            || self.detail
+    }
+
+    /// The components of `library` it chooses, in the library's order;
+    /// `words` those of its search in lower case.
+    fn chosen<'a>(
+        &self,
+        library: &'a mitcad_model::library::InstalledLibrary,
+        words: &[String],
+    ) -> Vec<&'a mitcad_model::library::InstalledComponent> {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.trim().to_lowercase();
+        if let Some(wanted) = &self.library
+            && !same(&library.id, wanted)
+            && !same(&library.name, wanted)
+        {
+            return Vec::new();
+        }
+        library
+            .components
+            .iter()
+            .filter(|c| {
+                self.category
+                    .as_ref()
+                    .is_none_or(|wanted| same(&c.category, wanted))
+            })
+            .filter(|c| {
+                let text = [&c.id, &c.name, &c.category, &library.id, &library.name]
+                    .map(|text| text.to_lowercase())
+                    .join("\n");
+                words.iter().all(|word| text.contains(word.as_str()))
+            })
+            .collect()
+    }
+}
+
 /// The `installed_libraries` query (mitcad#2691): the component libraries
-/// on this computer, each at its newest version, with their components,
-/// as the library resolver lists them without fetching anything: what
-/// `insert_component`'s `library` names. `libraries` is empty where no
-/// libraries are set up.
-pub(crate) fn installed_libraries_json<K: Kernel>(doc: &Document<K>) -> Result<Value, ApiError> {
+/// on this computer, each at its newest version, as the library resolver
+/// lists them without fetching anything: what `insert_component`'s
+/// `library` names. Without fields each library with how many components it
+/// has of which categories; with one the page of the components asked for,
+/// in their libraries (mitcad#7465: a library of thousands does not fit an
+/// agent's context). `libraries` is empty where no libraries are set up.
+pub(crate) fn installed_libraries_json<K: Kernel>(
+    doc: &Document<K>,
+    query: &InstalledLibrariesQuery,
+) -> Result<Value, ApiError> {
     let libraries = match doc.link_resolver() {
         Some(resolver) => resolver.installed_libraries().map_err(ApiError)?,
         None => Vec::new(),
     };
+    let listed = query.of_components();
+    let words: Vec<String> = query
+        .search
+        .iter()
+        .flat_map(|text| text.split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(LISTED);
+    let mut total = 0;
+    let mut shown = 0;
     let libraries: Vec<Value> = libraries
         .iter()
-        .map(|library| {
-            let components: Vec<Value> = library
-                .components
+        .filter_map(|library| {
+            let chosen = query.chosen(library, &words);
+            // Where this library's components start among all.
+            let before = total;
+            total += chosen.len();
+            let mut value = library_row(library);
+            if !listed {
+                let mut categories: BTreeMap<&str, usize> = BTreeMap::new();
+                for component in &chosen {
+                    *categories.entry(&component.category).or_default() += 1;
+                }
+                value["component_count"] = json!(chosen.len());
+                value["categories"] = json!(categories);
+                return Some(value);
+            }
+            let components: Vec<Value> = chosen
                 .iter()
-                .map(|c| {
-                    json!({"id": c.id, "name": c.name, "category": c.category,
-                           "configurable": !c.options.is_empty() || !c.published.is_empty(),
-                           "options": c.options, "published": c.published, "rows": c.rows,
-                           "default_row": c.default_row})
+                .enumerate()
+                .filter(|(i, _)| before + i >= offset && before + i - offset < limit)
+                .map(|(_, c)| {
+                    let mut row = json!({"id": c.id, "name": c.name, "category": c.category,
+                        "configurable": !c.options.is_empty() || !c.published.is_empty()});
+                    if query.detail {
+                        row["options"] = json!(c.options);
+                        row["published"] = json!(c.published);
+                        row["rows"] = json!(c.rows);
+                        row["default_row"] = json!(c.default_row);
+                        row["threads"] = json!(c.threads);
+                    }
+                    row
                 })
                 .collect();
-            json!({"id": library.id, "name": library.name, "url": library.url,
-                   "rev": library.rev, "label": library.label, "components": components})
+            if components.is_empty() {
+                return None;
+            }
+            shown += components.len();
+            value["components"] = json!(components);
+            Some(value)
         })
         .collect();
-    Ok(json!({"libraries": libraries}))
+    let mut answer = json!({"libraries": libraries, "total": total});
+    if listed {
+        answer["offset"] = json!(offset);
+        let next = offset + shown;
+        if shown > 0 && next < total {
+            answer["hint"] = json!(format!(
+                "{shown} of {total} components: more words in search narrow them, and offset \
+                 {next} gives the next ones"
+            ));
+        }
+    } else if total > 0 {
+        answer["hint"] = json!(
+            "search (words of a name, id, category or library), library or category lists \
+             components; detail: true gives their options and rows"
+        );
+    }
+    Ok(answer)
+}
+
+/// A library's own fields in the `installed_libraries` answer.
+fn library_row(library: &mitcad_model::library::InstalledLibrary) -> Value {
+    json!({"id": library.id, "name": library.name, "url": library.url,
+    "rev": library.rev, "label": library.label, "license": library.license,
+    // Who gets it from MitCad Cloud (mitcad#6093): null when
+    // not known.
+    "access": (!library.access.is_empty()).then_some(&library.access),
+    // For a newer MitCad than this one (mitcad#7272): the
+    // version listed, and one newer than it.
+    "needs_mitcad": library.needs_mitcad.as_ref().map(|needs| json!({
+        "library": needs.library,
+        "mitcad": needs.mitcad,
+        "text": format!("{} needs MitCad {} or newer.", needs.library, needs.mitcad),
+    })),
+    "newer_needs_mitcad": library.newer_needs_mitcad.as_ref().map(|needs| json!({
+        "library": needs.library,
+        "mitcad": needs.mitcad,
+        "text": format!("A newer version of {} needs MitCad {} or newer.",
+                        needs.library, needs.mitcad),
+    }))})
 }

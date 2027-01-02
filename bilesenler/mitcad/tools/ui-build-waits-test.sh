@@ -35,7 +35,7 @@ design "$WORK/set.mitcad" << EOF
    "spacing": {"along": [1, 0, 0], "length": 1300, "distance": 500}}
 ]
 EOF
-export MITCAD_TEST_WORK=$WORK MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$WORK
 export MITCAD_TEST_INPUT=$here/ui-scripts/build-waits.mitcad-ui
 ui_start_display
 
@@ -57,11 +57,11 @@ waits() {
   ui_expect_log 'Inspect Timber: asks: Click where the member starts' "$name: Timber asks where the member starts"
   ui_expect_log 'Inspect Timber: asks: Click the straight edge the member runs along' \
     "$name: Timber asks for the edge or the face"
-  ui_expect_log 'Timber Frame: OK refused: Select member.' "$name: Timber Frame waits for a member"
-  ui_expect_log 'Swap Fastener: OK refused: Select fasteners.' "$name: Swap Fastener waits for fasteners"
+  ui_expect_log 'Timber Frame: OK refused: Select Member.' "$name: Timber Frame waits for a member"
+  ui_expect_log 'Swap Fastener: OK refused: Select Fasteners.' "$name: Swap Fastener waits for fasteners"
   ui_expect_log 'Inspect Ends: asks: Pick a component of the Build tab, near the end to cut.' \
     "$name: Ends asks for a component"
-  ui_expect_log 'Spacing Set: OK refused: Select member.' "$name: Spacing Set waits for a member"
+  ui_expect_log 'Spacing Set: OK refused: Select Member.' "$name: Spacing Set waits for a member"
   ui_expect_log 'TestDriver: done' "$name: the waits are hints with Place off, never failures"
   if grep -E '^Inspect (Wall|Timber|Timber Frame|Spacing Set|Fasteners|Swap Fastener|Length|Ends|Rotate 90.|Flip|Placement): failed: ' \
     "$UI_LOG" | sed 's/^/     /' | grep .; then
@@ -71,6 +71,11 @@ waits() {
   fi
 }
 
-waits "Floating" --chrome=floating
-waits "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  waits "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  waits "Docked" --chrome=docked
+fi
 ui_finish 'UI Build waits'

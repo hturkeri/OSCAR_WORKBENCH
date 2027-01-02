@@ -51,14 +51,15 @@ pub(crate) fn read(name: &str, data: &[u8]) -> Result<Vec<Found>> {
             (bodies, acis_ids(&file))
         }
         "x_b" => {
-            let file = mitcad_xt::file::File::parse(data).map_err(|e| ScdocError(e.to_string()))?;
+            let file =
+                mitcad_scxt::file::File::parse(data).map_err(|e| ScdocError(e.to_string()))?;
             let mut ids = HashMap::new();
-            for (node, texts) in mitcad_xt::convert::texts(&file) {
+            for (node, texts) in mitcad_scxt::convert::texts(&file) {
                 if let Some(id) = texts.into_iter().find(|t| is_id(t)) {
                     ids.insert(node as usize, id);
                 }
             }
-            (mitcad_xt::convert::convert_file(&file), ids)
+            (mitcad_scxt::convert::convert_file(&file), ids)
         }
         _ => return Err(ScdocError("geometry of an unknown kind".into())),
     };

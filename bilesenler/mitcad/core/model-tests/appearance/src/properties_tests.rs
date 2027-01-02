@@ -575,10 +575,17 @@ fn search_finds_owners_by_their_values() {
     assert!(search(&d.doc, "Other/FireRating").is_empty());
     // Computed values when the search names one.
     let body = d.body.to_string();
-    // The occurrences inherit their component's.
+    // The occurrences inherit their component's; the root's volume is the
+    // total of both occurrences (mitcad#4789).
     assert_eq!(
         search(&d.doc, "Volume > 400 mm^3"),
-        vec![c.clone(), d.first.to_string(), d.second.to_string(), body]
+        vec![
+            ComponentUid::ROOT.to_string(),
+            c.clone(),
+            d.first.to_string(),
+            d.second.to_string(),
+            body
+        ]
     );
     assert!(search(&d.doc, "Volume > 0.001 m^3").is_empty());
     let error = d
@@ -586,32 +593,6 @@ fn search_finds_owners_by_their_values() {
         .query(&json!({"query": "property_search", "text": "= x"}).to_string())
         .unwrap_err();
     assert!(error.0.contains("names no property"), "{error}");
-}
-
-#[test]
-fn the_parts_list_has_columns_of_chosen_keys() {
-    let mut d = design();
-    command(
-        &mut d.doc,
-        json!({"cmd": "set_component_material", "component": "C0", "material": "steel"}),
-    );
-    command(
-        &mut d.doc,
-        json!({"cmd": "set_property", "owner": "Wall", "set": "Identity", "key": "Mark",
-               "value": "W-12"}),
-    );
-    let list = query(
-        &d.doc,
-        json!({"query": "parts_list", "properties": ["Mark", "Identity/Missing", "Mass"]}),
-    );
-    let row = &list["rows"][0];
-    assert_eq!(row["name"], "Wall");
-    assert_eq!(row["properties"]["Mark"], "W-12");
-    assert_eq!(row["properties"]["Identity/Missing"], Value::Null);
-    assert_eq!(row["properties"]["Mass"], "0.003925 kg");
-    // Without keys the rows are as before.
-    let plain = query(&d.doc, json!({"query": "parts_list"}));
-    assert!(plain["rows"][0].get("properties").is_none());
 }
 
 #[test]

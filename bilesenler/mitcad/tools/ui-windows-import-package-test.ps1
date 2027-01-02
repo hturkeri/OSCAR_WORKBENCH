@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# check-all sources: app/files core/import core/import-replay core/ffi/src/f3d_import.rs core/ffi/src/f3d_references.rs
+# check-all sources: app/files core/import core/import-replay core/ffi-imports/src/f3d_import.rs core/ffi-imports/src/f3d_references.rs
 # check-all sources: core/ffi/src/jobs.rs core/model-base/src/monitor.rs core/tests/test_exchange.cpp
 # Input-driven Windows UI test of an .f3z package whose design places
 # components from other documents in the package (mitcad#2703), in the
@@ -44,9 +44,11 @@ Ui-Mark
 Ui-Step 'open (Ctrl+O)'                  { Ui-Key 'ctrl+o' }
 Ui-Step 'type the path'                  {
   Ui-FocusDialog '^Open$'
-  Ui-Key 'ctrl+a'
-  Ui-Type $package
-  Start-Sleep -Milliseconds 300
+  Ui-TypePath $package
+  Ui-FocusMain
+}
+Ui-Step 'Preserve geometry (Enter)'      {
+  Ui-FocusDialog '^Import Design$'
   Ui-Key 'Return'
   Ui-FocusMain
 }

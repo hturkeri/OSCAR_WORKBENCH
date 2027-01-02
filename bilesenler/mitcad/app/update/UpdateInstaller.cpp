@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "UpdateInstaller.hpp"
+#include "framework/EndRoutines.hpp"
+#include "framework/TrialIdentity.hpp"
 
 #include <cstdio>
 #include <string>
@@ -151,7 +153,8 @@ bool updateIsForThisBundle(const QSettings& settings) {
 }
 #endif
 
-// From QCoreApplication's destructor (qAddPostRoutine): the window, its
+// From QCoreApplication's destructor (addEndRoutine: qAddPostRoutine; before
+// it in a run that kept its document windows, mitcad#4344): the window, its
 // document and the session's autosave are gone by then.
 void launchStaged() {
   const std::optional<Staged> update = staged();
@@ -180,9 +183,17 @@ void launchStaged() {
   for (const char* variable : {kTestVersionVariable, "MITCAD_TEST_INPUT", "APPIMAGE", "APPDIR", "ARGV0", "OWD"}) {
     environment.remove(QString::fromLatin1(variable));
   }
-#if !MITCAD_UPDATE_TEST_HOOKS
-  environment.remove(QStringLiteral("MITCAD_TEST_UPDATE_COPY_GATE"));
+  // The installer's own test variables: for a test build only, and for no
+  // trial version (mitcad#5973).
+#if MITCAD_UPDATE_TEST_HOOKS
+  const bool dropInstallerTests = trialIdentity().has_value();
+#else
+  const bool dropInstallerTests = true;
 #endif
+  if (dropInstallerTests) {
+    environment.remove(QStringLiteral("MITCAD_TEST_UPDATE_COPY_GATE"));
+    environment.remove(QStringLiteral("MITCAD_TEST_UPDATE_WAIT_SHORT"));
+  }
   process.setProcessEnvironment(environment);
 #ifdef __APPLE__
   if (!update->macLog.isEmpty()) {
@@ -381,6 +392,15 @@ bool processHasAdministratorRights() {
 #endif
 }
 
+bool restrictTrialInstallation(Installation& installation, bool trial) {
+  if (!trial || installation.kind != Installation::Kind::WindowsInstaller || !installation.allUsers) {
+    return false;
+  }
+  installation.kind = Installation::Kind::NotifyOnly;
+  installation.reason = QStringLiteral("a trial version installed for all users never updates itself");
+  return true;
+}
+
 bool restrictToUserRights(Installation& installation, bool testSource, bool administrator) {
   if (!testSource || administrator || installation.kind != Installation::Kind::WindowsInstaller ||
       !installation.allUsers) {
@@ -501,7 +521,7 @@ bool stageUpdate(const Installation& installation, const QString& file, const QS
   settings.sync();
   static bool routineAdded = false;
   if (!routineAdded) {
-    qAddPostRoutine(launchStaged);
+    addEndRoutine(launchStaged);
     routineAdded = true;
   }
   staged() = update;

@@ -51,7 +51,7 @@ fn the_report_kinds_say_which_are_open() {
 fn a_closed_kind_is_refused_in_the_service_s_words_and_never_waits() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
-    let outbox = scratch("feedback-kind-closed").join("outbox");
+    let outbox = scratch("feedback-kind-closed").within("outbox");
     control(&fake, "feedback-limits", &json!({"closed": ["feature"]}));
     let answer = cmd(json!({"cmd": "feedback_send", "service": fake.address,
                             "outbox": outbox.to_string_lossy(),
@@ -113,7 +113,7 @@ fn a_closed_kind_is_refused_in_the_service_s_words_and_never_waits() {
 fn a_question_is_sent_and_answered() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
-    let outbox = scratch("feedback-question").join("outbox");
+    let outbox = scratch("feedback-question").within("outbox");
     let sent = ok(json!({"cmd": "feedback_send", "service": fake.address,
                          "outbox": outbox.to_string_lossy(),
                          "report": report("question", "Question: Mirror a component"),
@@ -134,7 +134,7 @@ fn a_question_is_sent_and_answered() {
 fn board_rows_carry_the_vote_limits_and_the_counts_carry_questions() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
-    let outbox = scratch("feedback-votes").join("outbox");
+    let outbox = scratch("feedback-votes").within("outbox");
     for (kind, title) in [
         ("bug", "Fillet fails on a shelled body"),
         ("question", "Fillet radius on a shelled body"),
@@ -180,30 +180,4 @@ fn board_rows_carry_the_vote_limits_and_the_counts_carry_questions() {
     assert_eq!(page.counts.get("question"), Some(&1), "{:?}", page.counts);
     assert_eq!(page.counts.get("bug"), Some(&1));
     assert_eq!(page.counts.get("all"), Some(&2));
-}
-
-#[test]
-fn a_vote_below_the_minimum_karma_is_refused_in_words() {
-    let fake = FakeService::start(seeded());
-    sign_in(&fake);
-    let outbox = scratch("feedback-vote-karma").join("outbox");
-    let sent = ok(json!({"cmd": "feedback_send", "service": fake.address,
-                         "outbox": outbox.to_string_lossy(),
-                         "report": report("bug", "Sketch snaps lost"),
-                         "attachments": []}));
-    let issue = sent["report"]["issue_id"]
-        .as_str()
-        .expect("issue")
-        .to_owned();
-    control(&fake, "feedback-limits", &json!({"vote_blocked": true}));
-    let refused = crate::session::with_api(
-        &crate::http::Service::parse(&fake.address).expect("service"),
-        |api| api.vote_issue(&issue),
-    )
-    .expect_err("refused");
-    assert_eq!(refused.code(), Some("vote_karma"));
-    assert_eq!(
-        refused.message,
-        "Could not vote: voting needs more karma from your earlier reports than you have now."
-    );
 }

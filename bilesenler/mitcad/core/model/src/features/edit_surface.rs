@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use super::face_refs::{add_faces, check_faces, kernel_error};
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
@@ -135,6 +136,14 @@ impl FeatureInfo for EditSurfaceDef {
             return Err("no control point is moved".to_owned());
         }
         check_edit(&self.edit())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

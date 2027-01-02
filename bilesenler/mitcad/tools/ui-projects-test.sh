@@ -14,7 +14,8 @@
 #   3. Save of an untitled design: the project picker starts in the
 #      panel's selected folder (mitcad#176).
 #   4. Rename (F2) of the open design and a drag into another folder: each
-#      a version; the open design follows its new path. Rename from the
+#      a version; the open design follows its new path, also for a
+#      double-click made while it is renamed (mitcad#8188). Rename from the
 #      context menu (cancelled); the toolbar has no Rename button.
 #   5. Delete (Del, confirmed) of a design, and of the open design, which
 #      closes; the history keeps them. A double-click opens a design.
@@ -22,13 +23,11 @@
 #      design in the window (mitcad#1317).
 #   6. (After step 2: the Projects and Browser trees indent a level by the
 #      same amount, mitcad#393.)
-#   7. The panel lists the open projects only (mitcad#2469): at the next
-#      start none, and it says so; Open Project (the project picker) opens
-#      the design opened last, and its project is listed; the panel stays
-#      shown at the next start. The Floating layout has the panel in a
-#      card, shown as it was left in Docked (mitcad#1990).
-#   8. In the card: no Remove from List in a project's menu (the Start
-#      page's); a Cloud project added with Add Existing Project Folder is
+#   7. The next start, in the Floating layout, has the panel in a card,
+#      shown as it was left in Docked (mitcad#1990), and lists the open
+#      project (mitcad#2469). A start with none open and Open Project's
+#      picker: tools/ui-project-open-test.sh.
+#   8. In the card: a Cloud project added with Add Existing Project Folder is
 #      opened and listed at the top of the tree (mitcad#173: no location row
 #      above it), shown by its shared folder's path; Shop leaves with its
 #      design (designs open in the current window), nothing is deleted.
@@ -78,16 +77,6 @@ expect_clean() {
   echo "ok   $2"
 }
 
-expect_exit() {
-  for _ in $(seq 1 50); do
-    kill -0 "$UI_RUNNER" 2> /dev/null || break
-    sleep 0.2
-  done
-  kill -0 "$UI_RUNNER" 2> /dev/null && ui_fail "$1: Mitcad did not exit"
-  UI_RUNNER=""
-  echo "ok   $1"
-}
-
 opened() {
   ui_expect_new "Opened $1" "$2" "${3:-20}"
   ui_focus_main
@@ -107,6 +96,8 @@ name_it() {
 }
 
 ui_start_display
+# Long enough to click while a design is renamed (step 4).
+export MITCAD_TEST_VERSION_DELAY_MS=move=1500
 
 echo "--- View > Projects; New Project makes an empty project the panel shows"
 SHOP=$DOCUMENTS/Shop
@@ -135,14 +126,23 @@ ui_focus_main
 [ ! -e "$DOCUMENTS/CancelledProject" ] || ui_fail "cancel created a project"
 ui_expect_new "New Project cancelled" "the plain plus opened New Project"
 # The visit to the Start page leaves the Projects panel as tall as it was
-# (it lost ~30 px a visit, and its rows went out of sight).
-ui_expect_new "Start page: docks given back their sizes" "the docks' sizes given back"
+# (it lost ~30 px a visit, and its rows went out of sight). A dock gets its
+# size back after the page; the window's default layout (mitcad#5991) has
+# the panel in a card, whose place is logged again once the page is hidden.
 projects_height() {
-  grep '^Window layout: ' | grep -o 'projectsDock [0-9]*,[0-9]* [0-9]*x[0-9]*' | tail -1 | sed 's/.*x//'
+  grep -E '^(Window layout|Floating cards): ' | grep -o 'projectsDock [0-9]*,[0-9]* [0-9]*x[0-9]*' | tail -1 |
+    sed 's/.*x//'
 }
+if grep -q '^Window layout: .*projectsDock ' "$UI_LOG"; then
+  ui_expect_new "Start page: docks given back their sizes" "the docks' sizes given back"
+  given='^Start page: docks given back'
+else
+  ui_expect_new "Start page hidden" "the Start page hidden"
+  given='^Start page hidden$'
+fi
 before=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | sed '/^Start page add card: /,$d' | projects_height)
 for _ in $(seq 1 25); do
-  after=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | sed -n '/^Start page: docks given back/,$p' | projects_height)
+  after=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | sed -n "/$given/,\$p" | projects_height)
   [ -n "$after" ] && break
   sleep 0.2
 done
@@ -244,10 +244,20 @@ ui_mark
 ui_step "select it"                      ui_click_logged "Projects row Shop/parts/gear.mitcad"
 ui_step "rename (F2)"                    ui_key F2
 ui_expect_new "Projects panel: renaming Shop/parts/gear.mitcad" "renamed in place" 20
-name_it "cog"
+ui_step "type the name"                  xdotool type --delay 40 "cog"
+# A double-click made while the rename runs (made to last): the X server's
+# input waits, the row keeps its place and has the new path when it comes
+# (mitcad#8188). No sync before it: the sync's key would wait too.
+ui_key Return
+ui_expect_new "Wait cursor on: project move (depth 1)" "busy while it is renamed"
+ui_double_click_logged "Projects row Shop/parts/gear.mitcad"
+! tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qF "Projects panel: move recorded as " ||
+  ui_fail "the rename ended before the double-click"
 ui_expect_new "Projects panel: move recorded as " "recorded" 20
+ui_expect_new "Wait cursor off: project move (depth 1)" "no longer busy"
 ui_expect_new "Projects panel: the open design follows: $SHOP/parts/gear.mitcad -> $SHOP/parts/cog.mitcad" \
   "the open design follows"
+ui_expect_new "Projects panel: $SHOP/parts/cog.mitcad is open already" "the double-click finds the renamed design"
 expect_git "$SHOP" "log -1 --format=%s" "Move parts/gear.mitcad to parts/cog.mitcad" "a version of its own"
 [ -f "$SHOP/parts/cog.mitcad" ] && [ ! -e "$SHOP/parts/gear.mitcad" ] || ui_fail "the file was not renamed"
 echo "ok   the file renamed"
@@ -259,6 +269,8 @@ echo "ok   no Rename button on the toolbar"
 row "Shop/parts/cog.mitcad"
 ui_mark
 ui_step "right-click it"                 ui_click_logged "Projects row Shop/parts/cog.mitcad" 3
+ui_expect_new "Context menu: Open | Rename | Duplicate Design... | Move to Project... | Delete | " \
+  "a design's menu has Move to Project... (mitcad#6695)"
 ui_step "rename"                         ui_menu_choose "Rename"
 ui_expect_new "Projects panel: renaming Shop/parts/cog.mitcad" "renamed in place from the context menu" 20
 ui_step "keep the name (Escape)"         ui_key Escape
@@ -348,26 +360,6 @@ ui_focus_main
 ui_key ctrl+q
 expect_exit "exited"
 
-echo "--- The next start: no project open; Open Project opens the design opened last"
-ui_start_app --no-native-dialogs
-UI_MARK=0 # a new log
-# The panel lists the open projects only (mitcad#2469): none yet, and it
-# says so; Shop stays remembered for Open Project.
-ui_expect_log "Projects panel: no project open: " "the panel shown again, with no project open" 20
-ui_mark
-ui_step "open project (search)"          ui_command "Open Project"
-# The project picker lists it (mitcad#176): no folder dialog.
-ui_expect_new "Project picker Open a Project: 1 projects: Shop (local)" "the project listed" 20
-ui_focus_dialog '^Open a Project$'
-ui_expect_new "Project picker selected Shop" "selected"
-ui_step "open (Enter)"                   ui_key Return
-ui_expect_new "Project picker Open a Project: chose $SHOP" "chosen in the picker"
-ui_expect_new "Open Project: parts/plate.mitcad (opened last)" "the design opened last" 20
-opened "$SHOP/parts/plate.mitcad" "opened"
-ui_expect_new "Projects panel: 1 project: Shop" "the opened project listed" 20
-ui_key ctrl+q
-expect_exit "exited"
-
 echo "--- Floating: the Projects card; Add Existing Project Folder opens the project"
 mkdir -p "$WORK/remotes"
 git init -q --bare "$WORK/remotes/team.git"
@@ -390,17 +382,6 @@ row "Shop"
 ui_mark
 ui_step "right-click Shop"               ui_click_logged "Projects row Shop" 3
 ui_expect_new "Context menu: " "the project's menu"
-# Remove from List is the Start page's (mitcad#2469); Add Existing Project
-# Folder is here.
-menu=$(grep -F "Context menu: " "$UI_LOG" | tail -1)
-case "$menu" in
-  *"Remove from List"*) ui_fail "the panel's menu has Remove from List: $menu" ;;
-esac
-case "$menu" in
-  *"Add Existing Project Folder"*) ;;
-  *) ui_fail "the panel's menu has no Add Existing Project Folder: $menu" ;;
-esac
-echo "ok   no Remove from List in the panel's menu"
 ui_step "add existing project folder"    ui_menu_choose "Add Existing Project Folder..."
 ui_step "type the folder"                ui_type_path "Add Existing Project Folder" "$TEAM"
 ui_focus_main

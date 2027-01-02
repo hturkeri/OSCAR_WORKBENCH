@@ -10,7 +10,8 @@
 #   1. Box:1 with Replace with a link, the file given in a folder beside
 #      the project: before saving, the dialog says the file is outside the
 #      project, so a link to it is not followed, and offers Save into the
-#      Project and Link (the default), Save There and Link and Cancel.
+#      Project and Link (the default), Save There and Link and Cancel; a
+#      question, not a warning (mitcad#6513).
 #      Enter saves into the project's parts folder and links that file;
 #      nothing is written outside.
 #   2. Plate:1 without Replace with a link, outside the project: no
@@ -28,7 +29,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-save-component-outside.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-save-component-outside.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 PROJECT=$WORK/project
 OUTSIDE=$WORK/elsewhere
@@ -69,7 +70,7 @@ ui_expect_log "Browser Root/Box:1 at" "the browser lists Box:1"
 echo "--- 1. Replace with a link to a file outside the project: said before saving, saved into the project"
 row_menu "Browser Root/Box:1"
 ui_mark
-ui_step "choose Save Component as Design…" ui_menu_choose "$ENTRY"
+ui_step "choose Save Component as Design…" ui_menu_choose "Save As" "$ENTRY"
 ui_expect_new "Save Component as Design dialog opened: Box; references: none" "the dialog opened"
 ui_focus_dialog '^Save Component as Design$'
 ui_mark
@@ -78,8 +79,8 @@ ui_expect_new "replace with a link checked: yes" "the box is checked"
 ui_step "Save… (Enter)"                    ui_key Return
 ui_expect_new "Save Component as Design dialog: replace with a link: yes" "replaced"
 ui_step "a file beside the project"        ui_type_path "Save Design File" "$OUTSIDE/Box.mitcad"
-ui_expect_new "Save Component as Design outside the project: Box.mitcad (project); choices Save into the Project and Link | Save There and Link | Cancel" \
-  "the dialog offers the project, the file as asked and Cancel"
+ui_expect_new "Save Component as Design outside the project: Box.mitcad (project); choices Save into the Project and Link | Save There and Link | Cancel; icon question" \
+  "a question that offers the project, the file as asked and Cancel"
 ui_expect_new "Save Component as Design outside the project text: Box.mitcad is outside this design's project, so a link to it is not followed: changes to the file will not come in. Save it into the project's parts folder and link that file, or save it where you chose and link it as it is." \
   "the dialog says in words why and what to do"
 ui_focus_dialog '^Save Component as Design$'
@@ -97,7 +98,7 @@ ui_step "Escape (clear the selection)"     ui_key Escape
 echo "--- 2. Without Replace with a link: no question, the file where it was asked"
 row_menu "Browser Root/Plate:1"
 ui_mark
-ui_step "choose Save Component as Design…" ui_menu_choose "$ENTRY"
+ui_step "choose Save Component as Design…" ui_menu_choose "Save As" "$ENTRY"
 ui_expect_new "Save Component as Design dialog opened: Plate; references: none" "the dialog opened"
 ui_focus_dialog '^Save Component as Design$'
 ui_mark

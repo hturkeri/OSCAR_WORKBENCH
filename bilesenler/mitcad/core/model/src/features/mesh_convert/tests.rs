@@ -19,20 +19,20 @@ use crate::{Document, FeatureStatus};
 /// The two triangles of a wall from the edge `a`-`b` of the low cap up to
 /// the high one (`m` vertices on), facing out when the edge runs
 /// counter-clockwise around the material seen from above.
-fn wall(triangles: &mut Vec<[u32; 3]>, a: u32, b: u32, m: u32) {
+pub(super) fn wall(triangles: &mut Vec<[u32; 3]>, a: u32, b: u32, m: u32) {
     triangles.push([a, b, b + m]);
     triangles.push([a, b + m, a + m]);
 }
 
 /// A cap triangle (counter-clockwise seen from above) on the high cap and,
 /// turned over, on the low one.
-fn caps(triangles: &mut Vec<[u32; 3]>, t: [u32; 3], m: u32) {
+pub(super) fn caps(triangles: &mut Vec<[u32; 3]>, t: [u32; 3], m: u32) {
     triangles.push([t[0] + m, t[1] + m, t[2] + m]);
     triangles.push([t[0], t[2], t[1]]);
 }
 
 /// The points of the section at z 0 and at `height`.
-fn levels(section: &[[f64; 2]], height: f64) -> Vec<[f64; 3]> {
+pub(super) fn levels(section: &[[f64; 2]], height: f64) -> Vec<[f64; 3]> {
     let mut vertices: Vec<[f64; 3]> = section.iter().map(|p| [p[0], p[1], 0.0]).collect();
     vertices.extend(section.iter().map(|p| [p[0], p[1], height]));
     vertices
@@ -40,7 +40,7 @@ fn levels(section: &[[f64; 2]], height: f64) -> Vec<[f64; 3]> {
 
 /// A convex polygon (counter-clockwise) extruded by `height`, its caps fans
 /// from the polygon's centre.
-fn extruded(polygon: &[[f64; 2]], height: f64) -> TriangleMesh {
+pub(super) fn extruded(polygon: &[[f64; 2]], height: f64) -> TriangleMesh {
     let n = polygon.len() as u32;
     let centre = [
         polygon.iter().map(|p| p[0]).sum::<f64>() / f64::from(n),
@@ -123,45 +123,8 @@ fn placed(mesh: &TriangleMesh, axis: [f64; 3], angle: f64, offset: [f64; 3]) -> 
     }
 }
 
-fn near(a: f64, b: f64, tolerance: f64) -> bool {
+pub(super) fn near(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
-}
-
-/// The plate's hole: a cylinder when its 16 chords lie within the
-/// tolerance (each 22.5 degrees of radius 5 deviates 0.0961 from the arc),
-/// else 16 planes; the plate's outline four planes.
-#[test]
-fn a_plate_with_a_round_hole_becomes_planes_and_a_cylinder() {
-    let mesh = plate(20.0, 5.0, 16, 10.0);
-    let prism = convert_prismatic_mesh(&mesh, 0.1).unwrap();
-    assert!(near(prism.height, 10.0, 1e-9), "{}", prism.height);
-    let normal = prism.frame.normal();
-    assert!(near(normal[2].abs(), 1.0, 1e-12), "{normal:?}");
-    assert_eq!(prism.regions.len(), 1);
-    let region = &prism.regions[0];
-    let SectionLoop::Polygon(outline) = &region.outer else {
-        panic!("{:?}", region.outer)
-    };
-    assert_eq!(outline.len(), 4);
-    assert_eq!(region.holes.len(), 1);
-    let SectionLoop::Circle { center, radius } = region.holes[0] else {
-        panic!("{:?}", region.holes[0])
-    };
-    assert!(near(radius, 5.0, 1e-9), "{radius}");
-    assert!(
-        near(center[0], 10.0, 1e-9) && near(center[1], 10.0, 1e-9),
-        "{center:?}"
-    );
-    assert!(near(prism.volume(), (400.0 - 25.0 * PI) * 10.0, 1e-6));
-
-    // Within 0.05 the chords stay planes: the mesh's own volume.
-    let prism = convert_prismatic_mesh(&mesh, 0.05).unwrap();
-    let SectionLoop::Polygon(hole) = &prism.regions[0].holes[0] else {
-        panic!("{:?}", prism.regions[0].holes[0])
-    };
-    assert_eq!(hole.len(), 16);
-    let polygon = 8.0 * 25.0 * (PI / 8.0).sin();
-    assert!(near(prism.volume(), (400.0 - polygon) * 10.0, 1e-6));
 }
 
 /// The same plate turned and moved anywhere: the direction is found among
@@ -408,7 +371,7 @@ fn the_section_is_named_as_a_sketch_profile() {
 
 /// Block (F2.b0) and a mesh body (F3.b0 from the base feature "scan"; the
 /// mock kernel's mesh of it is its box, 10 mm each way).
-fn block_and_mesh() -> (Document<crate::testing::MockKernel>, crate::ids::BodyUid) {
+pub(super) fn block_and_mesh() -> (Document<crate::testing::MockKernel>, crate::ids::BodyUid) {
     let mut b = block();
     let imported = b
         .doc

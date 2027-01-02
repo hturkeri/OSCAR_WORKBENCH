@@ -1,0 +1,139 @@
+# GECICI: Windows'taki loft cokmesinin yigin izi (loft_chain_ends). Bulununca silinir.
+name: MitCad Windows tani
+
+on:
+  push:
+    paths:
+      - ".github/workflows/mitcad-windows-tani.yml"
+
+permissions:
+  contents: read
+
+env:
+  VCPKG_COMMIT: 3aea538b2bb21a586502c67b00eb474fdd2e3098
+  QT_VERSION: 6.12.0
+  AQT_SPEC: "aqtinstall @ git+https://github.com/miurahr/aqtinstall@076e1659807d0b362a3ed684d54c2e9c775eb9c7"
+  VCPKG_ROOT: D:\dev\vcpkg
+  VCPKG_BINARY_SOURCES: clear;files,C:\dev\vcb,readwrite
+  MITCAD_RENDER_DEPS: D:\dev\rd
+  MITCAD_RENDER_JOBS: "4"
+  VCPKG_MAX_CONCURRENCY: "4"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  tani:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      # mitcad.exe'nin baglanmasi 11 GB, mitcad_model'in derlenmesi 7 GB bellek ister.
+      - name: Takas dosyasi (D:, 24 GB)
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 8GB
+          maximum-size: 24GB
+          disk-root: "D:"
+
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: bilesenler/mitcad
+
+      - name: Render onbellegi
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            D:\dev\rd\install
+            D:\dev\rd\vcpkg_installed
+          key: mitcad-rd-x
+          restore-keys: mitcad-rd-
+
+      - name: vcpkg ikili onbellegi
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\dev\vcb
+          key: mitcad-vcb-x
+          restore-keys: mitcad-vcb-
+
+      - name: Qt onbellegi
+        id: qt
+        uses: actions/cache@v4
+        with:
+          path: D:\dev\Qt
+          key: mitcad-qt-${{ env.QT_VERSION }}-msvc2022_64-pdf-img
+
+      - name: vcpkg, Qt, Rust, Ninja
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\dev\vcb | Out-Null
+          git clone --quiet https://github.com/microsoft/vcpkg $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout --quiet $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if (-not (Test-Path "D:\dev\Qt\$env:QT_VERSION\msvc2022_64\bin\qmake.exe")) {
+            python -m venv D:\dev\aqt
+            D:\dev\aqt\Scripts\pip.exe install --quiet $env:AQT_SPEC
+            Push-Location $env:TEMP
+            D:\dev\aqt\Scripts\aqt.exe install-qt windows desktop $env:QT_VERSION win64_msvc2022_64 -m qtimageformats qtpdf -O D:\dev\Qt
+            if ($LASTEXITCODE -ne 0) { throw "aqt failed" }
+            Pop-Location
+          }
+          choco install ninja -y --no-progress | Out-Null
+          $tc = Get-Content bilesenler\mitcad\rust-toolchain.toml
+          $ch = ($tc | Select-String '^channel *= *"(.*)"').Matches[0].Groups[1].Value
+          rustup toolchain install $ch --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup failed" }
+          "QT_ROOT_DIR=D:\dev\Qt\$env:QT_VERSION\msvc2022_64" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Yapilandir
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --preset windows-release -B D:\dev\b -DBUILD_TESTING=ON -DMITCAD_BROWSER_COMPONENT=OFF -DMITCAD_COMPILER_CACHE=OFF -DMITCAD_RENDER_DEPS=D:\dev\rd
+
+      - name: cdb
+        shell: pwsh
+        run: |
+          $c = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path $c)) { choco install windows-sdk-10-version-2004-windbg -y --no-progress | Select-Object -Last 5 }
+          Test-Path $c
+          "sxe av`ng`n.echo ==YIGIN`n.lastevent`nkn 60`n.frame 0`ndv /t /v`n.frame 1`ndv /t /v`n.frame 2`ndv /t /v`n.frame 3`ndv /t /v`nr`nq`n" | Out-File -Encoding ascii D:\dev\av.txt
+
+      - name: Geometri testini derle
+        id: geo
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --build D:\dev\b -j 4 --target test_geometry_surfaces
+
+      - name: Geometri testi, yigin izi
+        if: always() && steps.geo.outcome == 'success'
+        shell: bash
+        run: |
+          cd /d/dev/b/geometry; E=$(find . -name test_geometry_surfaces.exe | head -1); echo "$E"
+          export PATH="$(find /d/dev/b /d/dev/rd/vcpkg_installed -name 'TKernel.dll' -not -path '*debug*' -printf '%h\n' | head -1):$PATH"
+          "$E" loft_chain_ends 2>&1 | tail -15 || true
+          "/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" -lines -cf 'D:\dev\av.txt' "$(cygpath -w "$PWD/$E")" loft_chain_ends 2>&1 | grep -v '^ModLoad' | tail -250 || true
+
+      - name: mitcad-cli derle
+        id: cli
+        if: always() && steps.geo.outcome != 'skipped'
+        shell: cmd
+        working-directory: bilesenler/mitcad
+        run: |
+          call tools\dev-env\msvc.cmd cmake --build D:\dev\b -j 4 --target mitcad-cli
+
+      - name: mitcad-cli, yigin izi
+        if: always() && steps.cli.outcome == 'success'
+        shell: bash
+        run: |
+          E=$(find /d/dev/b -name mitcad-cli.exe | head -1); echo "$E"
+          export PATH="$(find /d/dev/b /d/dev/rd/vcpkg_installed -name 'TKernel.dll' -not -path '*debug*' -printf '%h\n' | head -1):/d/dev/Qt/$QT_VERSION/msvc2022_64/bin:$PATH"
+          "/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" -lines -cf 'D:\dev\av.txt' "$(cygpath -w "$E")" run "$(cygpath -w "$GITHUB_WORKSPACE/bilesenler/mitcad/tools/cli/tests/loft_chain_ends.json")" 2>&1 | grep -v '^ModLoad' | tail -250 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.cli.outcome == 'success'
+        with:
+          name: mitcad_cli_tani
+          path: |
+            D:\dev\b\tools\cli\mitcad-cli.exe
+            D:\dev\b\tools\cli\mitcad-cli.pdb
+          retention-days: 3

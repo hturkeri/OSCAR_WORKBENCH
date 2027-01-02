@@ -50,6 +50,16 @@ pub enum Motion {
         center: Option<Vec3>,
         factors: Vec3,
     },
+    /// Scaled along the axes x, y and z by `factors` about `origin` (none:
+    /// the selection's centre), then turned about the axes x, then y, then
+    /// z through it, by `angles` radians each, right-handed, and then moved
+    /// by `by` (Edit Form's Transform, mitcad#5529, mitcad#8224).
+    Turn {
+        origin: Option<Vec3>,
+        factors: Vec3,
+        angles: Vec3,
+        by: Vec3,
+    },
 }
 
 /// What an edit made and took out, by stored ids.
@@ -119,7 +129,7 @@ fn face_ref(cage: &Cage, id: i64) -> Result<(u32, bool), String> {
 
 /// An edge's stored ends and whether it is the mirror image (an edge with
 /// a mirrored end, or two ends on the plane, which is its own).
-fn edge_ref(cage: &Cage, edge: [i64; 2]) -> Result<([u32; 2], bool), String> {
+pub(crate) fn edge_ref(cage: &Cage, edge: [i64; 2]) -> Result<([u32; 2], bool), String> {
     let (a, ma) = vertex_ref(cage, edge[0])?;
     let (b, mb) = vertex_ref(cage, edge[1])?;
     if !cage.edges().contains_key(&edge_key(a, b)) {
@@ -189,8 +199,31 @@ fn check_motion(motion: &Motion) -> Result<(), String> {
             }
             Ok(())
         }
+        Motion::Turn {
+            origin,
+            factors,
+            angles,
+            by,
+        } => {
+            if !finite3(*factors) || factors.contains(&0.0) {
+                return Err("a scale factor must be finite and not zero".to_owned());
+            }
+            if !finite3(*angles) || !finite3(*by) || origin.is_some_and(|o| !finite3(o)) {
+                return Err("the turn and the move must be finite".to_owned());
+            }
+            Ok(())
+        }
         Motion::Translate(_) => Ok(()),
     }
+}
+
+/// `v` turned about the unit axis `k` by `angle` radians, right-handed.
+fn turned_about(v: Vec3, k: Vec3, angle: f64) -> Vec3 {
+    let (sin, cos) = angle.sin_cos();
+    add(
+        add(scale(v, cos), scale(cross(k, v), sin)),
+        scale(k, dot(k, v) * (1.0 - cos)),
+    )
 }
 
 /// The point moved by the motion; `middle` is the selection's centre.
@@ -204,17 +237,27 @@ fn apply_motion(motion: &Motion, middle: Vec3, p: Vec3) -> Vec3 {
         } => {
             let o = origin.unwrap_or(middle);
             let k = unit(axis).unwrap_or([0.0, 0.0, 1.0]);
-            let v = sub(p, o);
-            let (sin, cos) = angle.sin_cos();
-            let turned = add(
-                add(scale(v, cos), scale(cross(k, v), sin)),
-                scale(k, dot(k, v) * (1.0 - cos)),
-            );
-            add(o, turned)
+            add(o, turned_about(sub(p, o), k, angle))
         }
         Motion::Scale { center, factors } => {
             let c = center.unwrap_or(middle);
             std::array::from_fn(|i| c[i] + (p[i] - c[i]) * factors[i])
+        }
+        Motion::Turn {
+            origin,
+            factors,
+            angles,
+            by,
+        } => {
+            let o = origin.unwrap_or(middle);
+            let from = sub(p, o);
+            let mut v: Vec3 = std::array::from_fn(|i| from[i] * factors[i]);
+            for (axis, angle) in angles.iter().enumerate() {
+                let mut k = [0.0; 3];
+                k[axis] = 1.0;
+                v = turned_about(v, k, *angle);
+            }
+            add(add(o, v), by)
         }
     }
 }
@@ -292,15 +335,15 @@ pub fn set_positions(cage: &mut Cage, positions: &[(i64, Vec3)]) -> Result<(), S
 /// A symmetric cage made whole: the mirrored half added with ids of its
 /// own, and the maps from a stored element to its mirror image (a vertex on
 /// the plane to itself) and back.
-struct Expanded {
-    cage: Cage,
-    plane: SymmetryPlane,
-    mirror_vertex: BTreeMap<u32, u32>,
+pub(crate) struct Expanded {
+    pub(crate) cage: Cage,
+    pub(crate) plane: SymmetryPlane,
+    pub(crate) mirror_vertex: BTreeMap<u32, u32>,
     mirror_face: BTreeMap<u32, u32>,
 }
 
 impl Expanded {
-    fn of(cage: &Cage) -> Option<Expanded> {
+    pub(crate) fn of(cage: &Cage) -> Option<Expanded> {
         let plane = cage.symmetry?;
         let mut whole = cage.clone();
         whole.symmetry = None;
@@ -359,7 +402,7 @@ impl Expanded {
     }
 
     /// A vertex of the whole cage by its id in the whole cage.
-    fn vertex(&self, stored_cage: &Cage, id: i64) -> Result<u32, String> {
+    pub(crate) fn vertex(&self, stored_cage: &Cage, id: i64) -> Result<u32, String> {
         let (v, mirrored) = vertex_ref(stored_cage, id)?;
         Ok(if mirrored { self.mirror_vertex[&v] } else { v })
     }
@@ -1532,6 +1575,89 @@ mod tests {
             )
             .unwrap_err()
             .contains("no symmetry plane")
+        );
+    }
+
+    /// Edit Form's Transform (mitcad#5529): turned about the selection's
+    /// centre, x then y then z, then moved.
+    #[test]
+    fn a_turn_then_a_move_in_one_motion() {
+        let mut cage = box_cage([0.0; 3], [20.0, 20.0, 20.0], [1, 1, 1]).unwrap();
+        let top = top_face(&cage);
+        let corners = cage.face(top).unwrap().vertices.clone();
+        let before: Vec<Vec3> = corners.iter().map(|v| cage.position(*v).unwrap()).collect();
+        let moved = transform(
+            &mut cage,
+            &Selection {
+                faces: vec![i64::from(top)],
+                ..Selection::default()
+            },
+            Motion::Turn {
+                origin: None,
+                factors: [1.0; 3],
+                angles: [0.0, 0.0, std::f64::consts::FRAC_PI_2],
+                by: [0.0, 0.0, 5.0],
+            },
+        )
+        .unwrap();
+        assert_eq!(moved.len(), 4);
+        // A quarter turn about z through the top's middle (0, 0, 10), then
+        // 5 up: (x, y, 10) goes to (-y, x, 15).
+        for (v, p) in corners.iter().zip(&before) {
+            let after = cage.position(*v).unwrap();
+            assert!(
+                (after[0] + p[1]).abs() < 1e-12
+                    && (after[1] - p[0]).abs() < 1e-12
+                    && (after[2] - 15.0).abs() < 1e-12,
+                "{p:?} went to {after:?}"
+            );
+        }
+        // x first, then y: (10, -10, 10) about the origin goes to
+        // (-10, -10, -10); y first would give (10, 10, -10).
+        let mut cage = box_cage([0.0; 3], [20.0, 20.0, 20.0], [1, 1, 1]).unwrap();
+        let corner = cage
+            .vertices
+            .iter()
+            .find(|v| v.at == [10.0, -10.0, 10.0])
+            .map(|v| v.id)
+            .unwrap();
+        transform(
+            &mut cage,
+            &Selection {
+                vertices: vec![i64::from(corner)],
+                ..Selection::default()
+            },
+            Motion::Turn {
+                origin: Some([0.0; 3]),
+                factors: [1.0; 3],
+                angles: [
+                    std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::FRAC_PI_2,
+                    0.0,
+                ],
+                by: [0.0; 3],
+            },
+        )
+        .unwrap();
+        let after = cage.position(corner).unwrap();
+        assert!(after.iter().all(|c| (c + 10.0).abs() < 1e-12), "{after:?}");
+        // A turn that is no number is refused.
+        assert!(
+            transform(
+                &mut cage,
+                &Selection {
+                    vertices: vec![i64::from(corner)],
+                    ..Selection::default()
+                },
+                Motion::Turn {
+                    origin: None,
+                    factors: [1.0; 3],
+                    angles: [f64::NAN, 0.0, 0.0],
+                    by: [0.0; 3],
+                },
+            )
+            .unwrap_err()
+            .contains("finite")
         );
     }
 

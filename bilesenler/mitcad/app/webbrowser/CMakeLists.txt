@@ -165,11 +165,7 @@ foreach(mitcad_cef_property IN LISTS mitcad_cef_directory_properties)
 endforeach()
 
 # CEF's Linux flags (cef_variables.cmake) test a C compiler flag
-# (CHECK_C_COMPILER_FLAG), which CMake refuses unless C is enabled; MitCad
-# itself is C++ only, so C is enabled here, for the browser's directory.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  enable_language(C)
-endif()
+# (CHECK_C_COMPILER_FLAG): the top-level project() enables C.
 find_package(CEF REQUIRED)
 add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" "${CMAKE_CURRENT_BINARY_DIR}/libcef_dll_wrapper")
 
@@ -269,7 +265,10 @@ add_library(mitcad-webbrowser MODULE
   TutorialPageRules.hpp
   # Whether CEF's helpers run sandboxed (mitcad#2679).
   BrowserSandbox.cpp
-  BrowserSandbox.hpp)
+  BrowserSandbox.hpp
+  # The engine's idle source taken off Qt's main loop on Linux (mitcad#5745).
+  cef/CefMainLoop.cpp
+  cef/CefMainLoop.hpp)
 target_include_directories(mitcad-webbrowser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 # CEF's headers as the system's: MitCad's warning flags are for its own code.
 target_include_directories(mitcad-webbrowser SYSTEM PRIVATE "${CEF_INCLUDE_PATH}")

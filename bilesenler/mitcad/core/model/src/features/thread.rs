@@ -4,7 +4,7 @@
 //! `threads` query lists for display. A modelled thread builds its
 //! standard's profile on the faces: the 60-degree one (ISO metric, Unified
 //! and NPT threads), or the 55-degree one of the Whitworth (BSW, BSF, G)
-//! and ISO 7-1 (R, Rc) threads, flanks at 27.5 degrees to the radius,
+//! and ISO 7-1 (R, Rc, Rp) threads, flanks at 27.5 degrees to the radius,
 //! whose crests and roots are flat (P/6 wide at the size's d and d1; the
 //! standard's rounding, r = 0.137329 P, is left out; mitcad#3606): the
 //! basic profile of
@@ -37,7 +37,11 @@
 //! names; an import sets `flat` where its source program leaves the lip.
 //!
 //! A custom thread (mitcad#893) takes a major diameter and a pitch of its
-//! own (`custom`, expressions) on the 60-degree profile; a trapezoidal
+//! own (`custom`, expressions) on the 60-degree profile, or on the profile
+//! of the standard it is based on (`custom.basis`, mitcad#4503: Unified,
+//! Whitworth with its Rounded Crests and Roots, trapezoidal with its crest
+//! clearance), with a designation (`custom.designation`) and a class of
+//! that standard (`thread.class`), both labels only; a trapezoidal
 //! thread is modelled with the 30-degree profile of ISO 2901 and its crest
 //! clearance (`ThreadData::profile`). A modelled thread may have several
 //! starts (`starts`, or a trapezoidal designation's lead over its pitch):
@@ -55,7 +59,11 @@
 //! A straight metric thread, modelled or cosmetic, may have an undercut
 //! at its ends (mitcad#3137, [`undercut`]): a groove from the public
 //! tables (ISO 4755 for an external thread, IS 1369-3's forms for a
-//! tapped hole's recess), cut into the geometry after the thread.
+//! tapped hole's recess), cut into the geometry after the thread. A
+//! modelled thread's grooves run into it (mitcad#5242,
+//! [`undercut::UndercutGrooves`]): `run_in` for a thread made or edited by
+//! a command, `flat` (as cut before) for one in a design file written
+//! before, settled with `ends` ([`ThreadDef::settle_ends`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -66,11 +74,12 @@ pub use fit::{FitSource, ThreadFitMiss};
 pub mod undercut;
 pub use undercut::{ThreadUndercut, UndercutForm};
 
+use super::hole::ThreadedWall;
 use super::reference::FaceRef;
-use super::thread_table::{self, ThreadData, ThreadStandard};
+use super::thread_table::{self, ThreadBasis, ThreadData, ThreadStandard};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{
@@ -79,6 +88,25 @@ use crate::kernel::{
 use crate::parameters::ParamId;
 use crate::topo::FaceName;
 use crate::transform::Transform;
+
+/// A face a pattern or mirror put a cosmetic Thread feature on by its place
+/// (a pattern of the thread alone, mitcad#733): no copied feature made the
+/// face, so its name does not tell of the thread, and the pattern keeps it
+/// with its result (mitcad#6742). The threads query lists the thread there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlacedThread {
+    /// The Thread feature.
+    pub thread: FeatureUid,
+    pub body: BodyUid,
+    pub face: FaceName,
+    /// The face as it was before the thread, whose end chamfers, undercut or
+    /// cone take some or all of it.
+    pub cylinder: Cylinder,
+    /// What the thread there was scaled by, on a copy of another size
+    /// (mitcad#7129).
+    #[serde(default, skip_serializing_if = "ThreadScale::is_none")]
+    pub scale: ThreadScale,
+}
 
 fn yes() -> bool {
     true
@@ -121,36 +149,102 @@ impl ThreadSize {
         if let Some(class) = &self.class {
             thread_table::check_class(self.standard, class, internal)?;
         }
-        // ISO 7-1 names the side: `Rc` internal, `R` external (mitcad#733).
-        if self.standard == ThreadStandard::IsoTaper
-            && let Some(internal) = internal
-        {
-            let rc = data.designation.starts_with("Rc");
-            let size = data.designation.trim_start_matches(['R', 'c', ' ']);
-            if internal && !rc {
-                return Err(format!(
-                    "{} is an external thread; use Rc {size} for a hole",
-                    data.designation
-                ));
-            }
-            if !internal && rc {
-                return Err(format!(
-                    "{} is an internal thread; use R {size} for a shaft",
-                    data.designation
-                ));
-            }
+        // ISO 7-1 names the side: `Rc` and `Rp` internal, `R` external
+        // (mitcad#733, mitcad#6297).
+        if let Some(internal) = internal {
+            thread_table::check_side(&data, internal)?;
         }
         Ok(data)
     }
 }
 
 /// A custom thread's size (mitcad#893): its major diameter and its pitch,
-/// on the 60-degree profile (`ThreadData::custom`).
+/// on the 60-degree profile (`ThreadData::custom`), or on the profile of
+/// the standard it is based on, with a designation of its own (mitcad#4503,
+/// `ThreadData::custom_on`). Its class is the thread's (`ThreadSize::class`),
+/// one of the basis's; the designation and the class are labels only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomSize<P = ParamId> {
     pub major: P,
     pub pitch: P,
+    /// The standard it is based on (mitcad#4503): its profile's rules and
+    /// its classes. ISO metric without (custom threads saved before).
+    #[serde(default, skip_serializing_if = "ThreadBasis::is_iso")]
+    pub basis: ThreadBasis,
+    /// Its designation (mitcad#4503): literal text naming the base size,
+    /// without class, hand, lead or starts, written where the thread is
+    /// named; nothing is read from it. `<major>x<pitch>` (`10x0.5`) is
+    /// written without.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub designation: String,
+    /// The size of a thread library it was chosen from (mitcad#4520): the
+    /// place, the size's id and the version copied. The feature never
+    /// reads the library to rebuild; its values above are the copy. A
+    /// change of the basis, the major diameter, the pitch or the
+    /// designation takes it away (the thread is then detached from the
+    /// library's updates).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ThreadOrigin>,
+}
+
+/// Where a custom thread's size came from (mitcad#4520): a size of the
+/// user's (`user`, My library) or the project's (`project`, This project)
+/// thread library, by its id and the version copied, and a newer version
+/// the design kept its own values over ("Keep these"): not offered again
+/// until the library's size changes again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadOrigin {
+    pub library: String,
+    pub id: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<u32>,
+}
+
+impl ThreadOrigin {
+    /// Whether it names the same size version as `other` (what it declined
+    /// aside).
+    pub fn same_size(&self, other: &ThreadOrigin) -> bool {
+        self.library == other.library && self.id == other.id && self.version == other.version
+    }
+
+    /// Checks it: a place of a thread library, an id and a version of 1 or
+    /// more.
+    pub fn check(&self) -> Result<(), String> {
+        if self.library != "user" && self.library != "project" {
+            return Err(format!(
+                "a thread size's origin is a thread library, `user` or `project`, not `{}`",
+                self.library
+            ));
+        }
+        if !crate::thread_library::valid_id(&self.id) {
+            return Err("a thread size's origin needs the id of the library's size".to_owned());
+        }
+        if self.version == 0 {
+            return Err("a thread size's origin needs the version copied, 1 or more".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A thread's or a tapped hole's custom size (mitcad#4520), if it has one.
+pub fn custom_size_of<P>(def: &super::FeatureDef<P>) -> Option<&CustomSize<P>> {
+    match def {
+        super::FeatureDef::Thread(thread) => thread.custom.as_ref(),
+        super::FeatureDef::Hole(hole) => hole.thread.as_ref().and_then(|t| t.custom.as_ref()),
+        _ => None,
+    }
+}
+
+/// [`custom_size_of`], to change.
+pub fn custom_size_mut<P>(def: &mut super::FeatureDef<P>) -> Option<&mut CustomSize<P>> {
+    match def {
+        super::FeatureDef::Thread(thread) => thread.custom.as_mut(),
+        super::FeatureDef::Hole(hole) => hole.thread.as_mut().and_then(|t| t.custom.as_mut()),
+        _ => None,
+    }
 }
 
 impl<P> CustomSize<P> {
@@ -164,34 +258,92 @@ impl<P> CustomSize<P> {
         Ok(CustomSize {
             major: f(&format!("{prefix}major"), &self.major)?,
             pitch: f(&format!("{prefix}pitch"), &self.pitch)?,
+            basis: self.basis,
+            designation: self.designation.clone(),
+            origin: self.origin.clone(),
         })
+    }
+
+    /// The size at a major diameter and a pitch (its evaluated values) on
+    /// its basis, named by its designation (mitcad#4503).
+    pub fn data(&self, major: f64, pitch: f64) -> Result<ThreadData, String> {
+        ThreadData::custom_on(self.basis, major, pitch, &self.designation)
+    }
+
+    /// [`CustomSize::data`] of a thread that may give its profile's
+    /// diameters itself (`own_profile`, mitcad#7288): the calculated
+    /// profile, which is not cut then, needs no core.
+    pub fn data_for(
+        &self,
+        major: f64,
+        pitch: f64,
+        own_profile: bool,
+    ) -> Result<ThreadData, String> {
+        if own_profile {
+            ThreadData::custom_with_profile(self.basis, major, pitch, &self.designation)
+        } else {
+            self.data(major, pitch)
+        }
+    }
+
+    /// Takes the designation's outer spaces off (a command's, mitcad#4503).
+    pub(crate) fn settle(&mut self) {
+        let trimmed = self.designation.trim();
+        if trimmed.len() != self.designation.len() {
+            self.designation = trimmed.to_owned();
+        }
     }
 }
 
 /// Checks that a thread's size is either the table's or custom
 /// (mitcad#893): a custom thread (`standard` `custom`) has its `custom`
-/// size and no class, and only a custom thread has one.
-pub(crate) fn check_custom(size: &ThreadSize, custom: bool) -> Result<(), String> {
+/// size, and only a custom thread has one. A custom thread's class is one
+/// of its basis's (mitcad#4503), of the side `internal` names (either when
+/// unknown); its designation is one line of at most 128 characters.
+pub(crate) fn check_custom<P>(
+    size: &ThreadSize,
+    custom: Option<&CustomSize<P>>,
+    internal: Option<bool>,
+) -> Result<(), String> {
     let is_custom = size.standard == ThreadStandard::Custom;
-    if is_custom && !custom {
+    if is_custom && custom.is_none() {
         return Err(
             "a custom thread needs its size: `custom` with its `major` diameter and `pitch`"
                 .to_owned(),
         );
     }
-    if custom && !is_custom {
+    if custom.is_some() && !is_custom {
         return Err("only a custom thread (standard `custom`) has a `custom` size".to_owned());
     }
-    if is_custom && size.class.is_some() {
-        return Err("a custom thread has no tolerance class".to_owned());
+    if let Some(custom) = custom {
+        thread_table::check_designation(&custom.designation)?;
+        if let Some(origin) = &custom.origin {
+            origin.check()?;
+        }
+        check_custom_class(size, custom.basis, internal)?;
     }
     Ok(())
+}
+
+/// Checks a custom thread's class (mitcad#4503): one of its basis's
+/// labels, of the side `internal` names (either when unknown), with the
+/// messages a size of the basis's table gets; none is fine.
+pub(crate) fn check_custom_class(
+    size: &ThreadSize,
+    basis: ThreadBasis,
+    internal: Option<bool>,
+) -> Result<(), String> {
+    match &size.class {
+        Some(class) => thread_table::check_class(basis.standard(), class, internal),
+        None => Ok(()),
+    }
 }
 
 /// A thread's size: the table's for its designation, its class and an
 /// ISO 7-1 thread's side checked for an internal or an external face
 /// (either when unknown), or a custom thread's of its given major diameter
-/// and pitch (mitcad#893).
+/// and pitch (mitcad#893) on its basis, its class checked as a table's
+/// size's (mitcad#4503).
 pub(crate) fn size_of<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     size: &ThreadSize,
@@ -202,7 +354,9 @@ pub(crate) fn size_of<K: Kernel>(
         Some(c) if size.standard == ThreadStandard::Custom => {
             let major = ctx.param(c.major)?;
             let pitch = ctx.param(c.pitch)?;
-            ThreadData::custom(major, pitch)
+            let data = c.data(major, pitch)?;
+            check_custom_class(size, c.basis, internal)?;
+            Ok(data)
         }
         _ => size.check(internal),
     }
@@ -306,7 +460,11 @@ pub const DEFAULT_CHAMFER_ANGLE: f64 = std::f64::consts::FRAC_PI_4;
 /// How far (mm) a modelled thread's crest may lie from its face and still
 /// be on it, as the OCCT facade tells them apart (`kSame` in
 /// `geometry/src/thread.cpp`). A crest off its face takes or covers all of
-/// the face along the thread's part (mitcad#628).
+/// the face along the thread's part (mitcad#628). The facade keeps a face
+/// a few micrometres on the material's side of the crest as the crest
+/// (`face_on_crest`, mitcad#4529): pieces of it stay between the grooves,
+/// but such a face still counts as off here, so the face is measured as it
+/// was before the thread, which is the same cylinder.
 #[doc(hidden)]
 pub const CREST_ON_FACE: f64 = 1e-6;
 
@@ -314,13 +472,25 @@ pub const CREST_ON_FACE: f64 = 1e-6;
 /// a tenth of a pitch below the minor diameter of the size for an external
 /// thread, above its major diameter for an internal one, and past the
 /// profile's `root` diameter (a class's, moved by a radial clearance) when
-/// that lies further out, so that no groove reaches the end's plane.
+/// that lies further out, so that no groove reaches the end's plane. A
+/// custom thread's is past its root alone (mitcad#7288): a calculated
+/// profile's root lies at or past those diameters anyway, and next to
+/// diameters given for the profile the basic size says nothing of the root.
 pub fn default_chamfer_diameter(data: &ThreadData, internal: bool, root: Option<f64>) -> f64 {
     let margin = data.pitch / 10.0;
-    if internal {
-        data.major.max(root.unwrap_or(data.major)) + margin
+    let basic = if internal { data.major } else { data.minor };
+    let root = root.unwrap_or(basic);
+    let past = if data.standard == ThreadStandard::Custom {
+        root
+    } else if internal {
+        basic.max(root)
     } else {
-        data.minor.min(root.unwrap_or(data.minor)) - margin
+        basic.min(root)
+    };
+    if internal {
+        past + margin
+    } else {
+        past - margin
     }
 }
 
@@ -345,6 +515,46 @@ pub struct ThreadDiameters<P = ParamId> {
     pub major: P,
     pub minor: P,
     pub pitch: P,
+}
+
+/// Checks the diameters given for a thread's profile: finite, above zero
+/// and growing from the minor to the pitch to the major one.
+pub fn check_diameters(major: f64, minor: f64, pitch: f64) -> Result<(), String> {
+    if major.is_finite() && minor > 0.0 && minor < pitch && pitch < major {
+        Ok(())
+    } else {
+        Err(format!(
+            "the thread's diameters must grow from the minor ({minor}) to the pitch \
+             ({pitch}) to the major one ({major})"
+        ))
+    }
+}
+
+/// Checks that the flanks of a custom thread's profile of given diameters
+/// (`major`, `minor` and the pitch diameter) reach both of them before they
+/// meet (mitcad#7288): half a pitch wide at the pitch diameter, a tooth and
+/// a groove narrow by the flanks' angle on their way to the major and to
+/// the minor diameter, and something of each must be left there.
+pub(crate) fn check_flanks(
+    data: &ThreadData,
+    (major, minor, pitch_diameter): (f64, f64, f64),
+) -> Result<(), String> {
+    let left = |away: f64| data.pitch / 2.0 - away * data.flank_angle().tan();
+    if left(major - pitch_diameter) <= 0.0 {
+        return Err(
+            "the thread's flanks meet before its major diameter: bring the major diameter closer \
+             to the pitch diameter or make the pitch longer"
+                .to_owned(),
+        );
+    }
+    if left(pitch_diameter - minor) <= 0.0 {
+        return Err(
+            "the thread's flanks meet before its minor diameter: bring the minor diameter closer \
+             to the pitch diameter or make the pitch longer"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -427,6 +637,22 @@ pub struct ThreadDef<P = ParamId> {
     /// geometry; none without (threads saved before).
     #[serde(default = "Default::default", skip_serializing_if = "Option::is_none")]
     pub undercut: Option<ThreadUndercut<P>>,
+    /// A modelled Whitworth thread's crests and roots rounded as the
+    /// standard's profile has them (mitcad#4160, r = 0.137329 P): each crest
+    /// one arc tangent to both flanks that touches the crest diameter, each
+    /// root two arcs that touch the root diameter, with a flat between them
+    /// where the diameters leave room. Flat crests and roots (P/6 wide at
+    /// the basic diameters, mitcad#3606) without. A straight thread of one
+    /// start without extra clearance only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rounded: bool,
+    /// A modelled thread's faces whole (mitcad#4833): each flank, root and
+    /// crest one face over all the turns, as the bodies stored in files
+    /// keep threads (the `.f3d` import sets it); each joined face holds
+    /// its pieces' names. A face a turn without (later booleans near the
+    /// thread are faster on those). Ignored on a cosmetic thread.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub whole_faces: bool,
 }
 
 /// A modelled straight thread's fade (mitcad#3136): past the asked ends of
@@ -544,6 +770,9 @@ pub enum ThreadEnds {
     /// which material lies only on the material's side of the crest (a
     /// cone or countersink that opens away from the thread), and along the
     /// chamfer's cone at a partial thread's chamfered end inside its face.
+    /// Either way a run-out through an end ends short of material it would
+    /// meet within the pitch past a clear stretch (a floor or a shoulder
+    /// behind a relief groove, mitcad#4528).
     RunOut,
     /// As threads were cut before: the grooves stop flat at every end that
     /// is not free, and no run-out along a chamfer at an end inside the
@@ -616,6 +845,8 @@ impl<P> ThreadDef<P> {
                 .as_ref()
                 .map(|undercut| undercut.map_params("undercut.", &mut *f))
                 .transpose()?,
+            rounded: self.rounded,
+            whole_faces: self.whole_faces,
         })
     }
 
@@ -628,9 +859,16 @@ impl<P> ThreadDef<P> {
     /// Gives a modelled thread without `ends` `ends`: `run_out` for a
     /// command (a thread made or edited from now on), `flat` for a design
     /// file written before mitcad#1300, whose threads were cut so.
+    /// Its undercut's `grooves` too (mitcad#5242): `run_in` with
+    /// `run_out`, `flat` with `flat` (a design file written before it).
     pub(crate) fn settle_ends(&mut self, ends: ThreadEnds) {
         if self.modeled && self.ends.is_none() {
             self.ends = Some(ends);
+        }
+        if self.modeled
+            && let Some(undercut) = &mut self.undercut
+        {
+            undercut.settle_grooves(undercut::UndercutGrooves::settled(ends));
         }
     }
 
@@ -1000,7 +1238,29 @@ impl FeatureInfo for ThreadDef {
                 return Err("an end of a thread has a fade or an undercut, not both".to_owned());
             }
         }
-        check_custom(&self.thread, self.custom.is_some())?;
+        // Rounded crests and roots (mitcad#4160): a modelled straight
+        // Whitworth thread's, without extra clearance.
+        if self.rounded {
+            if !self.modeled {
+                return Err("only a modeled thread has rounded crests and roots".to_owned());
+            }
+            // (A custom thread's basis's rounding, mitcad#4503.)
+            let family = self
+                .custom
+                .as_ref()
+                .map_or(self.thread.standard, |c| c.basis.standard());
+            if family.rounding().is_none() {
+                return Err(
+                    "only a Whitworth thread (BSW, BSF, G) has rounded crests and roots".to_owned(),
+                );
+            }
+            if self.radial_clearance.is_some() || self.flank_clearance.is_some() {
+                return Err(
+                    "a thread with rounded crests and roots takes no extra clearance".to_owned(),
+                );
+            }
+        }
+        check_custom(&self.thread, self.custom.as_ref(), None)?;
         if self.custom.is_some() {
             return Ok(());
         }
@@ -1024,19 +1284,26 @@ impl FeatureInfo for ThreadDef {
                 value(offset)
             ));
         }
-        if let Some(d) = &self.diameters {
-            let (major, minor, pitch) = (value(d.major), value(d.minor), value(d.pitch));
-            if !(minor > 0.0 && minor < pitch && pitch < major) {
-                return Err(format!(
-                    "the thread's diameters must grow from the minor ({minor}) to the pitch \
-                     ({pitch}) to the major one ({major})"
-                ));
-            }
+        let diameters = self
+            .diameters
+            .as_ref()
+            .map(|d| (value(d.major), value(d.minor), value(d.pitch)));
+        if let Some((major, minor, pitch)) = diameters {
+            check_diameters(major, minor, pitch)?;
         }
         clearance_value("radial clearance", self.radial_clearance.map(value))?;
         clearance_value("flank clearance", self.flank_clearance.map(value))?;
         if let Some(custom) = &self.custom {
-            ThreadData::custom(value(custom.major), value(custom.pitch))?;
+            // (Diameters of its own need no core of the calculated profile,
+            // mitcad#7288.)
+            let data = custom.data_for(
+                value(custom.major),
+                value(custom.pitch),
+                diameters.is_some(),
+            )?;
+            if let Some(diameters) = diameters.filter(|_| !self.rounded) {
+                check_flanks(&data, diameters)?;
+            }
         }
         if let Some(starts) = self.starts {
             let starts = starts_value(value(starts))?;
@@ -1062,6 +1329,19 @@ impl FeatureInfo for ThreadDef {
             check_undercut_values(asked, value)?;
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        let faces = self.faces.iter().map(|face| face.body);
+        if self.modeled {
+            ChangedBodies::these(faces)
+        } else {
+            ChangedBodies::uses(faces)
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -1093,12 +1373,14 @@ pub(crate) fn check_fade_length(length: f64) -> Result<(), String> {
 impl<K: Kernel> Evaluate<K> for ThreadDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
         let faces = self.faces.clone();
+        // The faces it takes all or a part of, with their bodies as they are.
+        let mut taken: Vec<(BodyUid, K::Shape, FaceName)> = Vec::new();
         let (threaded, fits) = self.threaded(ctx, ctx.uid, &mut |ctx| {
             let mut targets = Vec::new();
             for face in &faces {
                 let shape = ctx.surface_body(face.body)?;
                 // A face a sketch change renamed is found again (mitcad#272).
-                let found = ctx.face_or(&shape, &face.face, || {
+                let found = ctx.face_or((face.body, &shape), &face.face, || {
                     super::geom_ref::placed_at(
                         crate::notice::NoticePlace::face(face.face.to_string()),
                         face.body,
@@ -1106,10 +1388,29 @@ impl<K: Kernel> Evaluate<K> for ThreadDef {
                         format!("body {} has no face {}", face.body, face.face),
                     )
                 })?;
+                if self.takes_faces() {
+                    taken.push((face.body, shape.clone(), found.clone()));
+                }
                 targets.push((face.body, shape, found, None));
             }
             Ok(targets)
         })?;
+        // The holes' walls among them, by which CAM finds the holes
+        // (mitcad#7247).
+        let threaded_walls = taken
+            .into_iter()
+            .filter_map(|(body, shape, wall)| {
+                let cylinder = ctx.kernel.face_cylinder(&shape, &wall).ok()?;
+                cylinder.internal.then_some(ThreadedWall {
+                    body,
+                    wall,
+                    cylinder,
+                    start_high: self.location.is_high(),
+                    thread: None,
+                    scale: ThreadScale::NONE,
+                })
+            })
+            .collect();
         Ok(FeatureOutput {
             changes: threaded
                 .into_iter()
@@ -1117,6 +1418,7 @@ impl<K: Kernel> Evaluate<K> for ThreadDef {
                 .collect(),
             // The faces that do not fit, for Auto Fix (mitcad#1632).
             thread_fits: fits,
+            threaded_walls,
             ..FeatureOutput::default()
         })
     }
@@ -1140,6 +1442,43 @@ pub(crate) type ApplyThread<'a, K> = &'a mut dyn FnMut(
     &ThreadSpec<'_>,
 ) -> Result<<K as Kernel>::Shape, String>;
 
+/// What the thread on a pattern's or mirror's copy of a face is scaled by
+/// (mitcad#6741): the thread is cut again at the size the copy takes, as a
+/// scaled copy of a tapped hole is built ([`super::hole::HoleDef`]'s
+/// `scaled_tool`), not scaled itself. Its clearances stay its own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ThreadScale {
+    /// The copy's diameters: the thread takes the size of its series at or
+    /// below its major diameter times this
+    /// ([`super::hole::scaled_thread_size`]); the diameters given for its
+    /// end chamfers and its undercut are multiplied by it, and those given
+    /// for its profile, which are the original size's, give way to the new
+    /// size's own.
+    pub diameters: f64,
+    /// The copy along its axis: the lengths given along it (the thread's
+    /// length and offset, its fade, its undercut's width) times this.
+    pub along: f64,
+}
+
+impl ThreadScale {
+    /// A copy of the original's size.
+    pub const NONE: Self = Self {
+        diameters: 1.0,
+        along: 1.0,
+    };
+
+    /// Whether the copy has the original's size.
+    pub fn is_none(&self) -> bool {
+        *self == Self::NONE
+    }
+}
+
+impl Default for ThreadScale {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// What gives a thread its faces, read once the thread's own values are
 /// checked ([`ThreadDef::threaded`]).
 type TargetsOf<'a, K> =
@@ -1148,6 +1487,12 @@ type TargetsOf<'a, K> =
     ) -> Result<ThreadTargets<<K as Kernel>::Shape>, String>;
 
 impl ThreadDef {
+    /// Whether the thread takes all or a part of the faces it is on: a
+    /// modelled one, a cosmetic one that tapers (its cone), an undercut.
+    pub(crate) fn takes_faces(&self) -> bool {
+        self.modeled || self.tapers() || self.undercut.is_some()
+    }
+
     /// The thread on `faces` of `shape` (a pattern's copy of the faces,
     /// mitcad#719, each with the transform that took the original there:
     /// a modelled copy is turned as the original moved there, mitcad#733),
@@ -1161,11 +1506,27 @@ impl ThreadDef {
         shape: &K::Shape,
         faces: &[(FaceName, Option<Transform>)],
     ) -> Result<K::Shape, String> {
+        self.thread_on_scaled(ctx, feature, (body, shape), faces, ThreadScale::NONE)
+    }
+
+    /// [`ThreadDef::thread_on`] on copies of another size, all scaled by
+    /// `scale` (mitcad#6741). Fails, saying why in words, also where the
+    /// series has no size as small as the copies, and where a modelled
+    /// thread of the size they take does not fit them.
+    pub(crate) fn thread_on_scaled<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        feature: FeatureUid,
+        (body, shape): (BodyUid, &K::Shape),
+        faces: &[(FaceName, Option<Transform>)],
+        scale: ThreadScale,
+    ) -> Result<K::Shape, String> {
         let targets: ThreadTargets<K::Shape> = faces
             .iter()
             .map(|(f, t)| (body, shape.clone(), f.clone(), *t))
             .collect();
-        let (mut threaded, _) = self.threaded(ctx, feature, &mut |_| Ok(targets.clone()))?;
+        let (mut threaded, _) =
+            self.threaded_by(ctx, feature, &mut |_| Ok(targets.clone()), None, scale)?;
         Ok(threaded
             .pop()
             .map_or_else(|| shape.clone(), |(_, shape)| shape))
@@ -1188,11 +1549,34 @@ impl ThreadDef {
             .iter()
             .map(|f| (body, shape.clone(), f.clone(), None))
             .collect();
-        let (mut threaded, _) =
-            self.threaded_by(ctx, feature, &mut |_| Ok(targets.clone()), Some(apply))?;
+        let (mut threaded, _) = self.threaded_by(
+            ctx,
+            feature,
+            &mut |_| Ok(targets.clone()),
+            Some(apply),
+            ThreadScale::NONE,
+        )?;
         Ok(threaded
             .pop()
             .map_or_else(|| shape.clone(), |(_, shape)| shape))
+    }
+
+    /// The thread's size ([`size_of`]), the faces' side not known yet. A
+    /// custom thread that gives its profile's diameters is cut by those: its
+    /// calculated profile needs no core (mitcad#7288).
+    fn size<K: Kernel>(&self, ctx: &mut EvalContext<'_, K>) -> Result<ThreadData, String> {
+        match &self.custom {
+            Some(custom)
+                if self.diameters.is_some() && self.thread.standard == ThreadStandard::Custom =>
+            {
+                let major = ctx.param(custom.major)?;
+                let pitch = ctx.param(custom.pitch)?;
+                let data = custom.data_for(major, pitch, true)?;
+                check_custom_class(&self.thread, custom.basis, None)?;
+                Ok(data)
+            }
+            custom => size_of(ctx, &self.thread, custom.as_ref(), None),
+        }
     }
 
     /// How deep the modelled thread cuts into the material behind a face of
@@ -1206,7 +1590,7 @@ impl ThreadDef {
         ctx: &mut EvalContext<'_, K>,
         cylinder: &Cylinder,
     ) -> Result<f64, String> {
-        let size = size_of(ctx, &self.thread, self.custom.as_ref(), None)?;
+        let size = self.size(ctx)?;
         let (major, minor) = match &self.diameters {
             Some(d) => (ctx.positive(d.major)?, ctx.positive(d.minor)?),
             None => {
@@ -1247,42 +1631,60 @@ impl ThreadDef {
         feature: FeatureUid,
         targets: TargetsOf<'_, K>,
     ) -> Result<Threaded<K::Shape>, String> {
-        self.threaded_by(ctx, feature, targets, None)
+        self.threaded_by(ctx, feature, targets, None, ThreadScale::NONE)
     }
 
     /// [`ThreadDef::threaded`], each body's thread built by `apply` where
-    /// given, else by the kernel's [`Kernel::modeled_thread`] (mitcad#3733).
+    /// given, else by the kernel's [`Kernel::modeled_thread`] (mitcad#3733),
+    /// at the size copies scaled by `scale` take (mitcad#6741).
     fn threaded_by<K: Kernel>(
         &self,
         ctx: &mut EvalContext<'_, K>,
         feature: FeatureUid,
         targets: TargetsOf<'_, K>,
         mut apply: Option<ApplyThread<'_, K>>,
+        scale: ThreadScale,
     ) -> Result<Threaded<K::Shape>, String> {
         let part = thread_part(
             ctx,
             self.length,
             self.offset,
             self.location == ThreadEnd::HighEnd,
-        )?;
+        )?
+        .map(|(length, offset, high)| (length * scale.along, offset * scale.along, high));
         // The size: the table's, or a custom thread's (mitcad#893), and its
         // number of starts.
-        let size = size_of(ctx, &self.thread, self.custom.as_ref(), None)?;
+        let size = self.size(ctx)?;
+        let resized = scale.diameters != 1.0;
+        let size = if resized {
+            super::hole::scaled_thread_size(
+                self.thread.standard,
+                self.custom.as_ref(),
+                &size,
+                scale.diameters,
+            )?
+        } else {
+            size
+        };
         let starts = thread_starts(ctx, self.starts, &size)?;
+        if self.rounded && starts != 1 {
+            return Err(
+                "a thread of several starts is not made with rounded crests and roots".to_owned(),
+            );
+        }
         let lead = size.pitch * f64::from(starts);
         // The profile's diameters: given, or the size's (`ThreadData::profile`).
-        let diameters = match &self.diameters {
+        // (Those given are the original size's, not a scaled copy's.)
+        let diameters = match self.diameters.as_ref().filter(|_| !resized) {
             Some(d) => {
                 let (major, minor, pitch) = (
                     ctx.positive(d.major)?,
                     ctx.positive(d.minor)?,
                     ctx.positive(d.pitch)?,
                 );
-                if !(minor < pitch && pitch < major) {
-                    return Err(format!(
-                        "the thread's diameters must grow from the minor ({minor}) to the pitch \
-                         ({pitch}) to the major one ({major})"
-                    ));
+                check_diameters(major, minor, pitch)?;
+                if self.custom.is_some() && !self.rounded {
+                    check_flanks(&size, (major, minor, pitch))?;
                 }
                 Some((major, minor, pitch))
             }
@@ -1316,12 +1718,16 @@ impl ThreadDef {
             .chamfer_diameter
             .filter(|_| ends_asked.is_some())
             .map(|id| ctx.positive(id))
-            .transpose()?;
+            .transpose()?
+            .map(|diameter| diameter * scale.diameters);
         // A modelled straight thread's fade (mitcad#3136): its length
         // (checked before the faces) and ends.
         let fade = match &self.fade {
             Some(fade) if self.modeled && !self.tapers() => {
-                Some((fade.length_of(ctx, size.pitch)?, fade.ends))
+                let length = fade.length_of(ctx, size.pitch)?;
+                // (Without a length given it follows the size's pitch.)
+                let along = fade.length.map_or(1.0, |_| scale.along);
+                Some((length * along, fade.ends))
             }
             _ => None,
         };
@@ -1366,9 +1772,13 @@ impl ThreadDef {
                 return Err("the faces of a thread must all be internal or all external".to_owned());
             }
             internal = Some(cylinder.internal);
-            // The class and an ISO 7-1 thread's side, checked for the face.
-            if self.custom.is_none() {
-                self.thread.check(internal)?;
+            // The class and an ISO 7-1 thread's side, checked for the face
+            // (a custom thread's class too, mitcad#4503).
+            match &self.custom {
+                None => {
+                    self.thread.check(internal)?;
+                }
+                Some(custom) => check_custom_class(&self.thread, custom.basis, internal)?,
             }
             let data = &size;
             // The size must fit the cylinder: an external thread's root lies
@@ -1389,9 +1799,12 @@ impl ThreadDef {
             } else {
                 diameter > minor - 2.0 * radial
             };
+            if self.modeled && !fits && resized {
+                return Err(scaled_misfit(data, cylinder.internal));
+            }
             if self.modeled && !fits {
                 return Err(modeled_misfit(
-                    &thread_name(data),
+                    data,
                     cylinder.internal,
                     diameter,
                     (major, minor),
@@ -1478,7 +1891,7 @@ impl ThreadDef {
         // face.
         let undercut = match (&self.undercut, undercut_ends) {
             (Some(asked), Some(ends)) => {
-                let size = asked.size_of(ctx, data, is_internal)?;
+                let size = asked.scaled_size_of(ctx, data, is_internal, scale)?;
                 for (_, _, _, cylinder) in &placed {
                     undercut::check_undercut_room(
                         ends,
@@ -1533,6 +1946,14 @@ impl ThreadDef {
                     .unwrap_or_else(|| default_chamfer_diameter(data, is_internal, root));
                 // (A run-out's cone does not take the diameter.)
                 if let Some(material) = extreme_diameter.filter(|_| chamfered) {
+                    // A long pitch over a thin core (mitcad#7288).
+                    if diameter <= 0.0 {
+                        return Err(
+                            "the thread's end chamfer would leave nothing of the shaft's end: \
+                             give the chamfer a diameter of its own"
+                                .to_owned(),
+                        );
+                    }
                     if !is_internal && diameter >= material {
                         return Err(format!(
                             "the thread's chamfer diameter {diameter} must be smaller than the \
@@ -1555,7 +1976,8 @@ impl ThreadDef {
         // to its cone, whatever their diameter.
         let unit = ctx.env.params.context().default_length_unit;
         let fit = ThreadFit {
-            name: thread_name(data),
+            name: data.designation.clone(),
+            custom: data.standard == ThreadStandard::Custom,
             internal: is_internal,
             major,
             minor,
@@ -1571,12 +1993,12 @@ impl ThreadDef {
             let frame = |uid: FeatureUid| sketches.get(&uid).map(|s| s.value.frame);
             for (body, _, face, cylinder) in &placed {
                 let allowance = fit_allowance(data.pitch, radial_clearance);
-                if let Some(warning) = fit.diameter_warning(face, cylinder, allowance) {
-                    let source = fit::fit_source(features, params, &frame, face, cylinder, crest);
-                    let warning = match &source {
-                        Ok(_) => warning,
-                        Err(reason) => format!("{warning}; {}", fit.by_hand(reason)),
-                    };
+                if fit.off(cylinder, allowance).is_none() {
+                    continue;
+                }
+                let source = fit::fit_source(features, params, &frame, face, cylinder, crest);
+                let by_hand = source.as_ref().err().map(String::as_str);
+                if let Some(warning) = fit.diameter_warning(face, cylinder, allowance, by_hand) {
                     ctx.warn(warning.clone());
                     let (source, reason) = match source {
                         Ok(source) => (Some(source), None),
@@ -1663,7 +2085,18 @@ impl ThreadDef {
                     radius: size.radius,
                     angle: size.angle,
                     ends: vec![ends; faces.len()],
+                    // (Its grooves as cut before, mitcad#5242.)
+                    flat_ends: self.modeled
+                        && self.undercut.as_ref().is_some_and(|u| u.flat_grooves()),
                 }),
+                // Rounded crests and roots (mitcad#4160), a custom
+                // thread's by its basis (mitcad#4503).
+                rounding: match data.family.rounding() {
+                    Some(ratio) if self.rounded && self.modeled => ratio * data.pitch,
+                    _ => 0.0,
+                },
+                // Its faces whole (mitcad#4833).
+                whole_faces: self.whole_faces && self.modeled,
             };
             if !self.modeled
                 && spec.taper.is_none()
@@ -1737,31 +2170,15 @@ impl ThreadDef {
                 continue;
             }
             if after == 0 {
-                ctx.warn(format!(
-                    "{}: the thread left nothing of body {body}",
-                    fit.name
-                ));
+                ctx.warn(fit.nothing_left_warning(body));
             } else if after > before {
-                ctx.warn(format!(
-                    "{}: the thread cut body {body} into {after} pieces",
-                    fit.name
-                ));
+                ctx.warn(fit.pieces_warning(body, after));
             }
         }
     }
 }
 
-/// A thread's name in its warnings: its designation, a custom thread's
-/// (mitcad#893) as `custom 12x3`.
-fn thread_name(data: &ThreadData) -> String {
-    if data.standard == ThreadStandard::Custom {
-        format!("custom {}", data.designation)
-    } else {
-        data.designation.clone()
-    }
-}
-
-/// Why a modelled thread of size `name` cannot be made on a face of
+/// Why a modelled thread of size `data` cannot be made on a face of
 /// `diameter` (mm), in words (mitcad#3358: a hole made wider by a
 /// parameter keeps its thread's size, which no longer fits): an internal
 /// thread's hole not narrower than its major diameter, an external
@@ -1769,28 +2186,65 @@ fn thread_name(data: &ThreadData) -> String {
 /// clearance moves both limits outwards). The thread's size is its own
 /// and does not follow the face; the lengths in `unit`.
 pub(crate) fn modeled_misfit(
-    name: &str,
+    data: &ThreadData,
     internal: bool,
     diameter: f64,
     (major, minor): (f64, f64),
     unit: crate::expr::LengthUnit,
 ) -> String {
-    // (Whole sentences, so that each translates as one.)
+    // (Whole sentences, so that each translates as one, a custom thread's
+    // with its word, mitcad#7742.)
+    let name = &data.designation;
     let diameter = length_text(diameter, unit);
-    if internal {
-        format!(
+    let limit = length_text(if internal { major } else { minor }, unit);
+    match (data.standard == ThreadStandard::Custom, internal) {
+        (false, true) => format!(
             "the thread's size {name} does not fit its hole: the hole is Ø{diameter}, not \
-             narrower than the size's major diameter Ø{}; the size does not follow the hole, so \
-             choose one that fits",
-            length_text(major, unit)
-        )
-    } else {
-        format!(
+             narrower than the size's major diameter Ø{limit}; the size does not follow the hole, \
+             so choose one that fits"
+        ),
+        (false, false) => format!(
             "the thread's size {name} does not fit its shaft: the shaft is Ø{diameter}, not \
-             thicker than the size's minor diameter Ø{}; the size does not follow the shaft, so \
-             choose one that fits",
-            length_text(minor, unit)
-        )
+             thicker than the size's minor diameter Ø{limit}; the size does not follow the shaft, \
+             so choose one that fits"
+        ),
+        (true, true) => format!(
+            "the thread's size custom {name} does not fit its hole: the hole is Ø{diameter}, not \
+             narrower than the size's major diameter Ø{limit}; the size does not follow the hole, \
+             so choose one that fits"
+        ),
+        (true, false) => format!(
+            "the thread's size custom {name} does not fit its shaft: the shaft is Ø{diameter}, \
+             not thicker than the size's minor diameter Ø{limit}; the size does not follow the \
+             shaft, so choose one that fits"
+        ),
+    }
+}
+
+/// Why a scaled copy has no modelled thread (mitcad#6741): the size `data`
+/// it takes, the one of the series at or below the scaled one, is not wide
+/// enough for the copy of the hole, or not thin enough for that of the
+/// shaft (a series with few sizes; [`modeled_misfit`] for the original).
+fn scaled_misfit(data: &ThreadData, internal: bool) -> String {
+    // (Whole sentences, so that each translates as one.)
+    let name = &data.designation;
+    match (data.standard == ThreadStandard::Custom, internal) {
+        (false, true) => format!(
+            "{name}, the size of its thread's series next below the scaled one, is too small for \
+             the scaled hole"
+        ),
+        (false, false) => format!(
+            "{name}, the size of its thread's series next below the scaled one, does not fit the \
+             scaled shaft"
+        ),
+        (true, true) => format!(
+            "custom {name}, the size of its thread's series next below the scaled one, is too \
+             small for the scaled hole"
+        ),
+        (true, false) => format!(
+            "custom {name}, the size of its thread's series next below the scaled one, does not \
+             fit the scaled shaft"
+        ),
     }
 }
 
@@ -1824,12 +2278,19 @@ pub fn length_text(mm: f64, unit: crate::expr::LengthUnit) -> String {
     format!("{text} {}", unit.symbol())
 }
 
-/// A thread's size as its fit warnings name it (mitcad#1262): its name,
-/// the profile's major and minor diameters (given, or the size's), on an
+/// A thread's size as its fit warnings name it (mitcad#1262): its
+/// designation (a custom thread's, mitcad#893, as `custom 12x3`), the
+/// profile's major and minor diameters (given, or the size's), on an
 /// internal or an external face, the lengths in `unit`.
+///
+/// Each of its warnings is one whole message, with only the designation,
+/// the lengths, the face and the reason as values (mitcad#7742: "larger",
+/// "minor" and "the hole's" put in as values stayed English in every
+/// language; docs/translations.md, "The model's messages").
 #[derive(Debug, Clone)]
 pub struct ThreadFit {
     pub name: String,
+    pub custom: bool,
     pub internal: bool,
     pub major: f64,
     pub minor: f64,
@@ -1837,66 +2298,119 @@ pub struct ThreadFit {
 }
 
 impl ThreadFit {
-    /// The thread on a face, as its warnings begin: `M80x2 (Ø80 mm) on
-    /// face F45:side(c21) (Ø87.1 mm)`, an internal thread's with its minor
-    /// diameter (`M10x1.5 (Ø10 mm, minor Ø8.376 mm) on face …`).
-    pub fn on_face(&self, face: &FaceName, cylinder: &Cylinder) -> String {
-        let size = if self.internal {
-            format!(
-                "Ø{}, minor Ø{}",
-                length_text(self.major, self.unit),
-                length_text(self.minor, self.unit)
-            )
-        } else {
-            format!("Ø{}", length_text(self.major, self.unit))
-        };
-        format!(
-            "{} ({size}) on face {face} (Ø{})",
-            self.name,
-            length_text(2.0 * cylinder.radius, self.unit)
-        )
-    }
-
     /// The warning when the face's diameter lies further than `allowance`
     /// from the thread's crest diameter: an external thread's major one,
-    /// an internal thread's minor one (the bore of a tapped hole).
+    /// an internal thread's minor one (the bore of a tapped hole). It names
+    /// the thread on its face, `M80x2 (Ø80 mm) on face F45:side(c21)
+    /// (Ø87.1 mm)`, an internal thread's with its minor diameter
+    /// (`M10x1.5 (Ø10 mm, minor Ø8.376 mm) on face …`). With `by_hand`, why
+    /// nothing Auto Fix can change sets the face's diameter (mitcad#1632),
+    /// it ends `; the hole has to be changed by hand (<why>)`.
     pub fn diameter_warning(
         &self,
         face: &FaceName,
         cylinder: &Cylinder,
         allowance: f64,
+        by_hand: Option<&str>,
     ) -> Option<String> {
+        let off = self.off(cylinder, allowance)?;
+        let larger = off > 0.0;
+        let name = &self.name;
+        let major = length_text(self.major, self.unit);
+        let minor = length_text(self.minor, self.unit);
+        let diameter = length_text(2.0 * cylinder.radius, self.unit);
+        let off = length_text(off.abs(), self.unit);
+        Some(match (self.custom, self.internal, larger, by_hand) {
+            (false, true, true, None) => format!(
+                "{name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the hole's \
+                 diameter is {off} larger than the thread's minor diameter"
+            ),
+            (false, true, true, Some(why)) => format!(
+                "{name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the hole's \
+                 diameter is {off} larger than the thread's minor diameter; the hole has to be \
+                 changed by hand ({why})"
+            ),
+            (false, true, false, None) => format!(
+                "{name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the hole's \
+                 diameter is {off} smaller than the thread's minor diameter"
+            ),
+            (false, true, false, Some(why)) => format!(
+                "{name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the hole's \
+                 diameter is {off} smaller than the thread's minor diameter; the hole has to be \
+                 changed by hand ({why})"
+            ),
+            (false, false, true, None) => format!(
+                "{name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is {off} \
+                 larger than the thread's major diameter"
+            ),
+            (false, false, true, Some(why)) => format!(
+                "{name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is {off} \
+                 larger than the thread's major diameter; the shaft has to be changed by hand \
+                 ({why})"
+            ),
+            (false, false, false, None) => format!(
+                "{name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is {off} \
+                 smaller than the thread's major diameter"
+            ),
+            (false, false, false, Some(why)) => format!(
+                "{name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is {off} \
+                 smaller than the thread's major diameter; the shaft has to be changed by hand \
+                 ({why})"
+            ),
+            (true, true, true, None) => format!(
+                "custom {name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the \
+                 hole's diameter is {off} larger than the thread's minor diameter"
+            ),
+            (true, true, true, Some(why)) => format!(
+                "custom {name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the \
+                 hole's diameter is {off} larger than the thread's minor diameter; the hole has to \
+                 be changed by hand ({why})"
+            ),
+            (true, true, false, None) => format!(
+                "custom {name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the \
+                 hole's diameter is {off} smaller than the thread's minor diameter"
+            ),
+            (true, true, false, Some(why)) => format!(
+                "custom {name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the \
+                 hole's diameter is {off} smaller than the thread's minor diameter; the hole has \
+                 to be changed by hand ({why})"
+            ),
+            (true, false, true, None) => format!(
+                "custom {name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is \
+                 {off} larger than the thread's major diameter"
+            ),
+            (true, false, true, Some(why)) => format!(
+                "custom {name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is \
+                 {off} larger than the thread's major diameter; the shaft has to be changed by \
+                 hand ({why})"
+            ),
+            (true, false, false, None) => format!(
+                "custom {name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is \
+                 {off} smaller than the thread's major diameter"
+            ),
+            (true, false, false, Some(why)) => format!(
+                "custom {name} (Ø{major}) on face {face} (Ø{diameter}): the face's diameter is \
+                 {off} smaller than the thread's major diameter; the shaft has to be changed by \
+                 hand ({why})"
+            ),
+        })
+    }
+
+    /// How much larger the face's diameter is than the thread's crest
+    /// diameter (negative: smaller) when that is more than `allowance`;
+    /// None when it fits.
+    pub fn off(&self, cylinder: &Cylinder, allowance: f64) -> Option<f64> {
         // A face whose diameter the kernel did not measure warns of nothing.
         if !(cylinder.radius.is_finite() && cylinder.radius > 0.0) {
             return None;
         }
-        let diameter = 2.0 * cylinder.radius;
-        let (crest, what, whose) = if self.internal {
-            (self.minor, "hole's", "minor")
+        let crest = if self.internal {
+            self.minor
         } else {
-            (self.major, "face's", "major")
+            self.major
         };
-        let off = diameter - crest;
-        if off.abs() <= allowance {
-            return None;
-        }
-        Some(format!(
-            "{}: the {what} diameter is {} {} than the thread's {whose} diameter",
-            self.on_face(face, cylinder),
-            length_text(off.abs(), self.unit),
-            if off > 0.0 { "larger" } else { "smaller" }
-        ))
-    }
-
-    /// What a fit warning adds when nothing Auto Fix can change sets the
-    /// face's diameter (mitcad#1632): `the hole has to be changed by hand
-    /// (<why>)`.
-    pub fn by_hand(&self, reason: &str) -> String {
-        if self.internal {
-            format!("the hole has to be changed by hand ({reason})")
-        } else {
-            format!("the shaft has to be changed by hand ({reason})")
-        }
+        let off = 2.0 * cylinder.radius - crest;
+        (off.abs() > allowance).then_some(off)
     }
 
     /// How deep a modelled thread cuts into the material behind a face:
@@ -1913,11 +2427,49 @@ impl ThreadFit {
 
     /// The warning when the thread cut through the `wall` behind a face.
     pub fn wall_warning(&self, face: &FaceName, cylinder: &Cylinder, wall: f64) -> String {
-        format!(
-            "{}: the thread cut through the {} wall behind the face",
-            self.on_face(face, cylinder),
-            length_text(wall, self.unit)
-        )
+        let name = &self.name;
+        let major = length_text(self.major, self.unit);
+        let minor = length_text(self.minor, self.unit);
+        let diameter = length_text(2.0 * cylinder.radius, self.unit);
+        let wall = length_text(wall, self.unit);
+        match (self.custom, self.internal) {
+            (false, true) => format!(
+                "{name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the thread cut \
+                 through the {wall} wall behind the face"
+            ),
+            (false, false) => format!(
+                "{name} (Ø{major}) on face {face} (Ø{diameter}): the thread cut through the \
+                 {wall} wall behind the face"
+            ),
+            (true, true) => format!(
+                "custom {name} (Ø{major}, minor Ø{minor}) on face {face} (Ø{diameter}): the \
+                 thread cut through the {wall} wall behind the face"
+            ),
+            (true, false) => format!(
+                "custom {name} (Ø{major}) on face {face} (Ø{diameter}): the thread cut through \
+                 the {wall} wall behind the face"
+            ),
+        }
+    }
+
+    /// The warning when the thread left nothing of its body.
+    fn nothing_left_warning(&self, body: BodyUid) -> String {
+        let name = &self.name;
+        if self.custom {
+            format!("custom {name}: the thread left nothing of body {body}")
+        } else {
+            format!("{name}: the thread left nothing of body {body}")
+        }
+    }
+
+    /// The warning when the thread cut its body into `pieces`.
+    fn pieces_warning(&self, body: BodyUid, pieces: usize) -> String {
+        let name = &self.name;
+        if self.custom {
+            format!("custom {name}: the thread cut body {body} into {pieces} pieces")
+        } else {
+            format!("{name}: the thread cut body {body} into {pieces} pieces")
+        }
     }
 }
 
@@ -2050,13 +2602,14 @@ mod tests {
         };
         let fit = ThreadFit {
             name: "M80x2".to_owned(),
+            custom: false,
             internal: false,
             major: 80.0,
             minor: 77.835,
             unit: LengthUnit::Millimetre,
         };
         assert_eq!(
-            fit.diameter_warning(&face, &ring, fit_allowance(2.0, 0.0)),
+            fit.diameter_warning(&face, &ring, fit_allowance(2.0, 0.0), None),
             Some(
                 "M80x2 (Ø80 mm) on face F45:side(c21) (Ø87.1 mm): the face's diameter is 7.1 mm \
                  larger than the thread's major diameter"
@@ -2068,13 +2621,53 @@ mod tests {
             "M80x2 (Ø80 mm) on face F45:side(c21) (Ø87.1 mm): the thread cut through the 3.5 mm \
              wall behind the face"
         );
+        // Each case is a whole message (mitcad#7742): a hole and a shaft, too
+        // large and too small, a custom thread's, and what to change by hand.
+        for (custom, internal, larger, why) in [false, true].into_iter().flat_map(|custom| {
+            [false, true].into_iter().flat_map(move |internal| {
+                [false, true].into_iter().flat_map(move |larger| {
+                    [None, Some("Hole1 is tapered")].map(|why| (custom, internal, larger, why))
+                })
+            })
+        }) {
+            let fit = ThreadFit {
+                name: "10x1.5".to_owned(),
+                custom,
+                internal,
+                major: 25.4,
+                minor: 20.32,
+                unit: LengthUnit::Inch,
+            };
+            let crest = if internal { 20.32 } else { 25.4 };
+            let face_of = Cylinder {
+                radius: (crest + if larger { 2.54 } else { -2.54 }) / 2.0,
+                ..rod([0.0; 3], [0.0, 0.0, 1.0])
+            };
+            let expected = format!(
+                "{}10x1.5 (Ø1 in{}) on face F45:side(c21) (Ø{}): the {} diameter is 0.1 in {} \
+                 than the thread's {} diameter{}",
+                if custom { "custom " } else { "" },
+                if internal { ", minor Ø0.8 in" } else { "" },
+                length_text(2.0 * face_of.radius, LengthUnit::Inch),
+                if internal { "hole's" } else { "face's" },
+                if larger { "larger" } else { "smaller" },
+                if internal { "minor" } else { "major" },
+                match (why, internal) {
+                    (None, _) => "",
+                    (_, true) => "; the hole has to be changed by hand (Hole1 is tapered)",
+                    (_, false) => "; the shaft has to be changed by hand (Hole1 is tapered)",
+                }
+            );
+            let warning = fit.diameter_warning(&face, &face_of, fit_allowance(1.5, 0.0), why);
+            assert_eq!(warning.as_deref(), Some(expected.as_str()));
+        }
         // Within the classes' tolerance and the margin: no warning.
         let fitting = Cylinder {
             radius: 39.9,
             ..ring
         };
         assert_eq!(
-            fit.diameter_warning(&face, &fitting, fit_allowance(2.0, 0.0)),
+            fit.diameter_warning(&face, &fitting, fit_allowance(2.0, 0.0), None),
             None
         );
         // The parts of a face a thread covers.

@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use super::face_refs::{add_faces, check_faces, kernel_error};
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::face_blend::{BallSide, BlendFaces, FaceBlendSpec};
 use crate::ids::BodyUid;
@@ -194,6 +194,18 @@ impl FeatureInfo for FaceBlendDef {
 
     fn creates_bodies(&self) -> bool {
         !self.stitch
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        if self.trim {
+            ChangedBodies::these([self.first.body, self.second.body])
+        } else {
+            ChangedBodies::none()
+        }
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

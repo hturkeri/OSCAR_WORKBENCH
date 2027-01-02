@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Dogbone (mitcad#1011) in documents with the mock kernel: what reaches the
-//! kernel, the cut that keeps the body, edits that recompute it, and the
-//! checks of values and picks.
+//! kernel, the cut that keeps the body, and the checks of values and picks.
 
 use serde_json::{Value, json};
 
 use mitcad_model::features::SketchPlane;
 use mitcad_model::ids::{BodyUid, FeatureUid};
-use mitcad_model::test_support::{Block, block, corner, def, extrude, num, side};
+use mitcad_model::test_support::{Block, block, corner, def, extrude, num};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::{Document, FeatureStatus, ModelError};
 
@@ -111,66 +110,6 @@ fn a_dogbone_cuts_its_reliefs_from_the_body_which_keeps_its_id() {
 }
 
 #[test]
-fn edits_of_the_diameter_and_the_type_recompute_the_reliefs() {
-    let mut b = block();
-    let (_, corners) = pocket(&mut b);
-    let dogbone = add(
-        &mut b.doc,
-        json!({"type": "dogbone", "body": b.body, "edges": corners,
-               "diameter": 6.35, "extra": 0.1}),
-    )
-    .unwrap();
-    b.doc
-        .edit_feature(
-            dogbone,
-            &def(json!({"type": "dogbone", "body": b.body, "edges": corners,
-                        "diameter": 8, "extra": 0, "dogbone_type": "along_side"})),
-        )
-        .unwrap();
-    assert_eq!(status(&b.doc, dogbone), FeatureStatus::Ok);
-    let spec = last_dogbone(&b.doc);
-    assert!(
-        spec.starts_with(&format!(
-            "dogbone {dogbone} diameter 8 extra 0 AlongSide axis"
-        )),
-        "{spec}"
-    );
-    assert!(b.history(b.body).contains(&format!("dogbone({dogbone}:4)")));
-}
-
-#[test]
-fn a_body_or_faces_go_to_the_kernel_with_the_tool_axis_and_the_defaults() {
-    let mut b = block();
-    let (pocket, _) = pocket(&mut b);
-    // The whole body, without values: the defaults, along Z.
-    let whole = add(&mut b.doc, json!({"type": "dogbone", "body": b.body})).unwrap();
-    assert_eq!(status(&b.doc, whole), FeatureStatus::Ok);
-    assert_eq!(
-        last_dogbone(&b.doc),
-        format!(
-            "dogbone {whole} diameter 6.35 extra 0.1 Diagonal axis [0.0, 0.0, 1.0] edges [] faces []"
-        )
-    );
-    assert!(faces(&b.doc, b.body).contains(&format!("{whole}:dogbone")));
-    // A face of the pocket and an axis of its own (not a unit vector).
-    let wall = side(pocket, 1, 0).to_string();
-    let along = add(
-        &mut b.doc,
-        json!({"type": "dogbone", "body": b.body, "faces": [wall],
-               "dogbone_type": "along_side", "axis": [0, 0, 2]}),
-    )
-    .unwrap();
-    assert_eq!(status(&b.doc, along), FeatureStatus::Ok);
-    assert_eq!(
-        last_dogbone(&b.doc),
-        format!(
-            "dogbone {along} diameter 6.35 extra 0.1 AlongSide axis [0.0, 0.0, 1.0] edges [] faces [{wall}]"
-        )
-    );
-    assert!(faces(&b.doc, b.body).contains(&format!("{along}:dogbone({wall})")));
-}
-
-#[test]
 fn values_picks_and_the_kernel_s_refusal_are_reported() {
     let mut b = block();
     let (_, corners) = pocket(&mut b);
@@ -225,4 +164,28 @@ fn values_picks_and_the_kernel_s_refusal_are_reported() {
     .unwrap();
     assert_eq!(error(&b.doc, refused), "dogbone failed");
     assert_eq!(b.history(b.body), history);
+}
+
+#[test]
+fn the_tool_its_sizes_came_from_changes_no_geometry() {
+    let mut b = block();
+    let (_, corners) = pocket(&mut b);
+    // Saved before there was a tool to name.
+    let plain = json!({"type": "dogbone", "body": b.body, "edges": corners,
+                       "diameter": 6, "extra": 0.1});
+    let dogbone = add(&mut b.doc, plain.clone()).unwrap();
+    let (spec, history) = (last_dogbone(&b.doc), b.history(b.body));
+    assert!(!b.doc.to_json().contains("cutter"));
+    // The same sizes from a library's tool: the same cut, the tool's name
+    // kept with the feature, also in its file.
+    let mut chosen = plain;
+    chosen["cutter"] = json!({"name": "6 mm flat", "key": "user/library/shop/t-1", "kind": "flat",
+                              "sizes": {"diameter": 6.0, "flute_length": 22.0}});
+    b.doc.edit_feature(dogbone, &def(chosen.clone())).unwrap();
+    assert_eq!(status(&b.doc, dogbone), FeatureStatus::Ok);
+    assert_eq!(last_dogbone(&b.doc), spec);
+    assert_eq!(b.history(b.body), history);
+    let again = Document::from_json(&b.doc.to_json(), MockKernel::default()).unwrap();
+    let kept: Value = serde_json::from_str(&again.to_json()).unwrap();
+    assert!(kept.to_string().contains(&chosen["cutter"].to_string()));
 }

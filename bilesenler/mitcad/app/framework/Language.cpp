@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Language.hpp"
+#include "ProgramFile.hpp"
 
 #include <cstring>
 #include <functional>
@@ -251,6 +252,43 @@ QByteArray recordedField(const char* text) {
   return field;
 }
 
+// The main Enter key's name (enterKeyTranslator): Qt looks the keys' names
+// up in the context QShortcut.
+class EnterKeyName : public QTranslator {
+ public:
+  explicit EnterKeyName(QString name) : m_name(std::move(name)) {}
+
+  // Never empty: Qt asks a translator however few messages it has.
+  bool isEmpty() const override { return false; }
+
+  QString translate(const char* context, const char* source, const char* /*disambiguation*/ = nullptr,
+                    int /*n*/ = -1) const override {
+    const bool enter = context != nullptr && source != nullptr && std::strcmp(context, "QShortcut") == 0 &&
+                       std::strcmp(source, "Return") == 0;
+    return enter ? m_name : QString();
+  }
+
+ private:
+  QString m_name;
+};
+
+#ifdef Q_OS_MACOS
+// Qt's Cocoa application menu still asks for its old English label, even
+// when the Settings action has the current macOS name.
+class MacSettingsMenuName : public QTranslator {
+ public:
+  bool isEmpty() const override { return false; }
+
+  QString translate(const char* context, const char* source, const char*, int) const override {
+    if (context != nullptr && source != nullptr && std::strcmp(context, "MAC_APPLICATION_MENU") == 0 &&
+        std::strcmp(source, "Preferences...") == 0) {
+      return QStringLiteral("Settings…");
+    }
+    return {};
+  }
+};
+#endif
+
 // The recorder of the translation lookups (MITCAD_RECORD_LOOKUPS,
 // mitcad#2755): installed last, so asked first, it writes each lookup it has
 // not seen before and gives no translation, so that the catalogues below it
@@ -379,20 +417,9 @@ QString matchCode(const QString& tag, const QStringList& available) {
 
 QString catalogueName(const QString& code) { return QStringLiteral("mitcad_%1.qm").arg(code); }
 
-} // namespace
-
-QString languagePreference() { return QSettings().value(kLanguageKey).toString(); }
-
-void setLanguagePreference(const QString& code) {
-  if (code.isEmpty()) {
-    QSettings().remove(kLanguageKey);
-  } else {
-    QSettings().setValue(kLanguageKey, code);
-  }
-}
-
-QString translationsFolder() {
-  const QDir executable(QCoreApplication::applicationDirPath());
+// The folders the catalogues may be in, in the order they are searched.
+QStringList translationsFolders() {
+  const QDir executable(runningProgramFolder());
   QStringList folders;
   // The macOS test bundle has only the shipped catalogues. Its pseudo-language
   // run uses the build's catalogue directory while the driver is active.
@@ -406,10 +433,29 @@ QString translationsFolder() {
   folders << executable.filePath(QStringLiteral("translations"))
           << executable.filePath(QStringLiteral("../share/mitcad/translations"))
           << executable.filePath(QStringLiteral("../Resources/translations"));
-  for (const QString& folder : folders) {
+  for (QString& folder : folders) {
+    folder = QDir::cleanPath(QDir(folder).absolutePath());
+  }
+  return folders;
+}
+
+} // namespace
+
+QString languagePreference() { return QSettings().value(kLanguageKey).toString(); }
+
+void setLanguagePreference(const QString& code) {
+  if (code.isEmpty()) {
+    QSettings().remove(kLanguageKey);
+  } else {
+    QSettings().setValue(kLanguageKey, code);
+  }
+}
+
+QString translationsFolder() {
+  for (const QString& folder : translationsFolders()) {
     const QDir dir(folder);
     if (dir.exists() && !dir.entryList({QStringLiteral("mitcad_*.qm")}, QDir::Files).isEmpty()) {
-      return QDir::cleanPath(dir.absolutePath());
+      return folder;
     }
   }
   return QString();
@@ -481,6 +527,10 @@ LanguageChoice chooseLanguage(const QString& option, const QString& environment,
   return {code.isEmpty() ? kEnglish : code, reason};
 }
 
+std::unique_ptr<QTranslator> enterKeyTranslator() {
+  return std::make_unique<EnterKeyName>(QCoreApplication::translate("QShortcut", "Enter"));
+}
+
 QString startInterfaceLanguage(const QString& option) {
   LanguageState& current = state();
   current.logMisses = qEnvironmentVariableIntValue("MITCAD_LOG_UNTRANSLATED") != 0;
@@ -535,7 +585,21 @@ QString startInterfaceLanguage(const QString& option) {
       code = kEnglish;
     }
   }
+  QCoreApplication::installTranslator(enterKeyTranslator().release());
+#ifdef Q_OS_MACOS
+  if (code == kEnglish) {
+    auto* settingsMenuName = new MacSettingsMenuName;
+    settingsMenuName->setParent(QCoreApplication::instance());
+    QCoreApplication::installTranslator(settingsMenuName);
+  }
+#endif
   current.code = code;
+  // Only English is there to choose then, whatever the preference: where
+  // the catalogues were looked for (mitcad#7064).
+  if (translationsFolder().isEmpty()) {
+    reason += QStringLiteral("; no catalogue folder found, searched %1")
+                  .arg(translationsFolders().join(QStringLiteral(", ")));
+  }
   qInfo().noquote() << QStringLiteral("Language: %1 (%2)").arg(code, reason);
   // The command walk's record of every lookup (mitcad#2755): installed last,
   // so asked before every catalogue.

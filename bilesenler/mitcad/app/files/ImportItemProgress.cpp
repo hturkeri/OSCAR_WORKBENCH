@@ -32,7 +32,7 @@ const QRegularExpression& itemDocument() {
 
 const QRegularExpression& itemDone() {
   static const QRegularExpression pattern(
-      QStringLiteral(R"(^import: \[[0-9.]+\] (.+): (parametric|partial|fallback|skipped) in [0-9.]+ s$)"));
+      QStringLiteral(R"(^import: \[[0-9.]+\] (.+): (parametric|partial|failed|fallback|skipped) in [0-9.]+ s$)"));
   return pattern;
 }
 
@@ -113,6 +113,32 @@ QString ImportItemProgress::partText(int part, int parts, const QString& file) c
       .arg(file)
       .arg(std::max(m_position, 1))
       .arg(m_current);
+}
+
+QString importRunNote(const QString& line, const QString& file) {
+  // "import: [<s>] <text>", compared as text: the trace of a large package
+  // has millions of lines.
+  if (!line.startsWith(QLatin1String("import: ["))) {
+    return QString();
+  }
+  const qsizetype end = line.indexOf(QLatin1String("] "));
+  if (end < 0) {
+    return QString();
+  }
+  const QString text = line.mid(end + 2);
+  if (text.startsWith(QLatin1String("peak memory "))) {
+    return text;
+  }
+  if (!text.startsWith(file + QStringLiteral(": try "))) {
+    return QString();
+  }
+  // Not the line each half minute of a try, "try 1 at timeline item 120".
+  const QString note = text.mid(file.size() + 2);
+  const QString phase = note.section(QLatin1Char(' '), 2);
+  return phase.startsWith(QLatin1String("starts")) || phase.startsWith(QLatin1String("ended")) ||
+                 phase.startsWith(QLatin1String("made no progress"))
+             ? note
+             : QString();
 }
 
 } // namespace mitcad

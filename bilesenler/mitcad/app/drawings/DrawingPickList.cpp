@@ -19,7 +19,6 @@
 #include <QJsonDocument>
 #include <QRect>
 #include <QStringList>
-#include <QTimer>
 #include <QtLogging>
 
 #include "../browser/DocumentHost.hpp"
@@ -75,10 +74,10 @@ bool DrawingWorkspace::openPickList(int view, const QPointF& at, const QPoint& p
                     {QStringLiteral("at"), QJsonArray{at.x(), at.y()}},
                     {QStringLiteral("choices"), true},
                     {QStringLiteral("outline"), true}};
-  addWanted(query, m_options.value(m_tool->id));
+  addWanted(query, toolOptions());
   QJsonObject answer;
   try {
-    answer = m_host.model().queryObject(query);
+    answer = readModel().queryObject(query);
   } catch (const std::exception&) {
     return false; // the release's click says why
   }
@@ -87,7 +86,7 @@ bool DrawingWorkspace::openPickList(int view, const QPointF& at, const QPoint& p
   const bool dimension = m_tool->id == QStringLiteral("drawing.dimension");
   QJsonArray listed;
   for (const QJsonValue& choice : answer.value(QStringLiteral("choices")).toArray()) {
-    if (!(dimension && m_toolPicks.contains(choice.toObject().value(QStringLiteral("pick"))))) {
+    if (!(dimension && hasPick(m_toolPicks, choice.toObject().value(QStringLiteral("pick"))))) {
       listed.append(choice);
     }
   }

@@ -6,10 +6,7 @@
 //! 25 mm from the axis at other spindle angles. With the spun target the
 //! turned profile and the stock keep the corners, and the roughing stays
 //! outside them, while a live tool's hole is drilled from the block as it
-//! is; without it the profile is the section's, as before. A finish
-//! limited to a stretch along Z cuts only there (with Plunge Free: the
-//! tool has no insert, mitcad#2760); limits the wrong way round are
-//! refused in words.
+//! is; without it the profile is the section's, as before.
 
 use serde_json::{Value, json};
 
@@ -171,63 +168,4 @@ fn the_spun_target_keeps_the_corners_off_the_section() {
         let text = post["text"].as_str().unwrap();
         assert!(text.contains("G83 X20. C0. Z-6. "), "{text}");
     }
-}
-
-#[test]
-fn a_limited_finish_cuts_only_its_stretch() {
-    let mut doc = block(json!({}));
-    let finish = command(
-        &mut doc,
-        json!({"cmd": "cam_operation_add", "setup": 1, "operation": {
-            "kind": {"type": "turn_finish", "side": "outside"}, "tool": 1,
-            "turning": {"limit_from": -3, "limit_to": -7}}}),
-    );
-    let id = finish["operation"].clone();
-    // The turning tool has no insert and holder: with Don't plunge nothing
-    // says how steeply it can go down at Z -3, so it is not sent straight
-    // down but refused in words (mitcad#2760, turn_entry_2760_tests.rs).
-    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    let refused = &generated["setups"][0]["operations"][2];
-    assert_eq!(refused["state"], json!("failed"), "{refused}");
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("The tool cannot go down into the stock at the limit towards the face"),
-        "{refused}"
-    );
-    // Plunge Free: straight down, as asked.
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": id, "changes": {
-            "kind": {"type": "turn_finish", "side": "outside", "plunge": "free"}}}),
-    );
-    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    let ops = generated["setups"][0]["operations"].as_array().unwrap();
-    assert_eq!(ops[2]["state"], json!("up_to_date"), "{}", ops[2]);
-    // Below the stock's surface the nose (0.4) stays between the limits.
-    let points = feeds(&doc, 2);
-    assert!(
-        points.iter().any(|p| (p[0] - 20.0).abs() < 1e-6),
-        "{points:?}"
-    );
-    for p in &points {
-        if p[0] < 22.0 - 1e-6 {
-            assert!(p[1] + 0.8 <= -3.0 + 1e-6, "past Z -3 at {p:?}");
-            assert!(p[1] >= -7.0 - 1e-6, "past Z -7 at {p:?}");
-        }
-    }
-    // The wrong way round: refused in words.
-    command(
-        &mut doc,
-        json!({"cmd": "cam_operation_edit", "operation": id, "changes": {
-            "turning": {"limit_from": -7, "limit_to": -3}}}),
-    );
-    let generated = command(&mut doc, json!({"cmd": "cam_generate", "setup": 1}));
-    let refused = &generated["setups"][0]["operations"][2];
-    assert_eq!(refused["state"], json!("failed"), "{refused}");
-    assert_eq!(
-        refused["error"],
-        json!("The limit towards the face must be in front of the limit towards the chuck.")
-    );
 }

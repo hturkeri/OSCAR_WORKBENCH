@@ -104,7 +104,8 @@ geometry tests build the same from primitives (`test_fillet_cutouts.cpp`:
 ten flats cut into a pole, lugs on a wall), each against the rounding of
 the body without them with them put back afterwards (volume and faces).
 
-`f3d.corpus_designs` (`tools/cli/f3d-designs.cmake`) checks the design
+`f3d.corpus_designs` (`tools/cli/f3d-designs.cmake`, the design's row file
+in `tools/cli/f3d-designs/`) checks the design
 item by item where it is found by its content id under
 `MITCAD_F3D_CORPUS` or `MITCAD_F3D_BACKUP`: the items above parametric,
 none falling back, no parametric item after a retry on the exact
@@ -232,7 +233,7 @@ filled), and each document of `references` carries its own import's
 `light_bulbs`, as well as its `fallbacks` (`name: why`), its `joints`
 and how long its import took (`seconds`): the design's own items do not
 list them. Tests: `core.model.assembly` (`copy_light_bulbs_tests.rs`),
-`core.import` (`the_copies_of_a_document_show_its_sketches_as_its_import_does`)
+`core.import` (`a_sketches_folder_the_file_hides_is_hidden_in_the_import_and_its_copies`)
 and, on the reported package, the diagnosis script
 `tools/cli/f3d-reported-package-test.py` (run by hand, mitcad#2738).
 
@@ -361,7 +362,7 @@ component; the decoder's dump gives them as the component's
 `isConstructionFolderLightBulbOn`, and the import closes the component's
 folder eyes where they are off (`Importer::folders`, at the end of the
 import; the `set_folder_visible` state,
-[commands.md](../../model-api/src/commands.md), *Folder eyes of copied
+[reference/app-and-agents.md](../../model-api/src/reference/app-and-agents.md), *Folder eyes of copied
 components and of imported designs*); the copies of the component take
 the eyes with them. A folder laid out otherwise gives nothing, and the
 folder stays shown. In the corpora (`MITCAD_F3D_CORPUS`,
@@ -403,8 +404,7 @@ gear sketches the previews draw are in folders with 1. Seven documents
 hide their Construction folder (each with planes in it); none hides a
 Bodies folder.
 
-Test: `core.f3d-decode` (`reads_the_light_bulb_of_a_components_folders`,
-`reads_the_light_bulb_of_a_components_sketches_folder`), `core.import`
+Test: `core.f3d-decode` (`reads_the_light_bulb_of_a_components_folders`), `core.import`
 (`a_sketches_folder_the_file_hides_is_hidden_in_the_import_and_its_copies`,
 `the_bodies_and_construction_folders_the_file_hides_are_hidden`); on the
 package, `tools/cli/f3d-reported-package-test.py` counts the components
@@ -476,8 +476,8 @@ The file's appearances and physical materials (mitcad#228): the decoder
 reads them into `_f3d.appearance` (`mitcad_f3d::design::appearance`,
 `mitcad_f3d::protein`; SCHEMA.md §2), and `appearances.rs`
 (`mitcad-import-appearances`, mitcad#791) gives them to the replayed
-bodies and faces after the replay (commands.md, *Appearances and
-materials of the file*). `mitcad-f3d-inspect assets <file> [-v]` lists
+bodies and faces after the replay (reference/import-export.md, *Appearances and
+materials of an .f3d file*). `mitcad-f3d-inspect assets <file> [-v]` lists
 a document's assets, `appearances <file> [--json]` what the design gives
 its bodies and faces, `blob-bodies <file> <blob>` a blob's bodies with
 their keys and their faces' appearance GUIDs.
@@ -527,8 +527,17 @@ structural and thermal aspects, bitmap and bump textures).
 The name a person gave an appearance (`Custom Blue`) is the description's
 name where it is no library preset; a library appearance's display name is
 not in the file (the library resolves its preset), so the import names it
-by its description (`Paint - enamel red glossy`, `Steel - satin`). A
-texture's image is a library resource, not in the file either.
+by its description (`Paint - enamel red glossy`, `Steel - satin`).
+
+**Images.** A texture names its image by a path. `adp:?asset=/<entry>` is an
+image of the user's own, which the package holds (mitcad#8092): `<entry>` is
+its entry in the package's ZIP, `<asset set>/Resources/<GUID>/<property>/0/<file>`,
+the image file byte for byte, its name's ending written with `_`
+(`stripes_png`), so its format is read from its first bytes. Several
+properties can name one entry. Any other path (`wood_walnut_color.jpg`,
+`cloud/resource/…`) names an image of the library, which is not in the file.
+The decoder puts the images that the assets used name into
+`_f3d.appearance.images`.
 
 **The design stream.** A body's record (class `D3937028`, its object id
 the body's entity `E`, its name `0_E`) names the body's physical material
@@ -587,8 +596,21 @@ the seam of a closed edge, whose ends met only to rounding:
 sRGB; a linear one encoded); roughness `surface_roughness` (generic: 1 −
 glossiness); metals metalness 1; an opaque surface's index of refraction
 from its reflectance `f0 = ((n − 1)/(n + 1))²`; transparent: transmission
-1 and its own index. Translucency, emission, bump, normal and cut-out
-images and texture images are listed as notes.
+1 and its own index. Translucency, emission, bump and cut-out images are
+listed as notes.
+
+An image the file holds, PNG or JPEG, is embedded in the appearance's
+`texture` (mitcad#8092): the base colour's, `surface_roughness` and
+`surface_normal`, with `size` from `texture_RealWorldScaleX/Y`, `rotation`
+from `texture_WAngle`, and the file's name with its ending restored
+(`stripes.png`). A note tells what MitCad's texture does not hold: the
+offset (`texture_RealWorldOffsetX/Y`), a brightness or strength other than
+1. An image is left out, with the reason in a note, where it would look
+otherwise than in the file: inverted colours, a height map in the normal
+map's place (`bumpmap_Type` 0), or a map whose size or rotation is not the
+other images' (a texture has one of each). An image the file does not hold
+stays a note, the stored colour or value is used, and the readable report
+names it (`appearance images not in the file: …`).
 
 **Materials.** A physical material's density is its structural aspect's
 `structural_Density` (kg/m³); MitCad's material is set where its name is
@@ -703,7 +725,7 @@ component's coordinates; its scene graph keeps each occurrence's matrix):
   name, its place among its component's folders and the body records it
   holds (`appearance::body_folders`); the decoder gives each body's
   `folder`, the import puts the body there (the model's body folders,
-  commands.md, *Folders of the Bodies folder*). The folders of the design
+  reference/app-and-agents.md, *Folders of the Bodies folder*). The folders of the design
   do not nest; a folder that stores no name (one of the corpora) is
   named `Folder<place>`.
 - **Browser nodes.** The body record of class `D26351F0` (the one body
@@ -779,7 +801,6 @@ file. It was the ctest `cli.f3d_reported_house` (and `_worker`) until
 mitcad#2845: the whole design needed about 11.5 GB, more than a node of
 the test cluster gives a test. The facts above have narrow tests:
 `mitcad-import` `a_body_comes_in_with_the_files_name_and_in_its_body_folder`,
-`a_body_the_file_took_out_of_the_design_comes_in_hidden`,
 `a_stored_solid_no_body_record_names_is_hidden`,
 `a_body_the_file_hides_comes_in_hidden`,
 `captured_positions_come_in_and_place_the_joints`; `mitcad-f3d-design`
@@ -816,7 +837,15 @@ placeholders.
   the maker's body, checked against the history state after it, had right;
   a wider rule (the record's body must be one its maker made) lost 83
   removals, as the replay's list of an item's bodies does not follow the
-  bodies that cut and paste and body transfers moved.
+  bodies that cut and paste and body transfers moved. The second rule
+  gives way where the record's body and the maker's are pieces of one
+  split (mitcad#4135, `Importer::split_siblings`): which piece keeps the
+  split body's id is the replay's choice (the first in geometric order),
+  not the file's, and the record tells the pieces apart. In a stand of two
+  mirrored plates of equal volume, the two halves of one cut, two later
+  cuts named each plate the other way round and took it from the history;
+  their participants are read now. The first rule gives way for such
+  pieces too (mitcad#6282, `Importer::recorded_piece`).
 - **The 12 removals** came in as remove features: one by its record in
   the stored body's component (a copy and its original lay in one place,
   in two components), one by its maker among two copies in one place, 10

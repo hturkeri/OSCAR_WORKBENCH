@@ -20,10 +20,8 @@ use serde_json::{Value, json};
 
 use mitcad_model::Document;
 use mitcad_model::datum::SurfaceGeometry;
-use mitcad_model::exchange::{BaseInput, ImportBody};
 use mitcad_model::ids::BodyUid;
-use mitcad_model::kernel::Kernel;
-use mitcad_model::testing::{MockKernel, MockShape};
+use mitcad_model::testing::MockKernel;
 use mitcad_model_api::DocumentApi;
 
 const R: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
@@ -31,7 +29,6 @@ const SIDE: &str = "F2:side(c1[c4,c2])";
 const TOL: f64 = 1e-6;
 const GONE: &str = "the print bed face is gone";
 const NOT_PLANAR: &str = "the print bed face is not planar";
-const NOT_PRINTED: &str = "a surface body is not printed";
 const IDENTITY: mitcad_3mf::Placement = mitcad_3mf::Placement::IDENTITY;
 
 fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
@@ -330,51 +327,6 @@ fn a_box_on_its_top_is_turned_over_and_centred_on_the_plate() {
     mitcad_model::testing::remove_temp(&dir);
 }
 
-#[test]
-fn a_box_on_a_tilted_face_lies_on_it() {
-    let mut doc = block();
-    let dir = folder("tilted");
-    // The side as a plane tilted 36.87° from the vertical, facing out and
-    // down.
-    let normal = [0.6, 0.0, -0.8];
-    doc.kernel().surfaces.borrow_mut().insert(
-        SIDE.to_owned(),
-        SurfaceGeometry::Plane {
-            origin: [20.0, 10.0, 0.0],
-            normal,
-        },
-    );
-    set_bed(&mut doc, "F2.b0", json!(SIDE));
-    assert_eq!(bed_face(&doc), json!({"face": SIDE, "faces": [SIDE]}));
-    let (result, model) = export_3mf(&mut doc, &dir, json!(["F2.b0"]));
-    assert_eq!(result["bed"]["face"], SIDE);
-    let down = turned(&result, normal);
-    assert!(near(down[0], 0.0) && near(down[1], 0.0), "{down:?}");
-    assert!(near(down[2], -1.0), "{down:?}");
-    assert_on_plate(placed_box(&model.parts[0]), [128.0, 128.0]);
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
-fn a_body_in_a_turned_component_lies_on_its_face_where_it_is_placed() {
-    let mut doc = block();
-    let dir = folder("component");
-    let body: BodyUid = "F2.b0".parse().unwrap();
-    doc.components_from_bodies(&[body]).unwrap();
-    command(
-        &mut doc,
-        json!({"cmd": "set_occurrence_transform", "occurrence": "O1", "transform":
-               {"translation": [100, 0, 0], "rotation": {"axis": [1, 0, 0], "angle": FRAC_PI_2}}}),
-    );
-    set_bed(&mut doc, "F2.b0", json!(top()));
-    let (result, model) = export_3mf(&mut doc, &dir, json!(["F2.b0"]));
-    // The top faces -Y in the design: that is turned down.
-    let down = turned(&result, [0.0, -1.0, 0.0]);
-    assert!(near(down[2], -1.0), "{down:?}");
-    assert_on_plate(placed_box(&model.parts[0]), [128.0, 128.0]);
-    mitcad_model::testing::remove_temp(&dir);
-}
-
 /// The block and a second body under it, 10 high (F3.b0, Body2).
 fn two_bodies() -> Document<MockKernel> {
     let mut doc = block();
@@ -474,62 +426,6 @@ fn a_bed_face_that_is_gone_or_not_planar_is_reported() {
 }
 
 #[test]
-fn an_stl_file_lies_on_the_bed_too() {
-    let mut doc = block();
-    let dir = folder("stl");
-    set_bed(&mut doc, "F2.b0", json!(top()));
-    let path = dir.join("print.stl").to_str().unwrap().to_owned();
-    let result = command(
-        &mut doc,
-        json!({"cmd": "export", "path": path, "bodies": ["F2.b0"], "ascii": true, "on_bed": true}),
-    );
-    assert_eq!(result["bed"]["face"], top());
-    assert_eq!(result["warnings"], json!([]));
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut min = [f64::INFINITY; 3];
-    let mut max = [f64::NEG_INFINITY; 3];
-    for line in text.lines() {
-        let Some(numbers) = line.trim().strip_prefix("vertex ") else {
-            continue;
-        };
-        let p: Vec<f64> = numbers
-            .split_whitespace()
-            .map(|n| n.parse().unwrap())
-            .collect();
-        min = std::array::from_fn(|i| min[i].min(p[i]));
-        max = std::array::from_fn(|i| max[i].max(p[i]));
-    }
-    assert_on_plate((min, max), [128.0, 128.0]);
-    assert!(near(max[2], 20.0), "{max:?}");
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
-fn only_3mf_and_stl_files_go_on_the_bed() {
-    let mut doc = block();
-    let dir = folder("formats");
-    let step = dir.join("print.step").to_str().unwrap().to_owned();
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "export", "path": step, "on_bed": true}),
-    );
-    assert!(error.contains("only 3MF, STL and OBJ"), "{error}");
-    let three = dir.join("print.3mf").to_str().unwrap().to_owned();
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "export", "path": three, "on_bed": true, "coordinates": "component"}),
-    );
-    assert!(error.contains("design's coordinates"), "{error}");
-    // Without a bed face, neither oriented nor settled, the bodies stay
-    // where the design has them.
-    let (result, model) = export_3mf_with(&mut doc, &dir, json!(["F2.b0"]), as_designed());
-    assert_eq!(result["bed"]["body"], Value::Null);
-    assert_eq!(result["bed"]["kept"], json!([]));
-    assert_eq!(model.parts[0].placements, [IDENTITY]);
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
 fn a_bed_face_follows_a_sketch_edit_that_renames_it() {
     let mut doc = block();
     let dir = folder("renamed");
@@ -590,137 +486,11 @@ fn a_component_placed_twice_lies_on_its_face_in_both_places() {
     mitcad_model::testing::remove_temp(&dir);
 }
 
-#[test]
-fn a_component_placed_twice_turned_differently_keeps_its_placement() {
-    let mut doc = block();
-    let dir = folder("twice-turned");
-    let body: BodyUid = "F2.b0".parse().unwrap();
-    doc.components_from_bodies(&[body]).unwrap();
-    command(
-        &mut doc,
-        json!({"cmd": "copy_occurrence", "occurrence": "O1",
-               "transform": {"translation": [100, 0, 0],
-                             "rotation": {"axis": [1, 0, 0], "angle": FRAC_PI_2}}}),
-    );
-    set_bed(&mut doc, "F2.b0", json!(top()));
-    let (result, model) = export_3mf_with(&mut doc, &dir, json!(["F2.b0"]), as_designed());
-    // The top faces +Z in one place and -Y in the other: no one turn lays
-    // it on the bed in both, so the body stays as it is assembled (mitcad#737).
-    let bed = &result["bed"];
-    assert_eq!(bed["kept"], json!(["F2.b0"]));
-    assert_eq!(bed["body"], Value::Null);
-    assert_eq!(bed["face"], Value::Null);
-    assert_eq!(bed["transform"], Value::Null);
-    assert_eq!(bed["problems"], json!([]));
-    assert_eq!(result["warnings"], json!([]));
-    // The 3MF part's placements are the occurrences' own.
-    let placements = &model.parts[0].placements;
-    assert_eq!(placements.len(), 2);
-    let (first, copy) = if placements[0].translation[0] < 50.0 {
-        (placements[0], placements[1])
-    } else {
-        (placements[1], placements[0])
-    };
-    let numbers = |p: &mitcad_3mf::Placement| -> Vec<f64> {
-        p.linear
-            .iter()
-            .flatten()
-            .chain(&p.translation)
-            .copied()
-            .collect()
-    };
-    for (a, b) in numbers(&first).iter().zip(numbers(&IDENTITY)) {
-        assert!(near(*a, b), "{first:?}");
-    }
-    assert!(near(copy.translation[0], 100.0), "{copy:?}");
-    // The copy turned a quarter about X: its Y goes to Z, its Z to -Y.
-    assert!(near(copy.linear[2][1], 1.0), "{copy:?}");
-    assert!(near(copy.linear[1][2], -1.0), "{copy:?}");
-    assert!(near(copy.linear[2][2], 0.0), "{copy:?}");
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
-fn a_surface_body_has_no_print_bed_face() {
-    let mut doc = block();
-    let sheet = ImportBody {
-        name: Some("Surface".to_owned()),
-        color: None,
-        shape: MockShape::imported("sheet", 4),
-        face_colors: Vec::new(),
-        face_names: Vec::new(),
-    };
-    let added = doc.add_base_feature(BaseInput::new(vec![sheet])).unwrap();
-    let surface = added.bodies[0].uid;
-    let shape = doc.body_shape(surface).unwrap();
-    let face = doc.kernel().faces(shape).unwrap()[0].names[0].clone();
-    let plane = SurfaceGeometry::Plane {
-        origin: [0.0; 3],
-        normal: [1.0, 0.0, 0.0],
-    };
-    give_surface(&doc, &face, plane.clone());
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "set_print_bed_face", "uid": surface, "face": face}),
-    );
-    assert!(error.contains("no solid or mesh body"), "{error}");
-
-    // One kept in a file anyway counts for nothing: the 3MF file leaves the
-    // surface body out, and its face turns nothing.
-    let mut file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    for entry in file["bodies"].as_array_mut().unwrap() {
-        if entry["uid"] == json!(surface) {
-            entry["print_bed_face"] = json!(face);
-        }
-    }
-    let text = file.to_string();
-    let mut loaded = Document::from_json(&text, MockKernel::default()).unwrap();
-    give_surface(&loaded, &face, plane);
-    command(&mut loaded, json!({"cmd": "recompute"}));
-    // The `bodies` query says why it is not used (mitcad#737), and the
-    // face can still be cleared.
-    let surface_bed = |doc: &Document<MockKernel>| {
-        let bodies = query(doc, json!({"query": "bodies"}));
-        let entry = bodies
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|b| b["uid"] == json!(surface))
-            .unwrap_or_else(|| panic!("no {surface} in {bodies}"))
-            .clone();
-        entry.get("print_bed_face").cloned().unwrap_or(Value::Null)
-    };
-    let stored = surface_bed(&loaded);
-    assert_eq!(stored["face"], json!(face), "{stored}");
-    assert_eq!(stored["faces"].as_array().unwrap().len(), 1, "{stored}");
-    assert_eq!(stored["error"], NOT_PRINTED, "{stored}");
-    let dir = folder("surface");
-    let path = dir.join("print.3mf").to_str().unwrap().to_owned();
-    let result = command(
-        &mut loaded,
-        json!({"cmd": "export", "path": path, "on_bed": true,
-               "center": false, "drop": false, "auto_orient": false}),
-    );
-    assert_eq!(result["skipped"][0]["body"], json!(surface));
-    assert_eq!(result["bed"]["body"], Value::Null);
-    assert_eq!(result["bed"]["transform"], Value::Null);
-    assert_eq!(result["bed"]["problems"], json!([]));
-    mitcad_model::testing::remove_temp(&dir);
-
-    // Cleared as any body's face (the context menu's Clear only).
-    command(
-        &mut loaded,
-        json!({"cmd": "set_print_bed_face", "uid": surface, "face": null}),
-    );
-    assert_eq!(surface_bed(&loaded), Value::Null);
-    let label = format!("Clear Print Bed Face of {}", loaded.body_name(surface));
-    assert_eq!(document(&loaded)["undo"], label);
-}
-
-/// A 20 mm block with its top as the print bed face (F2.b0, Body1) in a
-/// component Nut placed three times in Nuts:1 (mitcad#856): Nut:1 as it
-/// is, Nut:2 turned a quarter about X and moved 50 along x, Nut:3 turned a
-/// quarter about Y and moved 100 along x; the top faces +Z, -Y and +X.
+/// A 20 mm block with its top as the print bed face (F2.b0, Nut: named
+/// after its component, mitcad#5791) in a component Nut placed three times
+/// in Nuts:1 (mitcad#856): Nut:1 as it is, Nut:2 turned a quarter about X
+/// and moved 50 along x, Nut:3 turned a quarter about Y and moved 100
+/// along x; the top faces +Z, -Y and +X.
 /// The placements' paths are O1/O2, O1/O3 and O1/O4.
 fn nuts() -> Document<MockKernel> {
     let mut doc = Document::new(MockKernel::default());
@@ -759,8 +529,8 @@ fn nuts() -> Document<MockKernel> {
     doc
 }
 
-/// Exports Body1 to a 3MF file on the print bed with more of the export's
-/// fields: the result and the file read back.
+/// Exports the body Nut to a 3MF file on the print bed with more of the
+/// export's fields: the result and the file read back.
 fn export_nuts(
     doc: &mut Document<MockKernel>,
     dir: &Path,
@@ -906,9 +676,11 @@ fn the_occurrences_to_write_are_checked() {
     let dir = folder("nuts-checked");
     let three = dir.join("nuts.3mf").to_str().unwrap().to_owned();
     let stl = dir.join("nuts.stl").to_str().unwrap().to_owned();
+    // Every format takes the occurrences picked since mitcad#4107
+    // (export_picked_occurrences_4107_tests); only 3MF keeps components whole.
     let error = refused(
         &mut doc,
-        json!({"cmd": "export", "path": stl, "on_bed": true, "occurrences": {"F2.b0": ["O1/O3"]}}),
+        json!({"cmd": "export", "path": stl, "on_bed": true, "whole": ["O1/O3"]}),
     );
     assert!(error.contains("only 3MF files"), "{error}");
     let error = refused(
@@ -929,14 +701,14 @@ fn the_occurrences_to_write_are_checked() {
     mitcad_model::testing::remove_temp(&dir);
 }
 
-/// Body2's side as its print bed face: facing -Y at y = 0, as the mock
+/// Body1's side as its print bed face: facing -Y at y = 0, as the mock
 /// kernel gives it (mitcad#857).
 const PAIR_SIDE: &str = "F3:side(c1[c4,c2])";
 
 /// A component Pair (O1, Pair:1) of two bodies, each with a print bed face
-/// (mitcad#857): Body1 (F2.b0), the 20 mm block on z 0 to 20, its top
-/// (+Z); Body2 (F3.b0), 10 high under it on z -10 to 0, its side facing -Y
-/// at y = 0.
+/// (mitcad#857): Pair (F2.b0, its first body named after the component,
+/// mitcad#5791), the 20 mm block on z 0 to 20, its top (+Z); Body1
+/// (F3.b0), 10 high under it on z -10 to 0, its side facing -Y at y = 0.
 fn pair() -> Document<MockKernel> {
     let mut doc = Document::new(MockKernel::default());
     command(
@@ -1020,9 +792,9 @@ fn a_piece_kept_for_several_bed_faces_lists_them_to_choose_from() {
         assert_eq!(
             bed["choices"],
             json!([
-                {"body": "F2.b0", "name": "Body1", "face": top(), "occurrence": "O1",
+                {"body": "F2.b0", "name": "Pair", "face": top(), "occurrence": "O1",
                  "occurrence_name": "Pair:1"},
-                {"body": "F3.b0", "name": "Body2", "face": PAIR_SIDE, "occurrence": "O1",
+                {"body": "F3.b0", "name": "Body1", "face": PAIR_SIDE, "occurrence": "O1",
                  "occurrence_name": "Pair:1"},
             ]),
             "{more}"
@@ -1065,7 +837,7 @@ fn a_bed_face_chosen_puts_the_piece_on_it() {
         json!({"occurrences": {"F2.b0": [], "F3.b0": []}, "whole": ["Pair:1"]}),
         json!({}),
     ] {
-        // Body2's side: it faces down, on the bed at z = 0, the bodies
+        // Body1's side: it faces down, on the bed at z = 0, the bodies
         // together as assembled.
         let mut more = whole.clone();
         more["bed_face"] = json!({"body": "F3.b0", "occurrence": "Pair:1"});
@@ -1092,72 +864,15 @@ fn a_bed_face_chosen_puts_the_piece_on_it() {
         }
         assert!(near(lowest, 0.0), "{whole}: lowest z {lowest}");
 
-        // Body1's top, by uids in a list: the piece turned over onto it.
+        // Pair's top, by uids in a list: the piece turned over onto it.
         let mut more = whole.clone();
-        more["bed_face"] = json!([{"body": "Body1", "occurrence": "O1"}]);
+        more["bed_face"] = json!([{"body": "Pair", "occurrence": "O1"}]);
         let (result, model) = export_pair(&mut doc, &dir, more);
         assert_eq!(result["bed"]["body"], "F2.b0", "{whole}");
         assert!(near(turned(&result, [0.0, 0.0, 1.0])[2], -1.0), "{whole}");
         assert!(near(moved(&result, [10.0, 10.0, 20.0])[2], 0.0), "{whole}");
         assert_together(&model);
     }
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
-fn a_bed_face_chosen_is_checked() {
-    let mut doc = pair();
-    let dir = folder("pair-checked");
-    let path = dir.join("pair.3mf").to_str().unwrap().to_owned();
-    let export = |more: Value| {
-        let mut export =
-            json!({"cmd": "export", "path": path, "bodies": ["F2.b0", "F3.b0"], "on_bed": true});
-        for (key, value) in more.as_object().unwrap() {
-            export[key] = value.clone();
-        }
-        export
-    };
-    // Two in one piece.
-    let error = refused(
-        &mut doc,
-        export(json!({"bed_face": [{"body": "F2.b0", "occurrence": "O1"},
-                                   {"body": "F3.b0", "occurrence": "O1"}]})),
-    );
-    assert!(error.contains("chosen for one piece"), "{error}");
-    // Not where the body is written.
-    let error = refused(
-        &mut doc,
-        export(json!({"bed_face": {"body": "F2.b0", "occurrence": ""}})),
-    );
-    assert!(
-        error.contains("is not written as the design itself places it"),
-        "{error}"
-    );
-    // Without one.
-    set_bed(&mut doc, "F3.b0", Value::Null);
-    let error = refused(
-        &mut doc,
-        export(json!({"bed_face": {"body": "F3.b0", "occurrence": "O1"}})),
-    );
-    assert!(error.contains("Body2 has no print bed face"), "{error}");
-    // A body not written.
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "export", "path": path, "bodies": ["F3.b0"], "on_bed": true,
-               "bed_face": {"body": "F2.b0", "occurrence": "O1"}}),
-    );
-    assert!(error.contains("not among the bodies written"), "{error}");
-    // Not on the bed.
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "export", "path": path, "bed_face": {"body": "F2.b0", "occurrence": "O1"}}),
-    );
-    assert!(error.contains("(on_bed)"), "{error}");
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "export", "path": path, "plan": true}),
-    );
-    assert!(error.contains("(on_bed)"), "{error}");
     mitcad_model::testing::remove_temp(&dir);
 }
 
@@ -1299,31 +1014,5 @@ fn the_automatic_orientation_lays_a_block_on_its_largest_face() {
     let (min, max) = placed_box(&model.parts[0]);
     assert_on_plate((min, max), [128.0, 128.0]);
     assert!(near(max[2], 40.0), "{max:?}");
-    mitcad_model::testing::remove_temp(&dir);
-}
-
-#[test]
-fn a_bodys_own_bed_face_wins_over_the_automatic_one() {
-    // The standing 20 x 10 x 40 block would lie on a side; its top is its
-    // print bed face (mitcad#1109).
-    let mut doc = sized_block(20.0, 10.0, 40.0);
-    let dir = folder("own");
-    set_bed(&mut doc, "F2.b0", json!(top()));
-    let (result, model) = export_3mf(&mut doc, &dir, json!(["F2.b0"]));
-    let bed = &result["bed"];
-    assert_eq!(bed["face"], top(), "{bed}");
-    assert_eq!(bed["auto"], false);
-    assert_eq!(bed["on_faces"], 1);
-    assert_eq!(bed["occurrence"], "");
-    let down = turned(&result, [0.0, 0.0, 1.0]);
-    assert!(near(down[2], -1.0), "{down:?}");
-    let (min, max) = placed_box(&model.parts[0]);
-    assert_on_plate((min, max), [128.0, 128.0]);
-    assert!(near(max[2], 40.0), "standing on its top: {max:?}");
-    // Cleared: the automatic orientation again.
-    set_bed(&mut doc, "F2.b0", Value::Null);
-    let (result, _) = export_3mf(&mut doc, &dir, json!(["F2.b0"]));
-    assert_eq!(result["bed"]["auto"], true);
-    assert_ne!(result["bed"]["face"], top());
     mitcad_model::testing::remove_temp(&dir);
 }

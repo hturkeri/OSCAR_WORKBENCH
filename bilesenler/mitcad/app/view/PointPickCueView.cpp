@@ -39,10 +39,12 @@
 #include "PickCloseUpPlace.hpp"
 #include "PickList.hpp"
 #include "ViewPaintLayer.hpp"
+#include "mitcad/geometry/datum.hpp"
 
 namespace mitcad {
 
-void OcctViewer::setPointPickCue(const QString& input) {
+void OcctViewer::setPointPickCue(const QString& input, bool facePoints) {
+  m_pointPickFaces = facePoints;
   if (input == m_pointPickInput) {
     return;
   }
@@ -77,7 +79,7 @@ std::optional<gp_Pnt> OcctViewer::pointPickAt(const occ::handle<SelectMgr_Entity
   const occ::handle<StdSelect_ViewerSelector3d>& selector = m_context->MainSelector();
   for (int rank = 1; rank <= selector->NbPicked(); ++rank) {
     if (selector->Picked(rank) == owner) {
-      picked = selector->PickedPoint(rank);
+      picked = pickedPointOf(rank); // a face's exact one for Points on Faces (mitcad#4114)
       break;
     }
   }
@@ -105,6 +107,20 @@ std::optional<gp_Pnt> OcctViewer::pointPickAt(const occ::handle<SelectMgr_Entity
       const BRepAdaptor_Curve curve(TopoDS::Edge(shape));
       if (curve.GetType() == GeomAbs_Circle) {
         own = curve.Circle().Location();
+      } else if (curve.GetType() == GeomAbs_Line) {
+        // A straight edge's middle (mitcad#5474).
+        own = curve.Value((curve.FirstParameter() + curve.LastParameter()) / 2.0);
+      }
+    } else if (shape.ShapeType() == TopAbs_FACE) {
+      if (!m_pointPickFaces) {
+        return std::nullopt; // the input takes the face's plane (mitcad#8201)
+      }
+      // A planar face's middle (mitcad#5474), as the model takes it: the
+      // centre of its area put on its plane; also a flat face stored as a
+      // spline, which picks call a plane (mitcad#5642). Not for Points on
+      // Faces, whose picks are where the clicks hit (mitcad#4114).
+      if (!m_exactFacePicks) {
+        own = geometry::flat_face_middle(TopoDS::Face(shape));
       }
     } else {
       // A point drawn as a shape of one vertex (a compound).
@@ -151,10 +167,13 @@ void OcctViewer::updatePointHoverCue() {
   std::optional<gp_Pnt> at;
   QString item;
   // The point a click takes: what the hover found, if the input takes it
-  // (accepts(): the filter's kinds and the input's test).
-  if (!m_pointPickInput.isEmpty() && !m_pickingSuspended && !m_hoveredOwner.IsNull() && accepts(m_hoveredOwner)) {
-    if (const std::optional<SelectionItem> found = itemFor(m_hoveredOwner)) {
-      at = pointPickAt(m_hoveredOwner);
+  // (accepts(): the filter's kinds and the input's test). As a command
+  // starts no frame may have come since the selection's highlight under the
+  // pointer went: its owner names nothing then (mitcad#7824).
+  const occ::handle<SelectMgr_EntityOwner>& hovered = m_hoveredOwner.owner();
+  if (!m_pointPickInput.isEmpty() && !m_pickingSuspended && !hovered.IsNull() && accepts(hovered)) {
+    if (const std::optional<SelectionItem> found = itemFor(hovered)) {
+      at = pointPickAt(hovered);
       item = found->logDescription();
     }
   }

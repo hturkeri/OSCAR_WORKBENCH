@@ -32,6 +32,7 @@
 #include "../framework/DocumentSession.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/MacroRecorder.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -204,7 +205,7 @@ void MainWindow::runScriptFile() {
   QString error;
   const QJsonArray steps = MacroRecorder::readSteps(file.readAll(), &error);
   if (!error.isEmpty()) {
-    qWarning().noquote() << QStringLiteral("Script: %1 refused: %2").arg(path, error);
+    qWarning().noquote() << QStringLiteral("Script: %1 refused: %2").arg(path, logname::text(error));
     showError(tr("Run Script: %1").arg(error));
     return;
   }
@@ -216,18 +217,18 @@ void MainWindow::runScriptFile() {
                        &result)) {
     // runCommand showed the model's words: the failing step's number and
     // its message; nothing of the script stays.
-    qWarning().noquote() << QStringLiteral("Script: %1 failed: %2").arg(path, m_lastError);
+    qWarning().noquote() << QStringLiteral("Script: %1 failed: %2").arg(path, logname::text(m_lastError));
     return;
   }
   const int ran = result.value(QStringLiteral("steps")).toInt(static_cast<int>(steps.size()));
   qInfo().noquote() << QStringLiteral("Script: ran %1 from %2 as one undo step (Run %3)")
-                           .arg(stepsText(ran), path, name);
+                           .arg(stepsText(ran), path, logname::file(name));
   showHint(tr("Ran %1: one undo step takes it back.").arg(QFileInfo(path).fileName()));
 }
 
 void MainWindow::exportTimelineScript() {
   const QString stem = m_filePath.isEmpty() ? documentName() : QFileInfo(m_filePath).completeBaseName();
-  const QString suggested = QDir(dialogFolder(DialogGroup::Export))
+  const QString suggested = QDir(exportStartFolder(fileDialogDirectory()))
                                 .filePath((stem.isEmpty() ? QStringLiteral("timeline") : stem) +
                                           QStringLiteral(".json"));
   const QString path = dialogSaveFileName(this, tr("Export Timeline as Script"), suggested,
@@ -239,7 +240,7 @@ void MainWindow::exportTimelineScript() {
   QJsonObject result;
   if (!runCommand({{QStringLiteral("cmd"), QStringLiteral("export_script")}, {QStringLiteral("path"), path}},
                   &result)) {
-    qWarning().noquote() << QStringLiteral("Script: could not export %1: %2").arg(path, m_lastError);
+    qWarning().noquote() << QStringLiteral("Script: could not export %1: %2").arg(path, logname::text(m_lastError));
     sheetWarning(this, tr("Export Timeline as Script"), tr("Could not export:\n%1").arg(m_lastError));
     return;
   }

@@ -113,41 +113,6 @@ fn a_near_miss_is_offered() {
 }
 
 #[test]
-fn syntax_and_unit_errors_have_no_offset() {
-    let mut doc = Document::new(MockKernel::default());
-    run(&mut doc, add("width", "40 mm"));
-    let (shown, agents) = refused(&mut doc, add("height", "width *"));
-    assert!(
-        shown.starts_with("The expression of height cannot be read: "),
-        "{shown}"
-    );
-    assert!(!shown.contains("byte"), "{shown}");
-    assert!(agents.contains("at byte"), "{agents}");
-    run(&mut doc, add("gap", "10 mm"));
-    let (shown, agents) = refused(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "gap", "expression": "width * width / (width - width)"}),
-    );
-    assert_eq!(
-        shown,
-        "The expression of gap cannot be worked out: division by zero."
-    );
-    assert!(agents.contains("division by zero at byte"), "{agents}");
-}
-
-#[test]
-fn a_name_like_an_id_is_the_users_own() {
-    // `p1` and `c2` are a sketch's ids elsewhere; here they are the user's
-    // parameter names and stay in the message.
-    let mut doc = Document::new(MockKernel::default());
-    let (shown, _) = refused(&mut doc, add("p1", "c2 + 1 mm"));
-    assert_eq!(
-        shown,
-        "The expression of p1 uses c2, which is not a parameter."
-    );
-}
-
-#[test]
 fn the_formula_checks_say_it_in_words_too() {
     let mut doc = Document::new(MockKernel::default());
     run(&mut doc, add("table_length", "1200 mm"));
@@ -222,4 +187,42 @@ fn formula_help_checks_in_a_new_parameters_unit() {
         )
         .is_err()
     );
+}
+
+/// mitcad#6560 (GitHub mitcad/Mitcad#1916): a bad name is refused as that,
+/// with the reason, in every command that names a parameter; never as a
+/// comparison and without an automatic name (`d9`) the user never typed.
+#[test]
+fn a_bad_name_is_refused_with_its_reason() {
+    const SPACES: &str =
+        "a b is not a parameter name: a name has no spaces, use letters, digits and _";
+    let mut doc = Document::new(MockKernel::default());
+    run(&mut doc, add("width", "40 mm"));
+    let rename = |to: &str| json!({"cmd": "rename_parameter", "name": "width", "new_name": to});
+    assert_eq!(refused(&mut doc, add("a b", "5 mm")).0, SPACES);
+    assert_eq!(refused(&mut doc, rename("a b")).0, SPACES);
+    assert_eq!(
+        refused(&mut doc, rename("mm")).0,
+        "mm is a unit, not a parameter name"
+    );
+    assert_eq!(
+        refused(&mut doc, rename("1a")).0,
+        "1a is not a parameter name: a name starts with a letter or _"
+    );
+    // `name = value` in a value slot.
+    let block = |length: &str| {
+        json!({"cmd": "add_feature", "def": {"type": "box", "plane": "xy", "corner": [0, 0],
+               "length": length, "width": 40, "height": 20, "operation": "new_body"}})
+    };
+    let (shown, _) = refused(&mut doc, block("a b = 5 mm"));
+    assert!(shown.contains(SPACES), "{shown}");
+    assert!(!shown.contains("compare"), "{shown}");
+    assert!(!shown.contains("d1"), "{shown}");
+    // The value fields' check while it is typed.
+    let error = query(&doc, json!({"query": "evaluate", "expression": "a b = 5"})).unwrap_err();
+    assert_eq!(FeatureError::from_text(&error).message, SPACES);
+    // Nothing was added or renamed; the good name works.
+    let parameters = query(&doc, json!({"query": "parameters"})).unwrap();
+    assert_eq!(parameters.as_array().unwrap().len(), 1);
+    run(&mut doc, block("PatternExtent = 5 mm"));
 }

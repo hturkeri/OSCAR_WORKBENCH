@@ -19,6 +19,8 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -48,8 +50,10 @@
 #include "framework/Command.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/DebugLog.hpp"
+#include "framework/DisplayPlatform.hpp"
 #include "framework/Dialogs.hpp"
 #include "framework/HangWatchdog.hpp"
+#include "framework/OutsideProgram.hpp"
 #include "framework/PaintWatch.hpp"
 #include "framework/SessionLog.hpp"
 #include "framework/TestSync.hpp"
@@ -59,10 +63,13 @@
 #include "report/RegionPicker.hpp"
 #include "report/ReportDialogs.hpp"
 #include "mcp/LogRing.hpp"
+#include "render/RenderClient.hpp"
 #include "render/RenderDevice.hpp"
 #include "render/RenderWorkerChoice.hpp"
 #include "render/RenderWorkerFailure.hpp"
 #include "webbrowser/BrowserDiagnostics.hpp"
+#include "webbrowser/BrowserModuleLoad.hpp"
+#include "../mcp/LogNames.hpp"
 
 // The Rust panic hook's sink (core/ffi/src/panic_note.rs).
 extern "C" void mitcad_set_panic_sink(void (*sink)(const char* message, std::size_t length));
@@ -74,8 +81,6 @@ namespace {
 constexpr int kKeptReports = 20;
 // Recent actions kept for reports.
 constexpr int kActions = 32;
-// The log ring's newest lines a report offers (mitcad#269).
-constexpr int kReportLogLines = 150;
 // The log ring's lines a design's zip takes (mitcad#1795): all it keeps.
 constexpr int kZipLogLines = 5000;
 // Whether the start offers the crashes of earlier runs.
@@ -85,6 +90,48 @@ bool g_offerEarlier = true;
 constexpr int kRegionSettleMs = 200;
 
 void notePanic(const char* message, std::size_t length) { crash::noteMessage(message, length); }
+
+// The web browser component's state into the crash handler as the module
+// publishes it (mitcad#5139): a crash inside the browser's runtime then
+// says what the browser was doing. The module sets the application
+// object's property; its change reaches the application's own event
+// filters.
+class BrowserStateWatch : public QObject {
+public:
+  using QObject::QObject;
+
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (event->type() == QEvent::DynamicPropertyChange && watched == QCoreApplication::instance() &&
+        static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() ==
+            QByteArray(browserdiag::kStateProperty)) {
+      const QStringList lines = browserdiag::componentBrowserDiagnostics(watched);
+      crash::setBrowser(lines.join(QStringLiteral(" | ")).toUtf8().constData());
+    }
+    return QObject::eventFilter(watched, event);
+  }
+};
+
+// CEF's log in the browsing profile (CefEngine.cpp): its last whole lines
+// (at most 64 KB) and when it last changed (seconds since 1970; 0: no
+// log), for the report of a crash inside the browser's runtime.
+qint64 readBrowserLog(QByteArray* tail) {
+  QFile file(QDir(browserProfileFolder()).filePath(QStringLiteral("cef.log")));
+  if (!file.open(QIODevice::ReadOnly)) {
+    return 0;
+  }
+  constexpr qint64 kTail = 64 * 1024;
+  const qint64 start = std::max<qint64>(0, file.size() - kTail);
+  if (!file.seek(start)) {
+    return 0;
+  }
+  *tail = file.read(kTail);
+  if (start > 0) {
+    // Begun inside a line: from the next one.
+    const qsizetype end = tail->indexOf('\n');
+    *tail = end < 0 ? QByteArray() : tail->mid(end + 1);
+  }
+  return std::max<qint64>(1, QFileInfo(file.fileName()).lastModified().toSecsSinceEpoch());
+}
 
 QString processLabel(const QString& process) {
   if (process == QStringLiteral("import-worker")) {
@@ -135,6 +182,19 @@ void keepBeside(QWidget* form, const QRect& chat) {
   qInfo().noquote() << QStringLiteral("Send Feedback: the form moved beside the chat");
 }
 
+// The names a report's log is masked for (mitcad#6885): those this run has
+// read, the recent files and the projects MitCad knows (mitcad#3072: Open
+// Recent, the Open dialog and the Projects panel list them by their
+// folders' names).
+report::KnownNames knownNames() {
+  report::KnownNames names = report::rememberedNames();
+  names.files << QSettings().value(recent::recentFilesKey()).toStringList();
+  for (const QString& root : ProjectsSettings::load().known) {
+    names.projects << QFileInfo(QDir::cleanPath(root)).fileName();
+  }
+  return names;
+}
+
 } // namespace
 
 void openExternalUrl(const QUrl& url) {
@@ -159,6 +219,8 @@ QString ReportCenter::crashDirectory() {
 void ReportCenter::prepareCrashReports() {
   const QString directory = crashDirectory();
   QDir().mkpath(directory);
+  // MitCad's own variables, not passed to outside programs (mitcad#4099).
+  keepUserValue("MITCAD_CRASH_DIR");
 #ifdef _WIN32
   crash::setDirectory(QDir::toNativeSeparators(directory).toUtf8().constData());
   // The workers inherit the folder and whose they are (wide, for folders
@@ -168,7 +230,7 @@ void ReportCenter::prepareCrashReports() {
   crash::setDirectory(QFile::encodeName(directory).constData());
   qputenv("MITCAD_CRASH_DIR", QFile::encodeName(directory));
 #endif
-  qputenv("MITCAD_CRASH_PARENT", QByteArray::number(QCoreApplication::applicationPid()));
+  setOwnVariable("MITCAD_CRASH_PARENT", QByteArray::number(QCoreApplication::applicationPid()));
   // Windows minidumps beside the session logs (mitcad#1896), the workers'
   // too.
   const QString dumps = DebugLog::defaultFolder();
@@ -180,6 +242,12 @@ void ReportCenter::prepareCrashReports() {
   crash::setDumpDirectory(QFile::encodeName(dumps).constData());
 #endif
   notePanics();
+  // The web browser component's state for a crash's report (mitcad#5139).
+  static bool watching = false;
+  if (!watching && QCoreApplication::instance() != nullptr) {
+    watching = true;
+    QCoreApplication::instance()->installEventFilter(new BrowserStateWatch(QCoreApplication::instance()));
+  }
 }
 
 void ReportCenter::notePanics() { mitcad_set_panic_sink(&notePanic); }
@@ -201,6 +269,10 @@ void ReportCenter::registerCommands(CommandRegistry& registry) {
                        QStringLiteral("tweak"), QStringLiteral("feature"), QStringLiteral("problem"),
                        QStringLiteral("feedback"), QStringLiteral("question")};
   feedback.duringCommands = true;
+  // Also while the model computes (mitcad#4673): the form, the screenshot
+  // and the logs read nothing of the design; the design itself is taken
+  // once the computation ends (previewAndSend).
+  feedback.whileModelBusy = true;
   feedback.run = [this] { sendFeedback(); };
   registry.add(feedback);
 
@@ -208,7 +280,7 @@ void ReportCenter::registerCommands(CommandRegistry& registry) {
   CommandDef reports;
   reports.id = QStringLiteral("help.my_reports");
   reports.name = tr("My Reports…");
-  reports.icon = QStringLiteral("feedback");
+  reports.icon = QStringLiteral("my-reports");
   reports.kind = CommandDef::Kind::Action;
   reports.mode = CommandDef::Mode::Any;
   reports.tooltip = tr("The reports you sent to MitCad Cloud, their status and the replies");
@@ -249,7 +321,7 @@ void ReportCenter::registerCommands(CommandRegistry& registry) {
   CommandDef region;
   region.id = QStringLiteral("help.send_feedback_region");
   region.name = tr("Send Feedback on a Region…");
-  region.icon = QStringLiteral("feedback");
+  region.icon = QStringLiteral("feedback-region");
   region.kind = CommandDef::Kind::Action;
   region.mode = CommandDef::Mode::Any;
   region.shortcut = QKeySequence(Qt::Key_F9);
@@ -258,6 +330,7 @@ void ReportCenter::registerCommands(CommandRegistry& registry) {
                      QStringLiteral("screenshot"), QStringLiteral("region"), QStringLiteral("area"),
                      QStringLiteral("snip"),       QStringLiteral("problem"), QStringLiteral("feedback")};
   region.duringCommands = true;
+  region.whileModelBusy = true; // as Send Feedback (mitcad#4673)
   region.run = [this] { sendFeedbackOnRegion(); };
   registry.add(region);
 }
@@ -294,9 +367,9 @@ void ReportCenter::startUp() {
       crash::crashNow();
     });
   } else if (crash::testCrashRequested("app-exception")) {
-    // An exception out of a slot (mitcad#773): the report names its type
-    // and message.
-    QTimer::singleShot(500, this, [] {
+    // Exercise an uncaught exception (mitcad#773). A noexcept slot keeps it
+    // from reaching Application::notify's recoverable event boundary.
+    QTimer::singleShot(500, this, []() noexcept {
       qInfo().noquote() << QStringLiteral("Throwing for a test (MITCAD_TEST_CRASH=app-exception)");
       crash::throwNow();
     });
@@ -304,6 +377,12 @@ void ReportCenter::startUp() {
     QTimer::singleShot(500, this, [this] {
       qInfo().noquote() << QStringLiteral("Crashing the model's worker thread for a test (MITCAD_TEST_CRASH=model-worker)");
       m_host.onModelWorker([] { crash::crashNow(); });
+    });
+  } else if (const char* end = crash::testEndRequested("app")) {
+    // An end that no handler of MitCad's is called for (mitcad#7060).
+    QTimer::singleShot(500, this, [end] {
+      qInfo().noquote() << QStringLiteral("Ending for a test (MITCAD_TEST_CRASH=app-%1)").arg(QLatin1String(end));
+      crash::endNow(end);
     });
   }
 }
@@ -325,9 +404,12 @@ void ReportCenter::setGraphics(const QString& renderer, const QString& version) 
 
 QString ReportCenter::recentActions() const { return m_actions.join(QLatin1Char('\n')); }
 
-QString ReportCenter::diagnostics() const {
+QString ReportCenter::diagnostics(const report::CrashReport* crash) const {
   QStringList lines;
   lines << QStringLiteral("MitCad %1").arg(QApplication::applicationVersion());
+  if (const QString trial = trialReportLine(); !trial.isEmpty()) {
+    lines << trial; // which trial, and its commit (mitcad#5973)
+  }
   lines << QStringLiteral("System: %1 (%2 %3, %4)")
                .arg(QSysInfo::prettyProductName(), QSysInfo::kernelType(), QSysInfo::kernelVersion(),
                     QSysInfo::currentCpuArchitecture());
@@ -336,10 +418,27 @@ QString ReportCenter::diagnostics() const {
   lines << QStringLiteral("Graphics: %1%2")
                .arg(m_renderer.isEmpty() ? QStringLiteral("not known yet") : m_renderer,
                     m_glVersion.isEmpty() ? QString() : QStringLiteral(", OpenGL ") + m_glVersion);
-  // The worker as shipped or the user's own (mitcad#1332), without its path.
-  lines << QStringLiteral("Rendered view: render device setting %1, %2 render worker")
-               .arg(render::renderDeviceChoice(),
+  // Which platform Qt ran on (Linux: native Wayland, or X11 and its OpenGL
+  // integration; mitcad#4344), a crash's as the crashed run wrote it.
+  if (const QString display = report::displayPlatformDiagnosticsLine(
+          displayPlatformLine(), crash != nullptr, crash != nullptr ? crash->display : QString());
+      !display.isEmpty()) {
+    lines << display;
+  }
+  // The worker as shipped or the user's own (mitcad#1332), without its path;
+  // the device the setting renders on, the build's GPU types and why none
+  // of them was found (mitcad#5527). A report of a crash does not start the
+  // worker to list them: it gives what this run listed, if anything.
+  const render::RenderDeviceList listed = render::RenderClient::deviceList(crash == nullptr);
+  lines << QStringLiteral("Rendered view: render device setting %1, %2, %3 render worker")
+               .arg(listed.settingDiagnostics(render::renderDeviceChoice()),
+                    listed.gpuTypesDiagnostics(m_renderer),
                     render::pickedWorker().isEmpty() ? QStringLiteral("the shipped") : QStringLiteral("an own"));
+  // Not listed for a crash's report: the GPU types that a worker which
+  // rendered in this run skipped (mitcad#8167).
+  if (const QString skipped = render::workerSkippedGpuTypes(); listed.devices.isEmpty() && !skipped.isEmpty()) {
+    lines << QStringLiteral("Rendered view: GPU types not used: %1").arg(skipped);
+  }
   // The worker's renderer thread that failed last in this run (mitcad#2686):
   // why, the render device, the stage it reached and the memory figures.
   if (const QString& failure = render::lastWorkerFailure(); !failure.isEmpty()) {
@@ -362,6 +461,14 @@ QString ReportCenter::diagnostics() const {
   // Component from Web's browser when the window was used this run (mitcad#1906):
   // how it draws WebGL, the GPU process's failures, the pages' last errors.
   lines << browserdiag::componentBrowserDiagnostics(QCoreApplication::instance());
+  // A crash's: the browser as the crashed run recorded it, and for a crash
+  // inside the browser's runtime the end of CEF's log, where Chromium
+  // writes the check that failed (mitcad#5139).
+  if (crash != nullptr) {
+    QByteArray tail;
+    const qint64 changed = report::crashInBrowserRuntime(crash->stack) ? readBrowserLog(&tail) : 0;
+    lines << report::crashBrowserDiagnostics(*crash, tail, changed);
+  }
   return lines.join(QLatin1Char('\n'));
 }
 
@@ -369,6 +476,11 @@ QString ReportCenter::diagnostics() const {
 // Help > Send Feedback
 
 void ReportCenter::sendFeedback() {
+  if (m_sendingFiles) {
+    qInfo().noquote() << QStringLiteral("Send Feedback: a report is being sent");
+    m_host.showHint(tr("A report is being sent. Send another one when it is done."));
+    return;
+  }
   // One form at a time (mitcad#2626): it does not block the window, so a
   // second Send Feedback brings the open one to the front. When the
   // account changed since it opened, the form follows it in place with
@@ -404,14 +516,10 @@ void ReportCenter::refreshFeedbackForm() {
     qInfo().noquote() << QStringLiteral("Send Feedback: the form keeps its draft for the account signed in now");
   }
   m_feedbackAccount = account;
-  // The new account's policy (its organisation's), asked while the form is
-  // filled; the preview asks it again in any case.
-  if (cloudOn()) {
-    m_cloudPolicyAsked = false;
-    m_cloudPolicy = QJsonObject();
-    loadCloudPolicy();
-  }
-  m_feedbackForm->setCloud(feedbackCloud());
+  const report::FeedbackCloud cloud = feedbackCloud();
+  resetCloudPolicy();
+  loadCloudPolicy(static_cast<bool>(cloud.withoutAccount));
+  m_feedbackForm->setCloud(cloud);
 }
 
 void ReportCenter::showFeedbackForm(const QImage& screenshot, report::FeedbackStart start, bool screenshotEmpty) {
@@ -423,12 +531,12 @@ void ReportCenter::showFeedbackForm(const QImage& screenshot, report::FeedbackSt
   }
   m_feedbackAccount = cloudEnabled() ? cloudAccount() : QString();
   const bool designOpen = m_host.designOpen && m_host.designOpen();
+  // The file the open design was imported from (mitcad#4670), as the form
+  // shows it.
+  const report::ImportedFile imported =
+      designOpen && m_host.importedFile ? m_host.importedFile() : report::ImportedFile();
   m_withoutAccount = false;
-  // MitCad Cloud (mitcad#1961): its policy asked while the form is filled.
-  if (cloudOn()) {
-    loadCloudPolicy();
-  }
-  const auto preview = [this](const report::Feedback& feedback) {
+  const auto preview = [this, imported](const report::Feedback& feedback) {
     report::Report report;
     report.kind = feedback.kind;
     const QString summary = feedback.summary.isEmpty() ? tr("Feedback") : feedback.summary;
@@ -454,20 +562,34 @@ void ReportCenter::showFeedbackForm(const QImage& screenshot, report::FeedbackSt
     // only what the form holds for it; the form follows a sign-in in the
     // preview once that is cancelled.
     m_feedbackPreviewing = true;
+    m_feedbackClosed = false;
     const bool sent = previewAndSend(report, feedback.screenshot, m_feedbackForm.data(), feedback.includeDesign,
-                                     feedback.includeLogs, feedback.files, feedback.screenshotPrivate);
+                                     feedback.includeLogs, feedback.files, feedback.screenshotPrivate,
+                                     feedback.includeImported ? imported : report::ImportedFile());
     m_feedbackPreviewing = false;
+    m_feedbackClosed = false;
     if (!sent) {
+      if (!m_feedbackForm.isNull() && m_feedbackForm->isHidden()) {
+        // Hidden while its files were packed (mitcad#7096): with its draft.
+        showDialog(m_feedbackForm.data());
+        m_feedbackForm->raise();
+        m_feedbackForm->activateWindow();
+        qInfo().noquote() << QStringLiteral("Send Feedback: the form shows again with its draft");
+      }
       refreshFeedbackForm();
     }
     return sent;
   };
   const report::FeedbackCloud cloud = feedbackCloud();
+  // Read the current limit while the form is filled (mitcad#5194).
+  resetCloudPolicy();
+  loadCloudPolicy(static_cast<bool>(cloud.withoutAccount));
   // Not modal (mitcad#2626): the window, and the chat's panel or card in
   // either layout, take input while the form is open, so that Refine with
   // AI's conversation runs beside it. The preview and the questions it
   // opens are modal as before.
   auto* dialog = new report::FeedbackDialog(screenshot, designOpen, preview, &m_window, cloud, start);
+  dialog->setImportedFile(imported);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   dialog->setModal(false);
   m_feedbackForm = dialog;
@@ -478,12 +600,23 @@ void ReportCenter::showFeedbackForm(const QImage& screenshot, report::FeedbackSt
   }
   connect(dialog, &report::FeedbackDialog::regionAgain, this, [this, dialog] { pickRegionAgain(dialog); });
   connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
-    // Deleted later (WA_DeleteOnClose); done now.
+    // Deleted later (WA_DeleteOnClose; once its preview has returned,
+    // FeedbackDialog::preview); done now.
     if (m_feedbackForm == dialog) {
       m_feedbackForm.clear();
+      if (m_feedbackPreviewing) {
+        // Closed while its preview waited for MitCad Cloud's policy: the
+        // wait ends now (mitcad#7095).
+        m_feedbackClosed = true;
+        if (m_cloudWait != nullptr) {
+          m_cloudWait->quit();
+        }
+      }
     }
     if (result != QDialog::Accepted) {
       qInfo().noquote() << QStringLiteral("Send Feedback cancelled");
+    } else {
+      qInfo().noquote() << QStringLiteral("Send Feedback: the form closed after Send");
     }
     m_withoutAccount = false;
     // A chat Refine with AI showed goes with the form.
@@ -518,8 +651,8 @@ void ReportCenter::showFeedbackForm(const QImage& screenshot, report::FeedbackSt
 report::FeedbackCloud ReportCenter::feedbackCloud() {
   report::FeedbackCloud cloud;
   // MitCad Cloud off (mitcad#2322): Sign In… and Send Without an Account
-  // are the one-time connection that turns it on and accepts its terms;
-  // nothing reaches the service before one of them is pressed.
+  // are the one-time connection that turns it on and accepts its terms.
+  // The form can read the public report limit without connecting.
   const bool enabled = cloudEnabled();
   // Not available (mitcad#2988): the public issue list only, no offer of
   // the cloud (cloudEnabled() is false, so nothing below reaches it).
@@ -545,8 +678,7 @@ report::FeedbackCloud ReportCenter::feedbackCloud() {
       refreshFeedbackForm();
     };
   }
-  // Without an account (mitcad-cloud#36): nothing reaches the service
-  // before the first Send.
+  // Without an account (mitcad-cloud#36): register only on the first Send.
   if (cloud.available && !cloudOn() && m_cloud.registerInstallation && m_cloud.run && m_cloud.service) {
     cloud.withoutAccount = [this] { m_withoutAccount = true; };
   }
@@ -618,6 +750,11 @@ QJsonObject ReportCenter::refineFeedback(const QJsonObject& arguments, QString* 
 void ReportCenter::sendFeedbackOnRegion() {
   if (m_regionPicker) {
     // Already picking: the key held repeats, or the menu chose it again.
+    return;
+  }
+  if (m_sendingFiles) {
+    qInfo().noquote() << QStringLiteral("Feedback region: a report is being sent");
+    m_host.showHint(tr("A report is being sent. Send another one when it is done."));
     return;
   }
   if (QApplication::activeModalWidget() != nullptr) {
@@ -720,7 +857,7 @@ void ReportCenter::regionPicked(const QRect& region) {
       if (!picture.image.isNull() && picture.image.save(path, "PNG")) {
         qInfo().noquote() << QStringLiteral("Feedback region image written: %1").arg(path);
       } else {
-        qInfo().noquote() << QStringLiteral("Feedback region image not written: %1").arg(path);
+        qInfo().noquote() << QStringLiteral("Feedback region image not written: %1").arg(logname::file(path));
       }
     }
     if (picture.blank) {
@@ -773,7 +910,8 @@ QString ReportCenter::reportsFolder() {
 
 bool ReportCenter::previewAndSend(const report::Report& report, const QImage& screenshot, QWidget* parent,
                                   bool includeDesign, bool includeLogs, const QStringList& files,
-                                  bool screenshotPrivate) {
+                                  bool screenshotPrivate, const report::ImportedFile& imported) {
+  const QString importedFile = imported.path;
   // Signed in to MitCad Cloud (mitcad#1961), or without an account
   // (mitcad-cloud#36): the report goes there.
   const bool toCloud = cloudRoute();
@@ -788,14 +926,12 @@ bool ReportCenter::previewAndSend(const report::Report& report, const QImage& sc
   }
   // The log ring's newest lines (mitcad#269), left out unless the user
   // checks them; the debug log's latest file likewise.
-  const std::vector<mcp::LogLine> recent = mcp::logLines(0, kReportLogLines);
+  const std::vector<mcp::LogLine> recent = mcp::logLines(0, mcp::kReportLogLines);
   if (!recent.empty()) {
-    QStringList lines;
-    for (const mcp::LogLine& line : recent) {
-      lines << mcp::formatLogLine(line);
-    }
+    // Its designs', projects', components' and files' names too, as in the
+    // design's zip (mitcad#6885).
     masked.sections << report::Section{QStringLiteral("log"), QStringLiteral("Recent log"),
-                                       report::mask(lines.join(QLatin1Char('\n')), context), false, true, true};
+                                       report::maskedLog(recent, knownNames(), context), false, true, true};
   }
   const QString logFile = DebugLog::instance().latestFile();
   // Include the logs (mitcad#1896): this session's file and the previous
@@ -807,7 +943,16 @@ bool ReportCenter::previewAndSend(const report::Report& report, const QImage& sc
   // Include the design (mitcad#1795): the zip made now, for its size;
   // Send makes it again with the report as sent.
   report::DesignZip design;
-  if (includeDesign) {
+  if (includeDesign && m_host.busy && m_host.busy()) {
+    // The design is the model's job's while it computes (mitcad#4673: a
+    // preview that did not end): not read; the report goes without it, or
+    // takes it once the computation has ended. (The zip's name, for the
+    // preview's Design section, which says why there is none.)
+    design.path = QDir(reportsFolder()).filePath(report::designZipName(masked.title, QDateTime::currentDateTime()));
+    design.error = tr("the design is still being computed; send the report without it, or preview the report "
+                      "again once the computation has ended");
+    qInfo().noquote() << QStringLiteral("Report design zip not made: the model computes");
+  } else if (includeDesign) {
     const QString folder = reportsFolder();
     QDir().mkpath(folder);
     design.path = QDir(folder).filePath(report::designZipName(masked.title, QDateTime::currentDateTime()));
@@ -822,43 +967,61 @@ bool ReportCenter::previewAndSend(const report::Report& report, const QImage& sc
     }
     // To MitCad Cloud the screenshot and the logs go as parts of their
     // own, each with its visibility: the zip holds the design and the report.
+    // To the issue list the imported file goes into the zip (mitcad#4670),
+    // its size counted in the zip's.
     design = toCloud ? writeDesignZip(design.path, report::reportBody(named, QApplication::applicationVersion()),
                                       QString(), QStringList(), false)
                      : writeDesignZip(design.path, report::reportBody(named, QApplication::applicationVersion()),
-                                      shotFile, sessionLogs);
+                                      shotFile, sessionLogs, true, importedFile);
   }
   report::CloudPreview cloud = toCloud ? cloudPreview(files) : report::CloudPreview();
+  cloud.imported = imported;
+  if (m_windowClosed || m_feedbackClosed) {
+    // The window (mitcad#6498) or the form (mitcad#7095) closed while the
+    // policy was read: nothing is asked.
+    if (!design.path.isEmpty() && design.error.isEmpty()) {
+      QFile::remove(design.path);
+    }
+    if (m_feedbackClosed) {
+      qInfo().noquote() << QStringLiteral("Report not sent: the form closed before its preview");
+    }
+    return false;
+  }
   // A region's screenshot is for the developers only (mitcad#2616): its
   // Who Sees It starts private unless an organisation's policy decides.
   if (toCloud && screenshotPrivate && cloud.organisation.isEmpty()) {
     cloud.publicByDefault.insert(QStringLiteral("screenshot"), false);
   }
-  report::ReportPreviewDialog dialog(masked, screenshot, destination, parent, logFile, design, sessionLogs, cloud);
+  report::ReportPreviewDialog dialog(masked, screenshot, destination, parent, logFile, design, sessionLogs, cloud,
+                                     importedFile);
   prepareModal(&dialog);
   const bool sent = execDialog(&dialog) == QDialog::Accepted;
   const bool withDesign = sent && dialog.designIncluded();
+  // The imported file still included at Send (mitcad#4670), and still there.
+  const QString withImported = sent ? dialog.importedFile() : QString();
   if (!design.path.isEmpty() && design.error.isEmpty() && !withDesign) {
     // Made for the preview only.
     QFile::remove(design.path);
-    qInfo().noquote() << QStringLiteral("Report design zip removed: %1").arg(QFileInfo(design.path).fileName());
+    qInfo().noquote() << QStringLiteral("Report design zip removed: %1")
+                             .arg(logname::file(QFileInfo(design.path).fileName()));
   }
   if (!sent) {
     qInfo().noquote() << QStringLiteral("Report not sent: the preview was cancelled");
     return false;
   }
   if (toCloud) {
-    deliverToCloud(dialog.report(), dialog.screenshot(), parent, dialog.logFile(),
-                   withDesign ? design.path : QString(), dialog.sessionLogs(), dialog.addedFiles(), dialog);
-    return true;
+    return deliverToCloud(dialog.report(), dialog.screenshot(), parent, dialog.logFile(),
+                          withDesign ? design.path : QString(), dialog.sessionLogs(), dialog.addedFiles(), dialog,
+                          withImported.isEmpty() ? report::ImportedFile() : imported);
   }
   deliver(dialog.report(), dialog.screenshot(), parent, dialog.logFile(), withDesign ? design.path : QString(),
-          dialog.sessionLogs());
+          dialog.sessionLogs(), withImported);
   return true;
 }
 
 report::DesignZip ReportCenter::writeDesignZip(const QString& path, const QString& markdown,
                                                const QString& screenshotFile, const QStringList& sessionLogs,
-                                               bool withRunLog) const {
+                                               bool withRunLog, const QString& importedFile) const {
   report::DesignZip zip;
   zip.path = path;
   if (!m_host.query) {
@@ -874,43 +1037,23 @@ report::DesignZip ReportCenter::writeDesignZip(const QString& path, const QStrin
   }
   // The bundled run log (when asked for) is always redacted. The separately requested
   // session logs below still come from disk.
-  std::vector<mcp::LogLine> ringLines = withRunLog ? mcp::logLines(0, kZipLogLines) : std::vector<mcp::LogLine>();
-  QStringList knownFiles = QSettings().value(recent::recentFilesKey()).toStringList();
-  // The projects' names (mitcad#3072): the ones MitCad knows (Open Recent,
-  // the Open dialog and the Projects panel list them by their folders'
-  // names) and the ones this run opened.
-  QStringList knownProjects;
-  for (const QString& root : ProjectsSettings::load().known) {
-    knownProjects << QFileInfo(QDir::cleanPath(root)).fileName();
-  }
-  for (const mcp::LogLine& line : ringLines) {
-    if (line.text.startsWith(QLatin1String("Opened ")) || line.text.startsWith(QLatin1String("Saved "))) {
-      // Also cover paths since dropped from the menu during this run.
-      const QString logged = line.text.mid(line.text.indexOf(QLatin1Char(' ')) + 1);
-      if (QDir::isAbsolutePath(logged)) {
-        knownFiles << logged;
-      }
+  if (withRunLog) {
+    const std::vector<mcp::LogLine> lines = mcp::logLines(0, kZipLogLines);
+    if (!lines.empty()) {
+      const QString text = report::maskedLog(lines, knownNames(), report::currentMaskContext());
+      extra.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("mitcad-report/log.txt")},
+                               {QStringLiteral("text"), text + QLatin1Char('\n')}});
     }
-    const QString project = report::loggedProjectName(line.text);
-    if (!project.isEmpty()) {
-      knownProjects << project;
-    }
-  }
-  const report::DesignZipLogMasker masker(knownFiles, knownProjects);
-  QStringList lines;
-  for (mcp::LogLine& line : ringLines) {
-    line.text = masker.maskMessage(line.text);
-    lines << mcp::formatLogLine(line);
-  }
-  if (!lines.isEmpty()) {
-    const QString text = report::mask(lines.join(QLatin1Char('\n')), report::currentMaskContext());
-    extra.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("mitcad-report/log.txt")},
-                             {QStringLiteral("text"), text + QLatin1Char('\n')}});
   }
   // The session logs asked for (mitcad#1896), as they are on disk.
   for (const QString& log : sessionLogs) {
     const QString name = QStringLiteral("mitcad-report/logs/") + QFileInfo(log).fileName();
     extra.append(QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("path"), log}});
+  }
+  // The file the design was imported from (mitcad#4670), byte for byte.
+  if (!importedFile.isEmpty()) {
+    extra.append(QJsonObject{{QStringLiteral("name"), report::importedFileZipName(importedFile)},
+                             {QStringLiteral("path"), importedFile}});
   }
   QJsonObject request{{QStringLiteral("query"), QStringLiteral("design_package")},
                       {QStringLiteral("zip"), path},
@@ -930,30 +1073,37 @@ report::DesignZip ReportCenter::writeDesignZip(const QString& path, const QStrin
     zip.size = answer.value(QStringLiteral("size")).toInteger();
     QStringList files;
     for (const QJsonValue& name : answer.value(QStringLiteral("files")).toArray()) {
-      files << name.toString();
+      // The imported file by its kind (mitcad#4670), as masking writes a
+      // path: its name is the user's.
+      const QString entry = name.toString();
+      files << (!importedFile.isEmpty() && entry == report::importedFileZipName(importedFile)
+                    ? QStringLiteral("mitcad-report/imported/<file>.%1").arg(QFileInfo(importedFile).suffix())
+                    : entry);
     }
     qInfo().noquote() << QStringLiteral("Report design zip: %1, %2 bytes; files %3")
-                             .arg(path)
+                             .arg(logname::file(path))
                              .arg(zip.size)
-                             .arg(files.join(QStringLiteral(", ")));
+                             .arg(logname::file(files).join(QStringLiteral(", ")));
     for (const QString& kind : {QStringLiteral("missing"), QStringLiteral("left_out")}) {
       QStringList names;
       for (const QJsonValue& name : answer.value(kind).toArray()) {
         names << name.toString();
       }
       if (!names.isEmpty()) {
-        qInfo().noquote() << QStringLiteral("Report design zip %1: %2").arg(kind, names.join(QStringLiteral(", ")));
+        qInfo().noquote() << QStringLiteral("Report design zip %1: %2")
+                                 .arg(kind, logname::file(names).join(QStringLiteral(", ")));
       }
     }
   } catch (const std::exception& e) {
     zip.error = QString::fromUtf8(e.what());
-    qWarning().noquote() << QStringLiteral("Report design zip not made: %1").arg(zip.error);
+    qWarning().noquote() << QStringLiteral("Report design zip not made: %1").arg(logname::text(zip.error));
   }
   return zip;
 }
 
 void ReportCenter::deliver(const report::Report& sent, const QImage& screenshot, QWidget* parent,
-                           const QString& logFile, const QString& designZip, const QStringList& sessionLogs) {
+                           const QString& logFile, const QString& designZip, const QStringList& sessionLogs,
+                           const QString& importedFile) {
   report::Report report = sent;
   // The screenshot's file first: the design's zip takes it.
   QString shotPath;
@@ -973,7 +1123,7 @@ void ReportCenter::deliver(const report::Report& sent, const QImage& screenshot,
   if (!designZip.isEmpty()) {
     report.designZip = QFileInfo(designZip).fileName();
     zip = writeDesignZip(designZip, report::reportBody(report, QApplication::applicationVersion()), shotPath,
-                         sessionLogs);
+                         sessionLogs, true, importedFile);
     if (!zip.error.isEmpty()) {
       report.designZip.clear();
     }
@@ -1032,6 +1182,41 @@ void ReportCenter::deliver(const report::Report& sent, const QImage& screenshot,
     }
   } else if (!sessionLogs.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Report session logs: in the design zip");
+  }
+  // The imported file (mitcad#4670): in the design's zip when it was made,
+  // else copied as it is into a folder of its own, opened in the file
+  // manager. Logged by its kind and size, never its name.
+  if (!importedFile.isEmpty() && (designZip.isEmpty() || !zip.error.isEmpty())) {
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    const QString folder = QDir(reportsFolder()).filePath(QStringLiteral("imported-%1").arg(stamp));
+    QDir().mkpath(folder);
+    const QString target = QDir(folder).filePath(QFileInfo(importedFile).fileName());
+    if (QFile::copy(importedFile, target)) {
+      const qint64 size = QFileInfo(target).size();
+      const bool overLimit = size > report::attachmentLimit();
+      qInfo().noquote() << QStringLiteral("Report imported file: copied, .%1 file, %2 bytes%3")
+                               .arg(QFileInfo(importedFile).suffix().toLower())
+                               .arg(size)
+                               .arg(overLimit ? QStringLiteral(", over the attachment limit: to be e-mailed")
+                                              : QString());
+      openExternalUrl(QUrl::fromLocalFile(folder));
+      const QString note =
+          (overLimit ? tr("The imported file is copied to %1, open in your file manager. It is larger than "
+                          "the 25 MB an issue takes: e-mail it to %2 and write its name in the issue.")
+                     : tr("The imported file is copied to %1, open in your file manager: drag it into the "
+                          "form to attach it, or e-mail it to %2 and write its name in the issue."))
+              .arg(QDir::toNativeSeparators(folder), QString::fromLatin1(report::kTestFileAddress));
+      // The note names the folder, not the file (mitcad#5115's test reads it).
+      qInfo().noquote() << QStringLiteral("Report imported file note: %1").arg(note);
+      notes << note;
+    } else {
+      qWarning().noquote() << QStringLiteral("Report imported file: not copied");
+      notes << tr("Could not copy the imported file: it can no longer be read.");
+    }
+  } else if (!importedFile.isEmpty()) {
+    qInfo().noquote() << QStringLiteral("Report imported file: in the design zip, .%1 file, %2 bytes")
+                             .arg(QFileInfo(importedFile).suffix().toLower())
+                             .arg(QFileInfo(importedFile).size());
   }
   if (!designZip.isEmpty()) {
     if (!zip.error.isEmpty()) {
@@ -1196,16 +1381,7 @@ report::Report ReportCenter::crashReport(const report::CrashReport& crash, int e
                      ? QStringLiteral("Crash: %1%2 [mitcad-%3]").arg(crash.signal, where, report.key)
                      : QStringLiteral("Crash of the %1: %2%3 [mitcad-%4]")
                            .arg(processLabel(crash.process), crash.signal, where, report.key);
-  QStringList what;
-  what << QStringLiteral("MitCad %1 (%2, %3) crashed: %4 at address %5.")
-              .arg(crash.version, processLabel(crash.process), crash.platform, crash.signal, crash.address);
-  what << QStringLiteral("Time: %1").arg(QDateTime::fromSecsSinceEpoch(crash.time).toUTC().toString(Qt::ISODate));
-  if (!crash.message.isEmpty()) {
-    what << crash.message;
-  }
-  if (earlier > 0) {
-    what << QStringLiteral("(%1 earlier crash(es) not reported)").arg(earlier);
-  }
+  const QStringList what = report::crashWhatHappened(crash, processLabel(crash.process), earlier);
   report.sections << report::Section{QStringLiteral("description"), QStringLiteral("What I was doing"), QString(),
                                      true, false, true};
   report.sections << report::Section{QStringLiteral("error"), QStringLiteral("What happened"),
@@ -1219,8 +1395,8 @@ report::Report ReportCenter::crashReport(const report::CrashReport& crash, int e
   }
   report.sections << report::Section{QStringLiteral("actions"), QStringLiteral("Recent actions"),
                                      actions.join(QLatin1Char('\n')), true, true, true};
-  report.sections << report::Section{QStringLiteral("diagnostics"), QStringLiteral("Diagnostics"), diagnostics(),
-                                     true, true, true};
+  report.sections << report::Section{QStringLiteral("diagnostics"), QStringLiteral("Diagnostics"),
+                                     diagnostics(&crash), true, true, true};
   return report;
 }
 
@@ -1268,7 +1444,8 @@ void ReportCenter::queue(const Offer& offer) {
   // The notice of an unexpected end is no report: Don't Offer Again does
   // not turn it off.
   if (offer.kind != QStringLiteral("ended") && !offersOn()) {
-    qInfo().noquote() << QStringLiteral("Error report not offered (turned off): %1").arg(oneLine(offer.message));
+    qInfo().noquote() << QStringLiteral("Error report not offered (turned off): %1")
+                             .arg(logname::text(oneLine(offer.message)));
     markOffered(offer.files);
     return;
   }
@@ -1297,6 +1474,9 @@ void ReportCenter::offerNext() {
   m_offering = true;
   const Offer offer = m_offers.takeFirst();
   showOffer(offer);
+  if (m_windowClosed) {
+    return; // not seen: offered again at the next start
+  }
   markOffered(offer.files);
   m_offering = false;
 }
@@ -1314,6 +1494,9 @@ bool ReportCenter::showOffer(const Offer& offer) {
   box.setText(offer.message);
   // MitCad Cloud (mitcad#1961): the issue of the same fault, when known.
   const QJsonObject known = cloudOn() ? knownIssue(offer.report.key) : QJsonObject();
+  if (m_windowClosed) {
+    return false;
+  }
   if (!known.isEmpty()) {
     box.setInformativeText(knownIssueText(known) + QLatin1Char(' ') +
                            tr("You will see everything the report contains, choose who sees each part, and can "
@@ -1344,7 +1527,7 @@ bool ReportCenter::showOffer(const Offer& offer) {
     report::logPlace(QStringLiteral("Error report no more offers"), never, never->rect());
   });
   qInfo().noquote() << QStringLiteral("Error report offered (%1): %2; key mitcad-%3")
-                           .arg(offer.kind, oneLine(offer.message), offer.report.key);
+                           .arg(offer.kind, logname::text(oneLine(offer.message)), offer.report.key);
   if (look != nullptr) {
     TestSync::singleShot(100, &box, [look] { report::logPlace(QStringLiteral("Error report Look at Report"), look, look->rect()); });
   }
@@ -1388,7 +1571,7 @@ void ReportCenter::showEndedNotice(const Offer& offer) {
   box.setEscapeButton(close);
   prepareModal(&box);
   qInfo().noquote() << QStringLiteral("Unexpected end notice shown: %1; %2")
-                           .arg(offer.report.key, oneLine(offer.message));
+                           .arg(offer.report.key, logname::text(oneLine(offer.message)));
   execDialog(&box);
   if (open != nullptr && box.clickedButton() == open) {
     qInfo().noquote() << QStringLiteral("Unexpected end notice: Open Log Folder");

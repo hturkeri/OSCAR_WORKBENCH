@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A drawing's own hole callout (mitcad#2054) in the exported files: its
 //! hole's lines with its own texts before and after them are in the PDF,
-//! the SVG, the DXF and the DWG, as the sheet draws them.
+//! the SVG, the DXF and the DWG, as the sheet draws them; so are the lines
+//! of a template filled from a pattern's holes (mitcad#6706).
 
 use serde_json::{Value, json};
 
@@ -117,32 +118,56 @@ fn called_out() -> Document<MockKernel> {
 }
 
 #[test]
-fn a_hole_callout_is_exported_with_its_own_texts() {
+fn a_template_filled_from_a_patterns_holes_is_exported_line_by_line() {
     let mut doc = called_out();
-    let dir = own_folder("hole-callout-export");
-    let export = |doc: &mut Document<MockKernel>, name: &str| {
+    // Hole1 patterned three times (F4), on a circle 10 mm across.
+    for (copy, at) in [("inst1", [15.0, 5.0]), ("inst2", [10.0, 0.0])] {
+        doc.kernel().surfaces.borrow_mut().insert(
+            format!("F4:{copy}(F3:hole0.wall)"),
+            SurfaceGeometry::Cylinder {
+                origin: [at[0], at[1], 0.0],
+                axis: [0.0, 0.0, 1.0],
+                radius: 3.3,
+            },
+        );
+    }
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "add_feature", "def": {"type": "rectangular_pattern",
+              "objects": {"type": "features", "features": ["F3"]},
+              "direction1": {"axis": "x", "quantity": 3, "distance": 3},
+              "distance_type": "spacing"}},
+            {"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": 1,
+             "format": {"before": "", "after": "",
+                        "replace": "<quantity> Nos × <hole_specification>\n@ <pcd> PCD"}},
+        ]),
+    );
+    let dir = own_folder("hole-callout-template-export");
+    let mut export = |name: &str| {
         let path = dir.join(name);
         command(
-            doc,
+            &mut doc,
             json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
         );
         path
     };
-
-    // The PDF: each line a text of its own, in WinAnsi (Ø as 0xD8).
-    let pdf = std::fs::read(export(&mut doc, "sheet.pdf")).unwrap();
+    let pdf = std::fs::read(export("sheet.pdf")).unwrap();
     let has = |needle: &[u8]| pdf.windows(needle.len()).any(|w| w == needle);
-    assert!(has(b"(TYP \xd86.6 THRU)"), "the first line in the PDF");
-    assert!(has(b" 6.8 2 PLACES)"), "the last line in the PDF");
-
-    // The SVG as the sheet writes it.
-    let svg = std::fs::read_to_string(export(&mut doc, "sheet.svg")).unwrap();
-    assert!(svg.contains("TYP Ø6.6 THRU"), "the first line in the SVG");
-    assert!(svg.contains("6.8 2 PLACES"), "the last line in the SVG");
-
-    // The DXF and the DWG: texts with the lines.
-    let dxf = mitcad_dxf::read_file(export(&mut doc, "sheet.dxf")).unwrap();
-    let dwg_bytes = std::fs::read(export(&mut doc, "sheet.dwg")).unwrap();
+    assert!(
+        has(b"(3 Nos \xd7 \xd86.6 THRU)"),
+        "the first line in the PDF"
+    );
+    assert!(has(b"(@ \xd810 PCD)"), "the last line in the PDF");
+    let svg = std::fs::read_to_string(export("sheet.svg")).unwrap();
+    for line in ["3 Nos × Ø6.6 THRU", "@ Ø10 PCD"] {
+        assert!(
+            svg.contains(&format!(">{line}</text>")),
+            "{line} in the SVG"
+        );
+    }
+    let dxf = mitcad_dxf::read_file(export("sheet.dxf")).unwrap();
+    let dwg_bytes = std::fs::read(export("sheet.dwg")).unwrap();
     let dwg_file = mitcad_dwg::read(&dwg_bytes).unwrap();
     let dwg = mitcad_dwg::flat::drawing(&dwg_file);
     for (what, drawing) in [("DXF", &dxf), ("DWG", &dwg)] {
@@ -154,16 +179,14 @@ fn a_hole_callout_is_exported_with_its_own_texts() {
                 _ => None,
             })
             .collect();
-        assert!(
+        // Each line a text of its own.
+        let line = |start: &str, end: &str| {
             texts
                 .iter()
-                .any(|t| t.contains("TYP") && t.contains("6.6 THRU")),
-            "the first line in the {what}: {texts:?}"
-        );
-        assert!(
-            texts.iter().any(|t| t.contains("6.8 2 PLACES")),
-            "the last line in the {what}: {texts:?}"
-        );
+                .any(|t| t.starts_with(start) && t.ends_with(end))
+        };
+        assert!(line("3 Nos", "6.6 THRU"), "{what}: {texts:?}");
+        assert!(line("@ ", "10 PCD"), "{what}: {texts:?}");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

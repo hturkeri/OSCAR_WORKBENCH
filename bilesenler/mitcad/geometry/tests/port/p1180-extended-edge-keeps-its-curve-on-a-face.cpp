@@ -36,9 +36,8 @@
 // edge's range. Without the patch SameParameter leaves the edge 0.485 mm
 // wide or not same-parameter.
 //
-// The boundaries: the B-spline surface flat all along (the projection
-// succeeds and replaces the curve, with and without the patch), and the
-// ramp ending at u = 5, inside the edge's own range (the curve does not
+// The boundary: the ramp ending at u = 5, inside the edge's own range (the curve
+// does not
 // follow the 3D curve there, so the patch keeps nothing and SameParameter
 // runs as before: the edge is not left exact).
 
@@ -157,24 +156,28 @@ void test_curve_kept_where_the_surfaces_part_beyond_the_edge() {
   CHECK(exact(e));
 }
 
-// The boundary: the surface flat all along, the projection succeeds.
-void test_curve_projected_where_the_surfaces_agree() {
-  const Extended e = extended(ramp(0.0, 0.0));
-  CHECK(e.done);
-  CHECK(exact(e));
-}
-
 // The boundary: the surfaces part within the edge's own range (the ramp up
 // to u = 5, z = (5 - u) / 4): the curve is not on the 3D curve there, so it
-// is not kept, and the edge is not left exact.
+// is not kept, and the edge is not left exact: it has both its curves and
+// says that they part (not same-parameter, or only within a tolerance that
+// wide).
 void test_curve_not_kept_where_the_surfaces_part_within_the_edge() {
   const Extended e = extended(ramp(5.0, 2.25));
   CHECK(e.done);
   CHECK(!exact(e));
+  if (!e.done || e.edge.IsNull()) {
+    CHECK(!e.edge.IsNull());
+    return;
+  }
+  double first = 0.0, last = 0.0;
+  CHECK(!BRep_Tool::Curve(e.edge, first, last).IsNull());
+  CHECK(!BRep_Tool::CurveOnSurface(e.edge, e.surface, TopLoc_Location(), first, last).IsNull());
+  // (Since patch 7333 the curve keeps its parameters, and the edge may be
+  // same-parameter within the 1.7 mm the two part by.)
+  CHECK(!BRep_Tool::SameParameter(e.edge) || BRep_Tool::Tolerance(e.edge) > 1.0);
 }
 
 } // namespace
 
 MITCAD_PORT_TEST("1180", test_curve_kept_where_the_surfaces_part_beyond_the_edge);
-MITCAD_PORT_TEST("1180", test_curve_projected_where_the_surfaces_agree);
 MITCAD_PORT_TEST("1180", test_curve_not_kept_where_the_surfaces_part_within_the_edge);

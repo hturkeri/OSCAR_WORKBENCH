@@ -29,16 +29,20 @@ use std::sync::Arc;
 
 use super::{Added, DocState, Document, ModelError, invalid};
 use crate::FeatureStatus;
+use crate::features::broken_curves::take_broken_curves;
 use crate::features::path::take_fillet_arcs;
 use crate::features::spatial_sketch::{
     SpatialFailure, SpatialSketchDef, SpatialSketchOutput, SpatialSolved,
 };
-use crate::features::{FeatureDef, FeatureEntry, SketchPlane};
+use crate::features::{
+    CheckContext, FeatureDef, FeatureEntry, GeomRef, References, SketchPlane, Want,
+};
 use crate::ids::{EntityUid, FeatureUid};
 use crate::kernel::Kernel;
 use crate::parameters::Parameters;
-use crate::sketch::spatial::SpatialTangentPull;
+use crate::sketch::spatial::{SpatialTangentPull, direction_to_local, to_local};
 use crate::sketch::spatial_edit::{SpatialEdit, SpatialEditReport, SpatialGoals};
+use crate::sketch::spatial_pattern::SpatialLine;
 
 /// A refused edit of a 3D sketch: the error, and the failed solve's
 /// relations and entities when the solve refused it.
@@ -66,7 +70,7 @@ impl fmt::Display for SpatialEditError {
 impl std::error::Error for SpatialEditError {}
 
 /// The refusal of `name`'s edit by its solve.
-fn refused(name: &str, failure: SpatialFailure) -> SpatialEditError {
+pub(super) fn refused(name: &str, failure: SpatialFailure) -> SpatialEditError {
     SpatialEditError {
         error: Box::new(invalid(format!("{name}: {failure}"))),
         failure: Some(Box::new(failure)),
@@ -76,7 +80,11 @@ fn refused(name: &str, failure: SpatialFailure) -> SpatialEditError {
 /// Puts `def` as the definition of the 3D sketch at `position` of `state`,
 /// checked against the features before it, and the features after it
 /// against it.
-fn place(state: &mut DocState, position: usize, def: SpatialSketchDef) -> Result<(), ModelError> {
+pub(super) fn place(
+    state: &mut DocState,
+    position: usize,
+    def: SpatialSketchDef,
+) -> Result<(), ModelError> {
     let entry = state.features[position].clone();
     let edited = FeatureEntry {
         def: FeatureDef::SpatialSketch(def),
@@ -149,12 +157,66 @@ impl<K: Kernel> Document<K> {
         self.feature_result(uid)?
             .output
             .as_deref()?
+            .extras
             .spatial
             .as_deref()
     }
 
+    /// An axis reference as the 3D sketch's patterns take one (an origin or
+    /// construction axis, a straight or circular edge, a face of
+    /// revolution, another sketch's line), of geometry before the sketch in
+    /// its component, where it is at the marker, in the sketch's local
+    /// coordinates: read once for a turn (mitcad#6144). A curve of the
+    /// sketch itself is not found here
+    /// ([`SpatialEdit::turn_axis`]).
+    pub fn spatial_axis(
+        &self,
+        sketch: FeatureUid,
+        reference: &GeomRef,
+    ) -> Result<SpatialLine, ModelError> {
+        let (position, entry) = self.spatial_entry(sketch)?;
+        let ctx = CheckContext {
+            uid: sketch,
+            earlier: &self.state.features[..position],
+            all: &self.state.features,
+            index: &self.state.feature_index,
+        };
+        reference
+            .check(&ctx, Want::Axis)
+            .map_err(ModelError::Invalid)?;
+        let mut named = References::default();
+        reference.add_to(&mut named);
+        // Its coordinates are its component's: another component's axis
+        // would be read in the wrong place.
+        let elsewhere = named
+            .features
+            .iter()
+            .filter_map(|uid| self.state.entry(*uid))
+            .any(|other| other.component != entry.component);
+        if elsewhere {
+            return Err(invalid(
+                "the axis is geometry of another component: pick an axis, edge or line of the \
+                 sketch's own component",
+            ));
+        }
+        let frame = self
+            .spatial_sketch(sketch)
+            .and_then(|output| output.frame)
+            .ok_or_else(|| {
+                invalid("the 3D sketch has no place now: roll the timeline forward to it")
+            })?;
+        let axis = self.resolve_axis(reference).map_err(ModelError::Invalid)?;
+        Ok(SpatialLine {
+            origin: to_local(&frame, axis.origin),
+            direction: direction_to_local(&frame, axis.direction),
+        })
+    }
+
     /// The position and entry of a 3D sketch that may be edited.
-    fn spatial_entry(&self, uid: FeatureUid) -> Result<(usize, Arc<FeatureEntry>), ModelError> {
+    pub(super) fn spatial_entry(
+        &self,
+        uid: FeatureUid,
+    ) -> Result<(usize, Arc<FeatureEntry>), ModelError> {
         let position = self.state.require(uid)?;
         let entry = self.state.features[position].clone();
         self.state.editable(entry.component)?;
@@ -193,7 +255,7 @@ impl<K: Kernel> Document<K> {
             .or_else(|| result.result(entry.uid));
         if let Some(output) = found
             .and_then(|r| r.output.as_ref())
-            .and_then(|o| o.spatial.clone())
+            .and_then(|o| o.extras.spatial.clone())
         {
             return Ok(output);
         }
@@ -269,6 +331,19 @@ impl<K: Kernel> Document<K> {
                     if take_fillet_arcs(&mut def, sketch, &report.rounded) {
                         Arc::make_mut(entry).def = def;
                     }
+                }
+            }
+        }
+        // A path or a list of curves that names a curve Break split takes
+        // its pieces in the same step (mitcad#6979).
+        if !report.broken.is_empty() {
+            for entry in &mut next.features {
+                if entry.uid == sketch || matches!(entry.def, FeatureDef::Sketch(_)) {
+                    continue;
+                }
+                let mut def = entry.def.clone();
+                if take_broken_curves(&mut def, sketch, &report.broken) {
+                    Arc::make_mut(entry).def = def;
                 }
             }
         }

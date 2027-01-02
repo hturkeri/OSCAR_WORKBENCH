@@ -20,10 +20,11 @@ and [docs/development.md](docs/development.md) before larger changes.
 - Use the terms of [docs/naming.md](docs/naming.md): MitCad, not
   Mitcad; component, not part; user-facing text names controls as the UI shows them (the
   Assemble group, not ASSEMBLE).
-- UI and UX work (new or changed toolbars, panels, cards, dialogs, texts,
-  colors) follows [docs/ui-conventions.md](docs/ui-conventions.md); a
-  reference picture or another app never overrides it. When a case is not
-  covered, the convention is extended in the same change.
+- For UI and UX changes read [UI conventions](docs/ui-conventions.md)
+  and only the applicable appendices. The standard and its appendices
+  are read-only outside a separate owner-approved standards change.
+  Follow them over tickets and examples. Report gaps separately. Keep
+  product documentation and tests in sync with the implementation.
 - Never commit real `.f3d` designs, FreeCAD documents or other
   third-party models; corpus tests read them from `MITCAD_F3D_CORPUS` and
   `MITCAD_FCSTD_CORPUS`.
@@ -46,6 +47,12 @@ and [docs/development.md](docs/development.md) before larger changes.
   release build (`check-all.sh --full`, the Windows build with the full
   `ctest`, and on macOS `tools/release-check-macos.sh`: build, no AppKit,
   the full `ctest`, the package).
+- Do not `cd` into subdirectories; use absolute paths and `git -C`.
+- Before handing work in: `cargo fmt` and the checks that only read text
+  (`tools/light-checks/run-all.sh`). Do not compile a branch first, under
+  any name (clippy, `cargo check`, `-fsyntax-only`): the bundle's check is
+  the one compile and finds every branch's faults at once.
+- Delete nothing with `rm -rf` on variables; use literal paths.
 
 ## Key design constraints
 
@@ -58,7 +65,7 @@ and [docs/development.md](docs/development.md) before larger changes.
   just because it is C++
   ([code conventions](docs/development.md#code-conventions)).
 - The app talks to the model only through JSON commands and queries
-  ([commands.md](core/model-api/src/commands.md)); UI commands are
+  ([the API reference](core/model-api/src/reference/README.md)); UI commands are
   declarative definitions ([app/COMMANDS.md](app/COMMANDS.md)).
 - Platform code: macOS uses the shared Qt UI only (owner 6.11.2026,
   [macos-shared-qt.md](docs/macos-shared-qt.md)): the AppKit frontend
@@ -86,14 +93,21 @@ contiguous block, appended at the end:
   `feature_types!`.
 - `core/model-base/src/kernel.rs`: new `Kernel` methods with a default
   `Err(Unsupported)`, grouped under a comment naming the family.
-- `core/ffi/src/kernel/mod.rs`, `core/CMakeLists.txt` (`FILES` and
+- `core/ffi-kernel/src/kernel/mod.rs`, `core/CMakeLists.txt` (the kernel's `FILES` and
   `target_sources` of `mitcad_bridge`), `geometry/CMakeLists.txt`: one
   block per family; new families in new files.
-- `core/model-api/src/commands.md` and README sections: a section of
-  your own (a new one at the end of `commands.md`; older sections
-  continue in `commands-2.md`, read with it as one text). The same for
-  `app/COMMANDS.md`: a new section at its end, older ones continue in
-  `app/COMMANDS-2.md`.
+- `core/model-api/src/reference/<topic>.md`: a new command, query or
+  feature type, or a section about one, goes at the end of its topic's
+  file, and nowhere else (no row in `tools/reference-move/manifest.tsv`);
+  a new topic is a new file with a row in `topics.tsv` and a line in
+  `REFERENCE_FILES` (`core/mcp/src/lib.rs`)
+  ([the API reference's topic files](docs/development.md#the-api-references-topic-files)).
+  README sections: a section of your own, at the end.
+- Developer notes on UI commands: a new section is a file of its own,
+  `app/command-notes/<name>.md`, listed nowhere
+  ([its README](app/command-notes/README.md)). `app/COMMANDS.md`,
+  `app/COMMANDS-2.md` and `app/COMMANDS-3.md` get no new sections; edit
+  their old ones where they stand.
 - `tools/dev-env/versions.sh`: tool pins shared by `setup-user.sh` and
   `setup-macos.sh` (`setup-windows.ps1` mirrors them by hand).
 

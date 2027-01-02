@@ -17,6 +17,9 @@
 //! - **Refusals** change nothing and answer `error` (`exists`, `locked`,
 //!   `invalid_path`, `not_found`, `local_changes`, `unsupported`,
 //!   `too_large`).
+//! - **Links** to a file moved outside MitCad are given the file found, in
+//!   every design of the project (`repair_links`, mitcad#7826), with a
+//!   move's refusals.
 //! - A moved design's per-user display state and the project's design
 //!   opened last follow it; the B-rep store stays consistent because the
 //!   old and the new paths go into the same version (the commit keeps the
@@ -30,13 +33,16 @@ use gix::ObjectId;
 use mitcad_model::Project;
 use mitcad_model::file::settings::ProjectSettings;
 use mitcad_model::file::{
-    brep_references, empty_design, empty_design_from_preset, empty_design_in, empty_design_with,
-    parse_length_unit, rename_retrying, write_atomically,
+    brep_references, empty_design, empty_design_for, empty_design_from_preset, empty_design_in,
+    empty_design_start, empty_design_with_material, parse_length_unit, rename_retrying,
+    write_atomically,
 };
+use mitcad_model::project_policy::StartPreset;
 use serde_json::{Value, json};
 
 use super::inspect::{last_design, remember, remotes_of, valid_relative};
 use super::is_system_file;
+use super::links::{LinkRewrite, LinkWork, physical_path};
 use super::listing::FOLDER_PLACEHOLDER;
 use crate::api::{optional, text};
 use crate::remote::locks::lock_id;
@@ -119,7 +125,7 @@ pub(super) fn refused_answer() -> Value {
 }
 
 impl ProjectRepo {
-    /// Runs a command of a project's folders and designs (commands.md,
+    /// Runs a command of a project's folders and designs (reference/documents.md,
     /// "Folders and designs"): its answer and the failure it reports. None
     /// when `name` is not one.
     pub(crate) fn folder_command(
@@ -134,6 +140,8 @@ impl ProjectRepo {
             "new_design" => self.new_design(command, control),
             "move" => self.move_entry(command, control),
             "delete" => self.delete_entry(command, control),
+            // Links to files moved outside MitCad (mitcad#7826).
+            "repair_links" => self.repair_links(command, control),
             // Other files of a project (mitcad#2204).
             "add_files" => self.add_files(command, control),
             "record" => self.record_files(command, control),
@@ -452,16 +460,52 @@ impl ProjectRepo {
                 ));
             }
         };
+        // `preset`: a built-in preset's id or an own preset's name
+        // (mitcad#4973); an enforced design policy of the project refuses
+        // one whose root it does not allow. Without one an empty design
+        // starts with the policy's default preset.
+        let project_policy = ProjectSettings::read(self.root()).0.shared.design_policy;
         let preset = match command.get("preset") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(
-                value
-                    .as_str()
-                    .and_then(mitcad_model::policy::DesignPreset::from_id)
-                    .ok_or_else(|| {
-                        VcsError::Command("preset must be hybrid, assembly or part".to_owned())
-                    })?,
-            ),
+            Some(value) => {
+                let name = value.as_str().ok_or_else(|| {
+                    VcsError::Command(
+                        "preset is hybrid, assembly, part or an own preset's name".to_owned(),
+                    )
+                })?;
+                let start = mitcad_model::project_policy::start_preset(
+                    name,
+                    project_policy.as_ref(),
+                )
+                .ok_or_else(|| {
+                    VcsError::Command(format!(
+                        "preset must be hybrid, assembly, part or an own preset's name; there is \
+                         no preset {name}"
+                    ))
+                })?;
+                if let Some(policy) = &project_policy
+                    && !policy.allows_start(name)
+                {
+                    return Err(VcsError::Command(format!(
+                        "The project's design policy allows only designs of the {} {}: a new \
+                         design cannot start as {}.",
+                        policy.allowed_text(),
+                        if policy.allowed.len() == 1 {
+                            "preset"
+                        } else {
+                            "presets"
+                        },
+                        mitcad_model::project_policy::preset_label(name)
+                    )));
+                }
+                Some(start)
+            }
+        };
+        let preset = match (preset, &project_policy) {
+            (None, Some(policy)) if command.get("text").and_then(Value::as_str).is_none() => {
+                Some(policy.default_start())
+            }
+            (preset, _) => preset,
         };
         // `sketch_display`: the empty design's sketch display (mitcad#3618,
         // the application's preferences for new designs), an object of the
@@ -473,13 +517,48 @@ impl ProjectRepo {
                     .map_err(|e| VcsError::Command(format!("\"sketch_display\": {e}")))?,
             ),
         };
+        // `ground_first`: the empty design's first component starts
+        // grounded (mitcad#6033, the application's Ground first component);
+        // not with `text`.
+        let ground_first = match command.get("ground_first") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => {
+                return Err(VcsError::Command(
+                    "\"ground_first\" is true or false".to_owned(),
+                ));
+            }
+        };
+        // `material`: the empty design's root starts with this default
+        // material (mitcad#6570, the application's Default material for new
+        // designs), `mitcad/<id>` or `user/<id>`; not with `text`.
+        let material = match command.get("material") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(key)) => mitcad_model::StartMaterial::find(key)
+                .map_err(|e| VcsError::Command(format!("\"material\": {e}")))?,
+            Some(_) => {
+                return Err(VcsError::Command(
+                    "\"material\" is a material's place and id".to_owned(),
+                ));
+            }
+        };
         let design = match command.get("text").and_then(Value::as_str) {
+            Some(_) if command.get("material").is_some_and(|m| !m.is_null()) => {
+                return Err(VcsError::Command(
+                    "\"material\" is for an empty design, not with \"text\"".to_owned(),
+                ));
+            }
+            Some(_) if ground_first => {
+                return Err(VcsError::Command(
+                    "\"ground_first\" is for an empty design, not with \"text\"".to_owned(),
+                ));
+            }
             Some(_) if display.is_some() => {
                 return Err(VcsError::Command(
                     "\"sketch_display\" is for an empty design, not with \"text\"".to_owned(),
                 ));
             }
-            Some(_) if preset.is_some() => {
+            Some(_) if command.get("preset").is_some_and(|p| !p.is_null()) => {
                 return Err(VcsError::Command(
                     "\"preset\" is for an empty design, not with \"text\"".to_owned(),
                 ));
@@ -494,19 +573,38 @@ impl ProjectRepo {
                     .map_err(|e| VcsError::Command(format!("\"text\" is not a design: {e}")))?;
                 design.to_owned()
             }
-            None if display.is_some() => empty_design_with(
+            None if material.is_some() => empty_design_with_material(
                 units.unwrap_or(mitcad_model::expr::LengthUnit::Millimetre),
-                preset.unwrap_or(mitcad_model::policy::DesignPreset::Hybrid),
-                display
-                    .as_ref()
-                    .unwrap_or(&mitcad_model::SketchDisplay::default()),
+                preset.unwrap_or(StartPreset::BuiltIn(
+                    mitcad_model::policy::DesignPreset::Hybrid,
+                )),
+                display.as_ref(),
+                ground_first,
+                material.as_ref(),
             ),
+            None if ground_first => empty_design_start(
+                units.unwrap_or(mitcad_model::expr::LengthUnit::Millimetre),
+                preset.unwrap_or(StartPreset::BuiltIn(
+                    mitcad_model::policy::DesignPreset::Hybrid,
+                )),
+                display.as_ref(),
+                true,
+            ),
+            None if display.is_some() || matches!(preset, Some(StartPreset::Own(_))) => {
+                empty_design_for(
+                    units.unwrap_or(mitcad_model::expr::LengthUnit::Millimetre),
+                    preset.unwrap_or(StartPreset::BuiltIn(
+                        mitcad_model::policy::DesignPreset::Hybrid,
+                    )),
+                    display.as_ref(),
+                )
+            }
             None => match preset {
-                Some(preset) => empty_design_from_preset(
+                Some(StartPreset::BuiltIn(preset)) => empty_design_from_preset(
                     units.unwrap_or(mitcad_model::expr::LengthUnit::Millimetre),
                     preset,
                 ),
-                None => units.map_or_else(empty_design, empty_design_in),
+                _ => units.map_or_else(empty_design, empty_design_in),
             },
         };
         let author = self.ready(command)?;
@@ -577,7 +675,11 @@ impl ProjectRepo {
         // Component links name designs only: another file moved changes
         // none.
         let rewrites = if folder || design {
-            self.move_link_rewrites(&from, &to, command)?
+            let work = LinkWork::Move {
+                from: from_full.clone(),
+                to: to_full.clone(),
+            };
+            self.link_rewrites(&work, command)?
         } else {
             Vec::new()
         };
@@ -590,22 +692,7 @@ impl ProjectRepo {
             .into_iter()
             .collect();
         self.check_locks(&affected, command)?;
-        // Another window owned by the same person can still overwrite a
-        // retargeted link from its old in-memory state.
-        let locks = self.known_locks()?;
-        for rewrite in &rewrites {
-            if let Some(lock) = locks.get(&lock_id(&rewrite.before))
-                && optional(command, "session") != Some(lock.session.as_str())
-            {
-                return Err(refuse(
-                    ErrorClass::Locked,
-                    format!(
-                        "{} must update its component links but is open in another edit session; close that design first",
-                        rewrite.before
-                    ),
-                ));
-            }
-        }
+        self.check_rewrites_not_open(&rewrites, command)?;
         let author = self.ready(command)?;
         let mapped = |path: &str| format!("{to}{}", &path[from.len()..]);
         let renames: Vec<(String, String)> = designs
@@ -748,6 +835,165 @@ impl ProjectRepo {
         Ok((value, error))
     }
 
+    /// Refuses when a design whose links are to change is open in another
+    /// edit session: another window owned by the same person can still
+    /// overwrite a retargeted link from its old in-memory state.
+    fn check_rewrites_not_open(
+        &self,
+        rewrites: &[LinkRewrite],
+        command: &Value,
+    ) -> Result<(), VcsError> {
+        let locks = self.known_locks()?;
+        for rewrite in rewrites {
+            if let Some(lock) = locks.get(&lock_id(&rewrite.before))
+                && optional(command, "session") != Some(lock.session.as_str())
+            {
+                return Err(refuse(
+                    ErrorClass::Locked,
+                    format!(
+                        "{} must update its component links but is open in another edit session; close that design first",
+                        rewrite.before
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The files of `repair_links`' `links`: each link's file as it is
+    /// compared ([`physical_path`]) and the file found, both in the
+    /// project.
+    fn links_to_repair(&self, command: &Value) -> Result<Vec<(PathBuf, PathBuf)>, VcsError> {
+        let root = self.root();
+        let physical_root = physical_path(root)?;
+        let within = |given: &str| -> Result<PathBuf, VcsError> {
+            let path = physical_path(&root.join(given))?;
+            if path.starts_with(&physical_root) && path != physical_root {
+                Ok(path)
+            } else {
+                Err(refuse(
+                    ErrorClass::InvalidPath,
+                    format!("{given} is not in the project's folder"),
+                ))
+            }
+        };
+        let links = command
+            .get("links")
+            .and_then(Value::as_array)
+            .filter(|links| !links.is_empty())
+            .ok_or_else(|| {
+                VcsError::Command(
+                    "repair_links needs \"links\", each with \"from\" and \"to\"".to_owned(),
+                )
+            })?;
+        links
+            .iter()
+            .map(|link| {
+                let from = within(text(link, "from")?)?;
+                let to = text(link, "to")?;
+                let found = within(to)?;
+                if !found.is_file() {
+                    return Err(refuse(ErrorClass::NotFound, format!("{to} is not there")));
+                }
+                // Under the root's own spelling, which the designs' folders
+                // have too.
+                let tail = found.strip_prefix(&physical_root).expect("inside");
+                Ok((from, root.join(tail)))
+            })
+            .collect()
+    }
+
+    /// `repair_links` (mitcad#7826): the component links of the project's
+    /// designs that name a file moved outside MitCad name the file found,
+    /// recorded as one version. Refused as a move that changes links is; the
+    /// designs of `skip` stay as they are. A `dry_run` writes nothing and
+    /// says which designs would change.
+    fn repair_links(
+        &self,
+        command: &Value,
+        control: Option<&Control>,
+    ) -> Result<(Value, Option<RemoteError>), VcsError> {
+        let root = self.root().to_path_buf();
+        let links = self.links_to_repair(command)?;
+        let skip = command
+            .get("skip")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|path| root.join(path))
+            .collect();
+        let summary = match links.as_slice() {
+            [(_, to)] => format!("Repair links to {}", self.relative(to)?),
+            links => format!("Repair links to {} files", links.len()),
+        };
+        let work = LinkWork::Repair { links, skip };
+        let rewrites = self.link_rewrites(&work, command)?;
+        let designs: Vec<String> = rewrites.iter().map(|r| r.before.clone()).collect();
+        if let Some((design, file)) = self.design_in_itself(&work, &rewrites)? {
+            return Err(refuse(
+                ErrorClass::InvalidPath,
+                format!(
+                    "{} links {design}, so {design} would become a component of itself",
+                    self.relative(file)?
+                ),
+            ));
+        }
+        let mut value = refused_answer();
+        value["links_updated"] = json!(designs);
+        if designs.is_empty() {
+            return Ok((value, None));
+        }
+        self.check_locks(&designs, command)?;
+        self.check_rewrites_not_open(&rewrites, command)?;
+        if command
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            // What a version needs of the project; nobody is asked who the
+            // author is for a question.
+            if let Some(reason) = self.why_not_commit()? {
+                return Err(refuse(
+                    ErrorClass::Unsupported,
+                    format!("{reason}; nothing was changed"),
+                ));
+            }
+            value["dry_run"] = json!(true);
+            return Ok((value, None));
+        }
+        let author = self.ready(command)?;
+        let files: Vec<PathBuf> = designs.iter().map(|design| root.join(design)).collect();
+        let writes: Vec<(PathBuf, Vec<u8>)> = files
+            .iter()
+            .cloned()
+            .zip(rewrites.into_iter().map(|rewrite| rewrite.bytes))
+            .collect();
+        let mut transaction = FileTransaction::prepare(&root, &writes)?;
+        let result = (|| -> Result<CommitOutcome, VcsError> {
+            transaction.apply()?;
+            let message = optional(command, "message").unwrap_or(&summary);
+            let outcome = self.commit(&files, message, &author)?;
+            match &outcome.skipped {
+                Some(reason) => Err(refuse(ErrorClass::Unsupported, reason.clone())),
+                None => Ok(outcome),
+            }
+        })();
+        let mut outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return match transaction.rollback() {
+                    Ok(()) => Err(error),
+                    Err(restore) => Err(VcsError::Io(format!("{error}; {restore}"))),
+                };
+            }
+        };
+        outcome.warnings.extend(transaction.commit());
+        let (mut value, error) = self.send_version(outcome, command, control)?;
+        value["links_updated"] = json!(designs);
+        Ok((value, error))
+    }
+
     /// `delete`: a design, or a folder with everything in it, removed from
     /// the folder and recorded as `Delete <path>`; the history keeps what
     /// its versions hold, so files the latest version lacks (or holds
@@ -847,6 +1093,19 @@ impl ProjectRepo {
             }
         }
         let author = self.ready(command)?;
+        // Only whether it would be refused (mitcad#6695: asked before the
+        // design's copy is written into another project).
+        if command
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let mut value = refused_answer();
+            value["path"] = json!(path);
+            value["deleted_designs"] = json!(designs);
+            value["dry_run"] = json!(true);
+            return Ok((value, None));
+        }
         if let Some(project) = Project::open(&root) {
             for design in &designs {
                 let _ = project.remove_local_state(&root.join(design));
@@ -885,7 +1144,28 @@ pub(crate) fn describe(name: &str, answer: &Value) -> Option<String> {
         "create_folder" => writeln!(out, "Made the folder {}", field("path")),
         "new_design" => writeln!(out, "Made the design {}", field("path")),
         "move" => writeln!(out, "Moved {} to {}", field("from"), field("to")),
+        "delete" if answer["dry_run"] == true => {
+            let _ = writeln!(out, "Would delete {}", field("path"));
+            return Some(out);
+        }
         "delete" => writeln!(out, "Deleted {}", field("path")),
+        "repair_links" => {
+            let designs: Vec<&str> = answer["links_updated"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if designs.is_empty() {
+                out.push_str("No design has links to repair\n");
+                return Some(out);
+            }
+            if answer["dry_run"] == true {
+                let _ = writeln!(out, "Would repair the links of {}", designs.join(", "));
+                return Some(out);
+            }
+            writeln!(out, "Repaired the links of {}", designs.join(", "))
+        }
         // Other files of a project (mitcad#2204).
         "add_files" => {
             let added: Vec<&str> = answer["added"]

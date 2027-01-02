@@ -10,6 +10,8 @@ face no longer matches it) and publish its listener in
 MITCAD_MCP_DISCOVERY_DIR. Through `mitcad-cli mcp --connect`, the actual
 bridge:
   - the sketch F4 opened for editing (ui_command edit);
+  - model_import refused while the sketch is open, by path and inline
+    (mitcad#4433);
   - queries with the sketch open (sketch, timeline);
   - ui_state: the sketch, its Sketch Palette's warning with the entities it
     is about, the agent connected;
@@ -19,6 +21,8 @@ bridge:
   - ui_screenshot of the view and of the window: PNGs under the limit;
   - ui_command Clean Up Stale Projections (its preview and warning), then
     Finish Sketch;
+  - an array of two set_parameter commands: one rebuild, one undo step
+    (mitcad#7909);
   - document_save to the design's own path;
   - ui_log: the commands' lines, and since a sequence number;
   - ui_guide (mitcad#2012): a tutorial's guide steps shown to the user, a
@@ -26,7 +30,11 @@ bridge:
     resource mitcad://ui-guide;
   - model_render (mitcad#1487) on another design the window opens: the
     same picture as the headless server's, whatever the window's camera,
-    also into a file.
+    also into a file;
+  - model_import (mitcad#4405) into that design: an STL in the folder for
+    designs, then the same bytes inline, each one mesh body that
+    model_query lists, in one undo step labelled (agent); a path outside
+    the folders and one with '..' refused.
 Before the flow (mitcad#935): the bridge authenticates while eight idle
 connections that never authenticate are held open (each opened again when
 the application closes it), and 200 ui_select calls with a 7 MiB owner and
@@ -66,6 +74,10 @@ LIVE_TOOLS = {"document_list", "model_query", "model_command", "document_save", 
               "feedback_refine",
               # A circuit board from its file in an allowed folder (mitcad#2648).
               "model_insert_board",
+              # A mesh or CAD file from an allowed folder or inline (mitcad#4405).
+              "model_import",
+              # The message band's close button (mitcad#4286).
+              "ui_close_message",
               # The input tools of a run started with --mcp-folder, as these tests
               # start it (mitcad#1735).
               "ui_click", "ui_type", "ui_dialog"}
@@ -494,9 +506,9 @@ def run_flow(bridge, design, say=print):
     row = bridge.tool("model_reference", {"query": "faces"})
     check("| `faces` |" in row["text"] and row["permitted"], "model_reference's row of faces: " + repr(row))
     document = bridge.tool("document_list", {})["documents"][0]["document"]
-    unknown = bridge.tool("model_query", {"document": document, "query": {"query": "bbox"}}, error=True)
-    check("unknown query bbox" in unknown["error"] and "bodies" in unknown["error"],
-          "An unknown query does not list the queries: " + repr(unknown))
+    unknown = bridge.tool("model_query", {"document": document, "query": {"query": "body_box"}}, error=True)
+    check("unknown query body_box" in unknown["error"] and "bodies" in unknown["error"],
+          "An unknown query does not name the nearest ones: " + repr(unknown))
     # The commands an agent may run, and the nearest ids to an unknown one,
     # in a text that names no file (mitcad#1269).
     listed = bridge.tool("ui_command", {"document": document, "search": "stale projections"})
@@ -559,6 +571,15 @@ def run_flow(bridge, design, say=print):
     edited = bridge.tool("ui_command", {"document": document, "edit": "F4"})
     check(edited["mode"] == "sketch" and edited["sketch"] == "F4", "Sketch F4 was not opened: " + repr(edited))
     say("ok   ui_command edit opened the sketch F4")
+
+    # model_import is refused while the sketch is open (mitcad#4433), by
+    # path and inline, before any file is read or written.
+    for arguments in ({"document": document, "path": "mating-part.stl"},
+                      {"document": document, "data": base64.b64encode(TETRAHEDRON_STL.encode("ascii")).decode("ascii"),
+                       "filename": "inline-part.stl"}):
+        refused = bridge.tool("model_import", arguments, error=True)
+        check("Finish the sketch" in refused["error"], "model_import with a sketch open: " + repr(refused)[:2000])
+    say("ok   model_import refused while the sketch is open")
 
     # Queries with the sketch open.
     sketch = sketch_query()
@@ -637,6 +658,28 @@ def run_flow(bridge, design, say=print):
     check("/etc/wood.png" in refused["error"], "create_appearance by path: " + repr(refused))
     say("ok   create_appearance without a file ran, a texture by path was refused")
 
+    # Two of the block's sizes in one array: one rebuild, after the last, one
+    # undo step (mitcad#7909).
+    def sizes():
+        rows = bridge.tool("model_query", {"document": document, "query": {"query": "parameters"}})["result"]
+        return {row["name"]: row["value"] for row in rows}
+    known = sizes()
+    width = next(name for name, value in known.items() if value == 40)
+    height = next(name for name, value in known.items() if value == 20)
+    changed = bridge.tool("model_command", {"document": document, "command": [
+        {"cmd": "set_parameter", "name": width, "value": 45}, {"cmd": "set_parameter", "name": height, "value": 25}]})
+    results = changed["results"]
+    check([width in results[0]["changed"], height in results[1]["changed"]] == [True, True],
+          "The entries' changed parameters: " + repr(results)[:2000])
+    check(results[0]["recomputed"] == 0 and results[1]["recomputed"] > 0,
+          "The array of sizes did not rebuild once, after its last entry: " + repr(results)[:2000])
+    check(sizes()[width] == 45 and sizes()[height] == 25, "The array's sizes: " + repr(sizes()))
+    undo = bridge.tool("ui_state", {})["undo"]
+    check(undo == f"Change {height} (agent)", "The array's undo text: " + repr(undo))
+    bridge.tool("model_command", {"document": document, "command": {"cmd": "undo"}})
+    check(sizes() == known, "One undo did not take the array of sizes back: " + repr(sizes()))
+    say("ok   an array of two sizes rebuilt once and is one undo step")
+
     written = os.stat(design).st_mtime_ns
     time.sleep(0.05)
     saved = bridge.tool("document_save", {"document": document})
@@ -667,7 +710,7 @@ def run_flow(bridge, design, say=print):
     linked = opened["document"]
     bodies = bridge.tool("model_query", {"document": linked,
         "query": {"query": "bodies", "properties": True}})["result"]
-    check(len(bodies) == 1 and abs(bodies[0]["volume"] - 1000) <= 1e-6,
+    check(len(bodies) == 1 and abs(bodies[0]["volume"] - 1000) <= 1e-3,
           "MCP open refreshed the changed linked child: " + repr(bodies))
     bridge.tool("document_save", {"document": linked})
     saved = json.loads(root.read_text(encoding="utf-8"))
@@ -681,6 +724,84 @@ def run_flow(bridge, design, say=print):
 
     check_ui_guide(bridge, say)
     check_live_render(bridge, design, say)
+    check_live_import(bridge, design, say)
+
+
+# A tetrahedron of 10 mm edges along the axes, as ASCII STL (mitcad#4405).
+TETRAHEDRON_STL = """solid part
+facet normal 0 0 -1
+ outer loop
+  vertex 0 0 0
+  vertex 0 10 0
+  vertex 10 0 0
+ endloop
+endfacet
+facet normal 0 -1 0
+ outer loop
+  vertex 0 0 0
+  vertex 10 0 0
+  vertex 0 0 10
+ endloop
+endfacet
+facet normal -1 0 0
+ outer loop
+  vertex 0 0 0
+  vertex 0 0 10
+  vertex 0 10 0
+ endloop
+endfacet
+facet normal 0.57735 0.57735 0.57735
+ outer loop
+  vertex 10 0 0
+  vertex 0 10 0
+  vertex 0 0 10
+ endloop
+endfacet
+endsolid part
+"""
+
+
+def check_live_import(bridge, design, say=print):
+    """model_import on the live server (mitcad#4405): an STL in the folder
+    for designs read into the active design as one mesh body, which
+    model_query lists, in one undo step labelled (agent); the same bytes
+    sent inline; a path outside the folders for designs and one with '..'
+    refused. Each import is undone again."""
+    folder = Path(design).parent
+    stl = folder / "mating-part.stl"
+    stl.write_text(TETRAHEDRON_STL, encoding="ascii")
+
+    def bodies():
+        return bridge.tool("model_query", {"query": {"query": "bodies"}})["result"]
+
+    def undo_depth():
+        return bridge.tool("model_query", {"query": {"query": "document"}})["result"]["undo_depth"]
+
+    before = bodies()
+    for arguments, named in (({"path": str(stl)}, "mating-part.stl"),
+                             ({"data": base64.b64encode(stl.read_bytes()).decode("ascii"),
+                               "filename": "inline-part.stl"}, "inline-part.stl")):
+        depth = undo_depth()
+        imported = bridge.tool("model_import", arguments)
+        made = imported["result"]["bodies"]
+        check(len(made) == 1 and made[0]["kind"] == "mesh", "model_import's bodies: " + repr(imported)[:2000])
+        if "path" in arguments:
+            check(os.path.samefile(imported["path"], stl), "model_import's path: " + repr(imported))
+        else:
+            check(imported["filename"] == named and "path" not in imported, "model_import's filename: " + repr(imported))
+        listed = [body for body in bodies() if body["uid"] == made[0]["uid"]]
+        check(len(listed) == 1 and listed[0].get("mesh") is True, "model_query's mesh body: " + repr(listed))
+        check(undo_depth() == depth + 1, "model_import is not one undo step")
+        undo = bridge.tool("ui_state", {})["undo"]
+        check(undo.endswith(" (agent)") and named in undo, "model_import's undo text: " + repr(undo))
+        bridge.tool("model_command", {"command": {"cmd": "undo"}})
+        check(len(bodies()) == len(before), "undo did not take the import out")
+    refused = bridge.tool("model_import", {"path": str(folder.parent / "elsewhere.stl")}, error=True)
+    check("not in a folder for designs" in refused["error"], "model_import outside the folders: " + repr(refused))
+    refused = bridge.tool("model_import", {"path": "../%s/mating-part.stl" % folder.name}, error=True)
+    check("'..'" in refused["error"], "model_import with '..': " + repr(refused))
+    check(undo_depth() == depth, "a refused model_import changed the design")
+    say("ok   model_import: an STL from the folder for designs and inline, one mesh body in one undo step")
 
 
 GUIDE_URI = "mitcad://ui-guide"

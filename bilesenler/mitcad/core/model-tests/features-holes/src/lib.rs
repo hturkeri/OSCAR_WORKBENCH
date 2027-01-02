@@ -39,3 +39,38 @@ mod thread_undercut_tests;
 mod optics_fine_thread_tests;
 // M36x1 in the ISO metric table and large fine-pitch custom threads (mitcad#3908).
 mod large_fine_thread_tests;
+// Blind rivet nut holes and the grip of a tube's wall (mitcad#4346).
+mod rivet_nut_hole_tests;
+// A custom thread's basis, designation and class (mitcad#4503).
+mod custom_thread_basis_tests;
+// Thread libraries of one's own in My library and This project
+// (mitcad#4520).
+mod thread_library_tests;
+// Holes on every point of their sketch, and the placement sketch of holes
+// clicked on one face (mitcad#4777).
+mod hole_placement_sketch_4777_tests;
+// A hole's number of holes in the `feature` query (mitcad#4873).
+mod hole_count_4873_tests;
+// The mirrored and patterned copies of a partial cosmetic taper pipe
+// thread keep its span on its cone (mitcad#5546).
+mod taper_thread_copies_5546_tests;
+// The mirrored and patterned copies of a cosmetic taper pipe thread over
+// the whole face are listed with its span on their cones (mitcad#5554).
+mod taper_thread_whole_copies_5554_tests;
+// Holes of a sketch's points started on a picked face or plane
+// (mitcad#6134).
+mod hole_start_object_6134_tests;
+// ISO 7-1's parallel internal pipe thread Rp (mitcad#6297).
+mod parallel_pipe_thread_6297_tests;
+// Thread Location on a straight thread, over the whole face and on part of
+// it (mitcad#6672).
+mod thread_location_6672_tests;
+// NPT's sizes 14 OD to 24 OD (mitcad#6754).
+mod npt_od_sizes_6754_tests;
+// The finer ISO metric pitches of ISO 261's clause 5.4 (mitcad#7006).
+mod clause_5_4_threads_7006_tests;
+// Threads in bodies that later features moved and scaled (mitcad#7249).
+mod threads_in_moved_bodies_7249_tests;
+// A modelled custom thread that gives its profile's diameters
+// (mitcad#7288).
+mod explicit_profile_threads_7288_tests;

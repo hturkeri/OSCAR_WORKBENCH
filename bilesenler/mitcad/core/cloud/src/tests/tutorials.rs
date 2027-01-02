@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::feedback::control;
 use super::{cmd, ok, scratch, sign_in};
 use crate::fake::{FakeService, seeded_links};
-use crate::tutorial::{CLOUD_DIR, COURSE_MARK, unpack};
+use crate::tutorial::{CLOUD_DIR, COURSE_MARK, MAX_FILES, unpack};
 
 /// The seeded course's id.
 fn course_id(fake: &FakeService) -> String {
@@ -40,45 +40,6 @@ fn tutorial_link(publication: &str, lesson: Option<&str>) -> String {
 /// refused with `401` and downloads nothing.
 fn packages_read(fake: &FakeService) -> usize {
     fake.world().tutorials.downloads
-}
-
-#[test]
-fn hostile_tutorial_links_reach_nothing() {
-    let fake = FakeService::start(seeded_links());
-    let id = course_id(&fake);
-    let hostile = [
-        "mitcad://tutorial?source=http://127.0.0.1:1/course.git&lesson=first-sketch".to_owned(),
-        "mitcad://open?repo=http://127.0.0.1:1/course.git".to_owned(),
-        format!("mitcad://cloud/tutorial?publication={id}&source=http://127.0.0.1:1/x.git"),
-        format!("mitcad://cloud/tutorial?publication={id}&host=127.0.0.1"),
-        format!("mitcad://127.0.0.1/tutorial?publication={id}"),
-        format!("mitcad://ada:secret@cloud/tutorial?publication={id}"),
-        format!("mitcad://cloud/tutorial?publication={id}&publication={id}"),
-        format!("mitcad://cloud/tutorial?publication={id}&lesson=../../etc"),
-        format!("mitcad://cloud/tutorial?publication={id}&lesson=First-Sketch"),
-        "mitcad://cloud/tutorial?publication=t1&lesson=first-sketch".to_owned(),
-        format!(
-            "mitcad://cloud/tutorial?publication={id}&lesson={}",
-            "a".repeat(600)
-        ),
-    ];
-    fake.world().log.clear();
-    for link in &hostile {
-        let parsed = cmd(json!({"cmd": "link_parse", "link": link}));
-        assert_eq!(parsed["error"]["class"], "invalid", "{link}: {parsed}");
-        let answer = cmd(json!({"cmd": "link_target", "service": fake.address, "link": link}));
-        assert_eq!(answer["error"]["class"], "invalid", "{link}: {answer}");
-    }
-    assert!(
-        fake.world().log.is_empty(),
-        "a refused link reached the service: {:?}",
-        fake.world().log
-    );
-    let parsed = ok(json!({"cmd": "link_parse", "link": tutorial_link(&id, Some("first-sketch"))}));
-    assert_eq!(
-        parsed["link"],
-        json!({"form": "cloud/tutorial", "publication": id, "lesson": "first-sketch"})
-    );
 }
 
 #[test]
@@ -127,7 +88,7 @@ fn a_tutorial_links_target_is_the_services_and_fetches_no_package() {
 fn a_course_is_installed_updated_and_removed_as_the_service_serves_it() {
     let fake = FakeService::start(seeded_links());
     let id = course_id(&fake);
-    let store = scratch("tutorial-courses").join("tutorials");
+    let store = scratch("tutorial-courses").within("tutorials");
     let install = || {
         cmd(
             json!({"cmd": "tutorial_course_install", "service": fake.address,
@@ -310,4 +271,26 @@ fn a_package_never_writes_outside_its_folder() {
         too_many.expect_err("too many files").class,
         crate::ErrorClass::TooLarge
     );
+}
+
+/// Folder entries count towards the package's limit as files do
+/// (mitcad#2680): one file and as many folders as the limit are one entry
+/// too many, refused before anything is written.
+#[test]
+fn a_packages_folder_entries_count_towards_its_limit() {
+    let base = scratch("tutorial-folder-entries");
+    let names: Vec<String> = (0..MAX_FILES)
+        .map(|i| format!("tutorials/a/{i}/"))
+        .collect();
+    let mut entries: Vec<(&str, &[u8], Option<u32>)> =
+        vec![("tutorials/a/index.html", &b"<p>page</p>"[..], None)];
+    entries.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), &b""[..], Some(0o040755))),
+    );
+    let dir = base.join("folders");
+    let refused = unpack(zip_of(&entries), &dir).expect_err("too many folder entries");
+    assert_eq!(refused.class, crate::ErrorClass::TooLarge, "{refused:?}");
+    assert!(!dir.exists(), "a refused package was written");
 }

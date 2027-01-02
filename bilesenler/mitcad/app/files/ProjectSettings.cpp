@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -18,7 +19,9 @@
 #include <QEvent>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
@@ -28,6 +31,12 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRect>
+#include <QResizeEvent>
+#include <QScopedValueRollback>
+#include <QScrollBar>
+#include <QShowEvent>
+#include <QSize>
 #include <QSpinBox>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -37,16 +46,20 @@
 #include "../framework/Dialogs.hpp"
 #include "../framework/FitToScreen.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "CloudAddress.hpp"
 #include "CloudSection.hpp"
+#include "ProjectDesignPolicySection.hpp"
+#include "ProjectInstructionsSection.hpp"
 #include "ProjectDialogs.hpp"
 #include "ProjectStorage.hpp"
 #include "Projects.hpp"
 #include "RemoteDialogs.hpp"
 #include "RemoteTask.hpp"
 #include "mitcad_bridge/lib.h"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -149,6 +162,93 @@ QString describeForSharing(const QJsonObject& answer, bool& ok) {
       .arg(files.mid(0, 5).join(QStringLiteral(", ")));
 }
 
+// Project Settings' form above its buttons (mitcad#7822): as tall as its
+// sections where the screen has room, scrolling where it has not. It scrolls
+// up and down only: while it scrolls the scroll bar gets its width beside the
+// form, never out of it.
+class SettingsFormArea : public FittingScrollArea {
+public:
+  explicit SettingsFormArea(QWidget* form) {
+    setObjectName(QStringLiteral("projectSettingsForm"));
+    verticalScrollBar()->setObjectName(QStringLiteral("projectSettingsFormScroll"));
+    horizontalScrollBar()->setObjectName(QStringLiteral("projectSettingsFormSideways"));
+    // The AppKit secondary window scrolls its whole body itself: the form is
+    // laid out in it, not in a second scroll view.
+    setProperty("nativeWindowBody", true);
+    setWidgetResizable(true);
+    setFrameShape(QFrame::NoFrame);
+    setMinimumHeight(kLeastHeight);
+    // No Tab stop of its own: Tab goes from field to field.
+    setFocusPolicy(Qt::NoFocus);
+    setWidget(form);
+    // The dialog's own background under the form (setWidget turns the
+    // filling on).
+    form->setAutoFillBackground(false);
+    viewport()->setAutoFillBackground(false);
+    // The field the keyboard comes to is in sight, however it came there: Tab
+    // within the form scrolls by itself, but not Tab from the buttons below,
+    // a shortcut letter or a field given the keyboard. Not a click, which
+    // must not move what it presses, nor the window becoming active, which
+    // keeps the place scrolled to.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
+      if (from != nullptr && to != nullptr && isVisible() && QGuiApplication::mouseButtons() == Qt::NoButton) {
+        reveal(to);
+      }
+    });
+  }
+
+  // The size of the whole form, whatever the area's size is.
+  QSize formSize() const { return FittingScrollArea::sizeHint(); }
+
+  // Whether the form scrolls: the scroll bar's width is kept beside it.
+  bool roomForBar() const { return m_roomForBar; }
+
+  // True when that changed.
+  bool setRoomForBar(bool on) {
+    if (on == m_roomForBar) {
+      return false;
+    }
+    m_roomForBar = on;
+    updateGeometry();
+    return true;
+  }
+
+  // Scrolls to a widget of the form, at its place in the layout as it is now.
+  void reveal(QWidget* shown) {
+    if (shown == nullptr || widget() == nullptr || !widget()->isAncestorOf(shown)) {
+      return;
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    ensureWidgetVisible(shown);
+  }
+
+  QSize sizeHint() const override { return formSize() + QSize(barWidth(), 0); }
+
+  QSize minimumSizeHint() const override {
+    QSize least = FittingScrollArea::minimumSizeHint();
+    if (widget() == nullptr) {
+      return least;
+    }
+    int width = widget()->minimumSizeHint().width() + 2 * frameWidth() + barWidth();
+    // A form wider than the screen (a long folder, large text) also scrolls
+    // sideways: the window stays on the screen.
+    const QRect room = screenRoomOf(this);
+    if (room.isValid()) {
+      width = std::min(width, room.width() - typicalWindowFrame().width() - kSideMargins);
+    }
+    least.setWidth(std::max(least.width(), width));
+    return least;
+  }
+
+private:
+  static constexpr int kLeastHeight = 240; // as New Project's form
+  static constexpr int kSideMargins = 48;  // the dialog's margins beside the form, at most
+
+  int barWidth() const { return m_roomForBar ? verticalScrollBar()->sizeHint().width() : 0; }
+
+  bool m_roomForBar = false;
+};
+
 class ProjectSettingsDialog : public QDialog {
 public:
   ProjectSettingsDialog(QWidget* parent, QString root, const ProjectSettingsHost& host);
@@ -158,10 +258,17 @@ public:
   bool moveRequested() const { return m_moveRequested; }
 
 protected:
+  bool event(QEvent* event) override;
   void changeEvent(QEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
+  void showEvent(QShowEvent* event) override;
   void reject() override;
 
 private:
+  // The window as tall as its contents, within the screen, the form
+  // scrolling where that is too low (mitcad#7822). A window the user made
+  // so low that the form scrolls keeps that size.
+  void fitForm();
   void read();
   void showKind();
   // A Storage choice made (mitcad#2628): what changing to it does
@@ -207,6 +314,14 @@ private:
   bool m_reading = false;
   QPointer<RemoteTask> m_task;
 
+  SettingsFormArea* m_form = nullptr;
+  bool m_fitting = false;
+  QSize m_fittedSize; // the window's size as fitForm left it
+  // The sizes of the form and of the message below it that the window was
+  // fitted to: another one fits it again.
+  QSize m_fittedForm;
+  QSize m_fittedProblem;
+
   QRadioButton* m_local = nullptr;
   QRadioButton* m_cloud = nullptr; // Git
   QRadioButton* m_mitcadCloud = nullptr;
@@ -244,16 +359,28 @@ private:
   QLineEdit* m_numberSuffix = nullptr;
   QSpinBox* m_numberDigits = nullptr;
   QLabel* m_numberingNote = nullptr;
+  // The design policy (mitcad#4973): for everyone, a version when changed.
+  ProjectDesignPolicySection* m_designPolicy = nullptr;
+  // Project instructions for AI assistants (mitcad#5776).
+  ProjectInstructionsSection* m_instructions = nullptr;
 };
 
 ProjectSettingsDialog::ProjectSettingsDialog(QWidget* parent, QString root, const ProjectSettingsHost& host)
     : QDialog(parent), m_root(std::move(root)), m_host(host) {
   setWindowTitle(Text::tr("Project Settings - %1").arg(QFileInfo(m_root).fileName()));
-  auto* layout = new QVBoxLayout(this);
+  // The sections scroll above the message and the buttons where the screen
+  // is too low for them (mitcad#7822).
+  auto* outer = new QVBoxLayout(this);
+  auto* form = new QWidget;
+  auto* layout = new QVBoxLayout(form);
+  layout->setContentsMargins(0, 0, 0, 0);
+  m_form = new SettingsFormArea(form);
+  outer->addWidget(m_form, 1);
   m_top = new QFormLayout;
   auto* folder = new QLabel(QDir::toNativeSeparators(m_root));
   folder->setTextInteractionFlags(Qt::TextSelectableByMouse);
   auto* show = new QPushButton(Text::tr("Show in &Folder"));
+  show->setObjectName(QStringLiteral("projectSettingsShowFolder"));
   show->setAutoDefault(false);
   auto* folderRow = new QHBoxLayout;
   folderRow->addWidget(folder, 1);
@@ -401,11 +528,48 @@ ProjectSettingsDialog::ProjectSettingsDialog(QWidget* parent, QString root, cons
   numberingForm->addRow(m_numberingNote);
   layout->addWidget(numberingBox);
 
+  // The design policy (mitcad#4973): the default preset of new designs,
+  // soft or enforced with the allowed presets, for everyone (a version).
+  ProjectDesignPolicySection::Host policyHost;
+  policyHost.author = [this] { return author(); };
+  policyHost.problem = [this](const QString& problem) { m_problem->setText(problem); };
+  policyHost.written = [this](const QString& commit) {
+    read();
+    if (!commit.isEmpty() && m_host.versionRecorded) {
+      m_host.versionRecorded();
+    }
+    if (m_host.settingsChanged) {
+      m_host.settingsChanged(m_settings);
+    }
+  };
+  m_designPolicy = new ProjectDesignPolicySection(m_root, std::move(policyHost));
+  layout->addWidget(m_designPolicy);
+
+  // Project instructions for AI assistants (mitcad#5776): Markdown for
+  // every design of the project, for everyone (a version).
+  ProjectInstructionsSection::Host instructionsHost;
+  instructionsHost.author = [this] { return author(); };
+  instructionsHost.problem = [this](const QString& problem) { m_problem->setText(problem); };
+  instructionsHost.written = [this](const QString& commit) {
+    read();
+    if (!commit.isEmpty() && m_host.versionRecorded) {
+      m_host.versionRecorded();
+    }
+    if (m_host.settingsChanged) {
+      m_host.settingsChanged(m_settings);
+    }
+  };
+  m_instructions = new ProjectInstructionsSection(m_root, std::move(instructionsHost));
+  layout->addWidget(m_instructions);
+
+  // Below the form, so that it is in sight wherever the form is scrolled to.
   m_problem = note();
+  m_problem->setObjectName(QStringLiteral("projectSettingsProblem"));
   setErrorStyleSheet(m_problem);
-  layout->addWidget(m_problem);
+  outer->addWidget(m_problem);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
   m_close = buttons->button(QDialogButtonBox::Close);
+  m_close->setObjectName(QStringLiteral("projectSettingsClose"));
   // Remove Project... (mitcad#1562): its confirmation comes after the
   // dialog closed.
   if (m_host.removeProject) {
@@ -420,9 +584,10 @@ ProjectSettingsDialog::ProjectSettingsDialog(QWidget* parent, QString root, cons
       QDialog::accept();
     });
   }
-  layout->addWidget(buttons);
+  outer->addWidget(buttons);
   mac::styleDialogButtons(buttons, nullptr, true);
   mac::styleDialog(this);
+  layout->setSpacing(outer->spacing()); // the sections as far apart as the dialog's rows
 
   read();
 
@@ -584,6 +749,10 @@ void ProjectSettingsDialog::read() {
                              .arg(numbering.isObject() ? QStringLiteral("on, next %1").arg(example)
                                                        : QStringLiteral("off"));
   }
+  // The design policy and the designs that do not match it (mitcad#4973).
+  m_designPolicy->read(shared);
+  // The instructions for AI assistants (mitcad#5776).
+  m_instructions->read(shared);
   m_fields->m_test->setVisible(true);
   m_fields->m_test->setEnabled(static_cast<bool>(m_host.testBroker));
   const QJsonObject local = m_settings.value(QStringLiteral("local")).toObject();
@@ -657,7 +826,7 @@ void ProjectSettingsDialog::showKind() {
     m_probed = true;
     m_host.probeLocks(this, [this](bool accepted, const QString& message) {
       qInfo().noquote() << (accepted ? QStringLiteral("Project Settings: edit locks accepted by the remote")
-                                     : QStringLiteral("Project Settings: edit locks: %1").arg(message));
+                                     : QStringLiteral("Project Settings: edit locks: %1").arg(logname::text(message)));
       for (QWidget* widget : std::initializer_list<QWidget*>{m_fields->m_locks, m_fields->m_idle, m_fields->m_poll}) {
         widget->setEnabled(accepted);
       }
@@ -665,7 +834,75 @@ void ProjectSettingsDialog::showKind() {
       m_fields->m_locksNote->setVisible(!accepted);
     });
   }
-  fitWindowToContents(this);
+  fitForm();
+}
+
+void ProjectSettingsDialog::fitForm() {
+  if (m_fitting) {
+    return;
+  }
+  const QScopedValueRollback<bool> fitting(m_fitting, true);
+  if (testAttribute(Qt::WA_DontShowOnScreen)) {
+    // Shown by AppKit, whose window scrolls and fits the form itself.
+    fitWindowToContents(this);
+    return;
+  }
+  const bool sizedByUser = m_fittedSize.isValid() && size() != m_fittedSize;
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+  if (sizedByUser && m_form->roomForBar()) {
+    // Made low by the user: the form goes on scrolling at that size.
+    m_form->setRoomForBar(m_form->verticalScrollBar()->maximum() > 0);
+    capWindowToScreen(this);
+  } else {
+    // Twice at most: once more when the form starts or stops scrolling, for
+    // the scroll bar's width.
+    for (int pass = 0; pass < 2; ++pass) {
+      fitWindowToContents(this, sizedByUser ? FitMode::GrowOnly : FitMode::Fit);
+      if (!m_form->setRoomForBar(height() < sizeHint().height())) {
+        break;
+      }
+    }
+    if (!sizedByUser) {
+      m_fittedSize = size();
+    }
+  }
+  m_fittedForm = m_form->formSize();
+  m_fittedProblem = m_problem->sizeHint();
+}
+
+bool ProjectSettingsDialog::event(QEvent* event) {
+  const bool handled = QDialog::event(event);
+  // A field, a note or a message shown, hidden or of another length: the
+  // window follows. Its size does not count here, so fitting ends.
+  if (event->type() == QEvent::LayoutRequest && !m_fitting && isVisible() && !testAttribute(Qt::WA_DontShowOnScreen) &&
+      (m_form->formSize() != m_fittedForm || m_problem->sizeHint() != m_fittedProblem)) {
+    fitForm();
+  }
+  return handled;
+}
+
+void ProjectSettingsDialog::resizeEvent(QResizeEvent* event) {
+  QDialog::resizeEvent(event);
+  // The form is laid out in the new size already.
+  if (!m_fitting && isVisible()) {
+    m_form->setRoomForBar(m_form->verticalScrollBar()->maximum() > 0);
+  }
+}
+
+void ProjectSettingsDialog::showEvent(QShowEvent* event) {
+  QDialog::showEvent(event);
+  if (testAttribute(Qt::WA_DontShowOnScreen)) {
+    return;
+  }
+  // The window frame is known once shown, on some systems only a moment
+  // later: its real size is taken off the screen.
+  fitForm();
+  keepWindowOnScreen(this);
+  TestSync::singleShot(100, this, [this] {
+    if (isVisible()) {
+      fitForm();
+    }
+  });
 }
 
 void ProjectSettingsDialog::logState() const {
@@ -675,7 +912,7 @@ void ProjectSettingsDialog::logState() const {
   qInfo().noquote() << QStringLiteral("Project Settings dialog: %1, %2%3; edit locks %4, idle %5 min, poll %6 s; "
                                       "live updates %7; author %8; send at once %9; check %10; live here %11; "
                                       "take newer %12")
-                           .arg(QFileInfo(m_root).fileName(), m_kind,
+                           .arg(logname::project(QFileInfo(m_root).fileName()), m_kind,
                                 m_url.isEmpty() ? QString() : QStringLiteral(" %1").arg(m_url),
                                 locks.value(QStringLiteral("enabled")).toBool() ? QStringLiteral("on")
                                                                                 : QStringLiteral("off"))
@@ -755,7 +992,12 @@ void ProjectSettingsDialog::storageChosen(ProjectStorage chosen) {
       }
       m_section->recheck();
     }
-    fitWindowToContents(this);
+    fitForm();
+    if (cloud) {
+      // The section in sight down to Share, and its first field in any case.
+      m_form->reveal(m_shareBox);
+      m_form->reveal(m_section->firstField());
+    }
     return;
   }
   if (change == StorageChange::StopSyncing) {
@@ -782,7 +1024,8 @@ void ProjectSettingsDialog::stopSyncing() {
   const QJsonObject removed = projectCommand(m_root, named("remote_remove"));
   if (!errorClassOf(removed).isEmpty()) {
     m_problem->setText(errorMessageOf(removed));
-    qInfo().noquote() << QStringLiteral("Project Settings: stop syncing failed: %1").arg(errorMessageOf(removed));
+    qInfo().noquote() << QStringLiteral("Project Settings: stop syncing failed: %1")
+                             .arg(logname::text(errorMessageOf(removed)));
     showKind();
     return;
   }
@@ -866,6 +1109,7 @@ void ProjectSettingsDialog::shareFinished(RemoteTask* done, const QString& url, 
     m_shareBox->setEnabled(false);
     m_progressText->setText(Text::tr("Sending the project's versions to %1…").arg(url));
     m_progress->show();
+    m_form->reveal(m_progress);
     connect(task, &RemoteTask::finished, this,
             [this, task, url, author] { shareFinished(task, url, author, QJsonObject()); });
     qInfo().noquote() << QStringLiteral("Project Settings: share to %1").arg(url);
@@ -896,7 +1140,8 @@ void ProjectSettingsDialog::shareFinished(RemoteTask* done, const QString& url, 
   }
   const bool set = answer.value(QStringLiteral("set")).isObject() && !answer.value(QStringLiteral("undone")).toBool();
   if (!set) {
-    qInfo().noquote() << QStringLiteral("Project Settings: share failed (%1): %2").arg(cls, errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: share failed (%1): %2")
+                             .arg(cls, logname::text(errorMessageOf(answer)));
     m_problem->setText(cls == QLatin1String("cancelled") ? Text::tr("Canceled: nothing changed.")
                                                          : errorMessageOf(answer));
     m_share->setEnabled(true);
@@ -904,7 +1149,7 @@ void ProjectSettingsDialog::shareFinished(RemoteTask* done, const QString& url, 
   }
   const bool sent = answer.value(QStringLiteral("push")).toObject().value(QStringLiteral("pushed")).toBool();
   qInfo().noquote() << QStringLiteral("Project Settings: shared %1 to %2: %3%4")
-                           .arg(QFileInfo(m_root).fileName(), url,
+                           .arg(logname::project(QFileInfo(m_root).fileName()), url,
                                 sent ? QStringLiteral("versions sent") : QStringLiteral("nothing sent"),
                                 cls.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(cls));
   m_problem->setText(cls.isEmpty() ? QString()
@@ -931,7 +1176,8 @@ void ProjectSettingsDialog::changeAddress() {
                {QStringLiteral("author"), author()}});
   if (!errorClassOf(answer).isEmpty()) {
     m_problem->setText(errorMessageOf(answer));
-    qInfo().noquote() << QStringLiteral("Project Settings: change address failed: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: change address failed: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     return;
   }
   qInfo().noquote() << QStringLiteral("Project Settings: address changed to %1").arg(*url);
@@ -954,11 +1200,12 @@ void ProjectSettingsDialog::followRemote() {
       m_root, {{QStringLiteral("cmd"), QStringLiteral("remote_follow")}, {QStringLiteral("name"), name}});
   if (!errorClassOf(answer).isEmpty()) {
     m_problem->setText(errorMessageOf(answer));
-    qInfo().noquote() << QStringLiteral("Project Settings: follow %1 failed: %2").arg(name, errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: follow %1 failed: %2")
+                             .arg(logname::project(name), logname::text(errorMessageOf(answer)));
     return;
   }
   qInfo().noquote() << QStringLiteral("Project Settings: following %1 (%2), %3")
-                           .arg(name, answer.value(QStringLiteral("url")).toString(),
+                           .arg(logname::project(name), answer.value(QStringLiteral("url")).toString(),
                                 answer.value(QStringLiteral("upstream")).toString());
   m_problem->clear();
   read();
@@ -1000,7 +1247,8 @@ void ProjectSettingsDialog::writeShared() {
                               {QStringLiteral("author"), author()}});
   if (!errorClassOf(answer).isEmpty()) {
     m_problem->setText(errorMessageOf(answer));
-    qInfo().noquote() << QStringLiteral("Project Settings: shared settings refused: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: shared settings refused: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     return;
   }
   m_problem->clear();
@@ -1039,7 +1287,8 @@ void ProjectSettingsDialog::writeLocal() {
   const QJsonObject answer = projectCommand(m_root, command);
   if (!errorClassOf(answer).isEmpty()) {
     m_problem->setText(errorMessageOf(answer));
-    qInfo().noquote() << QStringLiteral("Project Settings: settings here refused: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: settings here refused: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     return;
   }
   m_problem->clear();
@@ -1068,19 +1317,19 @@ void ProjectSettingsDialog::writeDisplayName() {
   if (name == old) {
     return;
   }
-  const QJsonObject answer =
-      projectCommand(m_root, {{QStringLiteral("cmd"), QStringLiteral("set_project_settings")},
-                              {QStringLiteral("local"), QJsonObject{{QStringLiteral("name"),
-                                                                     name.isEmpty() ? QJsonValue() : QJsonValue(name)}}}});
+  const QJsonObject answer = setProjectDisplayName(m_root, name);
   if (!errorClassOf(answer).isEmpty()) {
     m_problem->setText(errorMessageOf(answer));
-    qInfo().noquote() << QStringLiteral("Project Settings: display name refused: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: display name refused: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     return;
   }
   m_problem->clear();
   m_settings = projectCommand(m_root, named("project_settings"));
-  qInfo().noquote() << (name.isEmpty() ? QStringLiteral("Project Settings: display name cleared: %1").arg(defaultName())
-                                       : QStringLiteral("Project Settings: display name %1").arg(name));
+  qInfo().noquote() << (name.isEmpty() ? QStringLiteral("Project Settings: display name cleared: %1")
+                           .arg(logname::project(defaultName()))
+                                       : QStringLiteral("Project Settings: display name %1")
+                                           .arg(logname::project(name)));
   if (m_host.settingsChanged) {
     m_host.settingsChanged(m_settings);
   }
@@ -1110,7 +1359,8 @@ void ProjectSettingsDialog::writePartNumbering() {
                               {QStringLiteral("shared"), QJsonObject{{QStringLiteral("part_numbering"), numbering}}},
                               {QStringLiteral("author"), author()}});
   if (!errorClassOf(answer).isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Project Settings: part numbering refused: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: part numbering refused: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     back(errorMessageOf(answer));
     return;
   }
@@ -1151,7 +1401,8 @@ void ProjectSettingsDialog::writeWebViewer() {
                 QJsonObject{{QStringLiteral("web_viewer"), QJsonObject{{QStringLiteral("update_on_save"), on}}}}},
                {QStringLiteral("author"), author()}});
   if (!errorClassOf(answer).isEmpty()) {
-    qInfo().noquote() << QStringLiteral("Project Settings: web viewer refused: %1").arg(errorMessageOf(answer));
+    qInfo().noquote() << QStringLiteral("Project Settings: web viewer refused: %1")
+                             .arg(logname::text(errorMessageOf(answer)));
     back(errorMessageOf(answer));
     return;
   }
@@ -1396,6 +1647,12 @@ QJsonObject ProjectSettingsFields::localChosen(bool includeName) const {
   return local;
 }
 
+QJsonObject setProjectDisplayName(const QString& root, const QString& name) {
+  return projectCommand(root, {{QStringLiteral("cmd"), QStringLiteral("set_project_settings")},
+                               {QStringLiteral("local"), QJsonObject{{QStringLiteral("name"),
+                                                                      name.isEmpty() ? QJsonValue() : QJsonValue(name)}}}});
+}
+
 void showProjectSettings(QWidget* parent, const QString& root, const ProjectSettingsHost& host) {
   bool sync = false;
   bool remove = false;
@@ -1481,7 +1738,8 @@ void showMitCadCloudProjectSettings(QWidget* parent, const QString& root, const 
   });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   qInfo().noquote() << QStringLiteral("Project Settings dialog: %1, mitcad cloud%2")
-                           .arg(name, space.isEmpty() ? QString() : QStringLiteral(" in %1").arg(space));
+                           .arg(logname::project(name), space.isEmpty() ? QString() : QStringLiteral(" in %1")
+                           .arg(logname::project(space)));
   qInfo().noquote() << QStringLiteral("Project Settings: storage choices %1, mitcad cloud only")
                            .arg(projectStorageChoicesText(true));
   prepareModal(&dialog);

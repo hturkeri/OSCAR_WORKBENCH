@@ -49,10 +49,11 @@ fn command_description(server: &str) -> String {
 }
 
 /// The headless server's own line of `model_command`'s description.
-const COMMAND_HEADLESS: &str = "Headless: import_print_profile and import_slicer_presets read only workspace sources into the design (into omitted or design; no project); inherited JSON needs a confined slicer folder. Other file imports and external links are refused.";
+const COMMAND_HEADLESS: &str = "Headless: import_print_profile and import_slicer_presets read only workspace sources into the design (into omitted or design; no project); inherited JSON needs a confined slicer folder. A mesh or CAD file comes in with model_import; other file imports and external links are refused.";
 
 /// The live server's own line of `model_command`'s description.
-const COMMAND_LIVE: &str = "Live: one undo step labeled (agent) in the undo text, which the user undoes with Ctrl+Z. While a sketch is open, sketch.* commands on it, edit_feature of it, undo and redo go through the sketch session; others wait until the sketch or command panel is finished. Editing is refused when the document is read-only; file, remote and internal commands are refused; undo and redo run alone.";
+/// Print imports read from the folders for designs (mitcad#4404).
+const COMMAND_LIVE: &str = "Live: one undo step labeled (agent) in the undo text; the user undoes with Ctrl+Z. With a sketch open, sketch.* commands on it, edit_feature of it, undo and redo go through the sketch session; others wait until the sketch or command panel is finished. Editing is refused when the document is read-only; file (but print imports from folders for designs), remote and internal ones are refused; undo and redo run alone.";
 
 /// How the application's command ids are found (mitcad#1269), in
 /// `ui_command`'s description (mitcad#1506).
@@ -125,11 +126,8 @@ pub(crate) fn tools() -> Vec<Value> {
             json!({
                 "document": document,
                 "path": path,
-                // A URDF package (mitcad#2100).
-                "package": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "URDF: the ROS package's name (lower-case letters, digits and single underscores, starting with a letter); the file's name made one by default"},
-                "effort": {"type": "number", "exclusiveMinimum": 0, "default": 100, "description": "URDF: the effort limit of revolute (N m) and prismatic (N) joints"},
-                "velocity": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "URDF: the velocity limit of revolute (rad/s) and prismatic (m/s) joints"},
-                "overwrite": {"type": "boolean", "default": false, "description": "Explicitly allow replacement of an existing file"}
+                "overwrite": {"type": "boolean", "default": false, "description": "Explicitly allow replacement of an existing file"},
+                "export_on_save": {"type": "boolean", "default": false, "description": "Also write the design's Export on Save files (set_export_on_save); existing ones need overwrite. The result lists them in exported"}
             }),
             &["document", "path"],
             false,
@@ -140,11 +138,11 @@ pub(crate) fn tools() -> Vec<Value> {
             &format!(
                 "Export geometry to a new file inside the workspace. Defaults are metric.\n\
                  {EXPORT_FILES}\n\
-                 Bodies and mesh: optionally select bodies; {EXPORT_MESH}\n\
+                 Bodies and mesh: {EXPORT_BODIES}; {EXPORT_MESH}\n\
                  {EXPORT_DXF}\n\
-                 Drawings: {EXPORT_DRAWING} (sheet, orientation, scale, projection, views, section, hidden_lines, ...; model_reference {{\"section\": \"Drawings\"}}).\n\
+                 Drawings: {EXPORT_DRAWING} (sheet, orientation, scale, projection, views, section, hidden_lines, ...; model_reference {{\"section\": \"Exporting drawings\"}}).\n\
                  {EXPORT_3MF}\n\
-                 USDZ: animation writes a mechanism's motion as time-sampled placements (poses per occurrence or body, or a motion study; model_reference {{\"section\": \"Animated USDZ\"}}).\n\
+                 USDZ: animation writes a mechanism's motion as time-sampled placements (poses per occurrence or body, a motion study or an explode view; model_reference {{\"section\": \"Animated USDZ\"}}).\n\
                  URDF: a ROS 2 package folder beside path (links, joints, an STL per body; package, effort, velocity; model_reference {{\"section\": \"URDF\"}}).\n\
                  {EXPORT_RESULT}"
             ),
@@ -152,32 +150,52 @@ pub(crate) fn tools() -> Vec<Value> {
                 "document": document,
                 "path": path,
                 "format": {"type": "string", "enum": ["step", "iges", "brep", "stl", "obj", "3mf", "usdz", "urdf", "dxf", "pdf", "svg"]},
-                "bodies": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS}, "description": "Optional body identities, for example F7.b0"},
+                "bodies": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS}, "description": "Optional body identities, for example F7.b0; a hidden body listed is written, [] lists every body, hidden ones too. Left out: an STL or 3MF (with dialect or on_bed too) writes the bodies the design shows, as File > Export's Visible bodies (hidden bodies, those of hidden occurrences and, while something is isolated, what the isolation hides left out; each body at its shown placements), and is refused, writing nothing, when nothing is shown; plates, plate, occurrence, occurrences and whole choose for themselves; the other formats write every body"},
+                // The visible bodies by a Display State (mitcad#6142).
+                "display_state": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A Display State's name (the display_states query lists them): the visible bodies as that state shows them, without applying it, so the design's display and undo history stay as they are; for STEP, IGES, BRep, STL, OBJ, 3MF and USDZ; not with bodies, plates or plate"},
                 "sketch": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "Sketch feature identity for DXF, or for IGES (its curves as wire geometry, in sketch coordinates), for example F2"},
                 "construction": {"type": "boolean", "default": false, "description": "With sketch: also write its construction curves and center lines, on the layer construction (left out by default)"},
-                "points": {"type": "boolean", "default": true, "description": "With sketch: also write its free-standing points (not curve ends or centres) as POINT entities on the layer POINTS, for example hole marks; false leaves them out"},
+                "points": {"type": "boolean", "default": true, "description": "With sketch: also write its free-standing points (not curve ends or centers) as POINT entities on the layer POINTS, for example hole marks; false leaves them out"},
                 "flat_pattern": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "Sheet-metal body identity for a Flat Pattern DXF, for example F3.b0"},
                 "drawing": {"type": "object", "description": "Drawing options (export_drawing without cmd, path and bodies), for example {\"sheet\": \"A3\", \"views\": [\"front\", \"top\", \"right\", \"iso\"], \"hidden_lines\": true}"},
                 "cut_sheet": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A cut sheet kept in the design (its id like D2, or its name) written as DXF or SVG: its parts' outlines at 1:1 on the layers CUT_OUTER and CUT_INNER"},
                 "labels": {"type": "boolean", "default": false, "description": "With cut_sheet: each part's name as text on the layer LABEL"},
+                // A drawing's 2D drafting as DXF (mitcad#5131).
+                "drafting": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "DXF: a drawing's 2D drafting (its id like D1, or its name) written as drafting_export_dxf writes it: its model space, each sheet as a layout"},
+                "block": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "With drafting: one of the drawing's blocks alone, by name"},
+                // Write Block's objects and the model space alone (mitcad#5223).
+                "handles": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 16}, "minItems": 1, "description": "With drafting: these entities of a space alone (their hex handles), with only what they use"},
+                "sheet": {"type": "integer", "minimum": 0, "description": "With drafting and handles: the sheet (from 0) whose paper space holds them; the model space when left out"},
+                "base": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "With drafting and handles: the point that becomes the file's origin ([0, 0] by default)"},
+                "space": {"type": "string", "enum": ["model"], "description": "With drafting: model writes the model space alone, with only what it uses"},
+                "version": {"type": "string", "enum": ["r2000", "r2004", "r2007", "r2010", "r2013", "r2018"], "description": "With drafting: the DXF version written (the drawing's own by default); what the version has no form for is written in one it has or left out, the result's notes say which"},
                 "plates": {"type": "string", "enum": ["one_file", "file_per_plate"], "description": "3MF: the design's print plates instead of bodies, on the print bed: one_file every plate in path (Bambu Studio, OrcaSlicer, QIDI Studio, PrusaSlicer 2.9+), file_per_plate a file per plate beside path, '<name> - <plate name>.3mf' (Cura, older PrusaSlicer); no bodies, occurrence, occurrences, whole or bed_face with it (model_reference {\"section\": \"Print plates\"})"},
                 "plate": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "3MF: one print plate (its id like plate2, or its name) alone, in path, on the print bed"},
-                "dialect": {"type": "string", "enum": ["bambu_studio", "orcaslicer", "qidi_studio", "prusaslicer", "cura"], "description": "3MF: the slicer whose print settings go with the bodies (model_reference {\"section\": \"Print profiles\"})"},
-                "on_bed": {"type": "boolean", "default": false, "description": "3MF, STL, OBJ: the bodies on the print bed by their print bed faces, centred on the plate (implied by plates and plate)"},
-                "center": {"type": "boolean", "default": true, "description": "On the print bed: each piece's middle over the plate's centre; a 3MF with a dialect without on_bed: the whole build's middle over it (false keeps the design's X and Y)"},
+                "dialect": {"type": "string", "enum": ["bambu_studio", "orcaslicer", "qidi_studio", "prusaslicer", "cura"], "description": "3MF: the slicer whose print settings go with the bodies (model_reference {\"section\": \"Export to a slicer\"})"},
+                "on_bed": {"type": "boolean", "default": false, "description": "3MF, STL, OBJ: the bodies on the print bed by their print bed faces, centered on the plate (implied by plates and plate)"},
+                "center": {"type": "boolean", "default": true, "description": "On the print bed: each piece's middle over the plate's center; a 3MF with a dialect without on_bed: the whole build's middle over it (false keeps the design's X and Y)"},
                 "drop": {"type": "boolean", "default": true, "description": "On the print bed: each piece's lowest point on the bed"},
                 "auto_orient": {"type": "boolean", "default": true, "description": "On the print bed: a piece without a usable print bed face turned onto the face the automatic orientation finds"},
-                "spacing": {"type": "number", "minimum": 0, "maximum": 1000, "default": 5, "description": "On the print bed: mm between neighbouring pieces beyond their brims (model_reference {\"section\": \"Spacing beyond the brims\"})"},
+                "spacing": {"type": "number", "minimum": 0, "maximum": 1000, "default": 5, "description": "On the print bed: mm between neighboring pieces beyond their brims (model_reference {\"section\": \"Spacing beyond the brims\"})"},
                 "bed_face": {"type": ["object", "array"], "description": "On the print bed: the print bed face that turns the piece it is in, {\"body\": \"F2.b0\", \"occurrence\": \"Arm:1\"} (occurrence \"\" or left out for the design itself), or a list of them, one per piece"},
                 "occurrence": {"type": "string", "maxLength": NAME_CHARS, "description": "Only the placements by this occurrence (\"O1/O4\" or \"Arm:1/Pin:2\")"},
                 "occurrences": {"type": "object", "description": "3MF: per body (uid or name), the occurrences whose placements are written, e.g. {\"F2.b0\": [\"Nuts:1\"]} (\"\" the design itself; [] all of them)"},
                 "whole": {"type": "array", "items": {"type": "string", "maxLength": NAME_CHARS}, "description": "3MF on the print bed: occurrences sent whole, each one object as assembled"},
                 // Print colours by height (mitcad#1596).
-                "print_colors": {"type": "boolean", "default": false, "description": "USDZ: each placement in the colours of the filaments it prints with by height (the filament changes, set_filament_changes), as model_render's print_colors draws it, in place of the appearances; a 3MF for a slicer gets the changes themselves with dialect"},
+                "print_colors": {"type": "boolean", "default": false, "description": "USDZ: each placement in the colors of the filaments it prints with by height (the filament changes, set_filament_changes), as model_render's print_colors draws it, in place of the appearances; a 3MF for a slicer gets the changes themselves with dialect"},
+                // The print appearances' relief (mitcad#6169).
+                "print_textures": {"type": "boolean", "default": false, "description": "3MF, STL: the bodies' print appearances (set_print_appearance) as relief on their faces, as Send to Slicer's Print Textures writes them (model_reference {\"section\": \"Print appearances\"})"},
                 // The mesh's tolerances and replacing a file (mitcad#1569).
                 "refinement": refinement_schema(),
                 // A USDZ's time-sampled placements (mitcad#1597).
                 "animation": animation_schema(),
+                // A URDF package (mitcad#2100).
+                "package": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "URDF: the ROS package's name (lower-case letters, digits and single underscores, starting with a letter); the file's name made one by default"},
+                "effort": {"type": "number", "exclusiveMinimum": 0, "default": 100, "description": "URDF: the effort limit of revolute (N m) and prismatic (N) joints"},
+                "velocity": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "URDF: the velocity limit of revolute (rad/s) and prismatic (m/s) joints"},
+                "schema": {"type": "string", "enum": ["ap214", "ap242"], "default": "ap214", "description": "STEP: the file's schema; AP242 has the design's annotations too"},
+                "annotations": {"type": "boolean", "default": true, "description": "STEP AP242: the annotations the design shows (dimensions with tolerances and fits, datums, feature control frames, notes) as data on the faces and edges, and as pictures; false: none. The result's annotations says what was written and why others were not"},
+                "hidden_annotations": {"type": "boolean", "default": false, "description": "STEP AP242: the annotations the design hides too"},
                 "overwrite": {"type": "boolean", "default": false, "description": "Explicitly allow replacement of existing files: path, and the other files the export writes (an OBJ's .mtl, a drawing's further sheets, file_per_plate's plate files)"}
             }),
             &["document", "path", "format"],
@@ -202,6 +220,15 @@ pub(crate) fn tools() -> Vec<Value> {
             false,
             false,
         ),
+        // A mesh or CAD file read into the design (mitcad#4405).
+        tool(
+            "model_import",
+            IMPORT,
+            import_properties(&document),
+            &["document"],
+            false,
+            false,
+        ),
         {
             // The headless server draws pictures (mitcad#1486).
             let mut reference = reference_tool();
@@ -216,20 +243,45 @@ pub(crate) fn tools() -> Vec<Value> {
 }
 
 // model_insert_board's description (mitcad#2648), both servers'.
-const INSERT_BOARD: &str = "Insert a printed circuit board from its .kicad_pcb file into the document, linked: the board's outline extruded by its thickness with the holes chosen, and each footprint of its parts list a read-only component where the file places it (on the bottom turned over), made of its 3D model's STEP file when that is in an allowed folder, else a 1 mm stand-in of its courtyard, fabrication or silkscreen outline or pads unless stand_ins is false (the answer's messages say which and why); with bom_excluded the footprints left out of the parts list come in too when their models can be read, not counted. Its reference, value and part number are the component's properties (sets Board and Identity). One undo step. update_link reads the file again keeping the placement and the options; set_board_options (model_command) changes the options. model_reference {\"section\": \"Circuit boards from .kicad_pcb files\"}. Answer: document, path and result (component, occurrence, name, bodies, components with name, component and occurrence, boxes, holes, options, messages).";
+const INSERT_BOARD: &str = "Insert a printed circuit board from its .kicad_pcb file into the document, linked: the board's outline extruded by its thickness with the holes chosen, and each footprint of its parts list a read-only component where the file places it (on the bottom turned over), made of its 3D model's STEP file when that is in an allowed folder, else a 1 mm stand-in of its courtyard, fabrication or silkscreen outline or pads unless stand_ins is false (the answer's messages say which and why); with bom_excluded the footprints left out of the parts list come in too when their models can be read, not counted. Its reference, value and part number are the component's properties (sets Board and Identity). One undo step. update_link reads the file again keeping the placement and the options; set_board_options (model_command) changes the options. model_reference {\"section\": \"Circuit boards\"}. Answer: document, path and result (component, occurrence, name, bodies, components with name, component and occurrence, boxes, holes, options, messages).";
+
+// model_import's description (mitcad#4405), both servers'; each adds where
+// a path may be.
+const IMPORT: &str = "Import a mesh or CAD file into the document, as File > Import does (the model's import_file): for example a user's STL of an existing part, to design a mating part around it. One base feature with a body per STEP part or solid, IGES solid or OBJ object, one mesh body for an STL file; glTF and 3MF files as their meshes; a STEP assembly as components; a .par or .psm file's exact bodies and an .asm assembly's components, its linked files taken from its own folder (import_par). Give the file by path, or its bytes in data (base64, at most 4 MiB of file; a larger file by path) with filename, whose extension says the format (.step, .stp, .iges, .igs, .brep, .brp, .stl, .obj, .glb, .gltf, .3mf, .serp, .par, .psm, .asm). name, unit_mm, wrap and annotations as import_file takes them, not with .par, .psm and .asm. One undo step; undo takes the import out. Result: import_file's (uid, name, bodies with uid, name and kind; component when wrapped), or import_par's report. Designs with their history (.f3d, .ipt and the like) are not read here.";
+
+/// model_import's input (mitcad#4405): the file by path, or its bytes
+/// inline with its name, and import_file's own fields.
+fn import_properties(document: &Value) -> Value {
+    // The base64 of IMPORT_DATA_BYTES with room for line breaks.
+    let data_chars = 6 * 1024 * 1024;
+    json!({
+        "document": document,
+        "path": {"type": "string", "minLength": 1, "maxLength": PATH_CHARS, "description": "The file within the configured workspace; instead of data. '..' is refused"},
+        "data": {"type": "string", "minLength": 1, "maxLength": data_chars, "description": "Instead of path: the file's bytes in base64, at most 4 MiB of file (a larger file by path); needs filename"},
+        "filename": {"type": "string", "minLength": 1, "maxLength": 255, "description": "With data: the file's name with its extension, which says its format, for example part.stl; the base feature's source and the undo step name it"},
+        "name": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "The base feature's name; the file's name by default"},
+        "unit_mm": {"type": "number", "exclusiveMinimum": 0, "default": 1, "description": "STL and OBJ: millimeters per file unit (25.4 for a file in inches)"},
+        "wrap": {"type": "boolean", "description": "true: into a new component named after the file, placed in the active component; false: straight into the active component. Left out: true for STEP, IGES and BRep into a design with content, else false"},
+        "annotations": {"type": "boolean", "default": true, "description": "STEP AP242: the file's annotations (dimensions with tolerances, datums, feature control frames, notes) come in on the bodies' faces and edges; false: the bodies only. The result's annotations says how many came in and what came in otherwise or not"}
+    })
+}
 
 // model_export's description in labelled lines (mitcad#1897), the lines
 // both servers share.
-const EXPORT_FILES: &str = "Files: an existing file is replaced only with overwrite: true (each file the export writes, checked before any is written).";
+const EXPORT_FILES: &str = "Files: existing files are replaced only with overwrite: true (each checked before any is written).";
+// The bodies written when none are listed (mitcad#5702, GitHub #1788), as
+// File › Export's Visible bodies.
+const EXPORT_BODIES: &str =
+    "STL and 3MF write the visible bodies unless bodies lists some ([] all)";
 const EXPORT_MESH: &str = "refinement sets the mesh of STL, OBJ, 3MF, USDZ and URDF (low, medium by default, high, or {\"deviation\": mm, \"angle\": radians}; model_reference {\"section\": \"Mesh refinement\"}).";
-const EXPORT_DXF: &str = "DXF: a sketch handle, or a sheet-metal body whose Flat Pattern is written, instead of bodies, unless drawing or cut_sheet is given; cut_sheet writes a cut sheet kept in the design (DXF or SVG at 1:1; model_reference {\"section\": \"Cut sheets\"}).";
+const EXPORT_DXF: &str = "DXF: a sketch handle, or a sheet-metal body whose Flat Pattern is written, instead of bodies, unless drawing, cut_sheet or drafting is given; cut_sheet writes a saved cut sheet (DXF or SVG at 1:1; model_reference {\"section\": \"Cut sheets\"}).";
 const EXPORT_DRAWING: &str = "PDF and SVG (and DXF with drawing) draw the bodies: views with hidden lines removed, overall dimensions, hole diameters, a hole table and a title block; drawing holds the export_drawing options";
 const EXPORT_3MF: &str = "3MF for a slicer: plates writes the design's print plates (one_file: every plate in one file, for Bambu Studio, OrcaSlicer, QIDI Studio and PrusaSlicer 2.9+; file_per_plate: a file per plate beside path, for Cura and older PrusaSlicer; model_reference {\"section\": \"Print plates\"}), plate one of them, dialect the slicer whose settings go with the bodies (bambu_studio, orcaslicer, qidi_studio, prusaslicer, cura); on_bed, center, drop, auto_orient, bed_face and spacing lay the pieces on the print bed (also STL and OBJ; model_reference {\"section\": \"Print bed faces\"}), occurrences and whole pick placements.";
 const EXPORT_RESULT: &str = "Result: the export command's (plates with each plate's path, origin, bed and warnings, and files).";
 
 /// model_render's overlay in its description (mitcad#1488).
 /// Each type's settings are in the overlay field's schema, a thickness
-/// analysis' in commands.md "Thickness analysis" (mitcad#2639): the
+/// analysis' in reference/construction-measure.md "Thickness analysis" (mitcad#2639): the
 /// description stays within `DESCRIPTION_CHARS`.
 const RENDER_OVERLAY: &str = "overlay draws what Print Analysis' functions find over the bodies, summarized per body in the result's overlay: overhang, thickness (thin walls), draft, failed (what failed features read) or thickness_analysis (walls on a color scale); a name or {type, ...}; fast quality only.";
 
@@ -289,7 +341,7 @@ fn with_raytrace(mut tool: Value) -> Value {
 
 /// model_render's description (mitcad#1486), both servers': what it
 /// draws, its camera and its budget.
-const RENDER_ABOUT: &str = "A picture of the document's bodies, shaded and edged as the 3D view shows them, as an MCP image (PNG) after the text: drawn without a GPU or a display, the same arguments giving the same bytes.\nView: view: home (default), iso, front, back, left, right, top, bottom, a named view, {azimuth, elevation} in degrees, or a camera {eye, target, up}; the result's camera passed back as view gives the same picture, to turn or zoom from. fit frames all bodies drawn, some by id (F2.b0, C1, O1/O4, a body's name) or a box {min, max}; bodies and hidden choose what is drawn. max_bytes counts the PNG (default 5 MiB): a larger picture is drawn smaller, downscaled_for_bytes says so.";
+const RENDER_ABOUT: &str = "A picture of the document's bodies, image references and decals as the 3D view shows them, as an MCP image (PNG) after the text: drawn without a GPU or a display, the same arguments giving the same bytes.\nView: view: home (default), iso, front, back, left, right, top, bottom, a named view, {azimuth, elevation} in degrees, or a camera {eye, target, up}; the result's camera passed back as view gives the same picture, to turn or zoom from. fit frames all bodies drawn, some by id (F2.b0, C1, O1/O4, a body's name) or a box {min, max}; bodies and hidden choose what is drawn. max_bytes counts the PNG (default 5 MiB): a larger picture is drawn smaller, downscaled_for_bytes says so.";
 /// Its inspection options and views (mitcad#1487).
 const RENDER_OPTIONS: &str = "Inspection: colors {id: \"#rrggbb\"} recolors bodies; highlight draws ids, faces (F2:side(...), Body1/F2:end(...)) and edges (E{...}) in the selection blue; section {origin, normal} cuts away the normal's side, solids capped; explode spreads components apart by a factor; views (up to 8) answers an image per view, each with its camera in structuredContent.views, sharing max_bytes. Unknown references are warnings.";
 
@@ -312,7 +364,7 @@ fn render_tool() -> Value {
             "document": document,
             "view": {"type": ["string", "object"], "description": "A view name (home, iso, front, back, left, right, top, bottom, or a named view of the design), {\"azimuth\": deg, \"elevation\": deg} (azimuth about Z from the front, 90 from the right), or a camera {\"eye\": [x,y,z], \"target\": [x,y,z], \"up\": [x,y,z]} in mm with optional height, fov and projection, as the result's camera gives it. Default home"},
             "projection": {"type": "string", "enum": ["perspective", "orthographic"], "description": "Default: the view's own, else perspective"},
-            "fit": {"type": ["string", "array", "object"], "description": "\"all\": the bodies drawn (the default for a view name or angles; a camera stays as given unless fit is given); a list of body, feature, component or occurrence ids or body names; or a box {\"min\": [x,y,z], \"max\": [x,y,z]} in mm", "items": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS}, "minItems": 1, "maxItems": 10000},
+            "fit": {"type": ["string", "array", "object"], "description": "\"all\": the bodies drawn, without any placed so far away that the rest would be too small to see (the default for a view name or angles; a camera stays as given unless fit is given); a list of body, feature, component or occurrence ids or body names; or a box {\"min\": [x,y,z], \"max\": [x,y,z]} in mm", "items": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS}, "minItems": 1, "maxItems": 10000},
             "bodies": {"type": ["string", "array"], "description": "\"visible\" (default: what the design shows), \"all\" (hidden bodies too), or a list of ids as for fit: only these", "items": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS}, "minItems": 1, "maxItems": 10000},
             "hidden": ids,
             "size": {"type": "array", "items": {"type": "integer", "minimum": 16, "maximum": 4096}, "minItems": 2, "maxItems": 2, "default": [1024, 768], "description": "[width, height] in pixels"},
@@ -325,9 +377,9 @@ fn render_tool() -> Value {
             "colors": {"type": "object", "description": "Per-body colors: {\"F2.b0\": \"#a52a2a\", \"C1\": \"#3060c0\"}, ids as for bodies; a body several name takes the most specific's. An id naming no body drawn is a warning"},
             "highlight": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"type": ["string", "object"]}, "description": "References drawn in the selection blue: body, feature, component or occurrence ids or body names (the whole body), face names (F2:side(c1[c4,c2])), edge names (E{...|...}, a line over everything), body/face text (Body1/F2:end(...)), {\"body\", \"face\" or \"edge\", \"occurrence\"} or an entity as ui_state lists it {\"kind\", \"owner\", \"name\"}. One naming nothing drawn is a warning"},
             "section": {"type": "object", "description": "A clip plane {\"origin\": [x,y,z], \"normal\": [x,y,z]} in mm: the side the normal points to is cut away, solid bodies capped (their color, hatched), to look inside fits and cavities"},
-            "explode": {"type": "number", "minimum": 0, "maximum": 10, "default": 0, "description": "Moves top-level components (in a design of one, its bodies) apart from the drawn bodies' centre: each by this factor times its centre's distance from it; 0 draws them where they are"},
+            "explode": {"type": "number", "minimum": 0, "maximum": 10, "default": 0, "description": "Moves top-level components (in a design of one, its bodies) apart from the drawn bodies' center: each by this factor times its center's distance from it; 0 draws them where they are"},
             // Print colours by height (mitcad#1596).
-            "print_colors": {"type": "boolean", "default": false, "description": "Each body in the colours of the filaments it prints with by height, as the filament changes of the plate it prints on say (set_filament_changes; model_reference {\"section\": \"Filament changes at print heights\"}), in place of its appearances: its triangles cut at the layer boundaries, measured up from its lowest point away from its print bed face; the design is not changed"},
+            "print_colors": {"type": "boolean", "default": false, "description": "Each body in the colors of the filaments it prints with by height, as the filament changes of the plate it prints on say (set_filament_changes; model_reference {\"section\": \"Filament changes at print heights\"}), in place of its appearances: its triangles cut at the layer boundaries, measured up from its lowest point away from its print bed face; the design is not changed"},
             "views": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": ["string", "object"]}, "description": "Several pictures in one call: each a view (as view takes it) or {\"view\", \"projection\", \"fit\", \"size\", \"section\"} over this call's arguments; structuredContent.views holds each one's camera and size in order, and an image block follows the text for each. Each picture gets max_bytes / count bytes. Not with path"},
             // Line art (mitcad#1736).
             "format": {"type": "string", "enum": ["png", "svg"], "default": "png", "description": "png: the shaded picture as an image block; svg: line art, the SVG text in structuredContent.svg (each view's in its entry of views) and paths counting its visible, hidden and highlight paths: black lines in <g id=\"visible\">, dashed ones in <g id=\"hidden\">, the selection blue's in <g id=\"highlight\">, in the picture's pixels (size). Always orthographic (projection perspective is refused); section, overlay, print_colors and edges false are the PNG's. max_bytes counts the SVG's text (default and at most 3 MiB); a larger SVG is refused unless path writes it"},
@@ -345,15 +397,17 @@ fn reference_tool() -> Value {
     tool(
         "model_reference",
         "Look up the model API reference: commands, queries, feature definitions, values and units, identities. Give at most one of these:\n\
-No arguments: the contents (the sections' headings), the names of every query, command and feature type this server permits, and the commands with a JSON Schema (schemas).\n\
+No arguments: the contents (the topics, each with its sections' headings) and the names of every query, command and feature type this server permits.\n\
+topic: a topic's title from the contents (\"Sheet metal\"): its sections' headings with their subsections' headings.\n\
 section: a heading or a name it lists (\"Values\", \"split_body\", \"Sketch commands\"). feature: a feature type's section with an example definition. Both come in brief: the fields and tables without nested details.\n\
 query, command: its entry, its table rows or the section that describes it in prose (section, path); a command also its JSON Schema (schema) where one exists, with this server's restrictions.\n\
 search: the sections and excerpts that contain a text.\n\
 guide (how to model well in MitCad rather than what exists): \"index\" lists the topics with when to read each, as the contents' guides do; read the topic that fits the task; \"bug-reporting\" after an unexpected result.\n\
-Size: extended: true gives the whole text (for a query or a command also what other sections say of it). brief: true says an answer was shortened on purpose; truncated: true that it was cut at 64 kB: pass its next_offset as offset for the rest.\n\
+Size: extended: true gives the whole text (for a query or a command also what other sections say of it). brief: true says an answer was shortened on purpose; truncated: true that it was cut for size (at most 64 kB): pass its next_offset as offset for the rest.\n\
 Resources: mitcad://reference/commands is the whole reference (about 1 MB), and mitcad://guide/<id> each guide.",
         json!({
-            "section": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A section's heading, or a name its heading lists, e.g. \"Values\", \"split_body\" or \"Sketch commands\""},
+            "topic": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A topic's title as the contents list it, e.g. \"Sheet metal\": the headings of its sections and their subsections"},
+            "section": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A section's or a subsection's heading, a name its heading lists, or its path as search gives it, whole or its last parts, also after its topic's title, e.g. \"Values\", \"split_body\", \"BUILD: profile assemblies > Commands\" or \"Solid features > Commands\""},
             "query": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A query's name, e.g. \"bodies\" or \"faces\""},
             "command": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A command's name (its cmd), e.g. \"add_feature\" or \"sketch.add_line\": its entry, and its JSON Schema where one exists"},
             "feature": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A feature type (a definition's type), e.g. \"extrude\" or \"construction_plane\""},
@@ -381,7 +435,7 @@ fn command_schema() -> Value {
 }
 
 /// `model_export`'s `refinement` (mitcad#1569): the `export` command's,
-/// which checks its values (commands.md, "Mesh refinement").
+/// which checks its values (reference/import-export.md, "Mesh refinement").
 fn refinement_schema() -> Value {
     json!({
         "type": ["string", "object"],
@@ -390,7 +444,7 @@ fn refinement_schema() -> Value {
         "description": "STL, OBJ, 3MF, USDZ: the mesh's tolerances, a preset (low, medium the default, high) or {\"deviation\": mm, \"angle\": radians} with optional face_triangles (a face's most triangles, 0 none) and max_edge (mm, a triangle's longest edge, 0 none); deviation or angle left out is medium's (0.03 mm, 15 degrees), e.g. {\"deviation\": 0.03, \"angle\": 0.052} for a small printed part",
         "properties": {
             "deviation": {"type": "number", "description": "The surface's largest distance from the mesh in mm"},
-            "angle": {"type": "number", "description": "The largest angle between neighbouring facets' normals in radians"},
+            "angle": {"type": "number", "description": "The largest angle between neighboring facets' normals in radians"},
             "face_triangles": {"type": "integer", "minimum": 0, "description": "A face's most triangles (about); 0, the default: no bound"},
             "max_edge": {"type": "number", "description": "STL, OBJ, 3MF: a triangle's longest edge in mm; 0, the default: none"}
         },
@@ -399,7 +453,7 @@ fn refinement_schema() -> Value {
 }
 
 /// `model_export`'s `animation` (mitcad#1597): the `export` command's,
-/// which checks its values (commands.md, "Animated USDZ").
+/// which checks its values (reference/import-export.md, "Animated USDZ").
 fn animation_schema() -> Value {
     let pose = json!({
         "type": "array",
@@ -410,7 +464,7 @@ fn animation_schema() -> Value {
     });
     json!({
         "type": "object",
-        "description": "USDZ: a mechanism's motion as time-sampled placements of the occurrences and bodies; the meshes and materials are written once and the design does not change. Either tracks (poses given, one per frame) or study (a saved motion study's placements). model_reference {\"section\": \"Animated USDZ\"}",
+        "description": "USDZ: a mechanism's motion as time-sampled placements of the occurrences and bodies; the meshes and materials are written once and the design does not change. One of tracks (poses given, one per frame), study (a saved motion study's placements) or explode (an explode view's steps played); space is for tracks. model_reference {\"section\": \"Animated USDZ\"}",
         "properties": {
             "fps": {"type": "number", "minimum": 0, "description": "Frames per second (> 0): the file's timeCodesPerSecond"},
             "start": {"type": "number", "description": "The first frame's time code (default 0); the others follow one apart"},
@@ -433,9 +487,11 @@ fn animation_schema() -> Value {
                 "description": "Poses given: each an occurrence or a body and its transforms"
             },
             "study": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "A saved motion study's name: its keyed joints solved at each frame's step, as play_study solves them"},
-            "from": {"type": "number", "description": "study: the first frame's step (default 0)"},
-            "to": {"type": "number", "description": "study: the last frame's step (default the study's steps)"},
-            "frames": {"type": "integer", "minimum": 1, "maximum": 100000, "description": "study: the number of frames from from to to (default one per step)"}
+            // An explode view played (mitcad#2113, mitcad#2328; MCP: mitcad#4338).
+            "explode": {"type": "string", "minLength": 1, "maxLength": NAME_CHARS, "description": "An explode view's name, of the design or of any assembly component: its steps played as the export command plays them, each placement of the view's component moving (model_reference {\"section\": \"Exploded views\"})"},
+            "from": {"type": "number", "description": "study: the first frame's step (default 0); explode: the first frame's time in seconds (default 0, assembled)"},
+            "to": {"type": "number", "description": "study: the last frame's step (default the study's steps); explode: the last frame's time in seconds (default the view's end, exploded)"},
+            "frames": {"type": "integer", "minimum": 1, "maximum": 100000, "description": "study or explode: the number of frames from from to to, both ends included (default: study one per step, explode fps per second)"}
         },
         "required": ["fps"],
         "additionalProperties": false
@@ -472,6 +528,7 @@ pub(crate) fn live_tools() -> Vec<Value> {
                         | "model_command"
                         | "model_export"
                         | "model_insert_board"
+                        | "model_import"
                         | "model_reference"
                         | "model_render"
                 )
@@ -482,7 +539,7 @@ pub(crate) fn live_tools() -> Vec<Value> {
         match tool["name"].as_str() {
             Some("document_list") => {
                 tool["description"] = json!(
-                    "List every open document (its handle, path, name, active flag and state) and the folders the user allows agents to save to and open from (folders; empty: none allowed). Handles become invalid when their document is closed or replaced. File imports other than model_insert_board (a circuit board) and closing are not available through this connection. Disconnecting leaves the application's document open, including unsaved changes."
+                    "List every open document (its handle, path, name, active flag and state) and the folders the user allows agents to save to and open from (folders; empty: none allowed). Handles become invalid when their document is closed or replaced. Files are imported with model_import (a mesh or CAD file, from these folders or inline) and model_insert_board (a circuit board); a slicer's print settings with import_print_profile and import_slicer_presets (from these folders, into the design); other file imports and closing are not available through this connection. Disconnecting leaves the application's document open, including unsaved changes."
                 );
             }
             Some("model_reference") => {
@@ -502,9 +559,9 @@ pub(crate) fn live_tools() -> Vec<Value> {
                 tool["description"] = json!(format!(
                     "Export the open document's geometry to a new file in a folder the user allows agents to use (document_list lists them); the document does not change. Defaults are metric.\n\
                      {EXPORT_FILES}\n\
-                     Bodies and mesh: bodies selects what is written; {EXPORT_MESH}\n\
+                     Bodies and mesh: {EXPORT_BODIES}; {EXPORT_MESH}\n\
                      {EXPORT_DXF}\n\
-                     Drawings: {EXPORT_DRAWING} (model_reference {{\"section\": \"Drawings\"}}).\n\
+                     Drawings: {EXPORT_DRAWING} (model_reference {{\"section\": \"Exporting drawings\"}}).\n\
                      {EXPORT_3MF}\n\
                      {EXPORT_RESULT}\n\
                      Live: refused while a command panel is open, while a sketch in the middle of the timeline is edited (its later features are rolled back until it is finished), or when the document has failed features."
@@ -521,6 +578,16 @@ pub(crate) fn live_tools() -> Vec<Value> {
                 ));
                 tool["inputSchema"]["properties"]["path"]["description"] = json!(
                     "The board's .kicad_pcb file in a folder the user allows agents to use (document_list lists them); a relative path is relative to the first allowed folder; '..' is refused"
+                );
+            }
+            // From a folder the user allows agents to use, or inline
+            // (mitcad#4405), as model_insert_board's path.
+            Some("model_import") => {
+                tool["description"] = json!(format!(
+                    "{IMPORT}\nLive: one undo step labeled (agent); refused while a command panel is open, a sketch is edited or the design is busy."
+                ));
+                tool["inputSchema"]["properties"]["path"]["description"] = json!(
+                    "The file in a folder the user allows agents to use (document_list lists them); instead of data. A relative path is relative to the first allowed folder; '..' is refused"
                 );
             }
             // The headless server's fast picture (mitcad#1487).
@@ -635,7 +702,8 @@ fn ui_tools() -> Vec<Value> {
             json!({
                 "document": document,
                 "path": folder_path,
-                "overwrite": {"type": "boolean", "default": false, "description": "Explicitly allow replacement of an existing file"}
+                "overwrite": {"type": "boolean", "default": false, "description": "Explicitly allow replacement of an existing file"},
+                "export_on_save": {"type": "boolean", "default": false, "description": "Also write the design's Export on Save files (set_export_on_save) into a folder agents may use; existing ones need overwrite. The result lists them in exported. Without it an agent's save writes the design alone"}
             }),
             &["document"],
             false,
@@ -654,7 +722,7 @@ fn ui_tools() -> Vec<Value> {
         ),
         tool(
             "ui_state",
-            "The application's state: mode (idle, sketch, command, pick_plane), the active component, the sketch being edited with its Sketch Palette status and warnings (each with the entities it is about), the running command with its inputs and panel messages, the selection, the hint or error line, read-only state, unsaved changes, undo and redo labels, connected agents, the number of open comments (comments.open: notes the user pinned for an agent; read them first, from the resource mitcad://comments or model_query {\"query\": \"comments\", \"status\": \"open\"}), the application's version and build, and the dialog open in the application (dialog.title; null without one), which only the user can answer: edits wait until it is answered (blocked_reason says why). In a 2D sketch, sketch.plane gives its origin, normal, x_axis and y_axis in the design's coordinates (mm) and sketch.rotation_locked whether Lock Rotation holds; view_locked is \"rotation\" while it holds (reported only: ui_camera does not keep to it), else null. An agent that starts MitCad itself passes --no-recovery, so that the question about an earlier session's unsaved work does not wait at start-up.",
+            "The application's state: mode (idle, sketch, command, pick_plane), the active component, the sketch being edited with its Sketch Palette status and warnings (each with the entities it is about), the running command with its inputs and panel messages (an input not for AI assistants, such as Add Comment's text, has withheld in place of its value), the selection, the hint or error line (hint, hint_level: the status line, which a later message replaces), what the message band shows (message_band: null, or shown full or stub, text, level, time and an error's subject; an error stays there after another command's success until the same command succeeds on the same target or it is closed, ui_close_message), read-only state, unsaved changes, undo and redo labels, connected agents, the number of open comments (comments.open: notes the user pinned for an agent; read them first, from the resource mitcad://comments or model_query {\"query\": \"comments\", \"status\": \"open\"}), the application's version and build, and the dialog open in the application (dialog.title; null without one), which only the user can answer: edits wait until it is answered (blocked_reason says why). In a 2D sketch, sketch.plane gives its origin, normal, x_axis and y_axis in the design's coordinates (mm) and sketch.rotation_locked whether Lock Rotation holds; view_locked is \"rotation\" while it holds (reported only: ui_camera does not keep to it), else null. An agent that starts MitCad itself passes --no-recovery, so that the question about an earlier session's unsaved work does not wait at start-up.",
             json!({}),
             &[],
             true,
@@ -673,7 +741,7 @@ fn ui_tools() -> Vec<Value> {
         ),
         tool(
             "ui_screenshot",
-            "An image of the 3D view as the user sees it, including the sketch overlay, or of the whole window, scaled to fit max_size pixels and then down until its encoded image takes at most max_bytes bytes, returned as an MCP image (PNG, or JPEG with format; the format asked for is kept, and downscaled_for_bytes tells when the budget made it smaller). max_bytes counts the PNG or JPEG bytes (the result's bytes); the image block's base64 is 4/3 of that, and the rest of the response adds under 2 KiB. Its default, 5 MiB, keeps the response within Mitcad's own 8 MiB transport limit; a client with a lower limit of its own passes a smaller max_bytes (e.g. 500000). An image that cannot fit is refused with error_code screenshot_too_large. With path it is written to that file in a folder the user allows agents to use, and only the path, the size and the bytes are returned, at full size unless max_bytes is given. width and height, or aspect, render the 3D view offscreen at that size, without the widgets over it, so the picture does not take the window's shape; frame it first with ui_camera's aspect.",
+            "An image of the 3D view as the user sees it, including the sketch overlay, or of the whole window, scaled to fit max_size pixels and then down until its encoded image takes at most max_bytes bytes, returned as an MCP image (PNG, or JPEG with format; the format asked for is kept, and downscaled_for_bytes tells when the budget made it smaller). max_bytes counts the PNG or JPEG bytes (the result's bytes); the image block's base64 is 4/3 of that, and the rest of the response adds under 2 KiB. Its default, 5 MiB, keeps the response within Mitcad's own 8 MiB transport limit; a client with a lower limit of its own passes a smaller max_bytes (e.g. 500000). An image that cannot fit is refused with error_code screenshot_too_large. With path it is written to that file in a folder the user allows agents to use, and only the path, the size and the bytes are returned, at full size unless max_bytes is given. width and height, or aspect, render the 3D view offscreen at that size, without the widgets over it, so the picture does not take the window's shape; frame it first with ui_camera's aspect. The view of a design whose tab is in the background is drawn offscreen at its own size, without the orientation cube, and the result has background_tab: true (view_hidden: true when its window is minimized or hidden); window: true is refused for it. No tab is brought to the front.",
             json!({
                 "window": {"type": "boolean", "default": false, "description": "The whole window instead of the 3D view, with the application's open popups, lists, tooltips and dialogs over it at their places; the result's windows says where each lies in the picture"},
                 "max_size": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 1280, "description": "The longer side's largest size in pixels"},
@@ -723,7 +791,7 @@ fn ui_tools() -> Vec<Value> {
         ),
         tool(
             "ui_camera",
-            "Read or set the 3D view's camera, for inspection screenshots; the view changes at once (no animation) and the result is the camera as it then is. Without arguments it only reads. Given values replace the current camera's: eye and target (points), up, height (mm of the model the view shows at the target, top to bottom), fov (the perspective's vertical field of view in degrees), projection. Then box frames that box, or frame frames the shown bodies (only the isolated ones when the design isolates some) or the selection, seen along the resulting view direction with a small margin, in the part of the view no panel covers; or comment selects that comment's target and frames it (a free point or an orphaned comment's place is centred at the current zoom; one on a parameter or the whole design has no place and is refused). Every reply carries viewport: aspect, view_size, cursor (the pointer in the view's normalized coordinates: middle [0, 0], lower left [-1, -1], upper right [1, 1]; null outside the view) and focused. A read leaves an animation running. motion streams poses (eye, target, up, height only): move queues the pose for the next drawn frame, which applies only the latest (a pose replaced before it is never drawn) and answers at once with pose, applied_pose, coalesced, revision and the camera as now drawn; end applies a final pose at once and settles the projection and the grid. The stream also ends when the connection closes or calls in another design.",
+            "Read or set the 3D view's camera, for inspection screenshots; the view changes at once (no animation) and the result is the camera as it then is. Without arguments it only reads. Given values replace the current camera's: eye and target (points), up, height (mm of the model the view shows at the target, top to bottom), fov (the perspective's vertical field of view in degrees), projection. Then box frames that box, or frame frames the shown bodies (only the isolated ones when the design isolates some) or the selection, seen along the resulting view direction with a small margin, in the part of the view no panel covers; or comment selects that comment's target and frames it (a free point or an orphaned comment's place is centered at the current zoom; one on a parameter or the whole design has no place and is refused). Every reply carries viewport: aspect, view_size, cursor (the pointer in the view's normalized coordinates: middle [0, 0], lower left [-1, -1], upper right [1, 1]; null outside the view) and focused. A read leaves an animation running. motion streams poses (eye, target, up, height only): move queues the pose for the next drawn frame, which applies only the latest (a pose replaced before it is never drawn) and answers at once with pose, applied_pose, coalesced, revision and the camera as now drawn; end applies a final pose at once and settles the projection and the grid. The stream also ends when the connection closes or calls in another design.",
             json!({
                 "motion": {"type": "string", "enum": ["move", "end"], "description": "A stream of poses: move queues this pose for the next drawn frame (the latest wins); end applies the last pose and settles the view"},
                 "eye": point,
@@ -871,6 +939,15 @@ fn ui_tools() -> Vec<Value> {
             false,
             false,
         ),
+        // The message band's close button, for an agent (mitcad#4286).
+        tool(
+            "ui_close_message",
+            "Close the message the band above the timeline shows in full, as the user's close button does: the band then shows the dimmed one-line stub of the latest message, or nothing when that is a routine notice; View › Message History keeps it. An error stays in the band until the same command succeeds on the same target, the user closes it or the next command starts, while a later message replaces the status line (ui_state's hint): ui_state's message_band says what the band shows. Close an error only once the user has seen it or it no longer applies. The result: closed (false when no message was shown in full) and message_band after it.",
+            json!({"document": document}),
+            &[],
+            false,
+            false,
+        ),
     ]
 }
 
@@ -927,7 +1004,7 @@ pub(crate) fn input_tools() -> Vec<Value> {
         ),
         tool(
             "ui_dialog",
-            "View a window that ui_command refuses because it opens a dialog or another window (Edit Parameters, Preferences, Grid Settings, Send to Slicer's panel), for screenshots of the real UI. open (a command id) opens it: a dialog right after the result, a command panel at once; then read lists the open window: title, place ([x, y, width, height] in the window's coordinates), fields (kind, label, value, enabled; tables with their columns and rows) and buttons (text, enabled, closes); and press closes it with a button whose closes is true (Close, Cancel), or with Close or Cancel the window as its title bar's close button does. Nothing is changed or written through it: other buttons are refused, and so are ui_click and ui_type while it is open. Commands that read or write files (file.*, insert.*, imports, exports) or open another application (help.*) are refused, and a file dialog that opens is closed. ui_screenshot with window: true takes the picture. Only in an application started with --mcp-folder.",
+            "View a window that ui_command refuses because it opens a dialog or another window (Edit Parameters, Preferences, Grid Settings, Send to Slicer's panel), for screenshots of the real UI. open (a command id) opens it: a dialog right after the result, a command panel at once; then read lists the open window: title, place ([x, y, width, height] in the window's coordinates), fields (kind, label, value, enabled; tables with their columns and rows; one not for AI assistants, such as a comment's text, has withheld in place of its value) and buttons (text, enabled, closes); and press closes it with a button whose closes is true (Close, Cancel), or with Close or Cancel the window as its title bar's close button does. Nothing is changed or written through it: other buttons are refused, and so are ui_click and ui_type while it is open. Commands that read or write files (file.*, insert.*, imports, exports) or open another application (help.*) are refused, and a file dialog that opens is closed. ui_screenshot with window: true takes the picture. Only in an application started with --mcp-folder.",
             json!({
                 "document": document,
                 "open": {"type": "string", "minLength": 1, "maxLength": ID_CHARS, "description": "A command id whose window ui_command refuses (ui_command's search lists them with agents false)"},

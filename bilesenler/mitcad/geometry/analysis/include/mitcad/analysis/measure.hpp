@@ -5,7 +5,10 @@
 
 #include <optional>
 
+#include <Geom_Surface.hxx>
 #include <Message_ProgressRange.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shape.hxx>
 
 #include "mitcad/analysis/common.hpp"
 
@@ -35,6 +38,13 @@ struct Distance {
 Distance min_distance(const TopoDS_Shape& a, const TopoDS_Shape& b,
                       const Message_ProgressRange& range = Message_ProgressRange());
 
+// The point of a shape nearest `to` (mitcad#6677: where an annotation's
+// arrow meets its pick after the model changed): a vertex' point, a point of
+// an edge between its ends, of a face within its boundary, of a solid on its
+// faces, for a point inside it too; of a mesh's face on its triangles
+// (mitcad#6849). Throws Error when there is none.
+Vec3 nearest_point(const TopoDS_Shape& shape, const Vec3& to);
+
 // Throws Error "<measurement> cannot be measured: <what is wrong>" when a
 // curve or surface the shape stores has a definition the geometry kernel
 // cannot evaluate (mitcad#4095): an edge's parameter range that is not
@@ -58,8 +68,9 @@ double angle(const TopoDS_Shape& a, const TopoDS_Shape& b);
 // edge counted once.
 double length(const TopoDS_Shape& shape);
 
-// Total area of the faces of a shape, each shared face counted once.
-double area(const TopoDS_Shape& shape);
+// Total area of the faces of a shape, each shared face counted once. Throws
+// Stopped when `stop` asks.
+double area(const TopoDS_Shape& shape, const StopAsked& stop = {});
 
 // A face's total boundary length (mitcad#3551, Measure's "Total boundary
 // length"): the lengths of its outer boundary and of every hole's boundary
@@ -69,6 +80,31 @@ double area(const TopoDS_Shape& shape);
 // that is not a face.
 double boundary_length(const TopoDS_Shape& face);
 
+// A face's boundary length split into its outer boundary and its holes
+// (Measure's "Outer" and "Inner" under "Total boundary length"), by
+// boundary_length's rules (each edge once, seams and degenerated edges left
+// out), so that outer + inner is boundary_length.
+// - A planar face (mitcad#4132; a flat spline face counts as planar):
+//   `outer` the outer wire's length, `inner` every other wire's added
+//   together (an edge of the outer wire counts as outer).
+// - A curved face (mitcad#4688: cylindrical, conical, spherical, toroidal,
+//   free-form): its boundary traced into closed loops on the surface, cut
+//   at seams and poles and joined across them (a hole that crosses a seam
+//   is one loop). A loop that runs round the surface (both rims of a
+//   cylindrical band, a ring round a sphere's pole) goes through and is
+//   outer; a loop that closes on itself is outer when the face lies inside
+//   it (a trimmed patch's outline) and inner when the face lies outside it
+//   (a cutout's rim). A closed surface bounded only by cutouts (a sphere or
+//   a torus with holes) has outer 0.
+// A face with no hole with a length (a band without holes) gives none, so
+// does a curved face whose boundary does not close into loops (an edge
+// inside the face). Throws Error for a shape that is not a face.
+struct BoundarySplit {
+  double outer = 0.0;
+  double inner = 0.0;
+};
+std::optional<BoundarySplit> boundary_split(const TopoDS_Shape& face);
+
 // A circular edge or arc, or a cylindrical or spherical face.
 struct Circle {
   Vec3 center; // circle centre; for a cylinder the axis point nearest the face's middle
@@ -77,8 +113,15 @@ struct Circle {
   double sweep = 0.0; // arc angle, 2 pi for a full circle; 0 for faces
 };
 
-// The circle of an edge or a face, if it is circular.
+// The circle of an edge or a face, if it is stored as a circle, a cylinder
+// or a sphere.
 std::optional<Circle> circle(const TopoDS_Shape& edge_or_face);
+
+// The circle of a face that lies on `surface` (in the face's place) though
+// it is stored as another type (mitcad#6252: a B-spline cylinder), as
+// circle() gives it for a stored one; none unless the surface is a
+// cylinder or a sphere.
+std::optional<Circle> circle(const TopoDS_Face& face, const occ::handle<Geom_Surface>& surface);
 
 // Coordinates of a vertex.
 Vec3 point(const TopoDS_Shape& vertex);

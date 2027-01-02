@@ -33,6 +33,7 @@
 #include <QWindow>
 #include <QtLogging>
 
+#include "../../mcp/LogNames.hpp"
 #include "CefBridge.hpp"
 #include "CefBridgeConfig.hpp"
 #include "CefEngine.hpp"
@@ -57,11 +58,30 @@
 #include "include/cef_request_context.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_stream.h"
+#include "include/cef_task.h"
 #include "include/wrapper/cef_stream_resource_handler.h"
 
 namespace mitcad {
 
 namespace cef {
+
+// A browser whose view went while it was being made, closed from a task of
+// its own (BrowserClient::OnAfterCreated, mitcad#5139).
+class CloseMadeBrowser : public CefTask {
+public:
+  explicit CloseMadeBrowser(CefRefPtr<CefBrowser> browser) : m_browser(browser) {}
+
+  void Execute() override {
+    if (CefRefPtr<CefBrowserHost> host = m_browser->GetHost()) {
+      host->CloseBrowser(true);
+    }
+    m_browser = nullptr;
+  }
+
+private:
+  CefRefPtr<CefBrowser> m_browser;
+  IMPLEMENT_REFCOUNTING(CloseMadeBrowser);
+};
 
 // The browser's handlers, held by CEF; they reach the view while it lives
 // (detach() when it goes).
@@ -203,7 +223,17 @@ public:
                                 CefRefPtr<CefProcessMessage> message) override {
     return m_router && m_router->OnProcessMessageReceived(browser, frame, source, message);
   }
-  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus, int, const CefString&) override {
+  // A page's process that ended by itself, not by its browser's closing: named
+  // in the log, where the UI tests read it (tools/ui_web_helpers.py,
+  // mitcad#6810).
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status, int code,
+                                 const CefString& reason) override {
+    const bool onSignal =
+        status == TS_PROCESS_CRASHED || status == TS_PROCESS_WAS_KILLED || status == TS_PROCESS_OOM;
+    qInfo().noquote() << QStringLiteral("Component browser: a page's process ended %1 (code %2, %3)")
+                             .arg(onSignal ? QStringLiteral("on a signal") : QStringLiteral("unexpectedly"))
+                             .arg(code)
+                             .arg(QString::fromStdString(reason.ToString()));
     if (m_router) {
       m_router->OnRenderProcessTerminated(browser);
     }
@@ -363,8 +393,14 @@ public:
     if (m_view != nullptr) {
       m_view->browserCreated(browser);
     } else {
-      // The view went while the browser was being made.
-      browser->GetHost()->CloseBrowser(true);
+      // The view went while the browser was being made (another tutorial
+      // replaced it, or it was left or closed while its page was being
+      // made; mitcad#5139). Closed in a task of its own once CEF's creation
+      // has returned, never from within it; the shutdown waits for it.
+      qInfo().noquote() << QStringLiteral("Component browser: a browser made after its view went is closed");
+      if (!CefPostTask(TID_UI, new CloseMadeBrowser(browser))) {
+        browser->GetHost()->CloseBrowser(true);
+      }
     }
   }
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
@@ -705,9 +741,12 @@ void CefView::createBrowser() {
   info.shared_texture_enabled = false;
   settings.windowless_frame_rate = 30;
   settings.background_color = CefColorSetARGB(255, 255, 255, 255);
+  // Counted until OnAfterCreated: CEF ends only after it (mitcad#5139).
+  cef::browserCreating(true);
   if (!CefBrowserHost::CreateBrowser(info, m_client, CefString("about:blank"), settings, extra, context)) {
     qWarning().noquote() << QStringLiteral("Component browser: CEF did not make the browser");
     m_creating = false;
+    cef::browserCreating(false);
   }
   cef::pumpSoon();
 }
@@ -945,6 +984,9 @@ void CefView::painted(bool popup, const void* buffer, int width, int height) {
   if (buffer == nullptr || width <= 0 || height <= 0) {
     return;
   }
+  // A page that paints keeps the loop's fast pace (mitcad#5745): its next
+  // frame may wait in CEF's delayed work, which CEF does not ask for.
+  cef::noteFrame();
   // CEF's BGRA pixels, premultiplied: Qt's ARGB32 on a little-endian machine.
   QImage image(static_cast<const uchar*>(buffer), width, height, width * 4, QImage::Format_ARGB32_Premultiplied);
   QImage copy = image.copy();
@@ -1180,7 +1222,7 @@ void CefView::screenChangeFailed(const QString& reason) {
     return;
   }
   m_screenChangeFailureLogged = true;
-  qWarning().noquote() << QStringLiteral("Component browser: a screen change failed: %1").arg(reason);
+  qWarning().noquote() << QStringLiteral("Component browser: a screen change failed: %1").arg(logname::text(reason));
 }
 
 bool CefView::event(QEvent* event) {
@@ -1190,7 +1232,32 @@ bool CefView::event(QEvent* event) {
   if (event->type() == QEvent::DevicePixelRatioChange) {
     screenChanged();
   }
-  return QWidget::event(event);
+  const bool handled = QWidget::event(event);
+  // Input or a change of visibility or size gives CEF work (mitcad#5745):
+  // the loop runs at once and keeps its fast pace while CEF answers it.
+  switch (event->type()) {
+  case QEvent::MouseButtonPress:
+  case QEvent::MouseButtonRelease:
+  case QEvent::MouseButtonDblClick:
+  case QEvent::MouseMove:
+  case QEvent::Wheel:
+  case QEvent::Leave:
+  case QEvent::KeyPress:
+  case QEvent::KeyRelease:
+  case QEvent::InputMethod:
+  case QEvent::FocusIn:
+  case QEvent::FocusOut:
+  case QEvent::Show:
+  case QEvent::Hide:
+  case QEvent::Resize:
+    if (m_browser) {
+      cef::pumpSoon();
+    }
+    break;
+  default:
+    break;
+  }
+  return handled;
 }
 
 void CefView::paintEvent(QPaintEvent* event) {

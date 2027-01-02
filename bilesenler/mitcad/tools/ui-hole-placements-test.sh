@@ -18,8 +18,11 @@
 #   3. Hole3 edited: its placement is Along a Shaft with Offset 12; Offset
 #      typed 20, OK: the hole moved, its volume the same.
 #   4. Hole2 edited again, tapped with NPT (mitcad#733): Tapered is on, the
-#      Diameter shown and filled with the size's tap drill (160.311 mm for
-#      6-8 NPT, then 10.721 mm for 1/4-18 NPT); OK saves a tapered thread.
+#      Diameter shown and filled with the tap drill of 1/4-18 NPT, the size
+#      it starts at (10.721 mm; not 6 inches, the name of the metric start
+#      size, mitcad#6304); OK saves a tapered thread.
+#   5. The saved design: Hole2 still on the XY plane, flipped, its thread
+#      NPT and tapered; Hole3 along the shaft at 20.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-hole-placements-test.sh [screenshot.png]
@@ -122,10 +125,10 @@ ui_expect_new "Editing F4 with Hole" "Hole2 opens again" 30
 ui_mark
 ui_step "Tapped"                           ui_choose "Panel Hole input tap" 1
 ui_step "Thread Type NPT"                  ui_choose "Panel Hole input standard" 3
-# NPT starts at its size 6: the 6-8 NPT tap drill.
-ui_expect_new "Hole tap drill: 160.311 mm" "the Diameter filled with the size's tap drill" 30
-ui_step "Size 1/4"                         ui_choose "Panel Hole input size" -13
-ui_expect_new "Hole tap drill: 10.721 mm" "the 1/4-18 NPT tap drill" 30
+# NPT starts at 1/4, not at the metric start size's name, 6 (mitcad#6304).
+ui_expect_new "Panel Hole options designation: 1/4-18 NPT" "NPT starts at 1/4-18 NPT" 30
+ui_expect_new "Hole tap drill: 10.721 mm" "the Diameter filled with the 1/4-18 NPT tap drill" 30
+ui_sync
 for input in diameter taper_thread; do
   grep "Panel Hole input $input at" "$UI_LOG" | tail -1 | grep -q "(hidden)" && ui_fail "$input hidden"
 done
@@ -133,5 +136,25 @@ ui_mark
 ui_step "OK (Enter)"                       ui_key Return
 ui_expect_new "Edited F4" "Hole2 tapped" 30
 grep -q "Recompute failed" "$UI_LOG" && ui_fail "a recompute failed"
+
+echo "--- 5. What the edits saved"
+ui_mark
+ui_step "save (Ctrl+S)"                    ui_key ctrl+s
+ui_expect_new "Saved $WORK/holes.mitcad" "saved"
+# saved description filter: the jq filter is true for the saved design.
+saved() {
+  jq -e "$2" "$WORK/holes.mitcad" > /dev/null ||
+    ui_fail "$1: $(jq -c '.features[] | select(.type == "hole")' "$WORK/holes.mitcad")"
+  echo "ok   $1"
+}
+saved "Hole2 on the XY plane at its point, flipped" '.features[] | select(.uid == "F4") |
+  .placement.type == "plane" and .placement.points == [[45, 30, 0]] and .flip == true'
+saved "Hole2's thread NPT, tapered" '.features[] | select(.uid == "F4") |
+  .thread.standard == "npt" and .thread.designation == "1/4-18 NPT" and .thread.taper == true'
+saved "Hole3 along the shaft" '.features[] | select(.uid == "F7") | .placement.type == "cylinder_offset"'
+echo '[{"expect": {"query": {"query": "parameters"}, "some": {"owner": "F7", "value": 20}}}]' > "$WORK/check.json"
+"$CLI" run "$WORK/check.json" --open "$WORK/holes.mitcad" > "$WORK/check.log" 2>&1 ||
+  { cat "$WORK/check.log"; ui_fail "Hole3 has no offset of 20 mm"; }
+echo "ok   Hole3 at 20 mm"
 
 ui_finish "UI hole placements test"

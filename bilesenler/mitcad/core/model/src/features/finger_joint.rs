@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Finger Joint (mitcad#1939; commands.md "Finger Joint"): laser-sheet
+//! Finger Joint (mitcad#1939; reference/sheet-metal.md "Finger Joint"): laser-sheet
 //! plates that meet at an edge get alternating fingers along it, each
 //! plate's fingers in the other's slots.
 //!
@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 use super::base::apply_tool;
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::{BodyUid, EntityUid};
 use crate::kernel::{
@@ -443,6 +443,14 @@ impl FeatureInfo for FingerJointDef {
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
         FingerSizes::new(self, &mut |id| Ok(value(id))).map(|_| ())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.bodies.iter().copied()).making_own_bodies()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for FingerJointDef {
@@ -696,6 +704,7 @@ fn oriented<K: Kernel>(
                                 walls: None,
                             },
                             side2: None,
+                            direction_by_offset: false,
                         })
                         .map_err(|e| e.to_string())?;
                     let kept = ctx
@@ -884,6 +893,7 @@ fn extended<K: Kernel>(
                 walls: None,
             },
             side2: None,
+            direction_by_offset: false,
         })
         .map_err(|e| e.to_string())
 }
@@ -996,6 +1006,7 @@ pub(super) fn box_shape<K: Kernel>(
                 walls: None,
             },
             side2: None,
+            direction_by_offset: false,
         })
         .map_err(|e| e.to_string())
 }

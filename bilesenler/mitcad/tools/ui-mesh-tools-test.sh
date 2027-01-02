@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/MeshToolsCommands.cpp app/commands/ModifyCommands.cpp
-# check-all sources: core/model/src/mesh_tools core/model/src/features/mesh_tools.rs
+# check-all sources: core/model-leaves/src/mesh_tools core/model/src/features/mesh_tools.rs
 # check-all sources: core/model/src/document/mesh_sections.rs core/model-api/src/mesh_tools.rs tools/cli
 # check-all sources: tools/ui-scripts/mesh-tools.mitcad-ui tools/ui-scripts/mesh-tools.json
+# check-all sources: app/resources/layout/default.json app/framework/Ribbon.cpp
 # Mesh tools for reverse engineering (mitcad#1871) through the real UI, the
-# shared steps tools/ui-scripts/mesh-tools.mitcad-ui (also run by
-# tools/ui-windows-mesh-tools-test.ps1 and tools/ui-macos-mesh-tools-test.sh)
-# on the design mitcad-cli makes (tools/ui-scripts/mesh-tools.json, run in
-# the work folder, where it writes its STL file): each panel, Mesh Section,
-# Repair Mesh, Decimate Mesh, Remove Region by a lasso, Segment Mesh and
-# Fit Surface, on a cylinder's mesh.
+# shared steps tools/ui-scripts/mesh-tools.mitcad-ui on the design mitcad-cli
+# makes (tools/ui-scripts/mesh-tools.json, run in the work folder, where it
+# writes its STL file): each panel, Mesh Section, Repair Mesh, Decimate Mesh,
+# Remove Region by a lasso, Segment Mesh and Fit Surface, on a cylinder's mesh.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-mesh-tools-test.sh
@@ -20,9 +19,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-mesh-tools.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-mesh-tools.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/mesh-tools.mitcad-ui
 (cd "$work" && "$cli" run "$here/ui-scripts/mesh-tools.json" --save "$work/mesh-tools.mitcad") || exit 1
 ui_start_display

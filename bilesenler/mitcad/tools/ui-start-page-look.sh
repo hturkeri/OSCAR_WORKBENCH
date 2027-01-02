@@ -111,7 +111,7 @@ for name in ring bracket block plate; do
 done
 
 ui_start_display
-export MITCAD_TEST_INPUT=$WORK/fixture.mitcad-ui MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_INPUT=$WORK/fixture.mitcad-ui
 ui_start_app --ui=qt --no-mcp --open "$WORK/ring.mitcad"
 for _ in $(seq 1 900); do
   kill -0 "$UI_RUNNER" 2> /dev/null || break
@@ -181,6 +181,8 @@ picture() {
   ui_mark
   ui_step "the project Shop"               ui_click_logged "Start page project Shop"
   ui_expect_new "Start page place: Shop (" "Shop shown"
+  ui_step "Cards"                          ui_click_logged "Start page browse Cards"
+  ui_expect_new "Start page folder Shop/parts/ at" "Shop's folders as buttons"
   ui_mark
   ui_step "its folder parts"               ui_click_logged "Start page folder Shop/parts/"
   ui_expect_new "Start page cards: Shop/parts/" "parts shown"

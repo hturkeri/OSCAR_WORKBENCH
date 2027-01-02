@@ -16,6 +16,7 @@
 #include <QToolTip>
 #include <QtLogging>
 
+#include "Diagnostics.hpp"
 #include "PlaceWatcher.hpp"
 #include "Theme.hpp"
 #include "UiSizes.hpp"
@@ -146,7 +147,7 @@ bool DiscordButton::event(QEvent* event) {
     // The × says what it does; the pill where it leads.
     auto* help = static_cast<QHelpEvent*>(event);
     const QString text =
-        partAt(help->pos()) == Part::Close ? tr("Hides this button; Preferences › Display shows it again") : toolTip();
+        partAt(help->pos()) == Part::Close ? tr("Hides this button; Preferences › Appearance shows it again") : toolTip();
     QToolTip::showText(help->globalPos(), text, this);
     return true;
   }
@@ -262,6 +263,9 @@ void DiscordButton::changeEvent(QEvent* event) {
 }
 
 void DiscordButton::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || window() == nullptr) {
     return;
   }

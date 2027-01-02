@@ -5,15 +5,15 @@ Part of the [import documents](../README.md#documents).
 mitcad#60. The code is not in this crate: [core/ipt](../../ipt/README.md)
 reads the file (compound file, property sets, segment database, the B-rep
 record, the definitions segment) and decodes the part's design into this
-crate's dump IR (`mitcad_ipt::design`); `core/ffi/src/ipt_import.rs` runs
-the import and `core/ffi/src/ipt_history.rs` gives the bodies of the ASM
+crate's dump IR (`mitcad_ipt::design`); `core/ffi-imports/src/ipt_import.rs` runs
+the import and `core/ffi-imports/src/ipt_history.rs` gives the bodies of the ASM
 history the B-rep record carries (`StoredGeometry`), state by state, as
 the `.f3d` import's `F3dGeometry` does for the `.smbh` blobs. Entry
 points: `mitcad-cli import-ipt part.ipt [--save part.mitcad] [--report
 report.json] [--reference part.stp [--max-relative X] [--deviation]]
-[--bodies-only] [--no-verify] [--no-fallback] [--no-compare] [--time-limit
-S] [--hang-limit S] [--dump design.json] [--design design.json] [--json]`, the `import_ipt`
-command ([commands.md](../../model-api/src/commands.md#ipt-import)) and File ›
+[--bodies-only] [--no-verify] [--preserve-history | --no-fallback]
+[--no-compare] [--time-limit S] [--hang-limit S] [--dump design.json] [--design design.json] [--json]`, the `import_ipt`
+command ([reference/import-export.md](../../model-api/src/reference/import-export.md#ipt-import)) and File ›
 Open or Import in the application (the import process, as for `.f3d` and
 FreeCAD documents; Cancel only).
 
@@ -28,7 +28,12 @@ FreeCAD documents; Cancel only).
   With `Options::validate` a definition that gives an item's state but
   leaves a body OCCT's checker finds invalid is not taken: the item takes
   the file's bodies (a cut checked only near its change made a part's
-  body invalid).
+  body invalid). Since mitcad#6465 this holds for every way a definition
+  is taken for a state: also for an item without a state of its own, one
+  taken with an extrusion's other profiles and one whose state holds
+  pending items' bodies too. Only the bodies the item made or changed are
+  asked, not those that were invalid before it. (An item whose state
+  cannot be rebuilt is still taken unchecked, and its note says so.)
   An item whose state the history does not hold, between states it does
   (a feature suppressed in the file, `StoredGeometry::item_without_result`),
   is skipped as one the file keeps no result for, as an `.f3d` item with
@@ -177,9 +182,6 @@ a limit of its own (`<name>.ipt`, a tab, the limit, a tab, why). Such a
 limit is for a reference that was not exported from the file and models
 the part a little differently: it is the difference measured, rounded up
 by a few per cent, so that a change in what the import reads still fails.
-`core/ipt/tests/read/corpus.rs` checks the same files without OCCT: the B-rep
-records split out of their segments and every body converts cleanly, the
-parameters and their expressions, the features' history states.
 
 The test corpus: 16 public NIST MBE PMI test parts
 (11 saved by a 2021 release, ASM 226 and one 227; 5 by a 2024 release, ASM

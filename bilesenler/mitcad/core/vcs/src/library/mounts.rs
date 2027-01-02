@@ -4,7 +4,7 @@
 //! the design, and what `library check` says about it. The format is in
 //! `docs/libraries.md`, *Mount frames*; the model's side (the joint
 //! origins' `mount`, placing a part by one) in
-//! `core/model-api/src/commands.md`, "Mount frames".
+//! `core/model-api/src/reference/linked-designs.md`, "Mount frames".
 //!
 //! The design is what counts: the model places a part by the joint
 //! origins of its design. The manifest's block tells the application which
@@ -25,12 +25,17 @@
 //! (`{"param": "System"}` in the file) also gives `system_options`, every
 //! name the parameter's choices and the design's rows give it, so that the
 //! component picker lists a configured part under each of its systems.
+//!
+//! A threaded end (`thread`, mitcad#6756) is listed with the numbers of the
+//! default row and the size its thread features have there. A pipe end
+//! (`port`, mitcad#7161) is listed the same way.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use mitcad_model::features::joint::same_system;
-use mitcad_model::{DocState, MountKind, MountSpec, MountText, MountValue};
+use mitcad_model::features::joint::{MountGroove, same_system};
+use mitcad_model::pipe_fit::PipeEnd;
+use mitcad_model::{DocState, MountKind, MountPort, MountSpec, MountText, MountThread, MountValue};
 use serde_json::{Value, json};
 
 use super::build::{Kind, MOUNT_PREFIX, quantity, valid_frame_name};
@@ -131,6 +136,21 @@ impl<'a> DesignParams<'a> {
         mitcad_model::features::joint::param_number(params, id)
     }
 
+    /// Checks that `name` is an option of the design that takes a length
+    /// (a groove's size or length, mitcad#6397): a user parameter of a
+    /// number.
+    fn length_option(&mut self, name: &str) -> Result<(), String> {
+        let params = &self.state()?.parameters;
+        let id = params
+            .find(name)
+            .filter(|id| params.owner(*id).is_none())
+            .ok_or_else(|| format!("the design has no option {name}"))?;
+        if params.text(id).is_some() {
+            return Err(format!("the option {name} is a text, not a length"));
+        }
+        Ok(())
+    }
+
     /// The text of the design's text parameter `name` (a system,
     /// mitcad#3997).
     fn text(&mut self, name: &str) -> Result<String, String> {
@@ -155,9 +175,20 @@ fn design_spec(
     let spec: MountSpec<String> = serde_json::from_value(mount).map_err(|e| e.to_string())?;
     let design = params.design;
     let reader = RefCell::new(params);
-    let read = spec.values(&mut |name| reader.borrow_mut().value(name), &mut |name| {
+    let mut read = spec.values(&mut |name| reader.borrow_mut().value(name), &mut |name| {
         reader.borrow_mut().text(name)
     });
+    // A threaded end's size from its thread features (mitcad#6756).
+    if let Ok(read) = &mut read
+        && let Some(thread) = read.thread.as_mut().filter(|t| !t.features.is_empty())
+    {
+        let mut reader = reader.borrow_mut();
+        let state = match reader.state() {
+            Ok(state) => state,
+            Err(e) => return Ok(Err(e)),
+        };
+        thread.read(&state.features, &state.parameters);
+    }
     Ok(read.map(|read| {
         let options = system_options(&spec, &read, design);
         (read, options)
@@ -267,10 +298,166 @@ fn spec_value(spec: &MountSpec, options: &[String]) -> Value {
     if spec.systems.is_some() {
         value["systems"] = json!(spec.system_names());
     }
+    // A hole's diameter (mitcad#4345).
+    if let Some(diameter) = spec.diameter_mm() {
+        value["diameter"] = json!(diameter);
+    }
+    // A threaded end (mitcad#6756).
+    if let Some(thread) = &spec.thread {
+        value["thread"] = thread_value(thread);
+    }
+    // A ring's or a key's groove (mitcad#6397).
+    if let Some(groove) = &spec.groove {
+        value["groove"] = json!(groove);
+    }
+    // A pipe end (mitcad#7161), with the numbers and names its values give.
+    if let Some(port) = &spec.port {
+        value["port"] = json!(port);
+    }
     if !options.is_empty() {
         value["system_options"] = json!(options);
     }
     value
+}
+
+/// A threaded end as the manifest lists it (mitcad#6756): as a design's
+/// mount writes it, with the numbers its values give and the size its
+/// thread features have.
+fn thread_value(thread: &MountThread) -> Value {
+    serde_json::to_value(thread).unwrap_or(Value::Null)
+}
+
+/// Whether one of a component's mounts in the manifest is a pipe end: it has
+/// a `port`, or a pipe thread (a valve of a library made before ports).
+pub(super) fn has_pipe_end(mounts: &Value) -> bool {
+    mounts.as_array().into_iter().flatten().any(|mount| {
+        if mount.get("port").is_some_and(|port| !port.is_null()) {
+            return true;
+        }
+        let thread = mount.get("thread").cloned().unwrap_or(Value::Null);
+        let mut spec = MountSpec::new("end", MountKind::Shaft);
+        spec.thread = serde_json::from_value(thread).unwrap_or(None);
+        PipeEnd::of(&spec).is_some()
+    })
+}
+
+/// Whether two mounts give the same threaded end (mitcad#6756), or none:
+/// its lengths within a millionth of a millimetre, its size by what it is.
+fn same_thread(a: &MountSpec, b: &MountSpec) -> bool {
+    let near = |x: Option<f64>, y: Option<f64>| match (x, y) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+        (None, None) => true,
+        _ => false,
+    };
+    match (&a.thread, &b.thread) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let size = match (a.nominal(), b.nominal()) {
+                (Some(x), Some(y)) => {
+                    x.basis == y.basis
+                        && near(Some(x.major), Some(y.major))
+                        && near(Some(x.pitch), Some(y.pitch))
+                        && x.starts == y.starts
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            a.side == b.side
+                && size
+                && a.right_handed == b.right_handed
+                && a.through == b.through
+                && near(a.length_mm(), b.length_mm())
+                && near(a.shoulder_mm(), b.shoulder_mm())
+                && near(
+                    Some(a.rim_mm().unwrap_or(0.0)),
+                    Some(b.rim_mm().unwrap_or(0.0)),
+                )
+                && near(a.gap_mm(), b.gap_mm())
+        }
+        _ => false,
+    }
+}
+
+/// A manifest entry's threaded end read (mitcad#6756): its lengths numbers
+/// or text with a unit, as the other lengths there.
+fn thread_of(entry: &Value) -> Result<MountThread, String> {
+    let mut entry = entry.clone();
+    let fields = entry.as_object_mut().ok_or("is no object")?;
+    for key in ["length", "shoulder", "rim", "gap", "major", "pitch"] {
+        if let Some(value) = fields.get_mut(key).filter(|v| !v.is_null()) {
+            let length = quantity(value, Kind::Length).map_err(|e| format!("{key} {e}"))?;
+            *value = json!(length);
+        }
+    }
+    let thread: MountThread = serde_json::from_value(entry).map_err(|e| e.to_string())?;
+    if !thread.features.is_empty() {
+        return Err("names features: the manifest gives the size itself".to_owned());
+    }
+    Ok(thread)
+}
+
+/// A manifest entry's pipe end read (mitcad#7161): its lengths numbers or
+/// texts with a unit, as the other lengths there.
+fn port_of(entry: &Value) -> Result<MountPort, String> {
+    let mut entry = entry.clone();
+    let lengths = |fields: &mut serde_json::Map<String, Value>, keys: &[&str]| {
+        for key in keys {
+            if let Some(value) = fields.get_mut(*key).filter(|v| !v.is_null()) {
+                let length = quantity(value, Kind::Length).map_err(|e| format!("{key} {e}"))?;
+                *value = json!(length);
+            }
+        }
+        Ok::<(), String>(())
+    };
+    let fields = entry.as_object_mut().ok_or("is no object")?;
+    lengths(fields, &["diameter", "wall", "depth", "gap"])?;
+    if let Some(bolts) = fields.get_mut("bolts").and_then(Value::as_object_mut) {
+        lengths(bolts, &["circle", "hole", "thickness"])?;
+    }
+    serde_json::from_value(entry).map_err(|e| e.to_string())
+}
+
+/// Whether two mounts give the same pipe end (mitcad#7161), or none: its
+/// lengths within a millionth of a millimetre, its names without regard to
+/// case and spaces.
+fn same_port(a: &MountSpec, b: &MountSpec) -> bool {
+    let near = |x: Option<f64>, y: Option<f64>| match (x, y) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+        (None, None) => true,
+        _ => false,
+    };
+    let named = |x: Option<&str>, y: Option<&str>| match (x, y) {
+        (Some(x), Some(y)) => mitcad_model::pipe_fit::same_name(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    match (&a.port, &b.port) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            let bolts = match (&a.bolts, &b.bolts) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    x.count_number() == y.count_number()
+                        && near(x.circle_mm(), y.circle_mm())
+                        && near(x.hole_mm(), y.hole_mm())
+                        && near(x.thickness_mm(), y.thickness_mm())
+                        && named(x.size.name(), y.size.name())
+                }
+                _ => false,
+            };
+            a.joint == b.joint
+                && a.side == b.side
+                && bolts
+                && near(a.diameter_mm(), b.diameter_mm())
+                && near(a.wall_mm(), b.wall_mm())
+                && near(a.depth_mm(), b.depth_mm())
+                && near(a.gap_mm(), b.gap_mm())
+                && named(a.size_name(), b.size_name())
+                && named(a.class_name(), b.class_name())
+                && named(a.standard_name(), b.standard_name())
+        }
+        _ => false,
+    }
 }
 
 /// The manifest's `mounts` of a design: its frames with their kinds and
@@ -420,6 +607,52 @@ fn entry_of(
             }
         }
     }
+    // A hole's diameter (mitcad#4345).
+    if let Some(diameter) = entry.get("diameter").filter(|v| !v.is_null()) {
+        match quantity(diameter, Kind::Length) {
+            Ok(d) if d > 0.0 && d.is_finite() => spec.diameter = Some(MountValue::Number(d)),
+            Ok(d) => {
+                out.error(format!(
+                    "{label}: mount frame {name}: diameter is {d} mm; it must be above 0"
+                ));
+                ok = false;
+            }
+            Err(e) => {
+                out.error(format!("{label}: mount frame {name}: diameter {e}"));
+                ok = false;
+            }
+        }
+    }
+    // A threaded end (mitcad#6756).
+    if let Some(thread) = entry.get("thread").filter(|v| !v.is_null()) {
+        match thread_of(thread) {
+            Ok(thread) => spec.thread = Some(thread),
+            Err(e) => {
+                out.error(format!("{label}: mount frame {name}: thread {e}"));
+                ok = false;
+            }
+        }
+    }
+    // A ring's or a key's groove (mitcad#6397).
+    if let Some(groove) = entry.get("groove").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<MountGroove>(groove.clone()) {
+            Ok(groove) => spec.groove = Some(groove),
+            Err(e) => {
+                out.error(format!("{label}: mount frame {name}: groove: {e}"));
+                ok = false;
+            }
+        }
+    }
+    // A pipe end (mitcad#7161).
+    if let Some(port) = entry.get("port").filter(|v| !v.is_null()) {
+        match port_of(port) {
+            Ok(port) => spec.port = Some(port),
+            Err(e) => {
+                out.error(format!("{label}: mount frame {name}: port {e}"));
+                ok = false;
+            }
+        }
+    }
     // A grid's system and a foot's systems, names (mitcad#3997).
     if let Some(system) = entry.get("system").filter(|v| !v.is_null()) {
         match system.as_str() {
@@ -521,6 +754,19 @@ fn same(a: &MountSpec, b: &MountSpec) -> bool {
         && height
         && system
         && same_systems(&a.system_names(), &b.system_names())
+        && same_diameter(a, b)
+        && same_thread(a, b)
+        && a.groove == b.groove
+        && same_port(a, b)
+}
+
+/// Whether two mounts give the same hole diameter (mitcad#4345), or none.
+fn same_diameter(a: &MountSpec, b: &MountSpec) -> bool {
+    match (a.diameter_mm(), b.diameter_mm()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-6,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn describe(spec: &MountSpec) -> String {
@@ -542,6 +788,71 @@ fn describe(spec: &MountSpec) -> String {
     }
     if !spec.system_names().is_empty() {
         text.push_str(&format!(", systems {}", spec.system_names().join(", ")));
+    }
+    // A hole's diameter (mitcad#4345).
+    if let Some(diameter) = spec.diameter_mm() {
+        text.push_str(&format!(", diameter {diameter} mm"));
+    }
+    // A threaded end (mitcad#6756).
+    if let Some(thread) = &spec.thread {
+        text.push_str(&format!(", {} thread", thread.side.as_str()));
+        if let Some(size) = thread.designation_name() {
+            text.push_str(&format!(" {size}"));
+        }
+        for (what, value) in [
+            ("length", thread.length_mm()),
+            ("shoulder", thread.shoulder_mm()),
+            ("rim", thread.rim_mm()),
+            ("gap", thread.gap_mm()),
+        ] {
+            if let Some(value) = value {
+                text.push_str(&format!(", {what} {value} mm"));
+            }
+        }
+    }
+    // A ring's or a key's groove (mitcad#6397).
+    if let Some(groove) = &spec.groove {
+        text.push_str(&format!(", groove {}", groove.standard.as_str()));
+        if let Some(size) = &groove.size {
+            text.push_str(&format!(", its size {size}"));
+        }
+        if let Some(length) = &groove.length {
+            text.push_str(&format!(", its length {length}"));
+        }
+    }
+    // A pipe end (mitcad#7161).
+    if let Some(port) = &spec.port {
+        text.push_str(&format!(", {} end", port.joint.as_str()));
+        if let Some(side) = port.side {
+            text.push_str(&format!(" {}", side.as_str()));
+        }
+        for name in [port.size_name(), port.class_name(), port.standard_name()]
+            .into_iter()
+            .flatten()
+        {
+            text.push_str(&format!(" {name}"));
+        }
+        let bolts = port.bolts.as_ref();
+        for (what, value) in [
+            ("outside diameter", port.diameter_mm()),
+            ("wall", port.wall_mm()),
+            ("depth", port.depth_mm()),
+            ("gap", port.gap_mm()),
+            ("bolt circle", bolts.and_then(|b| b.circle_mm())),
+            ("bolt holes", bolts.and_then(|b| b.hole_mm())),
+            ("thickness", bolts.and_then(|b| b.thickness_mm())),
+        ] {
+            if let Some(value) = value {
+                text.push_str(&format!(", {what} {value} mm"));
+            }
+        }
+        if let Some(bolts) = bolts {
+            text.push_str(&format!(
+                ", {} bolts {}",
+                bolts.count_number().unwrap_or(0),
+                bolts.size.name().unwrap_or("")
+            ));
+        }
     }
     text
 }
@@ -567,6 +878,13 @@ pub fn check_design(
             Ok(Ok((spec, own))) => {
                 if let Err(e) = spec.check() {
                     out.error(format!("{label}: {path}: the mount frame {name}: {e}"));
+                }
+                for option in spec.groove.iter().flat_map(MountGroove::options) {
+                    if let Err(e) = params.length_option(option) {
+                        out.error(format!(
+                            "{label}: {path}: the mount frame {name}: groove: {e}"
+                        ));
+                    }
                 }
                 options.insert(name.clone(), own);
                 designed.insert(name, Some(spec));
@@ -785,12 +1103,76 @@ mod tests {
     }
 
     #[test]
-    fn a_grid_whose_parameters_give_no_whole_cells_is_an_error() {
-        let design = tray("4.5");
+    fn a_threaded_end_is_listed_with_the_values_of_the_default_row() {
+        let mut doc = Document::new(MockKernel::default());
+        for command in [
+            json!({"cmd": "add_parameter", "name": "Thread", "unit": "Text",
+                   "expression": "'R 1/2'"}),
+            json!({"cmd": "add_parameter", "name": "Long", "expression": "13 mm"}),
+            json!({"cmd": "add_feature", "def": {"type": "joint_origin", "geometry": "xy",
+                "mount": {"name": "end_a", "kind": "shaft",
+                          "thread": {"side": "outside", "designation": "Thread",
+                                     "length": "Long", "shoulder": "-Long", "gap": 1.5}}}}),
+        ] {
+            doc.command(&command.to_string())
+                .unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        let design: Value = serde_json::from_str(&doc.to_json()).unwrap();
+        let listed = manifest_mounts(&design).unwrap();
+        assert_eq!(
+            listed[0]["thread"],
+            json!({"side": "outside", "designation": "R 1/2", "length": 13.0,
+                   "shoulder": -13.0, "gap": 1.5})
+        );
         let mut out = Problems::default();
-        let listed = json!([{"name": "slots", "kind": "grid", "pitch": [25, 25], "cells": [4, 2]}]);
-        check_design(&component(listed), "tray", &design, &mut out);
-        let wanted = "frame slots: a grid's cells along x must be a whole number, got 4.5";
+        check_component(&component(listed.clone()), "plug", &mut out);
+        check_design(&component(listed.clone()), "plug", &design, &mut out);
+        assert!(out.errors.is_empty() && out.warnings.is_empty(), "{out:?}");
+
+        // Another length than the design's, and a shoulder of an inside
+        // thread, are told.
+        let mut other = listed.clone();
+        other[0]["thread"]["length"] = json!("10 mm");
+        let mut out = Problems::default();
+        check_design(&component(other), "plug", &design, &mut out);
+        let wanted = "outside thread R 1/2, length 13 mm, shoulder -13 mm, gap 1.5 mm in the \
+                      design";
         assert!(out.errors.iter().any(|e| e.contains(wanted)), "{out:?}");
+        let mut wrong = listed;
+        wrong[0]["kind"] = json!("hole");
+        wrong[0]["thread"]["side"] = json!("inside");
+        let mut out = Problems::default();
+        check_component(&component(wrong), "plug", &mut out);
+        assert!(
+            out.errors
+                .iter()
+                .any(|e| e.contains("an inside thread has no shoulder")),
+            "{out:?}"
+        );
+    }
+
+    /// Piping Component lists a valve by its pipe threads and a fitting by
+    /// its ports, not a screw, a nut or a component without mount frames.
+    #[test]
+    fn a_pipe_thread_or_a_port_is_a_pipe_end() {
+        let threaded = |thread: Value| {
+            json!([{"name": "foot", "kind": "face", "joint": "rigid"},
+                   {"name": "end_a", "kind": "hole", "joint": "rigid", "thread": thread}])
+        };
+        for (standard, designation, wanted) in [
+            ("whitworth", "G 1/2", true),
+            ("iso_taper", "R 1/2", true),
+            ("iso_metric", "M10x1.5", false),
+        ] {
+            let mounts = threaded(json!({"side": "inside", "standard": standard,
+                                         "designation": designation, "length": 12}));
+            assert_eq!(has_pipe_end(&mounts), wanted, "{designation}");
+        }
+        let press = json!([{"name": "end_a", "kind": "shaft", "joint": "rigid",
+            "port": {"joint": "press", "side": "outside", "size": "22", "diameter": 22}}]);
+        assert!(has_pipe_end(&press));
+        let foot = json!([{"name": "foot", "kind": "face", "joint": "rigid"}]);
+        assert!(!has_pipe_end(&foot));
+        assert!(!has_pipe_end(&json!([])));
     }
 }

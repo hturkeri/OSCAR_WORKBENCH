@@ -5,9 +5,9 @@ Design note for configurable designs (mitcad#797). Status: **agreed with
 the owner on 2026-10-27**. The model of options, rows and rules (the
 `values` limit, open and closed tables, the migration, the cascade,
 `configure` and Check Rules) is implemented (mitcad#798, mitcad#799;
-[commands.md](../core/model-api/src/commands-2.md#configurations-options-rows-and-rules)),
+[reference/parameters.md](../core/model-api/src/reference/parameters.md#configurations-options-rows-and-rules)),
 and so are the options of inserted components (mitcad#801,
-[commands.md](../core/model-api/src/commands-2.md#options-of-inserted-components));
+[reference/parameters.md](../core/model-api/src/reference/parameters.md#options-of-inserted-components));
 the rest is not yet. It builds on
 the configuration tables (mitcad#64), text parameters (mitcad#664),
 parameter limits (mitcad#665), the parameters CSV (mitcad#666) and the
@@ -24,7 +24,7 @@ and in BUILD.
 **Words.** This note uses the model's words (domain, driven, open and
 closed tables, the cascade and its moves). The UI and the user guide use
 the words the owner approved on 2 November 2026 (mitcad#968,
-[ui-conventions.md](ui-conventions.md#configurations)): **possible
+[UI behavior](ui-reference/configurations.md#configurations)): **possible
 values** for a domain, **allowed values** for what the rules leave of it,
 **By formula** for a driven option, **Value** for an option's current
 value, **row** (configuration row), **Only these rows** for a closed
@@ -32,7 +32,7 @@ table, and **adjust** for a move. Where a row is chosen, an open table's
 row is a **preset** and a combination of none is **Custom**; a closed
 table's options choose its row, which is shown rather than chosen (the
 owner, 29 November 2026, partly reversing "not preset" of 2 November:
-[ui-conventions.md](ui-conventions.md#configurations)).
+[UI behavior](ui-reference/configurations.md#configurations)).
 
 ```text
 Options   Color  ∈ {'Black'; 'White'; 'Red'}
@@ -289,7 +289,12 @@ Each of the following can follow an expression (decision 2):
   an unknown id has today.
 - Suppression that follows an expression recomputes from that feature,
   as `suppress_feature` does. Appearance, material and visibility
-  recompute nothing.
+  recompute nothing: a parameter edit or a configuration switch whose
+  parameters no feature reads (only such bindings, name formulas or forms
+  use them) evaluates no feature, also where features see geometry in
+  saved Positions, and neither do its undo and redo (mitcad#5094,
+  `core/model/src/document/history_reuse.rs`). A parameter that a feature
+  reads still recomputes from the first feature that reads it.
 - Parameters that a binding uses cannot be deleted, renames rewrite the
   binding, and `dependencies` lists them.
 - Bindings are seen at a glance (mitcad#862): a bound browser row's fx
@@ -315,6 +320,11 @@ expression of the **parent** design's parameters:
 - `config` (a row) gives the starting values, and `parameters`
   overrides them. `derived_part.parameters`, which BUILD's cut length
   `L` uses today, is the same field.
+- In a closed table an option in `parameters` chooses the row, as the
+  row's name does (mitcad#6281): the row's parameter columns and its
+  standard come with it, also when the option is changed later. Values
+  that no row has together, and a column's value that is not the chosen
+  row's, are refused with the option's name.
 - Options belong to the inserted **component**, not to an occurrence.
   All occurrences of the component share the options. A second
   configuration is a second component, which the component picker makes, as
@@ -439,7 +449,7 @@ decision 7):
 - Blocks snap together by shape, as in Blockly. A value block only fits
   a value socket, and an action block only fits a then or else slot.
 - **Block colors** (mitcad#1041, the color roles of
-  [the UI conventions](ui-conventions.md#4-colors)): a category hue per
+  [the UI conventions](ui-reference/colors.md#4-colors)): a category hue per
   group that no status uses, the same on the light and the dark theme,
   each at least 4.5:1 under its white text. The palette shows each
   entry's swatch, so it is the legend.
@@ -465,7 +475,7 @@ decision 7):
   a value outside its option's domain (`Green` in an allow only of Color,
   whose values are Black and White), which refuses nothing. The model
   names the place in the `configurations` query's `rule_problems`
-  (commands.md, "Where a rule problem is"). The frame keeps the rule's
+  (reference/parameters.md, "Where a rule problem is"). The frame keeps the rule's
   overall level. The focus and a drop target are a 2 px outline with an
   offset in the accent color, never a fill.
 - A rule is stored as JSON with its conditions as expression text. The
@@ -555,7 +565,7 @@ rebuilds once at that measured length with its value pinned; a binding
 that changes its own placement is refused. Preview configuration retains
 that pin and never repairs the geometric measurement as a free constant.
 
-## Commands and queries (for commands.md)
+## Commands and queries (for reference/parameters.md)
 
 | Command / query | Change |
 |---|---|

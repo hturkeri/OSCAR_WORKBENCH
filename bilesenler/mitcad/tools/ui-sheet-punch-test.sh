@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/SheetCommands.cpp app/MainWindowSheet.cpp app/OcctViewer.cpp app/framework/CommandSession.cpp
-# check-all sources: core/model/src/sheet core/model/src/sheet.rs core/model/src/features tools/cli
+# check-all sources: core/model/src/sheet core/model-leaves/src/sheet core/model/src/sheet.rs core/model/src/features core/model-leaves/src/features tools/cli
 # check-all sources: tools/ui-scripts/sheet-punch.mitcad-ui tools/ui-scripts/sheet-punch.json
 # The Punch command (mitcad#3121, mitcad#3265) through the real UI, the input
 # script tools/ui-scripts/sheet-punch.mitcad-ui on a design that mitcad-cli
@@ -18,7 +18,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sheet-punch.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sheet-punch.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=50
 export MITCAD_TEST_INPUT=$here/ui-scripts/sheet-punch.mitcad-ui

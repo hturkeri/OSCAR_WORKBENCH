@@ -12,8 +12,10 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
 #include <QString>
 #include <QStringList>
+#include <QtGlobal>
 
 namespace {
 
@@ -99,6 +101,25 @@ int visibleTextTests() {
   CHECK(visible_text::allowed(entries, QStringLiteral("p2"), QStringLiteral("Component p2")));
   CHECK(!visible_text::allowed(entries, QStringLiteral("p12"), QStringLiteral("Component p12")));
 
+  // The guard reads what is shown at every sync: a text found clean before
+  // is not looked through again (mitcad#6577), and a widget whose text
+  // changes to one with an identifier is found, also after a clean one.
+  qputenv("MITCAD_TEST_TEXT_GUARD", "1");
+  {
+    QLabel label(QStringLiteral("The face failed"));
+    label.show();
+    VisibleTextGuard::check(); // what other tests left shown, reported once
+    CHECK(VisibleTextGuard::check() == 0);
+    label.setText(QStringLiteral("The face F42 failed"));
+    CHECK(VisibleTextGuard::check() == 1);
+    CHECK(VisibleTextGuard::check() == 0); // reported once
+    label.setText(QStringLiteral("The face failed"));
+    CHECK(VisibleTextGuard::check() == 0);
+    label.setText(QStringLiteral("The face F43 failed"));
+    CHECK(VisibleTextGuard::check() == 1);
+  }
+  qunsetenv("MITCAD_TEST_TEXT_GUARD");
+
   // The selection card's words for sketch items, from the sketch query.
   const QString key = QStringLiteral("r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}");
   const QJsonObject sketch{
@@ -122,6 +143,10 @@ int visibleTextTests() {
                               {QStringLiteral("type"), QStringLiteral("length")},
                               {QStringLiteral("value"), QStringLiteral("d1")},
                               {QStringLiteral("measured"), 50.0}}}},
+      {QStringLiteral("derived_offset_labels"),
+       QJsonArray{QJsonObject{{QStringLiteral("offset"), QStringLiteral("k8")},
+                              {QStringLiteral("value"), QStringLiteral("d2")},
+                              {QStringLiteral("measured"), 7.0}}}},
       {QStringLiteral("regions"), QJsonArray{QJsonObject{{QStringLiteral("key"), key},
                                                          {QStringLiteral("area"), 1200.0},
                                                          {QStringLiteral("perimeter"), 140.0}}}}};
@@ -161,6 +186,11 @@ int visibleTextTests() {
   shown = card(SelectKind::SketchDimension, QStringLiteral("k7"));
   CHECK(shown.title == QStringLiteral("Dimension d1 in Sketch3"));
   CHECK(shown.measurements.contains(QStringLiteral("Value: <b>50 mm")));
+  CHECK(clean(shown));
+  // The distance label of an offset without a dimension (mitcad#7206).
+  shown = card(SelectKind::SketchDimension, QStringLiteral("k8"));
+  CHECK(shown.title == QStringLiteral("Dimension d2 in Sketch3"));
+  CHECK(shown.measurements.contains(QStringLiteral("Value: <b>7 mm")));
   CHECK(clean(shown));
   // In a design in cm (mitcad#2787): the same items in the design's unit.
   const auto cardIn = [&](SelectKind kind, const QString& item, const QString& unit) {

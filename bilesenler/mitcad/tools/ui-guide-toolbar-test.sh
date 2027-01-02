@@ -30,14 +30,14 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-guide-checks.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-guide-toolbar.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-guide-toolbar.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/guide-toolbar.mitcad-ui
 "$cli" run "$here/ui-scripts/workspaces.json" --save "$work/guide.mitcad" || exit 1
 ui_start_display
 
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   ui_start_app --ui=qt --no-mcp --chrome=$layout --open "$work/guide.mitcad"
   for _ in $(seq 1 900); do
     kill -0 "$UI_RUNNER" 2> /dev/null || break
@@ -68,6 +68,5 @@ for layout in floating docked; do
   result=$(guide_clear "$UI_LOG" timeline)
   [ "${result%% *}" = ok ] || ui_fail "the callout covers the timeline ($layout): $result"
   echo "ok   the callout clear of the timeline ($layout): ${result#ok }"
-  cp -f "$UI_LOG" "$work/$layout.log"
 done
 ui_finish 'UI guide steps on the toolbar'

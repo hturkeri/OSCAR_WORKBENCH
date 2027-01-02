@@ -26,7 +26,9 @@
 //!
 //! Constraints and dimensions on the removed point go with it, as does a
 //! tangent or smooth constraint at a removed end (its `at` names the
-//! point); the others stay.
+//! point). So do those on a tangent handle the spline no longer has: the
+//! point that becomes an open one's end has no handle beyond it
+//! (mitcad#6586). The others stay.
 
 use std::collections::BTreeSet;
 
@@ -53,9 +55,8 @@ impl SketchEdit<'_> {
             EntityKind::Spline { .. } | EntityKind::FittedSpline { .. }
         ) {
             return Err(format!(
-                "c{} is a {}: points are inserted into splines only",
-                id.0,
-                kind.type_name()
+                "c{} is not a spline: points are inserted into splines only",
+                id.0
             ));
         }
         self.shape_editable(id)?;
@@ -233,9 +234,8 @@ impl SketchEdit<'_> {
             EntityKind::Spline { control, .. } => control.clone(),
             _ => {
                 return Err(format!(
-                    "c{} is a {}: points are removed from splines only",
-                    id.0,
-                    kind.type_name()
+                    "c{} is not a spline: points are removed from splines only",
+                    id.0
                 ));
             }
         };
@@ -318,6 +318,7 @@ impl SketchEdit<'_> {
         // anywhere or holds an end it shares with the other curve, which
         // was refused above, so it stays.
         self.drop_entities(&BTreeSet::from([point]));
+        self.drop_lost_handles();
         Ok(())
     }
 

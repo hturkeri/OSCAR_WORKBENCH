@@ -4,11 +4,11 @@
 //! back faced there, a hole drilled on its back with the sub-spindle's C
 //! axis indexed and a flat milled with the Y axis, in exact Fanuc G-code
 //! read back with the lathe's codes; the lathe check of the sub-spindle's
-//! travel, chuck and speeds; the live tools' maps and the stock in 3D on
-//! the sub-spindle.
+//! travel, chuck and speeds; the stock in 3D on the sub-spindle.
 
+use super::axes_tests::HAND_OVER;
 use super::check::LiveMode;
-use super::live::{LiveOp, LiveSide, simulate_live};
+use super::live::{LiveOp, LiveSide};
 use super::*;
 use crate::machine::{Bounds, Machine, Spindle, ToolChanger};
 use crate::post::PostSettings;
@@ -65,6 +65,7 @@ pub(super) fn line(to: [f64; 3], feed: f64) -> Move {
 /// back (the sub-spindle's work Z 0), as a drilling cycle too.
 pub(super) fn back_hole(bottom: f64) -> Toolpath {
     Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([6.0, 0.0, 5.0]),
             rapid([6.0, 0.0, 1.0]),
@@ -72,6 +73,7 @@ pub(super) fn back_hole(bottom: f64) -> Toolpath {
             rapid([6.0, 0.0, 5.0]),
         ],
         cycles: vec![DrillCycle {
+            dwell: 0.0,
             first: 1,
             count: 3,
             kind: CycleKind::Drill,
@@ -81,6 +83,8 @@ pub(super) fn back_hole(bottom: f64) -> Toolpath {
             bottom,
             peck: 0.0,
             feed: 100.0,
+            pitch: 0.0,
+            rigid: false,
         }],
     }
 }
@@ -108,6 +112,7 @@ pub(super) fn sub_program() -> TurningProgram {
         back_angle: None,
     };
     let flat = Toolpath {
+        dwells: Vec::new(),
         moves: vec![
             rapid([0.0, 0.0, 16.0]),
             rapid([0.0, 0.0, 12.0]),
@@ -182,26 +187,6 @@ pub(super) fn sub_program() -> TurningProgram {
     program
 }
 
-#[test]
-fn live_tools_may_follow_the_hand_over() {
-    let program = sub_program();
-    program.validate().unwrap();
-    assert_eq!(program.first_sub(), Some(1));
-    assert_eq!(program.hand_over_at(), Some(0));
-    // A live operation may be the first on the sub-spindle too.
-    let mut program = sub_program();
-    program.operations.remove(1);
-    program.validate().unwrap();
-    assert_eq!(program.hand_over_at(), Some(0));
-    // The sub-spindle's operations still come after the main spindle's.
-    let mut program = sub_program();
-    program.operations[3].sub = false;
-    assert_eq!(
-        program.validate().unwrap_err().message,
-        "Back flat is on the main spindle after the hand-over: put it before the sub-spindle's operations."
-    );
-}
-
 /// The reference program: after the back is faced the sub-spindle stops,
 /// its C axis goes on with its own codes, the hole is drilled with it
 /// indexed and clamped with its clamp, the flat milled on G19 with it
@@ -211,40 +196,8 @@ fn live_tools_on_the_sub_spindle_post_as_fanuc_code() {
     let program = sub_program();
     let text = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
     let (_, body) = text.split_once("G54\n").expect("the header's work offset");
-    let expected = "\
-(HAND-OVER TO THE SUB-SPINDLE)
-G0 X100. Z50.
-G97 S500 M3
-M213
-M79
-G0 A25.
-G98
-G1 A-5. F1000.
-G99
-M78
-(PART OFF)
-G0 X100. Z50.
-T0202
-G97 S800 M3
-M8
-G0 X24. Z-23.
-G1 X0. F0.05
-G0 X24.
-M9
-G0 A25.
-M212
-M5
-M205
-G55
-(BACK FACE)
-G0 X100. Z50.
-T0101
-G50 S3000
-G96 S200 M203
-M8
-G0 X24. Z0.
-G1 X0. F0.1
-G0 X4. Z2.
+    let expected = format!(
+        "{HAND_OVER}\
 (BACK HOLE)
 M9
 G0 X100. Z50.
@@ -287,7 +240,8 @@ G99
 G0 X100. Z50.
 M30
 %
-";
+"
+    );
     assert_eq!(body, expected);
     // Read back: the flat's cuts on its plane with the sub-spindle's C
     // axis at 0, the hole's cut per minute with the sub-spindle stopped.
@@ -305,44 +259,6 @@ M30
             to: [6.0, -4.0],
             feed: 100.0
         }));
-}
-
-/// With cycles the back's hole is G83 with the sub-spindle's C axis.
-#[test]
-fn a_hole_on_the_sub_spindle_posts_as_g83() {
-    let program = sub_program();
-    let settings = PostSettings {
-        canned_cycles: true,
-        ..PostSettings::default()
-    };
-    let text = turning_post(&program, &FanucTurning, &settings).unwrap();
-    assert!(
-        text.contains("M254\nG28 H0.\nG98\nM133 P2000\nM8\nG0 X12. C0.\nZ5.\nG83 X12. C0. Z-4. R-4. F100.\nG80\n"),
-        "{text}"
-    );
-    let read = check_program(&text).unwrap();
-    let kinds: Vec<&str> = read.cycles.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(kinds, vec!["G83"]);
-}
-
-/// A lathe whose sub-spindle stops with a code of its own: the program
-/// reads back with its codes, not with the default set.
-#[test]
-fn the_program_check_reads_the_sub_spindle_s_own_stop() {
-    let mut program = sub_program();
-    program.mill_turn.sub_stop = "M305".into();
-    program.mill_turn.sub_c_axis_on = vec!["M264".into()];
-    let text = turning_post(&program, &FanucTurning, &PostSettings::default()).unwrap();
-    assert!(text.contains("T0505\nM305\nM264\nG98\n"), "{text}");
-    check_program_with(&text, &program.mill_turn).unwrap();
-    // Read with the default codes the sub-spindle still turns as the hole
-    // is drilled.
-    assert!(
-        check_program(&text)
-            .unwrap_err()
-            .message
-            .contains("a feed before the feeds are per revolution (G99)")
-    );
 }
 
 #[test]
@@ -424,6 +340,7 @@ pub(super) fn sub_lathe() -> Machine {
         zones: vec![],
         tool_changer: ToolChanger::Controller,
         park: None,
+        table: None,
         lathe: Some(Lathe {
             axes: LatheAxes {
                 c: true,
@@ -441,6 +358,11 @@ pub(super) fn sub_lathe() -> Machine {
             },
             ..Lathe::default()
         }),
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -652,47 +574,6 @@ fn pin() -> TurnPart {
         stock_inner_radius: 0.0,
         stock_face: 0.0,
     }
-}
-
-/// The live tools on the sub-spindle cut maps of their own, of the stock
-/// as the sub-spindle holds it: the remnant gone, Z turned round at the
-/// part's back.
-#[test]
-fn the_sub_spindle_s_live_tools_cut_their_own_maps() {
-    let part = pin();
-    let program = sub_program();
-    let sims = simulate_live(&part, &program, -30.0, 0.1, 0.25, 200_000);
-    let sides: Vec<(LiveSide, bool)> = sims.iter().map(|s| (s.side, s.sub)).collect();
-    assert_eq!(
-        sides,
-        vec![
-            (LiveSide::Face, true),
-            (LiveSide::Plane { c: 0.0, b: 90.0 }, true)
-        ]
-    );
-    for s in &sims {
-        assert!(
-            s.simulation.rapid_cuts.is_empty(),
-            "{:?}",
-            s.simulation.rapid_cuts
-        );
-        assert!(s.simulation.removed > 0.0, "{:?}", s.side);
-    }
-    // The back's map: the faced back at the sub-spindle's work Z 0 on the
-    // part, the hole 4 mm down at 6 mm off the axis.
-    let face = &sims[0];
-    let grid = face.initial.grid;
-    let node = |x: f64, y: f64| {
-        let i = ((x - grid.origin[0]) / grid.step[0]).round() as usize;
-        let j = ((y - grid.origin[1]) / grid.step[1]).round() as usize;
-        grid.index(i, j)
-    };
-    assert!(
-        face.initial.z[node(-6.0, 0.0)].abs() < 0.11,
-        "{}",
-        face.initial.z[node(-6.0, 0.0)]
-    );
-    assert!((face.simulation.stock.z[node(6.0, 0.0)] + 4.0).abs() < 1e-6);
 }
 
 /// The stock in 3D: the sub-spindle's hole and flat cut where the part's

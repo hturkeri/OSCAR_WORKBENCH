@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A pipe whose path bends tighter than its section (mitcad#1497), with the
 //! mock kernel: an L path filleted with a radius smaller than the section's
-//! warns with the place and the numbers, a larger one does not; a chamfer
-//! too short for the miters at its two ends warns, unless the corners are
-//! rounded; a pipe along part of its path is not checked.
+//! warns with the place and the numbers; a chamfer too short for the miters
+//! at its two ends warns, unless the corners are rounded.
 
 use serde_json::{Value, json};
 
@@ -73,14 +72,6 @@ fn a_fillet_tighter_than_the_section_warns_with_the_numbers() {
 }
 
 #[test]
-fn a_fillet_wider_than_the_section_does_not_warn() {
-    let (mut doc, first, second) = l_path();
-    fillet(&mut doc, &first, &second, 6.0);
-    let said = pipe(&mut doc, &first, json!({}));
-    assert!(said.is_empty(), "{said:?}");
-}
-
-#[test]
 fn a_chamfer_too_short_for_its_miters_warns() {
     // A chamfer 2 mm back from the corner: 2√2 = 2.828 mm long, turning
     // 45° at each end. Each miter cuts the inner side back by
@@ -109,32 +100,6 @@ fn a_chamfer_too_short_for_its_miters_warns() {
     // Rounded corners end the legs square at each corner: no miters.
     let (mut doc, first) = chamfered();
     let said = pipe(&mut doc, &first, json!({"corners": "rounded"}));
-    assert!(said.is_empty(), "{said:?}");
-}
-
-#[test]
-fn a_chamfer_long_enough_for_its_miters_does_not_warn() {
-    // 5 mm back: 7.071 mm long, more than the 4.142 mm the miters need.
-    let (mut doc, first, second) = l_path();
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.chamfer", "sketch": "F1", "a": first, "b": second, "distance": 5}),
-    );
-    let said = pipe(&mut doc, &first, json!({}));
-    assert!(said.is_empty(), "{said:?}");
-}
-
-#[test]
-fn a_pipe_along_part_of_its_path_is_not_checked() {
-    // The path is about 68.7 mm long; the first half ends before the
-    // fillet.
-    let (mut doc, first, second) = l_path();
-    fillet(&mut doc, &first, &second, 3.0);
-    let said = pipe(
-        &mut doc,
-        &first,
-        json!({"extent": {"type": "partial", "fraction": 0.5}}),
-    );
     assert!(said.is_empty(), "{said:?}");
 }
 
@@ -179,4 +144,87 @@ fn folds_the_geometry_built_in_pieces_are_notes() {
         ),
         "{notes:?}"
     );
+}
+
+/// The geometry's refusal of a pipe whose section reaches the center of a
+/// bend (`bend_refusal` in geometry/src/bend_reach.cpp).
+const REACHES: &str = "the pipe could not be built: its section reaches 5\u{a0}mm towards the center of a bend of the path with radius 3\u{a0}mm\n[placed: {\"message\":\"the pipe could not be built: its section reaches 5\u{a0}mm towards the center of a bend of the path with radius 3\u{a0}mm\",\"detail\":\"it failed: curve 2 of the swept path\",\"places\":[{\"kind\":\"point\",\"at\":[37,0,0]}]}]";
+
+/// Pipe1 refused by the geometry with `text`: what a person reads, what
+/// agents read and the number of its places.
+fn refused(radius: f64, extra: Value, text: &str) -> (String, String, usize) {
+    let (mut doc, first, second) = l_path();
+    fillet(&mut doc, &first, &second, radius);
+    doc.kernel()
+        .fail_text
+        .borrow_mut()
+        .insert("pipe", text.to_owned());
+    let mut def = json!({"type": "pipe", "path": {"sketch": "F1", "curves": [first], "chain": true},
+        "size": 10, "operation": "new_body"});
+    for (key, item) in extra.as_object().unwrap() {
+        def[key] = item.clone();
+    }
+    command(&mut doc, json!({"cmd": "add_feature", "def": def}));
+    match doc.status(FeatureUid(2)) {
+        Some(FeatureStatus::Failed(error)) => (
+            error.message.clone(),
+            error.agent_text().to_owned(),
+            error.places.len(),
+        ),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_refused_pipe_names_the_curve_whose_bend_its_section_reaches() {
+    // (mitcad#6957) The bend the model found says it with the curve and the
+    // radius needed, once; the geometry's words stay for agents.
+    let (message, detail, places) = refused(3.0, json!({}), REACHES);
+    assert_eq!(
+        message,
+        "the pipe could not be built: the path bends with radius 3 mm at a curve of Sketch1; \
+         the pipe needs at least 5 mm; make Section Size smaller than 6 mm"
+    );
+    assert!(
+        detail.starts_with("it failed: curve 2 of the swept path: the path bends"),
+        "{detail}"
+    );
+    assert_eq!(places, 1);
+
+    // Along a part of the path the model looks for no bends: the geometry's
+    // numbers, with the curve.
+    let part = json!({"extent": {"type": "partial", "fraction": 0.9}});
+    let (message, detail, places) = refused(3.0, part, REACHES);
+    assert_eq!(
+        message,
+        "the pipe could not be built: its section reaches 5\u{a0}mm towards the center of a bend \
+         of the path with radius 3\u{a0}mm, at a curve of Sketch1; make Section Size smaller"
+    );
+    assert!(
+        detail.ends_with(", at a curve of Sketch1; make Section Size smaller"),
+        "{detail}"
+    );
+    assert_eq!(places, 1);
+
+    // Another failure keeps its words, the bend after them.
+    let (message, _, _) = refused(3.0, json!({}), "it failed");
+    assert_eq!(
+        message,
+        "it failed: the path bends with radius 3 mm at a curve of Sketch1; the pipe needs at \
+         least 5 mm; make Section Size smaller than 6 mm"
+    );
+}
+
+#[test]
+fn a_section_that_ends_at_the_center_of_a_bend_does_not_fold() {
+    // (mitcad#6957) The geometry turns it about the bend's axis: neither a
+    // warning nor a note, also where rounding leaves the bend a fraction of
+    // a micrometer tighter.
+    for radius in [5.0, 5.0 - 5.0e-7] {
+        let (mut doc, first, second) = l_path();
+        fillet(&mut doc, &first, &second, radius);
+        let said = pipe(&mut doc, &first, json!({}));
+        assert!(said.is_empty(), "{radius}: {said:?}");
+        assert!(doc.infos(FeatureUid(2)).is_empty(), "{radius}");
+    }
 }

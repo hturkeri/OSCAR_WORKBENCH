@@ -9,6 +9,7 @@
 #include "../framework/ModelShapes.hpp"
 #include "CommandFactories.hpp"
 #include "CommandSupport.hpp"
+#include "PatternOptions.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -30,30 +31,6 @@ auto sourceMode(const char* type) {
   return [type](const CommandState& state) {
     return state.choice(QStringLiteral("object_type")) == QLatin1String(type);
   };
-}
-
-// The same first placement the viewport uses for a component's sketches.
-QString displayedContext(const CommandContext& context, const QString& component) {
-  if (component == QStringLiteral("C0")) {
-    return QString();
-  }
-  const QJsonObject assembly = context.queryObject({{"query", "components"}});
-  std::function<QString(const QJsonArray&, const QString&)> find = [&](const QJsonArray& level, const QString& parent) {
-    for (const QJsonValue& value : level) {
-      const QJsonObject occurrence = value.toObject();
-      const QString uid = occurrence.value(QStringLiteral("uid")).toString();
-      const QString path = parent.isEmpty() ? uid : parent + QLatin1Char('/') + uid;
-      if (occurrence.value(QStringLiteral("component")).toString() == component) {
-        return path;
-      }
-      const QString child = find(occurrence.value(QStringLiteral("children")).toArray(), path);
-      if (!child.isEmpty()) {
-        return child;
-      }
-    }
-    return QString();
-  };
-  return find(assembly.value(QStringLiteral("occurrences")).toArray(), QString());
 }
 
 QJsonObject pointReference(const SelectionItem& item) {
@@ -82,8 +59,10 @@ CommandDef pointPatternCommand(const CommandContext& context) {
       choiceInput(QStringLiteral("object_type"), QObject::tr("Pattern Type"),
                   {{QStringLiteral("bodies"), QStringLiteral("Bodies")},
                    {QStringLiteral("features"), QStringLiteral("Features")},
-                   {QStringLiteral("components"), QStringLiteral("Components")}}, QStringLiteral("bodies")),
+                   {QStringLiteral("components"), QStringLiteral("Components")}}, QStringLiteral("bodies"))
+          .withTooltip(QObject::tr("What is copied to the points: bodies, features or components")),
       selectionInput(QStringLiteral("bodies"), QObject::tr("Objects"), SelectKind::Body, 1, 0)
+          .withTooltip(QObject::tr("The bodies to copy to each target point"))
           .withVisible(sourceMode("bodies")),
       selectionInput(QStringLiteral("features"), QObject::tr("Objects"), SelectKind::Feature | SelectKind::Face, 1, 0)
           .withTooltip(QObject::tr("Features in the timeline, or a face a feature made"))
@@ -112,12 +91,17 @@ CommandDef pointPatternCommand(const CommandContext& context) {
             }
           }),
       selectionInput(QStringLiteral("anchor"), QObject::tr("Anchor Point"), kPointKinds, 1, 1)
+          .withTooltip(QObject::tr("The point of the objects that goes to each target point"))
           .withVisible([](const CommandState& state) { return state.choice(QStringLiteral("anchor_mode")) == QStringLiteral("selected"); }),
       choiceInput(QStringLiteral("compute"), QObject::tr("Compute Option"),
                   {{QStringLiteral("adjust"), QStringLiteral("Adjust")},
                    {QStringLiteral("identical"), QStringLiteral("Identical")},
                    {QStringLiteral("optimized"), QStringLiteral("Optimized")}}, QStringLiteral("adjust"))
+          .withTooltip(QObject::tr("Adjust computes each copy where it is; Identical moves the "
+                                   "original's result"))
           .withVisible(sourceMode("features")),
+      // Join (mitcad#5483): as the other patterns'.
+      patternOperationInput(QObject::tr("Join the copies to their original body where they touch")),
       textInput(QStringLiteral("context"), QString()).withVisible([](const CommandState&) { return false; }),
   };
   def.enabled = [&context] { return hasBodies(context); };
@@ -130,7 +114,8 @@ CommandDef pointPatternCommand(const CommandContext& context) {
       }
     }
     const QString component = model.queryObject({{"query", "components"}}).value(QStringLiteral("active")).toString(QStringLiteral("C0"));
-    state.setText(QStringLiteral("context"), displayedContext(model, component));
+    // Where the view shows the active component (mitcad#6481).
+    state.setText(QStringLiteral("context"), seenOccurrence(component, model));
   };
   def.build = [](const CommandState& state, const CommandContext&) {
     Built result;
@@ -174,12 +159,18 @@ CommandDef pointPatternCommand(const CommandContext& context) {
     if (mode == QStringLiteral("features")) {
       result.def.insert(QStringLiteral("compute"), state.choice(QStringLiteral("compute")));
     }
+    // Join of bodies writes `combine` (mitcad#5483).
+    setPatternOperation(result.def, mode, state.choice(QStringLiteral("operation")));
     return result;
   };
   def.load = [](const QJsonObject& feature, CommandState& state, const CommandContext& model) {
     const QString component = model.queryObject({{"query", "feature"}, {"uid", feature.value(QStringLiteral("uid"))}})
                                   .value(QStringLiteral("component")).toString(QStringLiteral("C0"));
-    const QString local = feature.value(QStringLiteral("context")).toString(displayedContext(model, component));
+    // One without a context is seen at the first occurrence, shown or
+    // hidden, as the model takes it.
+    const QJsonValue stored = feature.value(QStringLiteral("context"));
+    const QString local =
+        stored.isString() ? stored.toString() : firstOccurrencePath(componentsOf(model), component);
     state.setText(QStringLiteral("context"), local);
     const QJsonObject objects = feature.value(QStringLiteral("objects")).toObject();
     const QString mode = objects.value(QStringLiteral("type")).toString();
@@ -203,6 +194,7 @@ CommandDef pointPatternCommand(const CommandContext& context) {
       state.setItems(QStringLiteral("anchor"), {pointItem(anchor, local, model)});
     }
     state.setChoice(QStringLiteral("compute"), feature.value(QStringLiteral("compute")).toString(QStringLiteral("adjust")));
+    state.setChoice(QStringLiteral("operation"), patternOperationOf(feature));
   };
   def.canEdit = [&context](const QJsonObject& feature) {
     const auto showable = [&context](const QJsonValue& point) {

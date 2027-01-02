@@ -7,6 +7,9 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -22,12 +25,68 @@ const Selection kNoItems;
 // ---------------------------------------------------------------------------
 // CommandContext
 
+QueryAnswer CommandContext::queryAnswer(const QJsonObject& request) const {
+  const QJsonValue value = query(request);
+  const QJsonDocument document = value.isArray() ? QJsonDocument(value.toArray()) : QJsonDocument(value.toObject());
+  return {value, value.isArray() || value.isObject() ? document.toJson(QJsonDocument::Compact) : QByteArray()};
+}
+
 QJsonArray CommandContext::queryArray(const QString& name) const {
   return query({{QStringLiteral("query"), name}}).toArray();
 }
 
 QJsonObject CommandContext::queryObject(const QJsonObject& request) const {
   return query(request).toObject();
+}
+
+void CommandContext::readAside(const QJsonObject& request, std::function<void(const QJsonValue& answer)> done) const {
+  QJsonValue answer;
+  try {
+    answer = query(request);
+  } catch (const std::exception&) {
+    answer = QJsonValue(); // nothing to list
+  }
+  done(answer);
+}
+
+CommandContext::SketchFacts& CommandContext::sketchFacts(const QString& sketch) const {
+  const std::optional<ModelState> state = modelState();
+  if (!state || !m_sketchFactsState || !(*m_sketchFactsState == *state)) {
+    m_sketchFacts.clear();
+    m_sketchFactsState = state;
+  }
+  return m_sketchFacts[sketch];
+}
+
+CommandContext::HandleFacts* CommandContext::handleFacts() const {
+  if (!m_handleFactsUsed) {
+    return nullptr;
+  }
+  const std::optional<ModelState> state = modelState();
+  if (!state) {
+    m_handleFacts.reset();
+    return nullptr;
+  }
+  if (!m_handleFacts || !m_handleFactsState || !(*m_handleFactsState == *state)) {
+    m_handleFacts.emplace();
+    m_handleFactsState = state;
+  }
+  return &*m_handleFacts;
+}
+
+CommandContext::KeptHandleFacts::KeptHandleFacts(const CommandContext& context, bool held)
+    : m_context(context), m_held(held), m_before(context.m_handleFactsUsed) {
+  if (!held) {
+    context.forgetHandleFacts();
+  }
+  context.m_handleFactsUsed = true;
+}
+
+CommandContext::KeptHandleFacts::~KeptHandleFacts() {
+  m_context.m_handleFactsUsed = m_before;
+  if (!m_held) {
+    m_context.forgetHandleFacts();
+  }
 }
 
 QString CommandContext::bodyName(const QString& uid) const {
@@ -176,6 +235,20 @@ bool InputDef::takesIn(const SelectionItem& item, const CommandState& state) con
     return true;
   }
   return alsoTakes.testFlag(item.kind) && convert && acceptsIn(convert(item), state);
+}
+
+QString valueKindKey(ValueKind kind) {
+  switch (kind) {
+  case ValueKind::Angle:
+    return QStringLiteral("angle");
+  case ValueKind::Unitless:
+    return QStringLiteral("unitless");
+  case ValueKind::Ratio:
+    return QStringLiteral("ratio");
+  case ValueKind::Length:
+    break;
+  }
+  return QStringLiteral("length");
 }
 
 InputDef selectionInput(const QString& id, const QString& label, SelectFilter filter, int min,
@@ -350,7 +423,97 @@ void placeRow(QHash<QString, T>& values, const QString& list, int from, int to) 
   values = placed;
 }
 
+// Makes room for a row at `at`: the rows from there on move up by one
+// (mitcad#7196).
+template <typename T>
+void openRow(QHash<QString, T>& values, const QString& list, int at) {
+  const QString prefix = list + QLatin1Char('.');
+  QHash<QString, T> shifted;
+  for (auto it = values.cbegin(); it != values.cend(); ++it) {
+    const QString& key = it.key();
+    const int dot = key.startsWith(prefix) ? static_cast<int>(key.indexOf(QLatin1Char('.'), prefix.size())) : -1;
+    bool number = false;
+    const int row = dot < 0 ? -1 : key.mid(prefix.size(), dot - prefix.size()).toInt(&number);
+    shifted.insert(number && row >= at ? prefix + QString::number(row + 1) + key.mid(dot) : key, it.value());
+  }
+  values = shifted;
+}
+
+// CommandState::copyInputs for one kind of what a state has.
+template <typename T>
+void copyKeys(QHash<QString, T>& to, QHash<QString, T> from, const QString& fromPrefix, const QString& toPrefix,
+              const std::function<bool(const QString&)>& takes) {
+  const auto taken = [&takes](const QString& key, const QString& prefix) {
+    return key.startsWith(prefix) && takes(key.mid(prefix.size()));
+  };
+  QStringList gone;
+  for (auto it = to.cbegin(); it != to.cend(); ++it) {
+    if (taken(it.key(), toPrefix)) {
+      gone << it.key();
+    }
+  }
+  for (const QString& key : std::as_const(gone)) {
+    to.remove(key);
+  }
+  for (auto it = from.cbegin(); it != from.cend(); ++it) {
+    if (taken(it.key(), fromPrefix)) {
+      to.insert(toPrefix + it.key().mid(fromPrefix.size()), it.value());
+    }
+  }
+}
+
 } // namespace
+
+void CommandState::insertRow(const QString& list, int at) {
+  const QString full = key(list);
+  const int count = m_rows.value(full);
+  if (at < 0 || at > count) {
+    return;
+  }
+  openRow(m_items, full, at);
+  openRow(m_texts, full, at);
+  openRow(m_objects, full, at);
+  openRow(m_expressions, full, at);
+  openRow(m_values, full, at);
+  openRow(m_parameters, full, at);
+  openRow(m_parameterTips, full, at);
+  openRow(m_itemsTexts, full, at);
+  openRow(m_itemWords, full, at);
+  openRow(m_itemsWords, full, at);
+  openRow(m_missing, full, at);
+  openRow(m_pickNotices, full, at);
+  openRow(m_choices, full, at);
+  openRow(m_checks, full, at);
+  openRow(m_rows, full, at); // the rows of a list in a row
+  m_rows[full] = count + 1;
+}
+
+void CommandState::copyInputs(const CommandState& from, const QString& fromPrefix, const QString& toPrefix,
+                              const std::function<bool(const QString& key)>& takes) {
+  // (Each of `from`'s tables is copied before this one's changes: they may
+  // be the same state's.)
+  copyKeys(m_items, from.m_items, fromPrefix, toPrefix, takes);
+  copyKeys(m_texts, from.m_texts, fromPrefix, toPrefix, takes);
+  copyKeys(m_objects, from.m_objects, fromPrefix, toPrefix, takes);
+  copyKeys(m_expressions, from.m_expressions, fromPrefix, toPrefix, takes);
+  copyKeys(m_values, from.m_values, fromPrefix, toPrefix, takes);
+  copyKeys(m_parameters, from.m_parameters, fromPrefix, toPrefix, takes);
+  copyKeys(m_parameterTips, from.m_parameterTips, fromPrefix, toPrefix, takes);
+  copyKeys(m_itemsTexts, from.m_itemsTexts, fromPrefix, toPrefix, takes);
+  copyKeys(m_itemWords, from.m_itemWords, fromPrefix, toPrefix, takes);
+  copyKeys(m_itemsWords, from.m_itemsWords, fromPrefix, toPrefix, takes);
+  copyKeys(m_missing, from.m_missing, fromPrefix, toPrefix, takes);
+  copyKeys(m_pickNotices, from.m_pickNotices, fromPrefix, toPrefix, takes);
+  copyKeys(m_choices, from.m_choices, fromPrefix, toPrefix, takes);
+  copyKeys(m_checks, from.m_checks, fromPrefix, toPrefix, takes);
+  copyKeys(m_rows, from.m_rows, fromPrefix, toPrefix, takes);
+}
+
+void CommandState::forgetParameters(const std::function<bool(const QString& key)>& takes) {
+  const auto taken = [&takes](QHash<QString, QString>::iterator entry) { return takes(entry.key()); };
+  m_parameters.removeIf(taken);
+  m_parameterTips.removeIf(taken);
+}
 
 void CommandState::moveRow(const QString& list, int from, int to) {
   const QString full = key(list);
@@ -369,8 +532,10 @@ void CommandState::moveRow(const QString& list, int from, int to) {
   placeRow(m_itemWords, full, from, to);
   placeRow(m_itemsWords, full, from, to);
   placeRow(m_missing, full, from, to);
+  placeRow(m_pickNotices, full, from, to);
   placeRow(m_choices, full, from, to);
   placeRow(m_checks, full, from, to);
+  placeRow(m_rows, full, from, to);
 }
 
 void CommandState::removeRow(const QString& list, int index) {
@@ -386,8 +551,10 @@ void CommandState::removeRow(const QString& list, int index) {
   dropRow(m_itemWords, full, index);
   dropRow(m_itemsWords, full, index);
   dropRow(m_missing, full, index);
+  dropRow(m_pickNotices, full, index);
   dropRow(m_choices, full, index);
   dropRow(m_checks, full, index);
+  dropRow(m_rows, full, index);
   m_rows[full] = std::max(0, m_rows.value(full) - 1);
 }
 
@@ -508,6 +675,69 @@ bool CommandDef::completedBy(const Selection& selection, bool creation) const {
     return item.kind == SelectKind::Face || item.kind == SelectKind::Plane;
   });
   return !(creation && places);
+}
+
+bool builtAsks(const QVector<InputDef>& inputs, const CommandState& state, const Built& built) {
+  if (built.asks) {
+    return true;
+  }
+  if (built.error.isEmpty() || built.input.isEmpty()) {
+    return false;
+  }
+  const auto waits = [&state, &built](const InputDef& input) {
+    return input.type == InputDef::Type::Selection && state.items(built.input).isEmpty();
+  };
+  for (const InputDef& input : inputs) {
+    if (input.visible && !input.visible(state)) {
+      continue; // a hidden row is not one the user can pick in
+    }
+    if (input.type != InputDef::Type::List) {
+      if (input.id == built.input) {
+        return waits(input);
+      }
+      continue;
+    }
+    for (int i = 0; i < state.rows(input.id); ++i) {
+      for (const InputDef& child : input.children) {
+        if (CommandState::rowKey(input.id, i, child.id) != built.input) {
+          continue;
+        }
+        const CommandState row = state.row(input.id, i);
+        return (!child.visible || child.visible(row)) && waits(child);
+      }
+    }
+  }
+  return false;
+}
+
+QVector<ChoiceListEntry> choiceListEntries(const InputDef& input, const CommandState& state) {
+  const QString current = state.choice(input.id);
+  std::set<QString> listed;
+  if (input.choicesFor) {
+    for (const auto& option : input.choicesFor(state)) {
+      listed.insert(option.first);
+    }
+  }
+  QVector<ChoiceListEntry> entries;
+  for (const auto& [value, label] : input.choices) {
+    if ((input.choicesFor && listed.count(value) == 0) ||
+        (input.choiceOffered && value != current && !input.choiceOffered(state, value))) {
+      continue;
+    }
+    entries.append({value, input.choiceListNames.value(value, label), label,
+                    input.choiceRefused ? input.choiceRefused(state, value) : QString()});
+  }
+  return entries;
+}
+
+int choiceListIndex(const InputDef& input, const QVector<ChoiceListEntry>& entries, const CommandState& state) {
+  const QString current = state.choice(input.id);
+  for (int i = 0; i < entries.size(); ++i) {
+    if (entries.at(i).value == current) {
+      return i;
+    }
+  }
+  return input.choicesFor && !entries.isEmpty() ? 0 : -1;
 }
 
 } // namespace mitcad

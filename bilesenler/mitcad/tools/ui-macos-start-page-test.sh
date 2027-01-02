@@ -37,7 +37,7 @@ frontend=${4:-qt}
 case "$frontend" in qt|native) ;; *) echo 'expected qt or native' >&2; exit 2 ;; esac
 command -v git > /dev/null || { echo "FAIL: git is required" >&2; exit 2; }
 UI_TIMEOUT=240
-export MITCAD_TEST_WORK=$UI_ROOT/files MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$UI_ROOT/files
 mkdir -p "$MITCAD_TEST_WORK" "$UI_ROOT/remotes"
 setup() {
   "$cli" "$@" >> "$UI_OUT/setup.log" 2>&1 || { cat "$UI_OUT/setup.log" >&2; echo "FAIL: mitcad-cli $*"; exit 1; }
@@ -95,7 +95,7 @@ text = text.replace(click, "native-choice native.workspaces Start")
 start.write_text(text)
 text = (scripts / "start-page-off.mitcad-ui").read_text()
 start_coordinate = "expect-ever '^Ribbon tab START at ' 10"
-solid_coordinate = ("mark\nleave-start-page\nwait-log '^Ribbon tab shown: SOLID$' 10\n"
+solid_coordinate = ("mark\ncommand view.fit\nwait-log '^Ribbon tab shown: SOLID$' 10\n"
                     "wait-log '^Start page hidden$' 10\nexpect-ever '^Ribbon tab SOLID at ' 10")
 assert text.count(start_coordinate) == text.count(solid_coordinate) == 1
 # A kept "off" is not read (mitcad#2344): the page shows at launch, the

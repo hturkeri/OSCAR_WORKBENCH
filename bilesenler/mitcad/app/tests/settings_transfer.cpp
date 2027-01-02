@@ -6,21 +6,26 @@
 // windows.mitcad-settings) read on any platform, a newer settings version
 // and a file that is no settings file refused, and an import's plan: the
 // groups replaced, keys of no group never written, missing folders and
-// programs skipped and listed.
+// programs skipped and listed. The settings with a control in Preferences
+// and the choices remembered elsewhere that a file left out before
+// (mitcad#6470).
 #include "UnitTests.hpp"
 #include "framework/SettingsTransfer.hpp"
 
 #include <cstdio>
 
 #include <QByteArray>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QVariant>
 
 namespace {
 
@@ -53,11 +58,22 @@ void groupTests() {
   CHECK(settingsGroupOf(text("documents/openInCurrentWindow")) == text("preferences"));
   // Quit MitCad when the last design is closed (mitcad#2142).
   CHECK(settingsGroupOf(text("documents/quitOnLastClose")) == text("preferences"));
+  CHECK(settingsGroupOf(text("documents/lockDesigns")) == text("preferences"));
   CHECK(settingsGroupOf(text("documents/newDesignSave")) == text("preferences"));
+  // Follow the initial folder (mitcad#7912).
+  CHECK(settingsGroupOf(text("documents/followInitialFolder")) == text("preferences"));
+  // Idle after (mitcad#6378).
+  CHECK(settingsGroupOf(text("documents/idleMinutes")) == text("preferences"));
+  // Ground first component (mitcad#6033).
+  CHECK(settingsGroupOf(text("documents/groundFirstComponent")) == text("preferences"));
+  // Default material (mitcad#6570).
+  CHECK(settingsGroupOf(text("documents/newDesignMaterial")) == text("preferences"));
   CHECK(settingsGroupOf(text("autosave/minutes")) == text("preferences"));
   CHECK(settingsGroupOf(text("view/navigationScheme")) == text("navigation"));
   CHECK(settingsGroupOf(text("view/spaceMouseLockHorizon")) == text("navigation"));
+  CHECK(settingsGroupOf(text("view/spaceMouseAxesAction")) == text("navigation")); // mitcad#6563
   CHECK(settingsGroupOf(text("view/navigationBar")) == text("preferences"));
+  CHECK(settingsGroupOf(text("view/orientationCube")) == text("preferences")); // mitcad#5428
   CHECK(settingsGroupOf(text("shortcuts/view.iso")) == text("shortcuts"));
   CHECK(settingsGroupOf(text("shortcuts.sketch/sketch.line")) == text("shortcuts"));
   CHECK(settingsGroupOf(text("navigationBarPins")) == text("pins"));
@@ -255,6 +271,8 @@ void dockLayoutTests(const QString& folder) {
   CHECK(settingsGroupOf(text("dockLayout/browserDock/area")) == text("layout"));
   // View › Panels › Timeline's choice (mitcad#3663).
   CHECK(settingsGroupOf(text("view/timelineHidden")) == text("layout"));
+  // The command search's dragged width (mitcad#4112).
+  CHECK(settingsGroupOf(text("commandSearch/width")) == text("layout"));
   CHECK(settingsGroupOf(text("dockLayout/")).isEmpty());
   CHECK(settingsGroupOf(text("dockState/state")).isEmpty());
   CHECK(settingsGroupOf(text("dockState/floating/chatDock/screen")).isEmpty());
@@ -299,6 +317,7 @@ void dockLayoutTests(const QString& folder) {
   to.setValue(text("projects/panelTopBar"), false);
   to.setValue(text("dockLayout/browserDock/area"), text("left"));
   to.setValue(text("dockLayout/chatDock/area"), text("left"));
+  to.setValue(text("dockLayout/timelineDock/shown"), true); // the file's false goes over it
   to.setValue(text("dockState/state"), QByteArray("here"));
   const SettingsImportPlan plan = planSettingsImport(read, read.groups, to);
   CHECK(settingsImportCarriesDockLayout(plan));
@@ -353,6 +372,117 @@ void dockLayoutTests(const QString& folder) {
   CHECK(!kept.contains(QLatin1String(kDockLayoutImportedKey)));
 }
 
+// The settings a file left out (mitcad#6470): ten with a control in
+// Preferences and the choices remembered in menus, panels and dialogs. Each
+// goes to the file and is taken from it; a file of an earlier version,
+// without them, leaves this computer's as they are.
+void rememberedChoiceTests(const QString& folder) {
+  using namespace mitcad;
+  // Each with a value that is not its default.
+  const QMap<QString, QVariant> chosen = {
+      {text("view/quick_snapshot_format"), text("jpeg")},
+      {text("panels/extrudeDropDowns"), true},
+      {text("sketch/angleDecimals"), 3},
+      {text("sketch/trimAngleZeros"), true},
+      {text("sketch/trimLengthZeros"), true},
+      {text("drawing/previewViewsWhilePlacing"), false},
+      {text("assembly/jointNamesByType"), true},
+      {text("assembly/jointNamesFollowType"), true},
+      {text("assembly/motionLinkNamesByType"), true},
+      {text("assembly/motionLinkNamesFollowType"), true},
+      // Outside Preferences.
+      {text("view/sketchesThroughBodies"), false},
+      {text("view/selectionThroughBodies"), false},
+      {text("view/bodyCycleStep"), text("focused")},
+      {text("timeline/subcomponents"), false},
+      {text("start/compactList"), true},
+      {text("start/browseView"), text("tree")},
+      {text("measure/show_other_unit"), true},
+      {text("measure/show_components"), false},
+      {text("curvatureComb/teeth"), 40},
+      {text("import/boardBomExcluded"), true},
+      {text("import/boardCopper"), true},
+      {text("import/boardHoles"), text("mounting")},
+      {text("import/boardSilkscreen"), true},
+      {text("import/boardStandIns"), false},
+      {text("import/designsLinked"), false},
+      {text("import/iamPartsHistory"), false},
+      {text("insertMesh/convertToSolid"), true},
+      {text("insertMesh/moveToOrigin"), true},
+      {text("print/advancedSettings"), true},
+      {text("print_analysis/walls"), 5},
+      {text("hole/user_presets"), text("[{\"name\":\"M4, deep\",\"settings\":{}}]")},
+      {text("sketch/showAxes"), false},
+      {text("sketch/showConstraints"), false},
+      {text("sketch/showDimensions"), false},
+      {text("sketch/showOpenEnds"), true},
+      {text("sketch/pointAlignment"), false},
+      {text("createDrawing/template"), text("iso")},
+      {text("view/toolbarPanelHidden"), true},
+      // Drag the Timeline out by its edge (mitcad#6989).
+      {text("floating/timelineDragOut"), false},
+  };
+  QSettings from(folder + text("/choices-from.ini"), QSettings::IniFormat);
+  for (auto it = chosen.cbegin(); it != chosen.cend(); ++it) {
+    const QString group = settingsGroupOf(it.key());
+    if (group != (it.key() == text("view/toolbarPanelHidden") ? text("layout") : text("preferences"))) {
+      std::fprintf(stderr, "settings_transfer.cpp: %s is in the group '%s'\n", qPrintable(it.key()),
+                   qPrintable(group));
+      ++failures;
+    }
+    from.setValue(it.key(), it.value());
+  }
+  // Beside them, what stays on this computer.
+  from.setValue(text("start/browseFolder"), text("/designs"));
+  from.setValue(text("timeline/filter"), text("C1"));
+  from.setValue(text("view/toolbarPanelHiddenTold"), true);
+  from.setValue(text("floating/timelineWindow/detached"), true);
+  from.setValue(text("import/boardModelFolders"), text("MODELS=/models"));
+  from.sync();
+  const QString path = folder + text("/choices.mitcad-settings");
+  QString error;
+  int count = 0;
+  CHECK(writeSettingsFile(from, defaultSettingsGroups(), path, &error, &count));
+  CHECK(count == chosen.size());
+  const SettingsFileContents read = readSettingsFile(path);
+  CHECK(read.values.keys() == chosen.keys());
+
+  // The other computer, with choices of its own.
+  QSettings to(folder + text("/choices-to.ini"), QSettings::IniFormat);
+  to.setValue(text("sketch/angleDecimals"), 1);
+  to.setValue(text("hole/user_presets"), text("[]"));
+  to.setValue(text("curvatureComb/size"), 2.0);
+  applySettingsImport(to, planSettingsImport(read, read.groups, to));
+  for (auto it = chosen.cbegin(); it != chosen.cend(); ++it) {
+    if (to.value(it.key()).toString() != it.value().toString()) {
+      std::fprintf(stderr, "settings_transfer.cpp: %s was not imported: '%s'\n", qPrintable(it.key()),
+                   qPrintable(to.value(it.key()).toString()));
+      ++failures;
+    }
+  }
+  // A group of settings is one whole: the file's size is the default one.
+  CHECK(!to.contains(text("curvatureComb/size")));
+
+  // A file of an earlier version: the group without any of them.
+  const QString older = folder + text("/choices-older.mitcad-settings");
+  CHECK(writeText(older, "[MitCadSettings]\nversion=1\napplication=0.70.0\nplatform=linux\n"
+                         "groups=preferences, layout\n\n[view]\nsmallCircles=full\n"));
+  const SettingsFileContents fromOlder = readSettingsFile(older);
+  CHECK(fromOlder.groups == (QStringList{text("preferences"), text("layout")}));
+  from.setValue(text("view/grid"), false);
+  const SettingsImportPlan plan = planSettingsImport(fromOlder, fromOlder.groups, from);
+  // The groups' other settings as before: back to their defaults.
+  CHECK(plan.remove == QStringList{text("view/grid")});
+  applySettingsImport(from, plan);
+  CHECK(from.value(text("view/smallCircles")).toString() == text("full"));
+  for (auto it = chosen.cbegin(); it != chosen.cend(); ++it) {
+    if (from.value(it.key()).toString() != it.value().toString()) {
+      std::fprintf(stderr, "settings_transfer.cpp: an older file changed %s\n", qPrintable(it.key()));
+      ++failures;
+    }
+  }
+}
+
 void refusalTests(const QString& folder) {
   using namespace mitcad;
   const QString newer = folder + text("/newer.mitcad-settings");
@@ -373,6 +503,67 @@ void refusalTests(const QString& folder) {
         SettingsFileContents::Problem::Unreadable);
 }
 
+// My Library's symbols and thread lists (mitcad#6225): the files of its two
+// folders carried as text, written on the other computer beside its own;
+// the print profiles, a hidden file and a name that leads out of the folder
+// never.
+void myLibraryTests(const QString& folder) {
+  using namespace mitcad;
+  CHECK(settingsGroupOf(text("myLibrary/symbols/s1.json")) == text("my_library"));
+  CHECK(settingsGroupOf(text("symbols/recent")).isEmpty()); // stays, as Recent Commands does
+  CHECK(defaultSettingsGroups().contains(text("my_library")));
+  const QString from = folder + text("/library-from");
+  CHECK(QDir().mkpath(from + text("/symbols")) && QDir().mkpath(from + text("/threads")) &&
+        QDir().mkpath(from + text("/print")));
+  const QByteArray symbol = "{\n  \"name\": \"Valve, \\\"left\\\" \xC3\xB8 5; 1\",\n  \"at\": [1, 2]\n}\n";
+  CHECK(writeText(from + text("/symbols/s1.json"), symbol));
+  CHECK(writeText(from + text("/symbols/.s2.json"), "{}"));
+  CHECK(writeText(from + text("/symbols/notes.txt"), "no"));
+  CHECK(writeText(from + text("/threads/mine.json"), "{\"sizes\": []}"));
+  CHECK(writeText(from + text("/print/p.json"), "{}"));
+  const QMap<QString, QVariant> values = myLibraryValues(from);
+  CHECK(values.keys() == (QStringList{text("myLibrary/symbols/s1.json"), text("myLibrary/threads/mine.json")}));
+  CHECK(myLibraryValues(QString()).isEmpty() && myLibraryValues(folder + text("/nowhere")).isEmpty());
+
+  QSettings settings(folder + text("/library.ini"), QSettings::IniFormat);
+  settings.setValue(text("view/smallCircles"), text("full"));
+  const QString path = folder + text("/library.mitcad-settings");
+  QString error;
+  int count = 0;
+  CHECK(writeSettingsFile(settings, {text("preferences"), text("my_library")}, path, &error, &count, values));
+  CHECK(count == 3);
+  SettingsFileContents read = readSettingsFile(path);
+  CHECK(read.groups == (QStringList{text("preferences"), text("my_library")}));
+  CHECK(read.count(text("my_library")) == 2);
+
+  // A file changed by hand leads nowhere else.
+  read.values.insert(text("myLibrary/symbols/../../out.json"), text("{}"));
+  read.values.insert(text("myLibrary/print/p.json"), text("{}"));
+  read.values.insert(text("myLibrary/symbols/.hidden.json"), text("{}"));
+  const SettingsImportPlan plan = planSettingsImport(read, read.groups, settings);
+  CHECK(plan.myLibrary.keys() == (QStringList{text("symbols/s1.json"), text("threads/mine.json")}));
+  CHECK(!plan.write.contains(text("myLibrary/symbols/s1.json"))); // no setting
+  CHECK(planSettingsImport(read, {text("preferences")}, settings).myLibrary.isEmpty());
+
+  // The other computer's own symbol stays, the same one is replaced.
+  const QString to = folder + text("/library-to");
+  CHECK(QDir().mkpath(to + text("/symbols")));
+  CHECK(writeText(to + text("/symbols/own.json"), "own"));
+  CHECK(writeText(to + text("/symbols/s1.json"), "older"));
+  int added = 0;
+  CHECK(writeMyLibraryFiles(to, plan.myLibrary, &error, &added));
+  CHECK(added == 2);
+  CHECK(readBytes(to + text("/symbols/s1.json")) == symbol);
+  CHECK(readBytes(to + text("/symbols/own.json")) == QByteArray("own"));
+  CHECK(readBytes(to + text("/threads/mine.json")) == QByteArray("{\"sizes\": []}"));
+  CHECK(!writeMyLibraryFiles(QString(), plan.myLibrary, &error));
+  CHECK(!error.isEmpty());
+
+  // Nothing in My Library: the file does not name the group.
+  CHECK(writeSettingsFile(settings, {text("preferences"), text("my_library")}, path, &error, &count));
+  CHECK(readSettingsFile(path).groups == QStringList{text("preferences")});
+}
+
 } // namespace
 
 int settingsTransferTests() {
@@ -382,7 +573,9 @@ int settingsTransferTests() {
   roundTripTests(folder.path());
   windowsFileTests(folder.path());
   dockLayoutTests(folder.path());
+  rememberedChoiceTests(folder.path());
   refusalTests(folder.path());
+  myLibraryTests(folder.path());
   return failures;
 }
 MITCAD_UNIT_TEST(settingsTransferTests);

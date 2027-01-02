@@ -22,6 +22,7 @@
 
 #include "border_measure.hpp"
 #include "check.hpp"
+#include "mitcad/geometry/extrude.hpp"
 #include "mitcad/geometry/input_check.hpp"
 #include "mitcad/geometry/loft.hpp"
 #include "mitcad/geometry/sketch_ref.hpp"

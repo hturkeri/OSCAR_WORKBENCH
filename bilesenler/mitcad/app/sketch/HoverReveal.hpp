@@ -23,10 +23,12 @@ constexpr int kRevealDelayMs = 500;
 constexpr int kRevealLingerMs = 800;
 
 // The constraints and dimensions that refer to the point or curve `entity`
-// (their ids), and `entity` itself when it is fixed (its Fix symbol, which
-// the overlay picks by the entity's id): what the overlay highlights and
-// draws while the pointer rests on it. Empty for an id the sketch has no
-// point or curve of.
+// (their ids), for a curve also those that refer to its own start, end,
+// center or apex point (mitcad#4297; not the sketch's origin, and not a
+// spline's other control or fit points), and `entity` itself when it is
+// fixed (its Fix symbol, which the overlay picks by the entity's id): what
+// the overlay highlights and draws while the pointer rests on it. Empty for
+// an id the sketch has no point or curve of.
 QSet<QString> relatedAnnotations(const SketchModel& model, const QString& entity);
 
 // Of `related`, the constraints' ids (with "fix" for the entity's Fix
@@ -35,8 +37,9 @@ QSet<QString> relatedAnnotations(const SketchModel& model, const QString& entity
 QStringList relatedConstraintIds(const SketchModel& model, const QString& entity, const QSet<QString>& related);
 QStringList relatedDimensionIds(const SketchModel& model, const QSet<QString>& related);
 
-// Show dimensions and Show constraints as the shortcut leaves them: both
-// on when either is off, both off when both are on.
+// Show dimensions and Show constraints as the shortcut leaves them, one
+// step on from `now` (mitcad#6970, GitHub mitcad/Mitcad#1978): both off,
+// dimensions only, constraints only, both on, and both off again.
 struct AnnotationDisplay {
   bool dimensions = true;
   bool constraints = true;

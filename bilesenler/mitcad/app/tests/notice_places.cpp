@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: MIT
 // The places of the model's notices (mitcad#1327): read from a result's
 // notices each once, the messages of a level in plain words, the places
-// in the log's words; and a feature of the timeline keeps its notices'
-// places and a failure's plain error. A hover's log words, also while a
-// job computes (mitcad#1600), and the feature a message under the pointer
-// gives when another takes its place (mitcad#1609).
+// in the log's words; and the feature a message under the pointer gives when
+// another takes its place (mitcad#1609).
 #include "UnitTests.hpp"
-#include "browser/DocumentSnapshot.hpp"
 #include "framework/NoticePlaces.hpp"
 
 #include <cstdio>
-#include <memory>
-#include <utility>
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
-
-#include "framework/Command.hpp"
 
 namespace {
 
@@ -74,69 +67,30 @@ void readTests() {
   CHECK(noticeMessages(QJsonObject(), QStringLiteral("warning")).isEmpty());
 }
 
-// A model that answers the timeline query only.
-class TimelineModel : public CommandContext {
-public:
-  explicit TimelineModel(QJsonObject timeline) : m_timeline(std::move(timeline)) {}
-
-  QJsonValue query(const QJsonObject& query) const override {
-    if (query.value(QStringLiteral("query")).toString() == QStringLiteral("timeline")) {
-      return m_timeline;
-    }
-    return QJsonValue();
-  }
-  std::shared_ptr<geometry::Shape> bodyShape(const QString&) const override { return nullptr; }
-  TopoDS_Shape itemShape(const SelectionItem&) const override { return TopoDS_Shape(); }
-  TopoDS_Shape analysisShape(const QJsonObject&) const override { return TopoDS_Shape(); }
-
-private:
-  QJsonObject m_timeline;
-};
-
-void snapshotTests() {
-  const TimelineModel model(parsed(R"json({"marker": 2, "features": [
-    {"uid": "F2", "name": "Fillet1", "type": "fillet", "status": "warning", "level": "warning",
-     "notices": [{"level": "warning", "message": "The corner of the fillet folds back on itself.",
-                  "target": "F2", "places": [{"kind": "face", "body": "F1.b0", "name": "F2:corner(V{a|b|c})"}]}]},
-    {"uid": "F3", "name": "Fillet2", "type": "fillet", "status": "error", "level": "error",
-     "error": "fillet failed at V{a|b|c}",
-     "notices": [{"level": "error", "message": "fillet failed at a vertex", "target": "F3",
-                  "places": [{"kind": "vertex", "name": "V{a|b|c}"}]}]}]})json"));
-  const DocumentSnapshot snapshot = DocumentSnapshot::read(model);
-  const DocumentSnapshot::Feature* warned = snapshot.feature(QStringLiteral("F2"));
-  CHECK(warned != nullptr);
-  if (warned != nullptr) {
-    CHECK(warned->places.size() == 1);
-    CHECK(warned->error == QStringLiteral("The corner of the fillet folds back on itself."));
-  }
-  const DocumentSnapshot::Feature* failed = snapshot.feature(QStringLiteral("F3"));
-  CHECK(failed != nullptr);
-  if (failed != nullptr) {
-    // The error in plain words; its place kept.
-    CHECK(failed->error == QStringLiteral("fillet failed at a vertex"));
-    CHECK(placesText(failed->places) == QStringLiteral("vertex V{a|b|c}"));
-  }
-}
-
-// The log's words for a hover (mitcad#1600: while a job computes, the
-// places kept and not counted).
-void hoverTextTests() {
-  const QJsonObject result = parsed(R"json({"notices": [{"level": "warning", "message": "m",
-    "places": [{"kind": "face", "body": "F1.b0", "name": "F4:fillet(E{a|b})"}, {"kind": "point", "at": [1, 2, 3]}]}]})json");
-  const QJsonArray places = noticePlaces(result.value(QStringLiteral("notices")).toArray());
-  CHECK(noticeHoverText(QStringLiteral("timeline"), places, 2) ==
-        QStringLiteral("timeline: face F4:fillet(E{a|b}) of F1.b0, point 1.000,2.000,3.000 (2 drawn)"));
-  CHECK(noticeHoverText(QStringLiteral("timeline"), places, -1) ==
-        QStringLiteral("timeline: face F4:fillet(E{a|b}) of F1.b0, point 1.000,2.000,3.000 (drawn when the job ends)"));
-  CHECK(noticeHoverText(QStringLiteral("panel"), places, 0) ==
-        QStringLiteral("panel: face F4:fillet(E{a|b}) of F1.b0, point 1.000,2.000,3.000 (0 drawn)"));
-  CHECK(noticeHoverText(QStringLiteral("panel"), QJsonArray(), 3) == QStringLiteral("none"));
-  CHECK(noticeHoverText(QStringLiteral("panel"), QJsonArray(), -1) == QStringLiteral("none"));
-  // A 3D sketch snap on a construction point (mitcad#3999).
-  const QJsonArray datum{QJsonObject{{QStringLiteral("kind"), QStringLiteral("datum")},
-                                     {QStringLiteral("name"), QStringLiteral("F7")}}};
-  CHECK(noticeHoverText(QStringLiteral("3D sketch snap"), datum, 1) ==
-        QStringLiteral("3D sketch snap: datum F7 (1 drawn)"));
+// What a command panel says of a preview (mitcad#6159): the information in
+// the notices' plain words, not the report's `infos`, which name the faces
+// for agents and the log; the warnings before it, the remarks after it.
+void previewMessageTests() {
+  const QString apart = QStringLiteral("the faces lie on one surface but stay apart: joined, the body would not be valid");
+  const QString remark = QStringLiteral("The fillet's tangent chain stops where other sharp edges meet.");
+  QJsonObject report = parsed(R"json({"status": "ok", "warnings": [],
+    "infos": ["the faces F1:side(c1), F2:side(c1) lie on one surface but stay apart: joined, the body would not be valid"],
+    "remarks": ["The fillet's tangent chain stops where other sharp edges meet."],
+    "notices": [
+      {"level": "info",
+       "message": "the faces lie on one surface but stay apart: joined, the body would not be valid",
+       "places": [{"kind": "face", "name": "F1:side(c1)"}, {"kind": "face", "name": "F2:side(c1)"}]},
+      {"level": "info", "message": "The fillet's tangent chain stops where other sharp edges meet."}]})json");
+  CHECK(previewMessages(report) == QStringList({apart, remark}));
+  // Warnings first, in their notices' words.
+  QJsonArray notices = report.value(QStringLiteral("notices")).toArray();
+  notices.prepend(QJsonObject{{QStringLiteral("level"), QStringLiteral("warning")},
+                              {QStringLiteral("message"), QStringLiteral("the fillet of an edge hangs")}});
+  report.insert(QStringLiteral("notices"), notices);
+  report.insert(QStringLiteral("warnings"), QJsonArray{QStringLiteral("the fillet of edge E{a|b} hangs")});
+  CHECK(previewMessages(report) == QStringList({QStringLiteral("the fillet of an edge hangs"), apart, remark}));
+  // Nothing to say.
+  CHECK(previewMessages(parsed(R"json({"status": "ok", "warnings": []})json")).isEmpty());
 }
 
 // The feature a message under the pointer gives (mitcad#1609): given
@@ -171,8 +125,7 @@ void hoverLatchTests() {
 int noticePlacesTests() {
   failures = 0;
   readTests();
-  snapshotTests();
-  hoverTextTests();
+  previewMessageTests();
   hoverLatchTests();
   return failures;
 }

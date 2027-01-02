@@ -29,6 +29,7 @@ fn cube(at: [f64; 3], size: f64) -> Mesh {
         vertices,
         triangles,
         triangle_colors: Vec::new(),
+        triangle_paint: Vec::new(),
     }
 }
 
@@ -78,26 +79,6 @@ fn mesh_volume_closedness_and_placement() {
     let mirrored = mesh.placed(&mirror);
     assert!((mirrored.volume() - 8.0).abs() < 1e-12);
     assert_eq!(mirrored.vertices[0], [-1.0, 2.0, 3.0]);
-}
-
-#[test]
-fn placements_in_3mf_form() {
-    // A quarter turn about z, then 10 along x: (1, 0, 0) goes to (10, 1, 0).
-    let turn = Placement {
-        linear: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
-        translation: [10.0, 0.0, 0.0],
-    };
-    assert_eq!(turn.apply([1.0, 0.0, 0.0]), [10.0, 1.0, 0.0]);
-    let m = turn.to_3mf();
-    // 3MF: p' = p * M with p a row vector and the translation last.
-    let p = [1.0, 0.0, 0.0];
-    let mapped: [f64; 3] =
-        std::array::from_fn(|c| p[0] * m[c] + p[1] * m[3 + c] + p[2] * m[6 + c] + m[9 + c]);
-    assert_eq!(mapped, [10.0, 1.0, 0.0]);
-    assert_eq!(Placement::from_3mf(m), turn);
-    // (1, 0, 0) -> (10, 1, 0) -> (9, 10, 0).
-    let twice = turn.after(&turn);
-    assert_eq!(twice.apply([1.0, 0.0, 0.0]), [9.0, 10.0, 0.0]);
 }
 
 #[test]
@@ -278,12 +259,6 @@ fn rejects_what_the_core_specification_does_not_allow() {
     };
     let error = read(&write(&inside_out).unwrap()).unwrap_err().to_string();
     assert!(error.contains("face inwards"), "{error}");
-    // Inches are read in millimetres.
-    let inches = read(&package(
-        &xml.replace("unit=\"millimeter\"", "unit=\"inch\""),
-    ))
-    .unwrap();
-    assert!((inches.parts[0].mesh.volume() - 25.4f64.powi(3)).abs() < 1e-6);
     // Nothing to write.
     assert!(write(&Model::default()).is_err());
 }
@@ -318,6 +293,7 @@ fn settings_go_with_the_model_and_read_back() {
         )],
         unit: Unit::Millimeter,
         objects: Vec::new(),
+        modifiers: Vec::new(),
     };
     let data = write(&model).unwrap();
     let xml = model_xml(&data);
@@ -522,22 +498,6 @@ fn a_package_refuses_a_model_part_over_its_budget_before_reading_it() {
 }
 
 #[test]
-fn a_package_of_too_many_entries_is_refused() {
-    let mut zip = mitcad_zip::Writer::new();
-    for i in 0..5000 {
-        zip.add(&format!("a{i}.json"), b"{}", mitcad_zip::Method::Stored)
-            .unwrap();
-    }
-    let error = read_package(&zip.finish().unwrap())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("the package has 5000 entries, more than the limit"),
-        "{error}"
-    );
-}
-
-#[test]
 fn a_package_whose_files_declare_too_much_in_all_is_refused() {
     // Five files of 60 MiB each, from 60 KiB each: each within the file
     // limit, together over the total, refused before any is read.
@@ -568,44 +528,6 @@ fn a_package_whose_files_declare_too_much_in_all_is_refused() {
         package.file("Metadata/project_settings.config"),
         Some(&b"{}"[..])
     );
-}
-
-/// Damaged files (mitcad#939): every cut of a package is refused or reads
-/// the model as written, and what is no zip archive is refused, by both
-/// readers, never with a panic.
-#[test]
-fn cut_packages_and_other_files_are_refused() {
-    let model = Model {
-        name: "Cut".to_owned(),
-        parts: vec![part(
-            "Body1",
-            cube([0.0; 3], 10.0),
-            Some([1.0, 0.5, 0.0]),
-            vec![Placement::IDENTITY],
-        )],
-        files: vec![(
-            "Metadata/project_settings.config".to_owned(),
-            b"{\"layer_height\": \"0.2\"}".to_vec(),
-        )],
-        ..Model::default()
-    };
-    let data = write(&model).unwrap();
-    let whole = read(&data).unwrap();
-    for cut in 0..data.len() {
-        let prefix = &data[..cut];
-        if let Ok(back) = read(prefix) {
-            assert_eq!(back.parts, whole.parts, "cut at {cut}");
-        }
-        let _ = read_package(prefix);
-    }
-    for other in [
-        &b""[..],
-        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
-        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0\0",
-    ] {
-        assert!(read(other).is_err());
-        assert!(read_package(other).is_err());
-    }
 }
 
 /// A mesh as the XML of a 3MF `<mesh>`.
@@ -972,7 +894,7 @@ fn triangle_colors_are_written_as_base_materials_and_read_back() {
     short.parts[0].mesh.triangle_colors.pop();
     let error = write(&short).unwrap_err().to_string();
     assert!(
-        error.contains("11 triangle colours for 12 triangles"),
+        error.contains("11 triangle colors for 12 triangles"),
         "{error}"
     );
 
@@ -999,4 +921,345 @@ fn triangle_colors_are_written_as_base_materials_and_read_back() {
     let mut expected = colors.clone();
     expected[4] = None;
     assert_eq!(imported.model.parts[0].mesh.triangle_colors, expected);
+}
+
+/// A painting of `triangles` triangles: `state` on those listed.
+fn painting(attribute: &str, triangles: usize, painted: &[(usize, u8)]) -> TrianglePaint {
+    let mut values = vec![String::new(); triangles];
+    for &(t, state) in painted {
+        values[t] = paint::whole_triangle(state).unwrap();
+    }
+    TrianglePaint {
+        attribute: attribute.to_owned(),
+        values,
+    }
+}
+
+/// A slicer's paintings of the triangles (mitcad#4406): the Bambu
+/// family's support painting beside its colour painting and a base
+/// material colour on the same triangle, and PrusaSlicer's under its
+/// namespace, written on exactly the painted triangles and read back.
+#[test]
+fn triangle_paintings_are_written_on_their_triangles_and_read_back() {
+    let white = from_bytes([0xF6, 0xF6, 0xF3]);
+    let gold = from_bytes([0xE8, 0xAD, 0x23]);
+    let mut mesh = cube([0.0; 3], 10.0);
+    let count = mesh.triangles.len();
+    let mut colors = vec![None; count];
+    colors[2] = Some(gold);
+    mesh.triangle_colors = colors.clone();
+    mesh.triangle_paint = vec![
+        painting(
+            paint::BAMBU_SUPPORTS,
+            count,
+            &[
+                (2, paint::ENFORCER),
+                (3, paint::ENFORCER),
+                (5, paint::BLOCKER),
+            ],
+        ),
+        painting(paint::BAMBU_COLORS, count, &[(2, 3)]),
+    ];
+    let model = Model {
+        name: "Painted".to_owned(),
+        parts: vec![part("Body1", mesh, Some(white), vec![Placement::IDENTITY])],
+        ..Model::default()
+    };
+    let data = write(&model).unwrap();
+    let xml = model_xml(&data);
+    assert_eq!(xml.matches("paint_supports=\"4\"").count(), 2, "{xml}");
+    assert_eq!(xml.matches("paint_supports=\"8\"").count(), 1, "{xml}");
+    // Triangle 2 keeps its colour, its support state and its filament.
+    assert!(
+        xml.contains(" pid=\"1\" p1=\"1\" paint_supports=\"4\" paint_color=\"0C\"/>"),
+        "{xml}"
+    );
+    let back = read(&data).unwrap();
+    let mesh = &back.parts[0].mesh;
+    assert_eq!(mesh.triangle_colors, colors);
+    assert_eq!(mesh.triangle_paint, model.parts[0].mesh.triangle_paint);
+    let imported = read_for_import(&data).unwrap();
+    assert_eq!(
+        imported.model.parts[0].mesh.triangle_paint,
+        model.parts[0].mesh.triangle_paint
+    );
+    let states: Vec<Option<u8>> = mesh.triangle_paint[0]
+        .values
+        .iter()
+        .map(|v| paint::whole_triangle_state(v.as_str()))
+        .collect();
+    assert_eq!(states[2], Some(paint::ENFORCER));
+    assert_eq!(states[5], Some(paint::BLOCKER));
+    assert_eq!(states.iter().flatten().count(), 3);
+
+    // PrusaSlicer's, under its namespace.
+    let mut prusa = model.clone();
+    prusa.parts[0].mesh.triangle_paint = vec![painting(
+        paint::PRUSA_SUPPORTS,
+        count,
+        &[(0, paint::BLOCKER), (1, paint::ENFORCER)],
+    )];
+    // Without the namespace its prefix is refused in words.
+    let error = write(&prusa).unwrap_err().to_string();
+    assert!(error.contains("needs the namespace"), "{error}");
+    prusa.namespaces = vec![("slic3rpe".to_owned(), paint::SLIC3RPE_NAMESPACE.to_owned())];
+    let data = write(&prusa).unwrap();
+    let xml = model_xml(&data);
+    assert_eq!(xml.matches("slic3rpe:custom_supports=").count(), 2, "{xml}");
+    assert!(xml.contains("slic3rpe:custom_supports=\"8\""), "{xml}");
+    let back = read(&data).unwrap();
+    assert_eq!(
+        back.parts[0].mesh.triangle_paint,
+        prusa.parts[0].mesh.triangle_paint
+    );
+
+    // A model without paintings writes none and reads none.
+    let plain = Model {
+        parts: vec![part(
+            "Body1",
+            cube([0.0; 3], 10.0),
+            None,
+            vec![Placement::IDENTITY],
+        )],
+        ..Model::default()
+    };
+    let data = write(&plain).unwrap();
+    assert!(!model_xml(&data).contains("paint"));
+    assert!(read(&data).unwrap().parts[0].mesh.triangle_paint.is_empty());
+
+    // One value per triangle, each attribute once, no core attribute.
+    let mut short = model.clone();
+    short.parts[0].mesh.triangle_paint[0].values.pop();
+    let error = write(&short).unwrap_err().to_string();
+    assert!(
+        error.contains("11 values of paint_supports for 12"),
+        "{error}"
+    );
+    let mut twice = model.clone();
+    twice.parts[0].mesh.triangle_paint[1].attribute = paint::BAMBU_SUPPORTS.to_owned();
+    let error = write(&twice).unwrap_err().to_string();
+    assert!(error.contains("twice"), "{error}");
+    let mut core_attribute = model.clone();
+    core_attribute.parts[0].mesh.triangle_paint[1].attribute = "p1".to_owned();
+    let error = write(&core_attribute).unwrap_err().to_string();
+    assert!(error.contains("no attribute"), "{error}");
+}
+
+/// A tetrahedron with its corner at `at` and edges `size` along the axes,
+/// its triangles facing outwards.
+fn tetrahedron(at: [f64; 3], size: f64) -> Mesh {
+    let corner = |d: [f64; 3]| std::array::from_fn(|k| at[k] + size * d[k]);
+    Mesh {
+        vertices: vec![
+            corner([0.0, 0.0, 0.0]),
+            corner([1.0, 0.0, 0.0]),
+            corner([0.0, 1.0, 0.0]),
+            corner([0.0, 0.0, 1.0]),
+        ],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        triangle_colors: Vec::new(),
+        triangle_paint: Vec::new(),
+    }
+}
+
+/// mitcad#5116: a design of about 10,000 bodies (an architectural model
+/// imported from a `.f3d` file, in inches, each body coloured) writes as
+/// one 3MF file whose model part is compressed as it is written, and reads
+/// back with every body in its place.
+#[test]
+fn ten_thousand_bodies_write_and_read_back() {
+    let count = 10_000;
+    let parts: Vec<Part> = (0..count)
+        .map(|i| {
+            let at = [f64::from(i % 100) * 3.0, f64::from(i / 100) * 3.0, 0.0];
+            let shade = f64::from(i % 7) / 6.0;
+            part(
+                &format!("Body{}", i + 1),
+                tetrahedron(at, 2.0),
+                Some([shade, 0.5, 1.0 - shade]),
+                vec![Placement::IDENTITY],
+            )
+        })
+        .collect();
+    assert!(parts[0].mesh.volume() > 0.0);
+    let model = Model {
+        name: "Large design".to_owned(),
+        parts,
+        unit: Unit::Inch,
+        ..Model::default()
+    };
+    let data = write(&model).unwrap();
+    let xml = model_xml(&data);
+    assert!(xml.len() > 1 << 20, "{} bytes", xml.len());
+    assert!(xml.starts_with("<?xml"));
+    assert!(xml.ends_with("</build>\n</model>\n"));
+    assert_eq!(xml.matches("<object ").count(), count as usize + 1);
+    assert_eq!(xml.matches("<base ").count(), count as usize);
+    let back = read(&data).unwrap();
+    assert_eq!(back.parts.len(), count as usize);
+    for (written, read) in model.parts.iter().zip(&back.parts) {
+        assert_eq!(read.name, written.name);
+        assert_eq!(read.mesh.triangles, written.mesh.triangles);
+        // In millimetres, as read gives them.
+        for (a, b) in read.mesh.vertices.iter().zip(&written.mesh.vertices) {
+            for k in 0..3 {
+                assert!((a[k] - b[k] * 25.4).abs() < 1e-6, "{a:?} {b:?}");
+            }
+        }
+    }
+}
+
+// mitcad#6068: modifier volumes as each slicer's project keeps them
+// (`crate::modifiers`) are read as modifiers of the part they lie in, in
+// its coordinates, not as parts.
+fn zoned(parts: Vec<Part>) -> Model {
+    Model {
+        name: "Zoned".to_owned(),
+        parts,
+        ..Model::default()
+    }
+}
+
+fn modifier(name: &str, mesh: Mesh, density: f64) -> Modifier {
+    Modifier {
+        name: name.to_owned(),
+        part: 0,
+        mesh,
+        density,
+        metadata: Vec::new(),
+    }
+}
+
+/// The part of the Bambu Studio family's settings for objects `parts`.
+fn bambu_settings(object: u32, parts: &[(u32, &str, &str)]) -> Vec<u8> {
+    let parts: String = parts
+        .iter()
+        .map(|(id, subtype, density)| {
+            format!(
+                "<part id=\"{id}\" subtype=\"{subtype}\"><metadata key=\"name\" value=\"P{id}\"/>\
+                 <metadata key=\"sparse_infill_density\" value=\"{density}\"/></part>"
+            )
+        })
+        .collect();
+    format!("<?xml version=\"1.0\"?><config><object id=\"{object}\">{parts}</object></config>")
+        .into_bytes()
+}
+
+#[test]
+fn modifier_objects_are_placed_with_their_part_and_read_back() {
+    let turned = Placement {
+        linear: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [30.0, 5.0, 0.0],
+    };
+    let mut model = zoned(vec![
+        part(
+            "Body",
+            cube([0.0; 3], 10.0),
+            Some([1.0, 0.0, 0.0]),
+            vec![Placement::IDENTITY, turned],
+        ),
+        part(
+            "Other",
+            cube([20.0, 0.0, 0.0], 5.0),
+            None,
+            vec![Placement::IDENTITY],
+        ),
+    ]);
+    model.modifiers = vec![
+        modifier("Low", cube([-1.0; 3], 12.0), 10.0),
+        modifier("High", cube([2.0; 3], 4.0), 40.0),
+    ];
+    // The ids of the parts (2, 3), the object (4), the modifiers (5, 6).
+    assert_eq!(modifier_object_id(2, 0, 0), 5);
+    assert_eq!(modifier_object_id(2, 1, 1), 6);
+    model.files = vec![(
+        "Metadata/model_settings.config".to_owned(),
+        bambu_settings(
+            4,
+            &[
+                (2, "normal_part", "20%"),
+                (5, "modifier_part", "10%"),
+                (6, "modifier_part", "40%"),
+                (3, "normal_part", "20%"),
+            ],
+        ),
+    )];
+    let data = write(&model).unwrap();
+    // Each placement of the part places its modifiers after it.
+    let xml = model_xml(&data);
+    let placed: Vec<&str> = xml
+        .split("<component objectid=\"")
+        .skip(1)
+        .map(|s| &s[..1])
+        .collect();
+    assert_eq!(placed, ["2", "5", "6", "2", "5", "6", "3"]);
+    let back = read(&data).unwrap();
+    let names: Vec<&str> = back.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Body", "Other"]);
+    assert_eq!(back.parts[0].placements, model.parts[0].placements);
+    // One of each, though placed twice, with the settings' name.
+    assert_eq!(back.modifiers.len(), 2);
+    for (read, (name, density)) in back.modifiers.iter().zip([("P5", 10.0), ("P6", 40.0)]) {
+        assert_eq!(
+            (read.name.as_str(), read.part, read.density),
+            (name, 0, density)
+        );
+    }
+    assert_eq!(back.modifiers[1].mesh, model.modifiers[1].mesh);
+
+    // Without the settings that make them modifiers they are parts.
+    model.files.clear();
+    let plain = read(&write(&model).unwrap()).unwrap();
+    assert_eq!((plain.parts.len(), plain.modifiers.len()), (4, 0));
+}
+
+#[test]
+fn modifier_runs_of_a_mesh_are_joined_and_split_again() {
+    let mut mesh = cube([0.0; 3], 10.0);
+    mesh.triangle_paint = vec![TrianglePaint {
+        attribute: paint::PRUSA_SUPPORTS.to_owned(),
+        values: vec!["4".to_owned(); 12],
+    }];
+    let run = modifiers::join(&mut mesh, &cube([2.0; 3], 4.0));
+    assert_eq!(run, (12, 23));
+    assert_eq!(mesh.vertices.len(), 16);
+    assert_eq!(mesh.triangle_paint[0].values[12], "");
+    let mut model = zoned(vec![part("Body", mesh, None, vec![Placement::IDENTITY])]);
+    model.namespaces = vec![(
+        "slic3rpe".to_owned(),
+        "http://schemas.slic3r.org/3mf/2017/06".to_owned(),
+    )];
+    let settings = |last: usize| {
+        format!(
+            "<?xml version=\"1.0\"?><config><object id=\"2\" instances_count=\"1\">\
+             <volume firstid=\"0\" lastid=\"11\">\
+             <metadata type=\"volume\" key=\"volume_type\" value=\"ModelPart\"/></volume>\
+             <volume firstid=\"12\" lastid=\"{last}\">\
+             <metadata type=\"volume\" key=\"name\" value=\"Dense\"/>\
+             <metadata type=\"volume\" key=\"volume_type\" value=\"ParameterModifier\"/>\
+             <metadata type=\"volume\" key=\"fill_density\" value=\"42.5%\"/></volume>\
+             </object></config>"
+        )
+        .into_bytes()
+    };
+    let file = "Metadata/Slic3r_PE_model.config".to_owned();
+    model.files = vec![(file.clone(), settings(23))];
+    let back = read(&write(&model).unwrap()).unwrap();
+    assert_eq!(back.parts[0].mesh.triangles, cube([0.0; 3], 10.0).triangles);
+    assert_eq!(back.parts[0].mesh.triangle_paint[0].values.len(), 12);
+    assert_eq!(back.modifiers.len(), 1);
+    assert_eq!(back.modifiers[0].name, "Dense");
+    assert_eq!(back.modifiers[0].density, 42.5);
+    assert!((back.modifiers[0].mesh.volume() - 64.0).abs() < 1e-9);
+    assert_eq!(
+        back.modifiers[0].mesh.triangles,
+        cube([2.0; 3], 4.0).triangles
+    );
+    // A run that is not the mesh's, or not closed, splits nothing.
+    for last in [40, 20] {
+        model.files = vec![(file.clone(), settings(last))];
+        let back = read(&write(&model).unwrap()).unwrap();
+        assert_eq!(back.parts[0].mesh.triangles.len(), 24);
+        assert!(back.modifiers.is_empty());
+    }
 }

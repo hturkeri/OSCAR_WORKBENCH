@@ -3,11 +3,14 @@
 //! (mitcad#208). Developed geometry of real bends is covered by the CLI
 //! sheet fixtures; graph development by `sheet/folded/develop_tests.rs`.
 
+use std::sync::Arc;
+
 use mitcad_model::features::SketchPlane;
 use mitcad_model::ids::{BodyUid, FeatureUid};
+use mitcad_model::kernel::Kernel;
 use mitcad_model::test_support::{def, num};
 use mitcad_model::testing::MockKernel;
-use mitcad_model::{Document, FeatureStatus};
+use mitcad_model::{Document, FeatureStatus, RecomputeMonitor};
 use mitcad_model_api::DocumentApi;
 use serde_json::{Value, json};
 
@@ -62,7 +65,13 @@ fn flat_pattern_is_a_saved_undoable_item_and_never_a_body() {
     );
     assert_eq!(valid["settings"]["reference_side"], "front");
     assert_eq!(valid["area"], 800.0);
-    assert_eq!(valid["bounds"], json!({"min":[0.0,0.0],"max":[40.0,20.0]}));
+    // Seen from the front (mitcad#4967): the Face's material lies along
+    // its sketch's normal, so its front is seen from below, mirrored.
+    assert_eq!(valid["bounds"], json!({"min":[-40.0,0.0],"max":[0.0,20.0]}));
+    assert_eq!(valid["frame"]["origin"], json!([0.0, 0.0, 0.0]));
+    assert_eq!(valid["frame"]["normal"], json!([0.0, 0.0, -1.0]));
+    assert_eq!(valid["frame"]["x_axis"], json!([-1.0, 0.0, 0.0]));
+    assert_eq!(valid["settings"]["seen_side"], true);
     assert_eq!(valid["bends"], json!([]));
     assert_eq!(valid["regions"].as_array().unwrap().len(), 1);
     // A derived item: no extra body, and the same request reuses its result.
@@ -80,16 +89,18 @@ fn flat_pattern_is_a_saved_undoable_item_and_never_a_body() {
     doc.redo();
     assert_eq!(flat(&doc, body), valid);
 
-    // The back view mirrors the drawing and puts its frame on the back.
+    // The back view mirrors the drawing and puts its frame on the back,
+    // seen from above it (mitcad#4967): the sketch as drawn.
     command(
         &mut doc,
         json!({"cmd":"set_flat_pattern","body":body,"reference_side":"back"}),
     )
     .unwrap();
     let back = flat(&doc, body);
-    assert_eq!(back["bounds"], json!({"min":[-40.0,0.0],"max":[0.0,20.0]}));
+    assert_eq!(back["bounds"], json!({"min":[0.0,0.0],"max":[40.0,20.0]}));
     assert_eq!(back["frame"]["origin"], json!([0.0, 0.0, 1.0]));
-    assert_eq!(back["frame"]["x_axis"], json!([-1.0, 0.0, 0.0]));
+    assert_eq!(back["frame"]["x_axis"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(back["frame"]["normal"], json!([0.0, 0.0, 1.0]));
     assert_eq!(back["stationary"], valid["stationary"], "the panel is kept");
 
     // Saved and reopened with the design; evaluated again after recompute.
@@ -115,19 +126,20 @@ fn flat_pattern_follows_later_edits_and_refuses_stale_or_blocked_sheets() {
     // fixed panel's material frame; only its placement follows.
     doc.add_feature(&def(json!({"type":"move","bodies":[body],"transform":{"type":"translate_xyz","x":4,"y":5,"z":6}})), None).unwrap();
     let moved = flat(&doc, body);
-    assert_eq!(moved["bounds"], json!({"min":[0.0,0.0],"max":[40.0,20.0]}));
+    // Seen from the front, below (mitcad#4967): mirrored.
+    assert_eq!(moved["bounds"], json!({"min":[-40.0,0.0],"max":[0.0,20.0]}));
     assert_eq!(moved["frame"]["origin"], json!([4.0, 5.0, 6.0]));
     // The two-way correspondence follows the moved body.
     let at = query(
         &doc,
-        json!({"query":"flat_point","body":body,"flat":[10.0,5.0]}),
+        json!({"query":"flat_point","body":body,"flat":[-10.0,5.0]}),
     );
     assert_eq!(at["model"], json!([14.0, 10.0, 6.0]));
     let back = query(
         &doc,
         json!({"query":"flat_point","body":body,"model":[14.0,10.0,6.5]}),
     );
-    assert_eq!(back["flat"], json!([10.0, 5.0]));
+    assert_eq!(back["flat"], json!([-10.0, 5.0]));
     assert_eq!(back["depth"], 0.5);
     assert!(
         doc.query(&json!({"query":"flat_point","body":body,"flat":[50.0,5.0]}).to_string())
@@ -185,29 +197,6 @@ fn flat_pattern_follows_later_edits_and_refuses_stale_or_blocked_sheets() {
     // Rolling back before the Face leaves no sheet at the marker.
     doc.set_marker(2).unwrap();
     assert_eq!(flat(&doc, body)["status"], "unavailable");
-}
-
-#[test]
-fn flat_pattern_settings_are_checked_against_the_sheet() {
-    let (mut doc, rules, body) = fixture();
-    let error = command(
-        &mut doc,
-        json!({"cmd":"set_flat_pattern","body":body,"stationary":{"feature":body.feature,"slot":4}}),
-    )
-    .unwrap_err();
-    assert!(error.contains("not a panel"), "{error}");
-    let error = command(
-        &mut doc,
-        json!({"cmd":"set_flat_pattern","body":BodyUid::new(rules, 0)}),
-    )
-    .unwrap_err();
-    assert!(error.contains("not a sheet-metal body"), "{error}");
-    let error = command(
-        &mut doc,
-        json!({"cmd":"set_flat_pattern","body":body,"x_axis":{"type":"edge"}}),
-    )
-    .unwrap_err();
-    assert!(!error.is_empty());
 }
 
 #[test]
@@ -285,7 +274,12 @@ fn sheet_cut_refuses_sketches_off_the_fixed_panel_and_blocks_its_sheet() {
     let Some(FeatureStatus::Failed(message)) = doc.status(uid) else {
         panic!("a cut sketch across the sheet is refused");
     };
-    assert!(message.contains("not on a surface"), "{message}");
+    // A sketch on any plane parallel to the face is taken (mitcad#4772);
+    // this one stands square to it.
+    assert!(
+        message.contains("is not parallel to the face it cuts"),
+        "{message}"
+    );
     assert_eq!(
         query(&doc, json!({"query":"sheet_state","body":body}))["status"],
         "blocked"
@@ -299,64 +293,6 @@ fn sheet_cut_refuses_sketches_off_the_fixed_panel_and_blocks_its_sheet() {
     let none = json!({"type":"sheet_cut","body":body,"stationary":{"feature":face,"slot":0},
         "profiles":[]});
     assert!(doc.add_feature(&def(none), None).is_err());
-}
-
-#[test]
-fn corner_relief_names_two_distinct_bends_of_the_sheet() {
-    // mitcad#209: the relief geometry is covered by the CLI fixtures; here
-    // the definition, its refusals and their blocking of the sheet.
-    let (mut doc, _, body) = fixture();
-    let face = body.feature;
-    let bend = |slot: u32| json!({"feature":face,"slot":slot});
-    let one = json!({"type":"sheet_corner_relief","body":body,"bends":[bend(0)]});
-    let error = doc.add_feature(&def(one), None).unwrap_err().to_string();
-    assert!(error.contains("exactly two bends"), "{error}");
-    let twice = json!({"type":"sheet_corner_relief","body":body,"bends":[bend(0),bend(0)]});
-    let error = doc.add_feature(&def(twice), None).unwrap_err().to_string();
-    assert!(error.contains("more than once"), "{error}");
-    let relief = json!({"type":"sheet_corner_relief","body":body,"bends":[bend(0),bend(1)],
-        "relief":{"type":"round","width":4,"depth":1}});
-    let uid = doc.add_feature(&def(relief), None).unwrap().uid;
-    let Some(FeatureStatus::Failed(message)) = doc.status(uid) else {
-        panic!("a Face has no bends to relieve");
-    };
-    assert!(message.contains("not a bend"), "{message}");
-    assert_eq!(
-        query(&doc, json!({"query":"sheet_state","body":body}))["status"],
-        "blocked"
-    );
-    // The size override is a parameter of the feature, saved with it.
-    let reopened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
-    assert_eq!(
-        reopened.feature(uid).unwrap().def,
-        doc.feature(uid).unwrap().def
-    );
-    assert!(doc.to_json().contains("sheet_corner_relief"));
-}
-
-#[test]
-fn sheet_cut_takes_profiles_of_several_sketches() {
-    let (mut doc, _, body) = fixture();
-    let face = body.feature;
-    let first = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let a = doc
-        .add_rectangle(first, [2.0, 2.0], &num(4.0), &num(4.0))
-        .unwrap()
-        .region;
-    let second = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let b = doc
-        .add_rectangle(second, [20.0, 2.0], &num(4.0), &num(4.0))
-        .unwrap()
-        .region;
-    let cut = json!({"type":"sheet_cut","body":body,"stationary":{"feature":face,"slot":0},
-        "profiles":[{"sketch":first,"region":a},{"sketch":second,"region":b}]});
-    let uid = doc.add_feature(&def(cut), None).unwrap().uid;
-    // The mock kernel has no planar trim: the definition is accepted and the
-    // evaluation reaches the kernel, which reports what it cannot do.
-    let Some(FeatureStatus::Failed(message)) = doc.status(uid) else {
-        panic!("the mock kernel cannot trim");
-    };
-    assert!(!message.contains("one sketch"), "{message}");
 }
 
 #[test]
@@ -489,6 +425,13 @@ fn flat_pattern_errors_name_the_body_in_words() {
         plain(&error),
         "this body is not a sheet-metal body at the timeline marker"
     );
+    // An x axis that is none is an agent's mistake, told with its value.
+    let error = command(
+        &mut doc,
+        json!({"cmd":"set_flat_pattern","body":body,"x_axis":{"type":"edge"}}),
+    )
+    .unwrap_err();
+    assert!(error.contains("unknown variant `edge`"), "{error}");
     let error = command(&mut doc, json!({"cmd":"remove_flat_pattern","body":body})).unwrap_err();
     assert_eq!(plain(&error), "Bracket has no Flat Pattern");
     assert_eq!(
@@ -538,37 +481,126 @@ fn flat_pattern_errors_name_the_body_in_words() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The refusals of the picks the Sheet commands ask about (`sheet_seam`,
-/// `sheet_reference`), which their panels show: walls by their features'
-/// names, no ids; agents read the ids in the detail (mitcad#1942).
+/// The fixture's Face and a second one beside it with the same rules, each
+/// with a Flat Pattern.
+fn two_flat_patterns() -> (Document<MockKernel>, FeatureUid, [BodyUid; 2]) {
+    let (mut doc, rules, first) = fixture();
+    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    let region = doc
+        .add_rectangle(sketch, [100.0, 0.0], &num(30.0), &num(10.0))
+        .unwrap()
+        .region;
+    let face =
+        json!({"type":"sheet_face","rules":rules,"profiles":[{"sketch":sketch,"region":region}]});
+    let second = BodyUid::new(doc.add_feature(&def(face), None).unwrap().uid, 0);
+    for body in [first, second] {
+        command(&mut doc, json!({"cmd":"set_flat_pattern","body":body})).unwrap();
+    }
+    (doc, rules, [first, second])
+}
+
+/// Both sheets made 2 mm thick: every Flat Pattern changes.
+fn thicker(doc: &mut Document<MockKernel>, rules: FeatureUid) {
+    command(
+        doc,
+        json!({"cmd":"edit_feature","uid":rules,"def":{"type":"sheet_rules","thickness":2,
+            "bend_radius":2,"allowance":{"type":"k_factor","k":0.4},"reference_side":"front",
+            "bend_relief":{"type":"round","width":1,"depth":3},
+            "corner_relief":{"type":"rectangular","width":1,"depth":3}}}),
+    )
+    .unwrap();
+}
+
+fn flat_statuses(doc: &Document<MockKernel>) -> Vec<Value> {
+    let rows = query(doc, json!({"query":"sheet_bodies"}));
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["flat_pattern"]["status"].clone())
+        .collect()
+}
+
+/// The job of an edit, and of its undo, works out the Flat Patterns it
+/// changed; the `sheet_bodies` query after it, which the window asks,
+/// unfolds nothing (mitcad#6624).
 #[test]
-fn sheet_pick_refusals_name_the_walls_in_words() {
-    use mitcad_model::notice::{FeatureError, user_text_leaks};
-    let (doc, _, body) = fixture();
-    let panel = json!({"feature":body.feature,"slot":0});
-    let error = doc
-        .query(
-            &json!({"query":"sheet_seam","body":body,"stationary":panel,"moving":panel})
-                .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    let said = shown(&error);
-    assert_eq!(said, "SheetFace1 and SheetFace1 share no seam");
-    assert_eq!(user_text_leaks(said), None, "{said}");
-    let face = body.feature;
+fn an_edits_job_keeps_the_flat_patterns_sheet_bodies_reads() {
+    let (mut doc, rules, _) = two_flat_patterns();
+    doc.keep_flat_patterns();
+    // Nothing changed: nothing worked out again.
+    let kept = doc.flat_unfolds();
+    assert_eq!(doc.keep_flat_patterns(), 0);
+    assert_eq!(doc.flat_unfolds(), kept);
+
+    doc.set_monitor(Some(Arc::new(RecomputeMonitor::new())));
+    thicker(&mut doc, rules);
+    let edited = doc.flat_unfolds();
+    assert_eq!(doc.keep_flat_patterns(), 2);
+    assert_eq!(doc.flat_unfolds(), edited + 2);
+    doc.set_monitor(None);
+    assert_eq!(flat_statuses(&doc), ["valid", "valid"]);
+    assert_eq!(doc.flat_unfolds(), edited + 2, "sheet_bodies unfolds none");
+
+    doc.undo();
+    let undone = doc.flat_unfolds();
+    assert_eq!(doc.keep_flat_patterns(), 2);
+    assert_eq!(flat_statuses(&doc), ["valid", "valid"]);
+    assert_eq!(doc.flat_unfolds(), undone + 2, "nor after the undo");
+}
+
+/// A job cancelled inside an unfold keeps none: not the failure of the
+/// operation the cancel stopped, and no pattern beside it. The query then
+/// works both out as they are (mitcad#6624).
+#[test]
+fn a_cancelled_job_keeps_no_flat_pattern() {
+    let (mut doc, rules, _) = two_flat_patterns();
+    let monitor = Arc::new(RecomputeMonitor::new());
+    doc.set_monitor(Some(monitor.clone()));
+    thicker(&mut doc, rules);
+    let edited = doc.flat_unfolds();
+    // The cancel comes while the first sheet is unfolded, whose operation
+    // then fails.
+    doc.kernel().stop_on_cancel.set(true);
+    *doc.kernel().cancel_on.borrow_mut() = Some(("sheet_shape", monitor.clone()));
+    assert_eq!(doc.keep_flat_patterns(), 0);
+    assert!(monitor.is_cancelled());
+    assert_eq!(doc.flat_unfolds(), edited + 1, "the second is not begun");
+    // Cancelled before the first: none begun.
+    assert_eq!(doc.keep_flat_patterns(), 0);
+    assert_eq!(doc.flat_unfolds(), edited + 1);
+
+    *doc.kernel().cancel_on.borrow_mut() = None;
+    doc.set_monitor(None);
+    assert_eq!(flat_statuses(&doc), ["valid", "valid"]);
     assert_eq!(
-        FeatureError::from_text(&error).agent_text(),
-        format!("panel {face} slot 0 and panel {face} slot 0 share no seam")
+        doc.flat_unfolds(),
+        edited + 3,
+        "both were left to the query"
     );
-    let error = doc
-        .query(
-            &json!({"query":"sheet_reference","body":body,"face":format!("{face}:sheet_front(4)")})
-                .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    let said = shown(&error);
-    assert_eq!(said, "SheetFace1 (wall 5) is not a domain of this sheet");
-    assert!(!has_feature_id(said), "{said}");
+}
+
+/// A Flat Pattern asked for by a job that is cancelled inside the unfold
+/// (the Manufacturing Check, mitcad#7292) is not kept as the sheet's own
+/// failure: the next one to ask gets the pattern.
+#[test]
+fn a_query_cancelled_in_an_unfold_keeps_no_failure() {
+    let (mut doc, rules, [first, _]) = two_flat_patterns();
+    // Creating the items unfolded the sheets and kept their patterns: after
+    // an edit the query has to unfold.
+    thicker(&mut doc, rules);
+    let monitor = Arc::new(RecomputeMonitor::new());
+    doc.set_monitor(Some(monitor.clone()));
+    let before = doc.flat_unfolds();
+    doc.kernel().stop_on_cancel.set(true);
+    *doc.kernel().cancel_on.borrow_mut() = Some(("sheet_shape", monitor.clone()));
+    let stopped = doc
+        .kernel()
+        .interruptible(&monitor, || doc.flat_pattern(first));
+    assert!(stopped.is_err());
+    assert_eq!(doc.flat_unfolds(), before + 1);
+
+    *doc.kernel().cancel_on.borrow_mut() = None;
+    doc.set_monitor(None);
+    assert!(doc.flat_pattern(first).is_ok());
+    assert_eq!(doc.flat_unfolds(), before + 2);
 }

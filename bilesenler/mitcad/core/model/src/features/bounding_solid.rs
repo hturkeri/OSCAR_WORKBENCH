@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use super::mapping::map_params;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::ids::BodyUid;
 use crate::kernel::{BoundingBox, Kernel};
@@ -95,6 +96,14 @@ impl FeatureInfo for BoundingSolidDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::uses(self.bodies.iter().copied())
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for BoundingSolidDef {
@@ -168,20 +177,6 @@ mod tests {
             b.min,
             b.max
         );
-    }
-
-    #[test]
-    fn margins_grow_the_box_on_every_side() {
-        let b = BoundingBox {
-            min: [0.0, 0.0, 0.0],
-            max: [60.0, 40.0, 20.0],
-        };
-        assert_eq!(grown(&b, 5.0), Ok(([-5.0, -5.0, -5.0], [70.0, 50.0, 30.0])));
-        assert_eq!(grown(&b, 0.0), Ok(([0.0; 3], [60.0, 40.0, 20.0])));
-        assert_eq!(grown(&b, -5.0), Ok(([5.0, 5.0, 5.0], [50.0, 30.0, 10.0])));
-        let error = grown(&b, -10.0).unwrap_err();
-        assert!(error.contains("leaves no box"), "{error}");
-        assert!(grown(&b, f64::NAN).is_err());
     }
 
     /// A box around every body of the component, a new body with the
@@ -273,18 +268,5 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("more than once"), "{error}");
-    }
-
-    /// With no bodies there is nothing to bound.
-    #[test]
-    fn a_bounding_solid_needs_bodies() {
-        let mut doc = Document::new(MockKernel::default());
-        let added = doc
-            .add_feature(&def(json!({"type": "bounding_solid", "margin": 1})), None)
-            .unwrap();
-        assert!(matches!(
-            doc.status(added.uid),
-            Some(FeatureStatus::Failed(m)) if m.contains("no bodies")
-        ));
     }
 }

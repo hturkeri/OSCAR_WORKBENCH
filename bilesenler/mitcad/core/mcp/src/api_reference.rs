@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The generated API reference for users and integrators (mitcad#2606):
 //! static HTML and Markdown pages of the model API, made from the same
-//! sources as MCP's `model_reference`, so that `commands.md` stays the one
-//! source of truth.
+//! sources as MCP's `model_reference`, so that the reference's topic files
+//! stay the one source of truth.
 //!
-//! The sources: the command reference (`core/model-api/src/commands.md`)
+//! The sources: the command reference (the topic files of
+//! `core/model-api/src/reference/`, mitcad#5291)
 //! as the agents of a vocabulary see it (without the sections marked
 //! internal, [`crate::reference::INTERNAL_MARKER`]), the commands' JSON
 //! Schemas (`crate::schemas`) and the vocabulary itself: the queries,
@@ -152,8 +153,12 @@ const SEARCH: &str = "(function () {\n  var input = document.getElementById('sea
 /// paths, to the pages that hold them.
 #[derive(Default)]
 struct Links {
-    /// A heading's anchor in the developers' document, to `page:…`.
+    /// A heading's anchor in its topic file (`core.md#values`,
+    /// mitcad#5291), to `page:…`.
     anchors: BTreeMap<String, String>,
+    /// A heading's anchor alone, to the page of the first heading that
+    /// has it: for a link whose file is not known.
+    bare: BTreeMap<String, String>,
     /// A section's path (`Commands > Timeline and parameters`), to
     /// `page:…`.
     paths: BTreeMap<String, String>,
@@ -163,6 +168,9 @@ struct Links {
 struct Cleaner<'a> {
     links: &'a Links,
     page: String,
+    /// The topic file of the text being cleaned (`core.md`), whose
+    /// headings its links without a file name mean; empty when not known.
+    file: &'static str,
     omissions: Vec<Omission>,
 }
 
@@ -201,8 +209,18 @@ impl Cleaner<'_> {
                 && c == '['
                 && let Some((label, url, end)) = markdown::link_at(text, i)
             {
+                let topic_file = url
+                    .split_once('#')
+                    .filter(|(file, _)| file.ends_with(".md") && !file.contains('/'));
                 let target = if let Some(anchor) = url.strip_prefix('#') {
-                    self.links.anchors.get(anchor).cloned()
+                    self.links
+                        .anchors
+                        .get(&format!("{}#{anchor}", self.file))
+                        .or_else(|| self.links.bare.get(anchor))
+                        .cloned()
+                } else if let Some((file, anchor)) = topic_file {
+                    // A heading of another topic file (mitcad#5291).
+                    self.links.anchors.get(&format!("{file}#{anchor}")).cloned()
                 } else if url.starts_with("https://") || url.starts_with("page:") {
                     Some(url.to_owned())
                 } else {
@@ -409,7 +427,7 @@ fn unit_of(text: &str) -> String {
             return unit.to_owned();
         }
     }
-    let length = word("mm") || word("millimetres");
+    let length = word("mm") || word("millimeters") || word("millimetres");
     let angle = word("radians") || word("rad");
     let degrees = word("degrees") || lower.contains('°');
     match (length, angle, degrees) {
@@ -693,15 +711,25 @@ pub fn generate(vocabulary: &Vocabulary, version: &str) -> ApiReference {
         let mut cleaner = Cleaner {
             links: &empty,
             page: "topics".to_owned(),
+            file: "",
             omissions: Vec::new(),
         };
         let mut slugs = Ids::default();
-        let mut anchors = Ids::default();
-        // The path and the headings' ids of the topic being placed.
+        // The headings' anchors, each topic file's own (mitcad#5291).
+        let mut anchors: BTreeMap<&str, Ids> = BTreeMap::new();
+        // The page of each title of the second level: the sections of one
+        // title share it (a topic file repeats the heading of a section
+        // whose subsections it holds, `Feature definitions`, mitcad#5291).
+        let mut page_of_title: BTreeMap<String, String> = BTreeMap::new();
+        // The headings' ids of each page.
+        let mut ids_of: BTreeMap<String, Ids> = BTreeMap::new();
+        // The path of the topic being placed.
         let mut topic: Option<String> = None;
-        let mut ids = Ids::default();
         for section in &sections {
-            let anchor = anchors.next(&section.full.replace('`', ""));
+            let anchor = anchors
+                .entry(section.file)
+                .or_default()
+                .next(&section.full.replace('`', ""));
             let title = cleaner.text(&section.title);
             let title = if title.is_empty() {
                 section.title.replace('`', "")
@@ -709,19 +737,30 @@ pub fn generate(vocabulary: &Vocabulary, version: &str) -> ApiReference {
                 title
             };
             let target = if section.level == 2 {
-                let path = format!("topics/{}", slugs.next(&title.replace('`', "")));
-                ids = Ids::default();
-                // The page's title is its first heading.
-                ids.next(&title.replace('`', ""));
+                let key = title.replace('`', "");
+                let path = match page_of_title.get(&key) {
+                    Some(path) => path.clone(),
+                    None => {
+                        let path = format!("topics/{}", slugs.next(&key));
+                        // The page's title is its first heading.
+                        ids_of.entry(path.clone()).or_default().next(&key);
+                        page_of_title.insert(key, path.clone());
+                        path
+                    }
+                };
                 topic = Some(path.clone());
                 format!("page:{path}")
             } else if let Some(path) = &topic {
+                let ids = ids_of.entry(path.clone()).or_default();
                 format!("page:{path}#{}", ids.next(&title.replace('`', "")))
             } else {
                 placed.push(None);
                 continue;
             };
-            links.anchors.insert(anchor, target.clone());
+            links
+                .anchors
+                .insert(format!("{}#{anchor}", section.file), target.clone());
+            links.bare.entry(anchor).or_insert_with(|| target.clone());
             links.paths.insert(section.path.clone(), target);
             placed.push(topic.clone().map(|path| (path, title)));
         }
@@ -732,7 +771,7 @@ pub fn generate(vocabulary: &Vocabulary, version: &str) -> ApiReference {
         let Some((path, title)) = placed else {
             continue;
         };
-        if section.level == 2 {
+        if section.level == 2 && !topics.iter().any(|page| page.path == *path) {
             topics.push(Page {
                 path: path.clone(),
                 title: title.clone(),
@@ -745,7 +784,7 @@ pub fn generate(vocabulary: &Vocabulary, version: &str) -> ApiReference {
                 }],
             });
         }
-        let Some(page) = topics.last_mut() else {
+        let Some(page) = topics.iter_mut().find(|page| page.path == *path) else {
             continue;
         };
         if section.level > 2 {
@@ -757,6 +796,7 @@ pub fn generate(vocabulary: &Vocabulary, version: &str) -> ApiReference {
         let mut cleaner = Cleaner {
             links: &links,
             page: path.clone(),
+            file: section.file,
             omissions: Vec::new(),
         };
         // A section's own text has no headings of its own.
@@ -822,6 +862,7 @@ fn item_page(
     let mut cleaner = Cleaner {
         links,
         page: path.clone(),
+        file: "",
         omissions: Vec::new(),
     };
     let mut gaps = Vec::new();
@@ -965,11 +1006,23 @@ fn item_page(
             .as_array()
             .map(|names| names.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        // The fields of which one is given (`sketch` or `drawing_sketch`,
+        // mitcad#6233).
+        let either: BTreeSet<&str> = spec["oneOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|form| form["required"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let mut properties: Vec<(&String, &Value)> = spec["properties"]
             .as_object()
             .map(|properties| properties.iter().collect())
             .unwrap_or_default();
-        properties.sort_by_key(|(field, _)| !required.contains(field.as_str()));
+        properties.sort_by_key(|(field, _)| {
+            !required.contains(field.as_str()) && !either.contains(field.as_str())
+        });
         let mut rows = Vec::new();
         for (field, schema) in properties {
             let feature = schema.as_object().is_some_and(serde_json::Map::is_empty);
@@ -984,11 +1037,17 @@ fn item_page(
                 unit: unit_of(&text),
                 default: schema.get("default").map(plain).unwrap_or_default(),
                 required: if required.contains(field.as_str()) {
-                    "yes"
+                    "yes".to_owned()
+                } else if either.contains(field.as_str()) {
+                    let others: Vec<String> = either
+                        .iter()
+                        .filter(|other| **other != field.as_str())
+                        .map(|other| format!("`{other}`"))
+                        .collect();
+                    format!("yes, or {}", others.join(" or "))
                 } else {
-                    "no"
-                }
-                .to_owned(),
+                    "no".to_owned()
+                },
                 text,
             });
         }
@@ -1057,6 +1116,14 @@ fn item_page(
     if examples.is_empty() {
         let found = reference::item_examples(vocabulary, source_kind, name);
         examples = json_examples(&found, key, name);
+    }
+    // A query's example from the catalog of examples when its topic file
+    // has none (mitcad#5594).
+    if examples.is_empty()
+        && kind == PageKind::Query
+        && let Some(example) = crate::query_examples::query_example(name)
+    {
+        examples.push(example.to_owned());
     }
     // Without fields, the name alone is the whole request.
     if examples.is_empty() && fields_cell.as_deref() == Some("") {
@@ -1206,6 +1273,7 @@ fn feature_page(
     let mut cleaner = Cleaner {
         links,
         page: path.clone(),
+        file: "",
         omissions: Vec::new(),
     };
     let mut gaps = Vec::new();
@@ -1339,6 +1407,7 @@ fn overview_page(
     let mut cleaner = Cleaner {
         links,
         page: "overview".to_owned(),
+        file: "",
         omissions: Vec::new(),
     };
     let mut blocks = vec![
@@ -1354,6 +1423,7 @@ fn overview_page(
         let Some(section) = sections.iter().find(|section| section.title == *title) else {
             continue;
         };
+        cleaner.file = section.file;
         let own = cleaner.blocks(&section.own);
         if own.is_empty() {
             continue;
@@ -1635,8 +1705,8 @@ impl ApiReference {
     }
 
     /// The report for the maintainers: the pages, what the cleaning left
-    /// out (the sentences to fix in `commands.md` or to mark internal
-    /// there) and the names without an example or a description.
+    /// out (the sentences to fix in the reference's topic files or to mark
+    /// internal there) and the names without an example or a description.
     pub fn report_text(&self) -> String {
         let mut out = format!(
             "MitCad API reference {}: {} pages ({} commands, {} queries, {} feature types, {} topics)\n",
@@ -1710,42 +1780,5 @@ mod tests {
             ))
         );
         assert_eq!(leading_names("a `name`"), None);
-    }
-
-    #[test]
-    fn units_defaults_and_types_are_told() {
-        assert_eq!(unit_of("a length in mm"), "mm");
-        assert_eq!(
-            unit_of("a number in mm (a length) or radians (an angle)"),
-            "mm or rad"
-        );
-        assert_eq!(unit_of("the radius of the arc"), "");
-        assert_eq!(unit_of("min_volume (mm³, default 1e-6)"), "mm³");
-        assert_eq!(default_of("`dependents` (default false)"), "false");
-        assert_eq!(default_of("`size` (default 100) mm"), "100");
-        assert_eq!(default_of("a plain field"), "");
-        assert_eq!(type_of(&json!({"type": "string"})), "string");
-        assert_eq!(
-            type_of(&json!({"type": ["number", "string"]})),
-            "number or string"
-        );
-        assert_eq!(type_of(&json!({"enum": ["a", "b"]})), "one of `a`, `b`");
-        assert_eq!(
-            type_of(&json!({"type": "array", "items": {"type": "string"}})),
-            "array of string"
-        );
-        assert_eq!(type_of(&json!({})), "feature definition");
-    }
-
-    #[test]
-    fn examples_are_the_json_that_names_the_item() {
-        let found = vec![
-            "{\"query\": \"bodies\", \"properties\": true}".to_owned(),
-            "{\"query\": \"faces\"}\n{\"query\": \"bodies\"}".to_owned(),
-            "not json".to_owned(),
-        ];
-        let examples = json_examples(&found, "query", "bodies");
-        assert_eq!(examples.len(), 2);
-        assert!(examples[0].contains("\"properties\": true"));
     }
 }

@@ -37,7 +37,7 @@
   {"cmd": "sketch.create", "plane": "xy"},
   {"cmd": "sketch.add_rectangle", "sketch": "F17", "corner": [490, -6], "width": 20, "height": 12},
   {"cmd": "add_feature", "def": {"type": "extrude", "curves": {"sketch": "F17", "curves": ["c1", "c2", "c3", "c4"]}, "extent": {"type": "distance", "distance": 60}, "operation": "new_body", "surface": true}},
-  {"cmd": "add_feature", "def": {"type": "rebuild_surface", "body": "F18.b0", "face": "F18:side(c1)", "u_degree": 3, "u_patches": 2, "v_degree": 3, "v_patches": 2, "tolerance": 0.001}},
+  {"cmd": "add_feature", "def": {"type": "refit_surface", "body": "F18.b0", "face": "F18:side(c1)", "u_degree": 3, "u_patches": 2, "v_degree": 3, "v_patches": 2, "tolerance": 0.001}},
   {"expect": {"feature": "F19", "status": "ok", "body": "F18.b0", "faces": 4}},
   {"expect": {"query": {"query": "properties", "bodies": ["F18.b0"]}, "tolerance": 1e-06, "result": {"bodies": [{"uid": "F18.b0", "area": 3840}]}}},
   {"expect": {"query": {"query": "check_geometry", "bodies": ["F18.b0"], "intersections": false}, "result": {"bodies": [{"valid": true}]}}},

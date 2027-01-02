@@ -4,7 +4,7 @@
 # check-all sources: app/cloud/CloudLibraryData.cpp app/cloud/CloudCommunity.cpp app/cloud/CloudController.cpp
 # check-all sources: app/files/MainWindowLibraryManager.cpp core/ffi/src/cloud.rs tools/cli
 # check-all sources: tools/ui-scripts/publish-library-cloud.mitcad-ui tools/ui-scripts/publish-library-cloud-check.py
-# check-all sources: tools/ui-scripts/panel-message-top.json
+# check-all sources: tools/ui-scripts/publish-library-cloud-bench.json app/web/ComponentView.cpp
 # Publish to Library to MitCad Cloud (mitcad#2907) on macOS, in the Qt
 # frontend, as tools/ui-publish-library-cloud-test.sh on Linux, against the
 # stand-in for the service that mitcad-cli serves (cloud test-server, its
@@ -15,7 +15,8 @@
 # library (advanced) closed, its fields hidden until it is opened; Bench
 # published again to the same library, its version raised to 0.1.1 by
 # itself; the Library Manager opened on it. The stand-in holds both versions
-# in review and the library's folder both components.
+# in review, each component with its 3D view and its table of sizes
+# (mitcad#8141), and the library's folder both components.
 # Usage: tools/ui-macos-publish-library-cloud-test.sh <app> <mitcad-cli> [output directory]
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -30,8 +31,7 @@ UI_TIMEOUT=240
 # Outside any git checkout (mitcad#1574).
 work=$(mktemp -d "${TMPDIR:-/tmp}/mitcad-ui-publish-library-cloud.XXXXXX")
 server=""
-trap '[ -n "$server" ] && kill "$server" 2> /dev/null; rm -rf -- "${work:?}"' EXIT
-mkdir -p "$work/shots"
+trap '[ -n "$server" ] && kill "$server" 2> /dev/null; rm -rf -- "${work:?}"; ui_cleanup' EXIT
 export GIT_CONFIG_GLOBAL=$work/gitconfig
 export GIT_CONFIG_NOSYSTEM=1
 unset EMAIL GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_DIR GIT_WORK_TREE MITCAD_GIT
@@ -44,7 +44,7 @@ export MITCAD_COMMUNITY_LIBRARIES_DIR=$work/community-libraries
 mkdir -p "$MITCAD_PROJECTS_DIR"
 
 # The design Bench.
-"$cli" run "$here/ui-scripts/panel-message-top.json" --save "$work/Bench.mitcad" > "$UI_OUT/setup.log" 2>&1 || {
+"$cli" run "$here/ui-scripts/publish-library-cloud-bench.json" --save "$work/Bench.mitcad" > "$UI_OUT/setup.log" 2>&1 || {
   cat "$UI_OUT/setup.log" >&2
   exit 1
 }
@@ -62,7 +62,6 @@ export MITCAD_CLOUD_SERVICE
 MITCAD_CLOUD_SERVICE=$(cat "$work/address")
 
 export MITCAD_TEST_KEYCHAIN=off MITCAD_TEST_CLOUD_ENABLED=1 MITCAD_TEST_CLOUD_BROWSER="curl -s -L -o /dev/null"
-export MITCAD_CLOUD_SHOTS=$work/shots
 MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=70 \
   MITCAD_TEST_INPUT=$here/ui-scripts/publish-library-cloud.mitcad-ui \
   ui_run_app publish-library-cloud --ui=qt --no-recovery --no-mcp --no-native-dialogs --open "$work/Bench.mitcad"

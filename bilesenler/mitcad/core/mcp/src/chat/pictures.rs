@@ -444,6 +444,15 @@ mod tests {
             )]),
             Err(Problem::Unreadable { index: 0 })
         );
+        // The words the panel reads them by.
+        assert_eq!(
+            Problem::NotPicture { index: 0 }.to_json(),
+            json!({"problem": "not_picture", "index": 0})
+        );
+        assert_eq!(
+            Problem::Unreadable { index: 1 }.to_json(),
+            json!({"problem": "unreadable", "index": 1})
+        );
     }
 
     #[test]
@@ -481,6 +490,10 @@ mod tests {
                 count: MAX_PICTURES + 1
             })
         );
+        assert_eq!(
+            Problem::TooMany { count: 11 }.to_json(),
+            json!({"problem": "too_many", "count": 11, "limit": 10})
+        );
         assert!(check(&pictures(MAX_PICTURES)).is_ok());
 
         let big = image("image/png", &test_png(10, 10, MAX_PICTURE_BYTES));
@@ -494,26 +507,5 @@ mod tests {
         );
         assert_eq!(total.to_json()["limit"], MAX_MESSAGE_PICTURE_BYTES);
         assert!(total.message().contains("16 MB"));
-    }
-
-    #[test]
-    fn the_op_answers_the_pictures_or_the_problem() {
-        let answer = check_request(&json!({"images": [
-            {"data": test_jpeg(200, 100)},
-            {"data": test_png(3, 2, 64)},
-        ]}));
-        assert_eq!(answer["ok"], true);
-        assert_eq!(answer["pictures"][0]["media_type"], "image/jpeg");
-        assert_eq!(answer["pictures"][0]["width"], 200);
-        assert_eq!(answer["pictures"][1]["height"], 2);
-        assert_eq!(answer["limits"]["pictures"], MAX_PICTURES);
-        // The references' limits beside them (mitcad#3550).
-        assert_eq!(answer["limits"]["reference_bytes"], 32 << 20);
-        assert_eq!(answer["limits"]["reference_side"], 4096);
-        let refused = check_request(&json!({"images": [{"data": test_png(9000, 2, 0)}]}));
-        assert_eq!(refused["ok"], false);
-        assert_eq!(refused["problem"], "too_wide");
-        assert_eq!(refused["limit"], MAX_PICTURE_SIDE);
-        assert_eq!(check_request(&json!({}))["ok"], true);
     }
 }

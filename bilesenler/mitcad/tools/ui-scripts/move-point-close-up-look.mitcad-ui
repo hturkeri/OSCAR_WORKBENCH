@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: MIT
 # The point pick cue and the close-up of Move/Copy's point picks on a light
 # and on a dark view (mitcad#3738, follow-up of mitcad#3544): the input
-# script of tools/ui-move-point-close-up-test.sh (at device pixel ratio 1
-# and 2), tools/ui-windows-move-point-close-up-test.ps1 (1 and 1.25) and
-# tools/ui-macos-move-point-close-up-test.sh (the Mac's own), on the design
-# tools/ui-scripts/move-point-close-up.json makes, once per background:
-# ${MITCAD_CLOSE_UP_BACKGROUND} is light or dark. The view's background
-# chosen, Move/Copy Point to Point with Origin Point active:
+# script of tools/ui-move-point-close-up-test.sh (dark at device pixel ratio
+# 1, light at 2), on the design tools/ui-scripts/move-point-close-up.json
+# makes: ${MITCAD_CLOSE_UP_BACKGROUND} is light or dark. The view's
+# background chosen, Move/Copy Point to Point with Origin Point active:
 #   1. The cue under the pointer at the tip: a picture of the window,
 #      ${MITCAD_TEST_WORK}/close-up-<background>-cue.png.
 #   2. A press held still there: the list and the close-up; the picture's
@@ -69,8 +67,10 @@ screenshot '${MITCAD_TEST_WORK}/close-up-${MITCAD_CLOSE_UP_BACKGROUND}-cue.png'
 # --- 2. Held: the close-up, its scale and its marks' contrast.
 mark
 hold-view-point 22,21.5,20.5
-wait-log '^Pick list at [0-9]+,[0-9]+: [2-9][0-9]* items: vertex \S+ of F5[.]b0 '
-wait-log '^Pick close-up at [0-9]+,[0-9]+: [0-9]+x[0-9]+, 2x of [0-9]+x[0-9]+ at [0-9]+,[0-9]+: [2-9][0-9]* points$'
+# Two or more items and points ([2-9] or 10 and more): the corners first,
+# then the edges' and faces' middles (mitcad#5474).
+wait-log '^Pick list at [0-9]+,[0-9]+: ([2-9]|[1-9][0-9]+) items: vertex \S+ of F5[.]b0 '
+wait-log '^Pick close-up at [0-9]+,[0-9]+: [0-9]+x[0-9]+, 2x of [0-9]+x[0-9]+ at [0-9]+,[0-9]+: ([2-9]|[1-9][0-9]+) points$'
 wait-log '^Pick close-up picture: [0-9]+x[0-9]+ px at ratio [0-9.]+ for [0-9]+x[0-9]+, marks #[0-9a-f]{6} at ([3-9]|1[0-9]|2[01])[.][0-9]:1 on #[0-9a-f]{6}$'
 wait-log '^Pick close-up point 1 vertex \S+ of F5[.]b0 '
 mark

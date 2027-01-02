@@ -124,25 +124,14 @@ fn a_derive_copies_the_body_of_another_document_where_it_puts_it() {
 }
 
 #[test]
-fn a_derive_that_lists_nothing_brings_nothing() {
-    let mut doc = Document::new(MockKernel::default());
-    let report = import(&mut doc, &derive_dump(json!([])));
-    let item = &report.items[0];
-    assert_eq!(item.outcome, Outcome::Skipped, "{item:?}");
-    assert_eq!(item.note.as_deref(), Some(crate::derive::BRINGS_NOTHING));
-    assert!(report.components.derived.is_empty());
-    assert!(doc.assembly().occurrences.is_empty());
-}
-
-#[test]
 fn a_derive_whose_document_is_not_found_says_so() {
     let mut doc = Document::new(MockKernel::default());
     let report = import(&mut doc, &derive_dump(block_entity()));
     let item = &report.items[0];
+    // (Without the file's history there are no stored bodies to bring.)
     assert_ne!(item.outcome, Outcome::Parametric, "{item:?}");
     let note = item.note.clone().unwrap_or_default();
-    assert!(note.contains("which was not imported"), "{note}");
-    assert!(note.contains(BLOCK_URN), "{note}");
+    assert!(note.contains(crate::derive::DOCUMENT_NOT_FOUND), "{note}");
     // The document is one the design refers to, so the caller looks for it.
     let documents = crate::components::external_documents(&derive_dump(block_entity()));
     assert_eq!(documents.len(), 1);

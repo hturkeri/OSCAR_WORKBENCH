@@ -64,13 +64,27 @@ struct Screw {
   gp_Dir y;
   double pitch = 0.0;
   double sign = 1.0;
+  // Flat ends (mitcad#7961): the rise at each angle, in place of the pitch.
+  std::optional<RiseLaw> law;
+
+  // The rise along the axis at `v`.
+  double rise(double v) const {
+    if (!law) {
+      return pitch * v / kTwoPi;
+    }
+    double z = 0.0;
+    double dz = 0.0;
+    double d2z = 0.0;
+    law->at(v, z, dz, d2z);
+    return z;
+  }
 
   gp_Trsf at(double v) const {
     gp_Trsf turn;
     turn.SetRotation(axis, sign * v);
-    gp_Trsf rise;
-    rise.SetTranslation(gp_Vec(axis.Direction()) * (pitch * v / kTwoPi));
-    return rise * turn;
+    gp_Trsf up;
+    up.SetTranslation(gp_Vec(axis.Direction()) * rise(v));
+    return up * turn;
   }
   // A point's height along the axis, and its radial part in x and y.
   double height(const gp_Pnt& p) const { return gp_Vec(axis.Location(), p).Dot(gp_Vec(axis.Direction())); }
@@ -88,7 +102,7 @@ class Helices {
 public:
   Helices(const Screw& screw, double turns, double radius, double exact = kHelixExact, int degree = 3)
       : m_screw(screw) {
-    if (degree > 3) {
+    if (degree > 3 || screw.law) {
       build_of_degree(turns, radius, exact, degree);
       return;
     }
@@ -184,15 +198,43 @@ private:
 
   // The family interpolated with `per_turn` spans a turn.
   void interpolate(double turns, int degree, int per_turn) {
-    const int spans = static_cast<int>(std::ceil((turns + 4.0) * per_turn));
-    const double first = -2.0 * kTwoPi;
-    NCollection_Array1<double> knots(1, spans + 1);
-    NCollection_Array1<int> multiplicities(1, spans + 1);
-    for (int k = 0; k <= spans; ++k) {
-      knots.SetValue(k + 1, first + kTwoPi * k / per_turn);
-      multiplicities.SetValue(k + 1, k == 0 || k == spans ? degree + 1 : 1);
+    std::vector<double> at;
+    std::vector<int> times;
+    if (m_screw.law) {
+      // (mitcad#7961) Over the law's turn alone: before a flat start and
+      // after a flat end the surfaces would lie on themselves. Knots where
+      // the law's pieces meet, the helices C1 there: the rise, a parabola
+      // or a line on each piece, is then in the family exactly.
+      std::vector<double> parts{0.0};
+      for (const double b : m_screw.law->breaks()) {
+        parts.push_back(b);
+      }
+      parts.push_back(m_screw.law->total());
+      for (std::size_t s = 0; s + 1 < parts.size(); ++s) {
+        const double length = parts[s + 1] - parts[s];
+        const int spans = std::max(1, static_cast<int>(std::ceil(length * per_turn / kTwoPi - 1.0e-9)));
+        for (int k = 0; k < spans; ++k) {
+          at.push_back(parts[s] + length * k / spans);
+          times.push_back(k > 0 ? 1 : s == 0 ? degree + 1 : degree - 1);
+        }
+      }
+      at.push_back(parts.back());
+      times.push_back(degree + 1);
+    } else {
+      const int spans = static_cast<int>(std::ceil((turns + 4.0) * per_turn));
+      for (int k = 0; k <= spans; ++k) {
+        at.push_back(-2.0 * kTwoPi + kTwoPi * k / per_turn);
+        times.push_back(k == 0 || k == spans ? degree + 1 : 1);
+      }
     }
-    const int count = spans + degree;
+    NCollection_Array1<double> knots(1, static_cast<int>(at.size()));
+    NCollection_Array1<int> multiplicities(1, static_cast<int>(at.size()));
+    int count = -degree - 1;
+    for (std::size_t k = 0; k < at.size(); ++k) {
+      knots.SetValue(static_cast<int>(k) + 1, at[k]);
+      multiplicities.SetValue(static_cast<int>(k) + 1, times[k]);
+      count += times[k];
+    }
     NCollection_Array1<double> flat(1, count + degree + 1);
     BSplCLib::KnotSequence(knots, multiplicities, flat);
     NCollection_Array1<double> params(1, count);
@@ -204,7 +246,7 @@ private:
       const double v = params(i);
       cos_poles.SetValue(i, gp_Pnt(cos_of(v)));
       sin_poles.SetValue(i, gp_Pnt(sin_of(v)));
-      rise_poles.SetValue(i, gp_Pnt(m_screw.axis.Direction().XYZ() * (m_screw.pitch * v / kTwoPi)));
+      rise_poles.SetValue(i, gp_Pnt(m_screw.axis.Direction().XYZ() * m_screw.rise(v)));
     }
     for (NCollection_Array1<gp_Pnt>* poles : {&cos_poles, &sin_poles, &rise_poles}) {
       int problem = 0;
@@ -223,12 +265,21 @@ private:
   // which lie beyond the turns used), sixteen points a span.
   double deviation(int per_turn) const {
     double worst = 0.0;
-    const double from = 0.5 * (m_x->FirstParameter() + m_x->LastParameter());
-    const int samples = 16 * per_turn;
-    for (int k = 0; k <= samples; ++k) {
-      const double v = from + kTwoPi * k / samples;
-      worst = std::max({worst, m_x->Value(v).XYZ().Subtracted(cos_of(v)).Modulus(),
-                        m_y->Value(v).XYZ().Subtracted(sin_of(v)).Modulus()});
+    const auto measure = [&](double from, double length, int samples) {
+      for (int k = 0; k <= samples; ++k) {
+        const double v = from + length * k / samples;
+        worst = std::max({worst, m_x->Value(v).XYZ().Subtracted(cos_of(v)).Modulus(),
+                          m_y->Value(v).XYZ().Subtracted(sin_of(v)).Modulus()});
+      }
+    };
+    if (m_screw.law) {
+      // (The spans differ where the law's pieces meet and at the ends, which
+      // are used: every span.)
+      for (int k = 1; k < m_x->NbKnots(); ++k) {
+        measure(m_x->Knot(k), m_x->Knot(k + 1) - m_x->Knot(k), 16);
+      }
+    } else {
+      measure(0.5 * (m_x->FirstParameter() + m_x->LastParameter()), kTwoPi, 16 * per_turn);
     }
     return worst;
   }
@@ -256,7 +307,9 @@ enum class Role { Side, Bottom, Top };
 // corner to the next.
 struct ProfileEdge {
   occ::handle<Geom_BSplineCurve> curve;
-  std::string name;
+  // The names of its face: several where the profiles' merge joined the
+  // edges of several sketch curves into one.
+  NameList names;
   Role role = Role::Side;
   // A line along the axis: it sweeps a cylinder.
   bool along_axis = false;
@@ -328,6 +381,43 @@ occ::handle<Geom2d_Curve> line2d(const gp_Pnt2d& a, const gp_Pnt2d& b, double t0
   return new Geom2d_BSplineCurve(poles, knots, mults, 1);
 }
 
+// The curve of a corner's helix on the unrolled cylinder about the screw's
+// axis, parametrised by the screw's v from `from` to `to`: the angle from
+// `alpha`, the height from `height`. A line; with a rise law a C1 chain of
+// parabolas, which is the motion exactly (mitcad#7961).
+occ::handle<Geom2d_Curve> helix2d(const Screw& screw, double alpha, double height, double from, double to) {
+  const auto at = [&](double v) { return gp_Pnt2d(alpha + screw.sign * v, height + screw.rise(v)); };
+  if (!screw.law) {
+    return line2d(at(from), at(to), from, to);
+  }
+  std::vector<double> stops{from};
+  for (const double b : screw.law->breaks()) {
+    if (b > from + 1.0e-9 && b < to - 1.0e-9) {
+      stops.push_back(b);
+    }
+  }
+  stops.push_back(to);
+  const int spans = static_cast<int>(stops.size()) - 1;
+  NCollection_Array1<gp_Pnt2d> poles(1, spans + 2);
+  NCollection_Array1<double> knots(1, spans + 1);
+  NCollection_Array1<int> mults(1, spans + 1);
+  poles.SetValue(1, at(from));
+  for (int k = 0; k < spans; ++k) {
+    const double a = stops[static_cast<std::size_t>(k)];
+    const double b = stops[static_cast<std::size_t>(k) + 1];
+    // The middle pole of the parabola through the ends and the middle.
+    const double middle = 0.5 * (a + b);
+    poles.SetValue(k + 2, gp_Pnt2d(alpha + screw.sign * middle,
+                                   height + 2.0 * screw.rise(middle) - 0.5 * (screw.rise(a) + screw.rise(b))));
+  }
+  poles.SetValue(spans + 2, at(to));
+  for (int k = 0; k <= spans; ++k) {
+    knots.SetValue(k + 1, stops[static_cast<std::size_t>(k)]);
+    mults.SetValue(k + 1, k == 0 || k == spans ? 3 : 1);
+  }
+  return new Geom2d_BSplineCurve(poles, knots, mults, 2);
+}
+
 // The signed area the wire's curves on the face enclose (positive against
 // the clock in the face's parameters).
 double uv_area(const std::vector<Use>& wire) {
@@ -356,7 +446,11 @@ double uv_area(const std::vector<Use>& wire) {
 
 ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, double revolutions,
                       bool left_handed, const NameList& first, const NameList& last,
-                      const std::optional<MeetingSide>& meeting, double piece_turns) {
+                      const std::optional<MeetingSide>& meeting, double piece_turns, int helix_degree,
+                      const std::optional<RiseLaw>& law) {
+  if (meeting && law) {
+    throw std::invalid_argument("turns that meet have no flat ends");
+  }
   Screw screw;
   screw.axis = axis;
   const gp_Ax3 frame(axis.Location(), axis.Direction());
@@ -364,7 +458,8 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
   screw.y = frame.YDirection();
   screw.pitch = pitch;
   screw.sign = left_handed ? -1.0 : 1.0;
-  const double end = kTwoPi * revolutions;
+  screw.law = law;
+  const double end = law ? law->total() : kTwoPi * revolutions;
   const gp_Vec up(axis.Direction());
 
   // The profile's edges, the meeting side replaced by the core beyond it:
@@ -372,13 +467,13 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
   // back to its upper end Hi = Lo + pitch along the axis.
   std::vector<ProfileEdge> edges;
   bool met = false;
-  std::string meeting_name;
+  NameList meeting_names;
   for (BRepTools_WireExplorer w(loop.wire); w.More(); w.Next()) {
     const TopoDS_Edge& edge = w.Current();
-    std::string name;
+    NameList names;
     for (const auto& [named, n] : loop.edges) {
-      if (named.IsSame(edge)) {
-        name = n;
+      if (named.IsSame(edge) && !n.empty() && std::find(names.begin(), names.end(), n) == names.end()) {
+        names.push_back(n);
       }
     }
     if (meeting && edge.IsSame(meeting->edge)) {
@@ -394,7 +489,7 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
       const gp_Pnt hi_out = hi.Translated(out);
       const gp_Pnt middle = lo.Translated(up * (pitch / 2.0) + out * 2.0);
       const auto add = [&](const gp_Pnt& p, const gp_Pnt& q, Role role) {
-        edges.push_back({segment(p, q), name, role, false, true});
+        edges.push_back({segment(p, q), names, role, false, true});
       };
       if (rising) {
         add(lo, lo_out, Role::Bottom);
@@ -408,12 +503,12 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
         add(lo_out, lo, Role::Bottom);
       }
       met = true;
-      meeting_name = name;
+      meeting_names = names;
       continue;
     }
     ProfileEdge e;
     e.curve = as_bspline(edge);
-    e.name = name;
+    e.names = names;
     const BRepAdaptor_Curve adaptor(edge);
     if (adaptor.GetType() == GeomAbs_Line) {
       const gp_Vec d(e.curve->StartPoint(), e.curve->EndPoint());
@@ -456,7 +551,7 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
       radius = std::max(radius, gp_Lin(axis).Distance(e.curve->Pole(k)));
     }
   }
-  const Helices helices(screw, revolutions, radius);
+  const Helices helices(screw, revolutions, radius, kHelixExact, law ? 7 : helix_degree);
 
   // The range of v each edge's face spans.
   const auto range = [&](const ProfileEdge& e) {
@@ -601,7 +696,7 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
   };
 
   // The faces.
-  std::vector<std::pair<TopoDS_Face, std::string>> named;
+  std::vector<std::pair<TopoDS_Face, NameList>> named;
   const auto make_face = [&](const occ::handle<Geom_Surface>& surface, std::vector<Use> wire) {
     if (uv_area(wire) < 0.0) {
       std::reverse(wire.begin(), wire.end());
@@ -664,11 +759,14 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
       const double h1 = screw.height(p1);
       across = [=](double v, bool) {
         const double u = alpha + screw.sign * v;
-        const double rise = pitch * v / kTwoPi;
+        const double rise = screw.rise(v);
         return line2d(gp_Pnt2d(u, h0 + rise), gp_Pnt2d(u, h1 + rise), u0, u1);
       };
       along = [=](std::size_t corner, const HelixPiece& piece) {
         const double h = screw.height(corners[corner]);
+        if (screw.law) {
+          return helix2d(screw, alpha, h, piece.from, piece.to);
+        }
         const double a = piece.from + piece.shift;
         const double b = piece.to + piece.shift;
         return line2d(gp_Pnt2d(alpha + screw.sign * piece.from, h + pitch * piece.from / kTwoPi),
@@ -785,7 +883,7 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
         use.reversed = true;
         wire.push_back(use);
       }
-      named.emplace_back(make_face(surface, wire), e.role == Role::Side ? e.name : meeting_name);
+      named.emplace_back(make_face(surface, wire), e.role == Role::Side ? e.names : meeting_names);
       lower = upper;
     }
   }
@@ -833,7 +931,7 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
 
   TopoDS_Shell shell;
   builder.MakeShell(shell);
-  for (const auto& [face, name] : named) {
+  for (const auto& [face, names] : named) {
     builder.Add(shell, face);
   }
   builder.Add(shell, start_cap);
@@ -858,9 +956,11 @@ ShapePtr screwed_brep(const NamedWire& loop, const gp_Ax1& axis, double pitch, d
   // fix may reverse them), so they are found by their surfaces' TShape.
   FaceNamer namer(solid);
   for (TopExp_Explorer f(solid, TopAbs_FACE); f.More(); f.Next()) {
-    for (const auto& [face, name] : named) {
-      if (f.Current().IsSame(face) && !name.empty()) {
-        namer.add(f.Current(), name);
+    for (const auto& [face, names] : named) {
+      if (f.Current().IsSame(face)) {
+        for (const std::string& name : names) {
+          namer.add(f.Current(), name);
+        }
       }
     }
     if (f.Current().IsSame(start_cap)) {
@@ -953,6 +1053,12 @@ std::vector<occ::handle<Geom_Surface>> screwed_surfaces(const NamedWire& loop, c
     }
   }
   return surfaces;
+}
+
+bool is_screwed(const occ::handle<Geom_Surface>& surface) {
+  // (Helices::from: the family starts two turns before the loop.)
+  const auto spline = occ::down_cast<Geom_BSplineSurface>(surface);
+  return !spline.IsNull() && spline->VDegree() == 3 && std::abs(spline->VKnot(1) + 2.0 * kTwoPi) <= 1.0e-9;
 }
 
 } // namespace mitcad::geometry::detail

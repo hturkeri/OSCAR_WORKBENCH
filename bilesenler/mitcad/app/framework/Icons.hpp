@@ -7,6 +7,8 @@
 #include <QColor>
 #include <QIcon>
 #include <QImage>
+#include <QPixmap>
+#include <QSize>
 #include <QString>
 
 #include "Theme.hpp"
@@ -34,7 +36,7 @@ enum class IconRole {
   ConstructionNear, // planes, the ruler and section faces in front
   ConstructionFar,  // planes behind
   ConstructionLine, // construction lines and points, plane outlines
-  Action,           // what the command does: arrows, edges, the joint dot
+  Action,           // what the command does: arrows, edges, the joint dot; the action blue
   Sketch,           // sketch geometry
   Pencil,           // a pencil outside sketching (Edit, Save As); a sketch's is SketchAccent
   Muted,            // secondary lines: grids, axes, hidden things
@@ -86,6 +88,18 @@ constexpr qreal kDisabledIconOpacity = 0.34;
 // themedIconSvg's.
 QIcon themeIcon(const QString& name, IconBackdrop backdrop = IconBackdrop::Palette, double outlineWeight = 1.0);
 
+// An icon's SVG source as it is drawn on a selected row's fill (mitcad#6407):
+// every line and every mark in `ink`, the selection's text colour, and the
+// faces as faint tints of it, so that the drawing stays readable where the
+// theme's own colours (the action's blue on the selection's blue) vanish and
+// where a flat silhouette would hide the lines over the faces.
+QByteArray selectedIconSvg(const QByteArray& source, const QColor& ink);
+
+// `icon` as it is drawn on a selected row's fill, in `ink`, `size` large at
+// the device pixel ratio: selectedIconSvg's drawing of an icon of themeIcon
+// (or a copy of it), the silhouette in `ink` of any other icon.
+QPixmap selectedIconPixmap(const QIcon& icon, const QSize& size, qreal ratio, const QColor& ink);
+
 // An icon of themeIcon (or a copy of it, an action's) made again with an
 // outline weight; any other icon as it is.
 QIcon withOutlineWeight(const QIcon& icon, double outlineWeight);
@@ -103,6 +117,10 @@ QColor maskIconInk(QIcon::Mode mode, const QPalette& palette = QGuiApplication::
 // change, while the mask itself is made once. The mask is fitted into the
 // size asked, centred; a null image gives a null icon.
 QIcon maskIcon(const QImage& mask);
+
+// An empty icon, for the options without one in a list whose others have one,
+// so that all their names start in one line (mitcad#7112).
+QIcon blankIcon(const QSize& size);
 
 // A small square of a colour, for the selection inputs of command panels.
 QIcon swatchIcon(const QColor& color);

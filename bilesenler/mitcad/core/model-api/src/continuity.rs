@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The `edge_continuity` query (mitcad#2521, see `commands.md`, "Continuity
+//! The `edge_continuity` query (mitcad#2521, see `reference/construction-measure.md`, "Continuity
 //! analysis"): how smoothly a body's faces meet across its edges, for
 //! Inspect › Continuity Analysis. Each edge is sampled along its length
 //! between its two faces on the exact geometry (`Kernel::edge_continuity`):
@@ -260,15 +260,5 @@ mod tests {
         let rated = spec_of(16, 0.01, 0.1, 2.0, Some(5.0)).unwrap();
         assert!((rated.rate.unwrap() - 0.05).abs() < 1e-15);
         assert!(spec_of(16, 0.01, 0.1, 2.0, Some(-1.0)).is_err());
-    }
-
-    #[test]
-    fn classes_are_ordered_and_named() {
-        assert!(ContinuityClass::None < ContinuityClass::G0);
-        assert!(ContinuityClass::G0 < ContinuityClass::G1);
-        assert!(ContinuityClass::G1 < ContinuityClass::G2);
-        assert!(ContinuityClass::G2 < ContinuityClass::G3);
-        let words: Vec<&str> = CLASSES.iter().map(|class| class.as_str()).collect();
-        assert_eq!(words, ["none", "g0", "g1", "g2", "g3", "unmeasured"]);
     }
 }

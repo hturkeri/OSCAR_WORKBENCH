@@ -16,12 +16,12 @@
 namespace mitcad::bridge {
 
 // Shared with Rust; defined in the generated mitcad_bridge/kernel/surface_laws.h.
-struct OffsetData;
+struct VariableOffsetData;
 struct SectionData;
 
 // geometry::variable_offset.
 std::shared_ptr<geometry::Shape> variable_offset(rust::Str feature, const geometry::Shape& body, rust::Str face,
-                                                 const OffsetData& distances);
+                                                 const VariableOffsetData& distances);
 // geometry::section_surface.
 std::shared_ptr<geometry::Shape> section_surface(rust::Str feature, const ShapeList& bodies,
                                                  rust::Slice<const SweepCurve> curves, const SectionData& section);

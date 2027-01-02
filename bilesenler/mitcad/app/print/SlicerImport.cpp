@@ -23,6 +23,7 @@
 #include <QtLogging>
 
 #include "../framework/Command.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/DialogFolders.hpp"
 #include "../framework/Json.hpp"
 #include "../framework/Dialogs.hpp"
@@ -30,10 +31,12 @@
 #include "../framework/Theme.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "ImportDetailsDialog.hpp"
+#include "NozzlePlatesDialog.hpp"
 #include "PrintItemsHost.hpp"
 #include "PrintKeys.hpp"
 #include "PrintLibrary.hpp"
 #include "SlicerPresetsDialog.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -81,10 +84,13 @@ bool slicersQuery(const PrintItemsHost& host, const QString& into, QJsonObject* 
 
 } // namespace
 
-QJsonArray installedSlicers(PrintItemsHost& host, const QString& into, QJsonArray* merge) {
+QJsonArray installedSlicers(PrintItemsHost& host, const QString& into, QJsonArray* merge, bool reviewUpdates) {
   QJsonObject query;
   if (!slicersQuery(host, into, &query)) {
     return {};
+  }
+  if (reviewUpdates && into == QStringLiteral("user")) {
+    query.insert(QStringLiteral("review_updates"), true);
   }
   try {
     const QJsonObject answer = host.model().queryObject(query);
@@ -93,7 +99,8 @@ QJsonArray installedSlicers(PrintItemsHost& host, const QString& into, QJsonArra
     }
     return answer.value(QStringLiteral("slicers")).toArray();
   } catch (const std::exception& e) {
-    qDebug().noquote() << QStringLiteral("Installed slicers not read: %1").arg(QString::fromUtf8(e.what()));
+    qDebug().noquote() << QStringLiteral("Installed slicers not read: %1")
+                              .arg(logname::text(QString::fromUtf8(e.what())));
     return {};
   }
 }
@@ -117,7 +124,7 @@ bool runPrintImport(PrintItemsHost& host, QJsonObject command, const QString& fi
     if (error != nullptr) {
       *error = host.lastCancelled() ? QString() : plainModelError(host.lastError(), keys, command);
     }
-    qDebug().noquote() << QStringLiteral("%1 import refused: %2").arg(log, host.lastError());
+    qDebug().noquote() << QStringLiteral("%1 import refused: %2").arg(log, logname::text(host.lastError()));
     return false;
   }
   SlicerImportResult done;
@@ -144,14 +151,14 @@ bool runPrintImport(PrintItemsHost& host, QJsonObject command, const QString& fi
     const QJsonObject report = answer.value(QStringLiteral("report")).toObject();
     qInfo().noquote() << QStringLiteral("Imported print settings from %1: printers: %2; processes: %3; materials: %4; "
                                         "mapped %5, kept %6, left out: %7%8")
-                             .arg(done.file, names("printers"), names("processes"), names("materials"))
+                             .arg(logname::file(done.file), names("printers"), names("processes"), names("materials"))
                              .arg(report.value(QStringLiteral("mapped")).toInt())
                              .arg(report.value(QStringLiteral("kept")).toInt())
                              .arg(summary.leftOut.isEmpty() ? QStringLiteral("nothing")
                                                             : summary.leftOut.join(QStringLiteral("; ")),
                                   summary.problems.isEmpty()
                                       ? QString()
-                                      : QStringLiteral("; not read: %1").arg(summary.problems.join(QStringLiteral("; "))));
+                                      : QStringLiteral("; not read: %1").arg(logname::text(summary.problems.join(QStringLiteral("; ")))));
     qInfo().noquote() << QStringLiteral("%1 import: %2").arg(log, summary.line);
   } else {
     QStringList items;
@@ -262,7 +269,7 @@ void SlicerImportBar::findSlicers() {
   // opens a menu of a file or a slicer's presets. A look ahead under way
   // is older.
   ++m_finds;
-  showSlicers(installedSlicers(*m_host, into(), &m_merge));
+  showSlicers(installedSlicers(*m_host, into(), &m_merge, true));
 }
 
 void SlicerImportBar::findSlicersAhead() {
@@ -377,6 +384,8 @@ void SlicerImportBar::showImported(const SlicerImportResult& result) {
   m_host->commandInputsChanged();
   emit imported(result);
   scheduleLogPlaces();
+  // The project's nozzle assignments that need a plate chosen (mitcad#6676).
+  NozzlePlatesDialog::askAfterImport(*m_host, result.answer, window());
 }
 
 void SlicerImportBar::showRefusal(const QString& error) {
@@ -404,6 +413,9 @@ void SlicerImportBar::scheduleLogPlaces() {
 }
 
 void SlicerImportBar::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   // In the main window's coordinates (the parent of the bar's window), as
   // the other logged places.
   if (!isVisible() || window()->parentWidget() == nullptr) {

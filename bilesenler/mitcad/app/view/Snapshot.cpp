@@ -7,6 +7,11 @@
 // picture's scale. A transparent background is worked out from two renders,
 // one over black and one over white: where they differ is the background,
 // and how much tells each pixel's coverage (its edges stay smooth).
+// A rendered view's image is in the picture only when the picture has its
+// camera and the view's aspect; otherwise the bodies are drawn as under no
+// image (mitcad#4886: it was stretched over every turntable frame).
+// OcctViewer::offscreenFrame is a snapshot in place of the view's own frame
+// while the view is not on the screen (mitcad#6143).
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +34,7 @@
 #include <V3d_ImageDumpOptions.hxx>
 
 #include "../OcctViewer.hpp"
+#include "FrameRateLine.hpp"
 #include "MeasurementDrawing.hpp"
 #include "PickCloseUpPlace.hpp"
 #include "ViewPaintLayer.hpp"
@@ -135,7 +141,10 @@ QImage matte(const QImage& black, const QImage& white) {
 } // namespace
 
 QImage OcctViewer::snapshot(const QSize& size, bool transparent, bool withMeasurements, const QString& group) {
-  if (m_view.IsNull() || m_view->Window().IsNull() || size.width() <= 0 || size.height() <= 0) {
+  // No picture after a graphics reset the view could not recover from
+  // (mitcad#5587): its context is lost until MitCad restarts.
+  if (m_glLostForGood || m_view.IsNull() || m_view->Window().IsNull() || size.width() <= 0 ||
+      size.height() <= 0) {
     return QImage();
   }
   makeCurrent();
@@ -150,12 +159,28 @@ QImage OcctViewer::snapshot(const QSize& size, bool transparent, bool withMeasur
   }
   // So do the drawings over the view it draws itself (mitcad#2296): a
   // picture of the view's pixels, never in a snapshot as widgets.
+  const bool frameRate = m_frameRateLine != nullptr && m_frameRateLine->takeOut();
   std::vector<ViewPaintLayer*> layers;
   for (const QPointer<ViewPaintLayer>& layer : m_paintLayers) {
     if (layer && layer->takeOutPicture()) {
       layers.push_back(layer.data());
     }
   }
+  // A rendered view's image only where it is of the picture's camera and
+  // aspect (mitcad#4886): else the bodies are drawn, never the image
+  // stretched over the picture.
+  QString renderedWhy;
+  const bool renderedOut = takeOutRenderedImage(size, renderedWhy);
+  if (renderedOut) {
+    qDebug().noquote() << QStringLiteral("Snapshot %1 x %2: the rendered image left out (%3)")
+                              .arg(size.width())
+                              .arg(size.height())
+                              .arg(renderedWhy);
+  }
+  // No card lies over the picture: a flow's lines whole (mitcad#6074). The
+  // next frame cuts them again.
+  clipFlowPictures(false);
+  orderImageReferences(); // for the picture's camera (mitcad#8110)
   QImage image;
   try {
     if (transparent) {
@@ -178,8 +203,14 @@ QImage OcctViewer::snapshot(const QSize& size, bool transparent, bool withMeasur
   if (cube) {
     m_context->Display(m_orientationCube, 0, 0, false);
   }
+  if (renderedOut) {
+    putBackRenderedImage();
+  }
   for (ViewPaintLayer* layer : layers) {
     layer->putBackPicture();
+  }
+  if (frameRate) {
+    m_frameRateLine->putBack();
   }
   m_view->Invalidate();
   current.reset();
@@ -211,6 +242,21 @@ QImage OcctViewer::snapshot(const QSize& size, bool transparent, bool withMeasur
   return image;
 }
 
+QImage OcctViewer::offscreenFrame() {
+  const qreal ratio = devicePixelRatioF();
+  QImage frame = snapshot(size() * ratio, false, true);
+  if (frame.isNull()) {
+    return frame;
+  }
+  frame.setDevicePixelRatio(ratio);
+  for (const QPointer<ViewPaintLayer>& layer : m_paintLayers) {
+    if (layer) {
+      layer->paintOver(frame);
+    }
+  }
+  return frame;
+}
+
 QImage OcctViewer::snapshotFrom(const occ::handle<Graphic3d_Camera>& camera, const QSize& size, gp_Dir* direction) {
   if (m_view.IsNull() || camera.IsNull()) {
     return QImage();
@@ -222,16 +268,57 @@ QImage OcctViewer::snapshotFrom(const occ::handle<Graphic3d_Camera>& camera, con
   if (direction != nullptr) {
     *direction = m_view->Camera()->Direction();
   }
+  // Drawn about the group the frame's camera looks at, as a frame of the
+  // view is (mitcad#7100): the view may look at another one.
+  followViewGroup();
   QImage image = snapshot(size, false, false);
   m_view->Camera()->Copy(own);
+  followViewGroup();
   m_view->Invalidate();
   update();
   return image;
 }
 
+QImage OcctViewer::camSetupPicture(const occ::handle<Graphic3d_Camera>& camera, const QSize& size) {
+  if (m_view.IsNull() || camera.IsNull()) {
+    return QImage();
+  }
+  const WithoutShadingEffects bare(*this); // for a printed sheet (mitcad#8209)
+  // The toolpaths and Simulate's tool out of the picture, shown again as
+  // they are shown (mode 0, never picked) after it.
+  std::vector<occ::handle<AIS_InteractiveObject>> hidden;
+  for (const occ::handle<AIS_InteractiveObject>& object : {m_camToolpaths, m_camToolpathTool, m_camToolSolid}) {
+    if (!object.IsNull() && m_context->IsDisplayed(object)) {
+      m_context->Erase(object, false);
+      hidden.push_back(object);
+    }
+  }
+  // The view's camera object stays (its owners keep the handle): its
+  // values are swapped for the picture's and back.
+  const occ::handle<Graphic3d_Camera> own = new Graphic3d_Camera(m_view->Camera());
+  m_view->Camera()->Copy(camera);
+  const QImage clear = snapshot(size, true, false);
+  m_view->Camera()->Copy(own);
+  for (const occ::handle<AIS_InteractiveObject>& object : hidden) {
+    m_context->Display(object, 0, -1, false);
+  }
+  m_view->Invalidate();
+  update();
+  if (clear.isNull()) {
+    return QImage();
+  }
+  // Over white, as printed.
+  QImage image(clear.size(), QImage::Format_RGB32);
+  image.fill(Qt::white);
+  QPainter painter(&image);
+  painter.drawImage(0, 0, clear);
+  painter.end();
+  return image;
+}
+
 QImage OcctViewer::closeUpPicture(const QRectF& source, double zoom, QRectF* drawn) {
-  if (m_view.IsNull() || m_view->Window().IsNull() || source.isEmpty() || zoom <= 0.0 || width() <= 0 ||
-      height() <= 0) {
+  if (m_glLostForGood || m_view.IsNull() || m_view->Window().IsNull() || source.isEmpty() || zoom <= 0.0 ||
+      width() <= 0 || height() <= 0) {
     return QImage();
   }
   // In device pixels: the view as large as `zoom` times its frame (the
@@ -260,6 +347,7 @@ QImage OcctViewer::closeUpPicture(const QRectF& source, double zoom, QRectF* dra
   if (cube) {
     m_context->Erase(m_orientationCube, false);
   }
+  const bool frameRate = m_frameRateLine != nullptr && m_frameRateLine->takeOut();
   std::vector<ViewPaintLayer*> layers;
   for (const QPointer<ViewPaintLayer>& layer : m_paintLayers) {
     if (layer && layer->takeOutPicture()) {
@@ -269,6 +357,7 @@ QImage OcctViewer::closeUpPicture(const QRectF& source, double zoom, QRectF* dra
   // The view's camera object stays (its owners keep the handle): the tile
   // is set on it for the picture and taken off again.
   const occ::handle<Graphic3d_Camera> own = new Graphic3d_Camera(m_view->Camera());
+  orderImageReferences(); // no frame may have followed the camera yet (mitcad#8110)
   QImage image;
   try {
     m_view->Camera()->SetTile(tile);
@@ -284,6 +373,9 @@ QImage OcctViewer::closeUpPicture(const QRectF& source, double zoom, QRectF* dra
   }
   for (ViewPaintLayer* layer : layers) {
     layer->putBackPicture();
+  }
+  if (frameRate) {
+    m_frameRateLine->putBack();
   }
   m_view->Invalidate();
   current.reset();

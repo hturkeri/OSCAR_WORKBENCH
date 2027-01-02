@@ -60,6 +60,33 @@ pub(crate) fn in_fallback_of(base: &str) -> String {
     format!("in the fallback of {base}")
 }
 
+/// What the note of an item says that ran on the bodies of the file's
+/// history state with `faces` faces narrower than the geometric tolerance
+/// taken out (mitcad#4822).
+pub(crate) fn stored_state_cleaned(faces: usize) -> String {
+    if faces == 1 {
+        "the stored state it ran on was cleaned of 1 face narrower than the import tolerance"
+            .to_owned()
+    } else {
+        format!(
+            "the stored state it ran on was cleaned of {faces} faces narrower than the import tolerance"
+        )
+    }
+}
+
+impl Notes {
+    /// How many warnings about base features there are.
+    pub(crate) fn warned(&self) -> usize {
+        self.warnings.len()
+    }
+
+    /// Leaves only the first `count` warnings: those after are about base
+    /// features that were taken back (`preserve.rs`, mitcad#7372).
+    pub(crate) fn warned_only(&mut self, count: usize) {
+        self.warnings.truncate(count);
+    }
+}
+
 impl<K: crate::ImportKernel> Importer<'_, K> {
     /// The base features one call of [`Importer::replace_bodies`] made.
     pub(crate) fn note_bases(&mut self, uids: &[FeatureUid]) {
@@ -93,22 +120,28 @@ impl<K: crate::ImportKernel> Importer<'_, K> {
     /// A suppressed placeholder at the marker for the item of report entry
     /// `at`, skipped because it was suppressed or failed in the file (its
     /// note says which), in the item's component. Items without geometry
-    /// get none.
-    pub(crate) fn placeholder(&mut self, at: usize) {
+    /// get none. The placeholder, where it could be added.
+    pub(crate) fn placeholder(&mut self, at: usize) -> Option<FeatureUid> {
         let item = &self.report.items[at];
         let note = sentence(item.note.as_deref().unwrap_or("skipped"));
         let (name, kind) = (item.name.clone(), item.object_type.clone());
         let kind = kind.trim_start_matches('?');
-        if let Err(e) =
-            self.doc
-                .add_import_placeholder(Some(&name), kind, &note, Some(self.component))
+        self.placed(at);
+        match self
+            .doc
+            .add_import_placeholder(Some(&name), kind, &note, Some(self.component))
         {
-            trace!("{name}: no placeholder: {e}");
+            Ok(added) => Some(added.uid),
+            Err(e) => {
+                trace!("{name}: no placeholder: {e}");
+                None
+            }
         }
     }
 
     /// The item of report entry `at`, suppressed in the file, came in as
-    /// suppressed features (mitcad#180): they get its note.
+    /// suppressed features (mitcad#180), or was kept with a definition that
+    /// does not give the file's result (mitcad#7372): they get its note.
     pub(crate) fn note_suppressed(&mut self, at: usize) {
         self.notes.suppressed.push(at);
     }

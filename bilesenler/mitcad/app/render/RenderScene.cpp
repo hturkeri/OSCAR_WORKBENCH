@@ -345,6 +345,7 @@ QJsonObject materialJson(const MaterialData& m) {
   if (!m.texture.empty() || m.hasMaps()) {
     const QString projection = m.textureUv       ? QStringLiteral("uv")
                                : m.textureGrain  ? QStringLiteral("grain")
+                               : m.textureRings  ? QStringLiteral("rings")
                                : m.texturePlanar ? QStringLiteral("planar")
                                                  : QStringLiteral("box");
     QJsonObject texture{{QStringLiteral("size"), QJsonArray{double(m.textureSize[0]), double(m.textureSize[1])}},
@@ -366,6 +367,10 @@ QJsonObject materialJson(const MaterialData& m) {
         texture.insert(QLatin1String(name), double(factor));
       }
     }
+    // The displacement's height (mitcad#4093), with its map.
+    if (!m.displacementMap.empty()) {
+      texture.insert(QStringLiteral("displacement_amount"), double(m.displacementAmount));
+    }
     // The base colour image's tint (mitcad#3712), when it is not white.
     if (m.textureTint != std::array<float, 3>{1.0f, 1.0f, 1.0f}) {
       texture.insert(QStringLiteral("tint"), color(m.textureTint));
@@ -380,7 +385,8 @@ QJsonObject materialJson(const MaterialData& m) {
                                      {"normal", &m.normalMap},
                                      {"roughness", &m.roughnessMap},
                                      {"metalness", &m.metalnessMap},
-                                     {"occlusion", &m.occlusionMap}}) {
+                                     {"occlusion", &m.occlusionMap},
+                                     {"displacement", &m.displacementMap}}) {
       if (!file->empty()) {
         texture.insert(QLatin1String(name), QString::fromStdString(*file));
       }
@@ -425,10 +431,16 @@ MaterialData materialOf(const QJsonObject& json) {
   m.texturePlanar = projection == QLatin1String("planar");
   m.textureUv = projection == QLatin1String("uv");
   m.textureGrain = projection == QLatin1String("grain");
+  m.textureRings = projection == QLatin1String("rings");
   m.normalMap = texture.value(QStringLiteral("normal")).toString().toStdString();
   m.roughnessMap = texture.value(QStringLiteral("roughness")).toString().toStdString();
   m.metalnessMap = texture.value(QStringLiteral("metalness")).toString().toStdString();
   m.occlusionMap = texture.value(QStringLiteral("occlusion")).toString().toStdString();
+  m.displacementMap = texture.value(QStringLiteral("displacement")).toString().toStdString();
+  // The displacement's height (mitcad#4093): mm, 0 to 100, else the
+  // default.
+  const double amount = texture.value(QStringLiteral("displacement_amount")).toDouble(0.5);
+  m.displacementAmount = static_cast<float>(amount >= 0.0 && amount <= 100.0 ? amount : 0.5);
   const auto channel = [&texture](const char* name) {
     const int value = texture.value(QLatin1String(name)).toInt(-1);
     return value >= 0 && value <= 2 ? value : -1;
@@ -456,12 +468,12 @@ MaterialData materialOf(const QJsonObject& json) {
   return m;
 }
 
-QJsonObject sceneCommand(const SceneUpdate& update, const QString& meshFile) {
+QJsonObject sceneCommand(const SceneUpdate& update, const QString& meshFile, const Origin& origin) {
   QJsonArray bodies;
   for (const BodyData& body : update.bodies) {
     QJsonArray transform;
-    for (const float value : body.transform) {
-      transform.append(double(value));
+    for (std::size_t i = 0; i < body.transform.size(); ++i) {
+      transform.append(i % 4 == 3 ? body.transform[i] - origin[i / 4] : body.transform[i]);
     }
     QJsonObject json{{QStringLiteral("id"), QString::fromStdString(body.id)},
                      {QStringLiteral("mesh"), QString::fromStdString(body.mesh)},
@@ -513,7 +525,8 @@ bool bodiesOf(const QJsonObject& command, SceneUpdate& update, std::string& erro
     const QJsonArray transform = json.value(QStringLiteral("transform")).toArray();
     if (transform.size() == 12) {
       for (int i = 0; i < 12; ++i) {
-        body.transform[static_cast<std::size_t>(i)] = static_cast<float>(transform.at(i).toDouble());
+        // As the renderer takes them: a body is moved when its floats change.
+        body.transform[static_cast<std::size_t>(i)] = static_cast<double>(static_cast<float>(transform.at(i).toDouble()));
       }
     }
     const QJsonObject material = json.value(QStringLiteral("material")).toObject();
@@ -573,12 +586,12 @@ bool sceneUpdateOf(const QJsonObject& command, SceneUpdate& update, std::string&
   return bodiesOf(command, update, error);
 }
 
-bool writeSceneFile(const SceneUpdate& scene, const std::string& path, std::string& error) {
+bool writeSceneFile(const SceneUpdate& scene, const std::string& path, std::string& error, const Origin& origin) {
   std::vector<const MeshData*> meshes;
   for (const auto& [key, mesh] : scene.meshes) {
     meshes.push_back(&mesh);
   }
-  QJsonObject bodies = sceneCommand(scene, QString());
+  QJsonObject bodies = sceneCommand(scene, QString(), origin);
   bodies.remove(QStringLiteral("cmd"));
   return writeGlb(meshes, QJsonObject{{QStringLiteral("mitcad_scene"), bodies}}, path, error);
 }

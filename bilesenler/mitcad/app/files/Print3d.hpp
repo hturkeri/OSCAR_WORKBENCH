@@ -48,7 +48,7 @@ struct Slicer {
 // The dialect of a slicer's print settings (mitcad#640, the model's
 // `export` with `dialect`): bambu_studio, orcaslicer, qidi_studio,
 // prusaslicer or cura by its name (or its program's), empty for another
-// program.
+// program, Creality Print among them (mitcad#4347).
 QString slicerDialect(const Slicer& slicer);
 
 // Whether a slicer takes the design's print plates in one 3MF (mitcad#1050,
@@ -109,9 +109,9 @@ struct SlicerSearch {
 };
 
 // The slicers found, each once: Bambu Studio, OrcaSlicer, QIDI Studio,
-// PrusaSlicer and UltiMaker Cura in their usual install folders and the registry
-// (Windows), as application bundles (macOS), on PATH, as Flatpaks and in
-// desktop files (Linux).
+// PrusaSlicer, UltiMaker Cura and Creality Print (mitcad#4347) in their
+// usual install folders and the registry (Windows), as application bundles
+// (macOS), on PATH, as Flatpaks and in desktop files (Linux).
 QVector<Slicer> findSlicers(const SlicerSearch& search = SlicerSearch::system());
 
 // The settings of 3D Print (group "print"), remembered between sends.
@@ -127,6 +127,9 @@ struct PrintSettings {
   // Use the Open Slicer Window (mitcad#1162): a send of a design whose
   // slicer MitCad started is still open goes to that window.
   bool reuseWindow = true;
+  // Merge into One Part (mitcad#5564): the bodies sent as one part, their
+  // solids joined in the file only. Off until turned on.
+  bool mergeOnePart = false;
 
   static PrintSettings load();
   void save() const;
@@ -140,8 +143,8 @@ struct PrintSettings {
 //   listens (Cura) or can be found (PrusaSlicer on Windows).
 // - OwnPreference: the slicer hands a file over by itself only when its
 //   own preference to keep one instance is on (Bambu Studio, OrcaSlicer,
-//   QIDI Studio: their command lines refuse --single-instance);
-//   slicerKeepsOneInstance reads it.
+//   QIDI Studio, Creality Print: their command lines refuse
+//   --single-instance); slicerKeepsOneInstance reads it.
 // - BringForward: no way to hand a file over (another program, an
 //   application bundle started with `open -a`): MitCad brings the window
 //   to the front and says that the file was updated.
@@ -160,7 +163,9 @@ QStringList slicerArguments(const Slicer& slicer, const QStringList& files, bool
 bool slicerSingleInstanceSetting(const QByteArray& text);
 // The settings files where an OwnPreference slicer keeps its preferences
 // (the user's configuration folder, a Flatpak's own), the first existing
-// one read by slicerKeepsOneInstance; empty for other slicers.
+// one read by slicerKeepsOneInstance; empty for other slicers. Creality
+// Print has a file per version: those that exist, the one written last
+// first.
 QStringList slicerSettingsFiles(const Slicer& slicer);
 bool slicerKeepsOneInstance(const Slicer& slicer);
 
@@ -179,6 +184,31 @@ struct PrintPlacement {
 // (or are path separators) become "_", and so does a name Windows reserves
 // (CON, NUL, COM1, ...); never empty.
 QString safeFileName(const QString& name);
+
+// The file name (without extension) an export or a print suggests for one
+// item of a design (mitcad#5484: a drawing's and a cut sheet's Export… and
+// Print, a sketch's Print): the design's file name ("ABC-0003" for
+// ABC-0003.mitcad), made safe, and " - <item>" after it when the design
+// has more than one item of the kind (`itemsOfKind`), so that two exports
+// do not suggest one file; an item named as the design (ignoring case,
+// after safeFileName) gives the design's name once (mitcad#5790). A design
+// without a file yet (`designFile` empty) suggests `item` as it is.
+QString designItemFileBase(const QString& designFile, const QString& item, int itemsOfKind);
+
+// The file name (without extension) a drawing's or a cut sheet's Export…
+// and Print suggest (mitcad#5790): designItemFileBase with the drawings
+// and cut sheets of the design counted together (`drawings`: the
+// `drawings` query's answer, both kinds), so that a drawing and a cut
+// sheet never suggest one file.
+QString designDrawingFileBase(const QString& designFile, const QString& drawing, const QJsonArray& drawings);
+
+// The file name (without extension) an export of one body of a design
+// suggests (mitcad#5790: a Flat Pattern's Export DXF…, Export Die Line…):
+// "<design> - <body>" whatever the number of bodies, the design's name once
+// when the body is named as the design (ignoring case, after
+// safeFileName), made safe; a design without a file yet (`designFile`
+// empty) suggests the body's name, made safe.
+QString designBodyFileBase(const QString& designFile, const QString& body);
 
 // File names for bodies: safe, with the extension, and unique ignoring
 // case ("Body1.stl", "Body1_2.stl").
@@ -293,6 +323,11 @@ QString preparePrintFolder(const QString& root, const QString& design, QString* 
 // view shows: those isolated (mitcad#2475).
 Selection printStartBodies(const Selection& selection, const QJsonArray& instances, bool* selected,
                            const Selection& isolation = {});
+// The wings it starts without because they are only their structures'
+// references (mitcad#7196): their rows of `instances`, shown in a component
+// selected (`selected`) or in the design, and not among the bodies `start`.
+QJsonArray printStartReferences(const Selection& selection, bool selected, const Selection& start,
+                                const QJsonArray& instances, const Selection& isolation = {});
 
 // Whether Send the Design's Plates starts on (mitcad#1050): when the design
 // has plates, unless the bodies come from a printable selection or Isolate
@@ -339,5 +374,11 @@ private:
 QComboBox* slicerComboBox(const QVector<Slicer>& found, const Slicer& current, const QString& noneLabel,
                           QWidget* parent);
 Slicer slicerOf(const QComboBox* combo);
+// The slicers found, into a combo box slicerComboBox made before they were
+// looked for (mitcad#5518): listed as slicerComboBox lists them, the
+// programs chosen by hand meanwhile after them, the first entry named
+// `noneLabel`; the choice stays and no change is told.
+void setFoundSlicers(QComboBox* combo, const QVector<Slicer>& found, const Slicer& current,
+                     const QString& noneLabel);
 
 } // namespace mitcad

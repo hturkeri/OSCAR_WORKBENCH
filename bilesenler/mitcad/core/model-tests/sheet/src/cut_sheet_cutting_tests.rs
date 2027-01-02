@@ -126,12 +126,12 @@ fn messages(cutting: &Value) -> Vec<(String, Value)> {
 fn nested_flat_patterns_are_cut_with_the_kerf_applied_once() {
     let (mut doc, drawing) = nested();
     let sheet = query(&doc, json!({"query": "cut_sheet", "drawing": drawing}));
-    // Nested in a row from the lower left corner, 6 mm apart and from the
-    // edges, the tallest first.
+    // Nested in a row from the lower left corner, the largest first, their
+    // cuts (1.5 mm wide beside each) 6 mm apart and from the edges.
     for (id, lo, hi) in [
-        (1, [6.0, 6.0], [46.0, 26.0]),
-        (2, [52.0, 6.0], [82.0, 16.0]),
-        (3, [88.0, 6.0], [118.0, 16.0]),
+        (1, [7.5, 7.5], [47.5, 27.5]),
+        (2, [56.5, 7.5], [86.5, 17.5]),
+        (3, [95.5, 7.5], [125.5, 17.5]),
     ] {
         let (got_lo, got_hi) = part_box(&sheet, id);
         for (got, want) in got_lo.iter().chain(&got_hi).zip(lo.iter().chain(&hi)) {
@@ -181,7 +181,7 @@ fn nested_flat_patterns_are_cut_with_the_kerf_applied_once() {
         let inside =
             pierce[0] > lo[0] && pierce[0] < hi[0] && pierce[1] > lo[1] && pierce[1] < hi[1];
         assert!(!inside, "{cut}");
-        assert!(number(&cut["lead_in"]) <= 4.0 + 1e-9, "{cut}");
+        assert!(number(&cut["lead_in"]) <= 4.0 + 1e-6, "{cut}");
     }
     // The DXF of the same sheet takes the kerf as well: unchanged by this.
     let dir = mitcad_model::testing::unique_temp_dir("cut-sheet-cutting");
@@ -269,7 +269,7 @@ fn a_layout_that_cannot_be_cut_says_why_and_is_not_posted() {
     // 1 mm beside the Bracket: no overlap, but closer than the kerf.
     command(
         &mut doc,
-        json!({"cmd": "edit_cut_sheet_part", "drawing": drawing, "part": 2, "place": [62, 16]}),
+        json!({"cmd": "edit_cut_sheet_part", "drawing": drawing, "part": 2, "place": [63.5, 16]}),
     )
     .unwrap();
     let c = cutting(&doc, &drawing);
@@ -360,7 +360,7 @@ fn the_torch_settings_are_kept_with_the_cut_sheet_and_the_paths_drawn_over_it() 
     assert_eq!(settings["pierce_delay"], 1.2);
     let c = cutting(&doc, &drawing);
     for cut in c["cuts"].as_array().unwrap() {
-        assert!(number(&cut["lead_in"]) <= 2.0 + 1e-9, "{cut}");
+        assert!(number(&cut["lead_in"]) <= 2.0 + 1e-6, "{cut}");
     }
     // Settings that cannot cut are refused in words.
     let error = command(

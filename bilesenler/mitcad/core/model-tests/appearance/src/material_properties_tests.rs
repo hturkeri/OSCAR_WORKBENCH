@@ -176,13 +176,25 @@ fn values_are_shown_in_the_designs_units() {
             "poissons_ratio",
             "yield_strength",
             "tensile_strength",
+            "elongation",
+            "tensile_strength_xy",
+            "tensile_strength_z",
+            "youngs_modulus_z",
+            "endurance_limit",
+            "loss_factor",
             "max_service_temperature",
             "thermal_expansion",
-            "thermal_conductivity"
+            "thermal_conductivity",
+            "specific_heat"
         ]
     );
-    assert_eq!(metric["properties"][3]["group"], "mechanical");
-    assert_eq!(metric["properties"][4]["group"], "thermal");
+    assert_eq!(metric["properties"][9]["group"], "mechanical");
+    assert_eq!(metric["properties"][10]["group"], "thermal");
+    // mitcad#5713: the elongation in %, the specific heat in J/(kg·K).
+    assert_eq!(metric["quantities"]["strain"]["symbol"], "%");
+    assert_eq!(metric["quantities"]["specific_heat"]["symbol"], "J/(kg·K)");
+    assert_eq!(metric["properties"][4]["quantity"], "strain");
+    assert_eq!(metric["properties"][13]["name"], "Specific heat capacity");
     // The stress–strain curve (mitcad#3353): a table in Mechanical, its
     // stresses in the design's unit.
     let curve = &metric["curves"][0];
@@ -190,6 +202,11 @@ fn values_are_shown_in_the_designs_units() {
     assert_eq!(curve["group"], "mechanical");
     assert_eq!(curve["stress_quantity"], "stress");
     assert_eq!(curve["unit"]["symbol"], "MPa");
+    // The S-N curve (mitcad#6150) after it, its first column the cycles.
+    let fatigue = &metric["curves"][1];
+    assert_eq!(fatigue["key"], "sn_curve");
+    assert_eq!(fatigue["strain_name"], "Cycles");
+    assert_eq!(fatigue["stress_name"], "Stress amplitude");
     assert_eq!(metric["printing"][0]["key"], "temperature");
     assert_eq!(metric["printing"][1]["key"], "bed_temperature");
 
@@ -204,6 +221,8 @@ fn values_are_shown_in_the_designs_units() {
     assert!(close(&stress["scale"], 145.037_737_730_209));
     assert_eq!(inch["quantities"]["density"]["symbol"], "lb/in³");
     assert_eq!(inch["quantities"]["expansion"]["symbol"], "µin/(in·°F)");
+    assert_eq!(inch["quantities"]["strain"]["symbol"], "%");
+    assert_eq!(inch["quantities"]["specific_heat"]["symbol"], "BTU/(lb·°F)");
     let temperature = &inch["quantities"]["temperature"];
     assert_eq!(
         (
@@ -276,7 +295,9 @@ fn a_dataset_material_is_chosen_and_saved_as_the_users_own() {
         json!({"query": "material_dataset", "search": "6061 t6"}),
     );
     assert_eq!(found["license"], "Apache-2.0");
-    assert!(found["caution"].as_str().unwrap().contains("supplier"));
+    // Not "typical": the dataset holds standards' least values too (mitcad#7500).
+    let caution = found["caution"].as_str().unwrap().to_lowercase();
+    assert!(caution.contains("supplier") && !caution.contains("typical"));
     let entries = found["materials"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["id"], "aluminum/6061/t6");
@@ -346,8 +367,9 @@ fn a_dataset_material_is_chosen_and_saved_as_the_users_own() {
 }
 
 /// mitcad#1552: the dataset's woods and panels, read through the
-/// `material_dataset` query: 17 of the class Wood, each with its density
-/// and, for the solid woods, its Young's modulus (none for the panels);
+/// `material_dataset` query: 18 of the class Wood, in g/cm³ and MPa (each
+/// one's values are checked where the dataset is, in the model's
+/// `material_dataset`);
 /// `create_material` from `wood/walnut` makes a Wood material with its look
 /// and its source; a new Wood material starts with the class's look.
 #[test]
@@ -358,52 +380,26 @@ fn the_woods_and_panels_of_the_dataset_are_wood_materials() {
         all["sources"],
         json!([
             {"name": "material-properties dataset", "license": "Apache-2.0"},
-            {"name": "MitCad wood and panel materials", "license": "MIT"}
+            {"name": "MitCad wood and panel materials", "license": "MIT"},
+            {"name": "MitCad European material grades", "license": "MIT"}
         ])
     );
-    // (id, kg/m³, GPa)
-    let expected: [(&str, f64, Option<f64>); 17] = [
-        ("panel/chipboard", 611.0, None),
-        ("panel/mdf_raw", 736.0, None),
-        ("panel/osb3", 610.0, None),
-        ("panel/plywood_birch", 680.0, None),
-        ("panel/plywood_eucalyptus", 600.0, None),
-        ("panel/plywood_pine", 500.0, None),
-        ("panel/plywood_spruce", 460.0, None),
-        ("wood/birch", 690.0, Some(13.86)),
-        ("wood/cedar", 370.0, Some(7.66)),
-        ("wood/cherry", 560.0, Some(10.3)),
-        ("wood/douglas_fir", 510.0, Some(12.17)),
-        ("wood/eucalyptus", 820.0, Some(18.76)),
-        ("wood/maple", 705.0, Some(12.62)),
-        ("wood/oak", 755.0, Some(12.15)),
-        ("wood/pine", 550.0, Some(10.08)),
-        ("wood/teak", 655.0, Some(12.28)),
-        ("wood/walnut", 610.0, Some(11.59)),
-    ];
-    let materials = all["materials"].as_array().unwrap();
-    let woods: Vec<&Value> = materials.iter().filter(|m| m["class"] == "wood").collect();
-    assert_eq!(woods.len(), expected.len());
-    for (id, density, modulus) in expected {
-        let entry = materials
-            .iter()
-            .find(|m| m["id"] == id)
-            .unwrap_or_else(|| panic!("{id} is missing"));
-        assert_eq!(entry["class"], "wood", "{id}");
-        // g/cm³ and MPa, the model's units.
-        assert!(close(&entry["density"], density / 1000.0), "{id}: {entry}");
-        match modulus {
-            Some(gpa) => assert!(
-                close(&entry["properties"]["youngs_modulus"], gpa * 1000.0),
-                "{id}: {entry}"
-            ),
-            None => assert!(
-                entry["properties"].get("youngs_modulus").is_none(),
-                "{id}: {entry}"
-            ),
-        }
-        assert!(entry["reference"]["source"].is_string(), "{id}");
-    }
+    let woods: Vec<&Value> = all["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["class"] == "wood" && m["region"].is_null())
+        .collect();
+    assert_eq!(woods.len(), 18);
+    // One whole entry, in the model's units.
+    let osb3 = woods.iter().find(|m| m["id"] == "panel/osb3").unwrap();
+    assert_eq!(osb3["name"], "OSB/3");
+    assert!(close(&osb3["density"], 0.61), "{osb3}");
+    assert!(
+        close(&osb3["properties"]["youngs_modulus"], 4930.0),
+        "{osb3}"
+    );
+    assert_eq!(osb3["reference"]["source"], "EGGER", "{osb3}");
     // A search finds the oak alone.
     let found = query(&doc, json!({"query": "material_dataset", "search": "oak"}));
     let found = found["materials"].as_array().unwrap();
@@ -429,7 +425,7 @@ fn the_woods_and_panels_of_the_dataset_are_wood_materials() {
         json!({"source": "The Wood Database", "material": "Black walnut (Juglans nigra)"})
     );
     assert_eq!(undo_label(&doc), "Create Material Wood - Walnut");
-    // A panel: its own look, no modulus.
+    // A panel: its own look.
     let osb = command(
         &mut doc,
         json!({"cmd": "create_material", "dataset": "panel/osb3"}),
@@ -482,10 +478,11 @@ fn materials_round_trip_through_json_and_csv() {
         &mut doc,
         json!({"cmd": "create_material", "name": "Shop steel", "density": 7.85, "class": "metal",
                "properties": {"youngs_modulus": 210000, "poissons_ratio": 0.3, "yield_strength": 235,
-                              "tensile_strength": 360,
+                              "tensile_strength": 360, "elongation": 26,
                               "stress_strain_curve": [[0.00112, 235], [0.02, 280], [0.15, 410]],
+                              "endurance_limit": 180, "sn_curve": [[1000, 324], [1000000, 180]],
                               "max_service_temperature": 400, "thermal_expansion": 12,
-                              "thermal_conductivity": 50},
+                              "thermal_conductivity": 50, "specific_heat": 486},
                "reference": {"source": "Mill sheet", "material": "S235JR", "grade": "JR"}}),
     );
     command(
@@ -505,6 +502,10 @@ fn materials_round_trip_through_json_and_csv() {
         if format == "csv" {
             assert!(text.contains("youngs_modulus [psi]"), "{text}");
             assert!(text.contains("extruder_temperature [F]"), "{text}");
+            // mitcad#5713: the elongation in %, the specific heat in an
+            // inch design's BTU/(lb·°F).
+            assert!(text.contains("elongation [%]"), "{text}");
+            assert!(text.contains("specific_heat [BTU/(lb*F)]"), "{text}");
         } else {
             assert!(text.contains("\"stress\": \"psi\""), "{text}");
         }
@@ -523,9 +524,11 @@ fn materials_round_trip_through_json_and_csv() {
             "poissons_ratio",
             "yield_strength",
             "tensile_strength",
+            "elongation",
             "max_service_temperature",
             "thermal_expansion",
             "thermal_conductivity",
+            "specific_heat",
         ] {
             assert!(
                 close(
@@ -551,6 +554,14 @@ fn materials_round_trip_through_json_and_csv() {
             assert!(close(&point[0], want[0]), "{format} {point}");
             assert!(close(&point[1], want[1]), "{format} {point}");
         }
+        // The S-N curve and its limit too (mitcad#6150).
+        let fatigue = steel["properties"]["sn_curve"].as_array().unwrap();
+        assert_eq!(fatigue.len(), 2, "{format}");
+        for (point, want) in fatigue.iter().zip([[1e3, 324.0], [1e6, 180.0]]) {
+            assert!(close(&point[0], want[0]), "{format} {point}");
+            assert!(close(&point[1], want[1]), "{format} {point}");
+        }
+        assert!(close(&steel["properties"]["endurance_limit"], 180.0));
         let pla = named(&other, "Shop PLA");
         assert!(close(&pla["filament"]["temperature"], 210.0), "{pla}");
         assert!(close(&pla["filament"]["bed_temperature"], 60.0), "{pla}");
@@ -693,28 +704,6 @@ fn keep_both_numbers_a_name_that_differs_only_in_case() {
 #[test]
 fn common_woods_and_panels_are_built_in() {
     let mut doc = block();
-    // (id, g/cm³, MPa)
-    let expected: [(&str, f64, Option<f64>); 5] = [
-        ("wood_pine", 0.55, Some(10_080.0)),
-        ("wood_oak", 0.755, Some(12_150.0)),
-        ("wood_birch", 0.69, Some(13_860.0)),
-        ("plywood_birch", 0.68, None),
-        ("mdf_raw", 0.736, None),
-    ];
-    let names = [
-        "Wood - Pine",
-        "Wood - Oak",
-        "Wood - Birch",
-        "Plywood - birch",
-        "MDF - raw",
-    ];
-    let looks = [
-        "wood_pine",
-        "wood_oak",
-        "wood_birch",
-        "plywood_birch",
-        "panel_mdf",
-    ];
     let all = query(&doc, json!({"query": "materials"}));
     let woods: Vec<&Value> = all
         .as_array()
@@ -722,22 +711,31 @@ fn common_woods_and_panels_are_built_in() {
         .iter()
         .filter(|m| m["class"] == "wood")
         .collect();
-    assert_eq!(woods.len(), expected.len(), "{all}");
-    for (i, wood) in woods.into_iter().enumerate() {
-        let (id, density, modulus) = expected[i];
-        assert_eq!(wood["id"], id, "{wood}");
-        assert_eq!(wood["name"], names[i], "{wood}");
-        assert_eq!(wood["built_in"], true, "{wood}");
-        assert!(close(&wood["density"], density), "{wood}");
-        // A panel's is not given (no key).
-        let given = &wood["properties"]["youngs_modulus"];
-        match modulus {
-            Some(mpa) => assert!(close(given, mpa), "{wood}"),
-            None => assert!(given.is_null(), "{wood}"),
-        }
-        assert_eq!(wood["appearance"], looks[i], "{wood}");
-        assert!(wood["reference"]["source"].is_string(), "{wood}");
-    }
+    assert!(woods.iter().all(|w| w["built_in"] == true), "{all}");
+    let ids: Vec<&Value> = woods.iter().map(|w| &w["id"]).collect();
+    assert_eq!(
+        ids,
+        [
+            "wood_balsa",
+            "wood_spruce",
+            "wood_pine",
+            "wood_oak",
+            "wood_birch",
+            "plywood_birch",
+            "mdf_raw"
+        ]
+    );
+    // One whole row; the others' values are checked where they are, in the
+    // model's `material`.
+    let oak = woods[3];
+    assert_eq!(oak["name"], "Wood - Oak");
+    assert!(close(&oak["density"], 0.755), "{oak}");
+    assert!(
+        close(&oak["properties"]["youngs_modulus"], 12_150.0),
+        "{oak}"
+    );
+    assert_eq!(oak["appearance"], "wood_oak");
+    assert_eq!(oak["reference"]["source"], "The Wood Database");
 
     // A body of the oak: the oak's density, its mass from it (the mock
     // kernel measures the box).
@@ -898,4 +896,165 @@ fn dataset_materials_are_made_at_once_and_names_there_skipped() {
     assert_eq!(undo_label(&doc), "Create Materials");
     command(&mut doc, json!({"cmd": "undo"}));
     assert!(files.iter().all(|file| !file.exists()), "{files:?}");
+}
+
+/// mitcad#7235: a European grade is found through the query by its short
+/// name, its number and its American counterpart, the grades of one region
+/// alone when asked, each value with what it is and its source; a material
+/// made from it keeps its values and its source, is found by the same names
+/// in the lists of materials, and is the same after saving and opening, and
+/// after a JSON and a CSV file.
+#[test]
+fn a_european_grade_is_found_made_kept_and_exchanged() {
+    let mut doc = block();
+    let ids = |doc: &Document<MockKernel>, search: &str, region: Option<&str>| -> Vec<String> {
+        let mut asked = json!({"query": "material_dataset", "search": search});
+        if let Some(region) = region {
+            asked["region"] = json!(region);
+        }
+        query(doc, asked)["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for search in ["S355J2", "1.0577", "st 52-3"] {
+        assert_eq!(ids(&doc, search, None), ["en_steel/s355j2"], "{search}");
+    }
+    let any = ids(&doc, "304", None);
+    let european = ids(&doc, "304", Some("european"));
+    let american = ids(&doc, "304", Some("american"));
+    assert_eq!(european, ["en_stainless/1_4301", "en_stainless/1_4307"]);
+    assert_eq!(
+        american,
+        [
+            "stainlesssteel/aisi_304/default",
+            "stainlesssteel/aisi_304l/default"
+        ]
+    );
+    assert_eq!(any.len(), european.len() + american.len());
+    // The regions' grades and those of none are all there are.
+    let all = query(&doc, json!({"query": "material_dataset"}));
+    let count = |region: Value| {
+        let of = |m: &&Value| m["region"] == region;
+        all["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(of)
+            .count()
+    };
+    assert_eq!(
+        count(json!("american")),
+        ids(&doc, "", Some("american")).len()
+    );
+    assert_eq!(
+        count(json!("european")),
+        ids(&doc, "", Some("european")).len()
+    );
+    assert_eq!(count(Value::Null), 7 + 18);
+    let error = doc
+        .query(&json!({"query": "material_dataset", "region": "nowhere"}).to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("european or american"), "{error}");
+
+    // What each value is, and its source in words.
+    let found = query(
+        &doc,
+        json!({"query": "material_dataset", "search": "1.0577"}),
+    );
+    let entry = &found["materials"][0];
+    let yields = &entry["values"]["yield_strength"];
+    assert_eq!(
+        (&yields["kind"], &yields["of"], &yields["to"]),
+        (&json!("minimum"), &json!("thickness"), &json!(16.0)),
+        "{entry}"
+    );
+    assert!(
+        yields["source"].as_str().unwrap().contains("https://"),
+        "{entry}"
+    );
+    assert_eq!(entry["values"]["density"]["kind"], "typical");
+    assert_eq!(entry["missing"], json!(["max_service_temperature"]));
+    assert_eq!(entry["appearance"], "steel_satin");
+
+    // Made in the design: a copy of its own.
+    let id = command(
+        &mut doc,
+        json!({"cmd": "create_material", "dataset": "en_steel/s355j2"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let made = material(&doc, &id);
+    assert_eq!(made["name"], "S355J2");
+    assert_eq!(made["class"], "metal");
+    assert_eq!(made["appearance"], "steel_satin");
+    assert_eq!(made["properties"], entry["properties"]);
+    assert_eq!(made["reference"], entry["reference"]);
+    assert_eq!(made["reference"]["material"], "S355J2 (1.0577)");
+    assert!(
+        made["reference"]["grade"]
+            .as_str()
+            .unwrap()
+            .contains("up to 16 mm thick"),
+        "{made}"
+    );
+    // The lists of materials say what else it is found by.
+    for by_place in [false, true] {
+        let items = query(
+            &doc,
+            json!({"query": "library_items", "kind": "material", "by_place": by_place}),
+        );
+        let items = items["items"].as_array().unwrap();
+        let named = |name: &str| items.iter().find(|i| i["name"] == name).unwrap();
+        assert_eq!(named("S355J2")["other_names"], entry["other_names"]);
+        assert!(named("Steel").get("other_names").is_none());
+    }
+
+    // A body of it: its mass by its density (the mock kernel measures it).
+    command(
+        &mut doc,
+        json!({"cmd": "set_body_material", "uid": "F2.b0", "material": id}),
+    );
+    doc.kernel().measures.set(true);
+    doc.kernel().physical.set(true);
+    let properties = query(&doc, json!({"query": "properties"}));
+    let body = &properties["bodies"][0];
+    let volume = body["volume"].as_f64().unwrap();
+    assert!(volume > 0.0, "{properties}");
+    assert!(close(&body["mass"], volume / 1e6 * 7.85), "{properties}");
+
+    // Saved and opened again.
+    let saved = doc.to_json();
+    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(loaded.to_json(), saved);
+    assert_eq!(material(&loaded, &id), material(&doc, &id));
+
+    // Exported and imported into another design, in both formats and unit
+    // systems.
+    for (format, units) in [("json", "metric"), ("csv", "metric"), ("csv", "imperial")] {
+        let file = query(
+            &doc,
+            json!({"query": "export_materials", "format": format, "ids": [id], "units": units}),
+        );
+        let mut other = block();
+        let imported = command(
+            &mut other,
+            json!({"cmd": "import_materials", "format": format, "text": file["text"]}),
+        );
+        assert_eq!(imported["errors"], json!([]), "{imported}");
+        let back = named(&other, "S355J2");
+        assert_eq!(back["reference"], made["reference"], "{format} {units}");
+        assert_eq!(back["class"], "metal");
+        for (key, value) in made["properties"].as_object().unwrap() {
+            let value = value.as_f64().unwrap();
+            assert!(
+                (back["properties"][key].as_f64().unwrap() - value).abs() <= 1e-6 * value,
+                "{format} {units} {key}: {back}"
+            );
+        }
+    }
 }

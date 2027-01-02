@@ -39,6 +39,7 @@ jobs:
             !*.exe
             !*.traineddata
             !*.pdf
+            /bilesenler/*/openfoam/bin/liboscarLive.dll
 
       - uses: actions/setup-python@v6
         with:

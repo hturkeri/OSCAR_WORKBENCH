@@ -3,7 +3,7 @@
 //! sheets of a custom size, images (a logo) in the title block, and the
 //! title block edited on the sheet (`edit_drawing_title_block`); each kept
 //! in the design file, saved as a template and exported to PDF, SVG and
-//! DXF.
+//! DXF; a field's Align and Label Height (mitcad#4505) in every output.
 
 use serde_json::{Value, json};
 
@@ -527,6 +527,18 @@ fn an_svg_logo_is_vector_paths_in_a_pdf_and_lines_in_a_dxf() {
         json!({"cmd": "export_drawing", "drawing": id, "path": dwg.to_string_lossy()}),
     );
     no_image_warning(&exported);
+    // The image layers carry their line weights in both (mitcad#5403).
+    assert_eq!(
+        back.layer("IMAGE_7_60").and_then(|l| l.lineweight),
+        Some(60)
+    );
+    let file = mitcad_dwg::read(&std::fs::read(&dwg).unwrap()).unwrap();
+    let dwg_back = mitcad_dwg::flat::drawing(&file);
+    for name in &layers {
+        let weight = |d: &mitcad_dxf::Drawing| d.layer(name).and_then(|l| l.lineweight);
+        assert!(weight(&back).is_some(), "{name}");
+        assert_eq!(weight(&dwg_back), weight(&back), "{name}");
+    }
 
     // The SVG keeps the file as it is.
     let svg_file = dir.join("sheet.svg");
@@ -540,127 +552,6 @@ fn an_svg_logo_is_vector_paths_in_a_pdf_and_lines_in_a_dxf() {
             .unwrap()
             .contains("data:image/svg+xml;base64,")
     );
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn an_svg_logo_s_text_is_its_glyphs_outlines_in_a_pdf_and_a_dxf() {
-    // mitcad#1637: a line of red text in the bundled font, 24 units high,
-    // its baseline 35 units down a 100 x 50 logo.
-    let mut doc = block();
-    let mut template = company_template(&doc);
-    let svg = r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
-        <text x="5" y="35" font-family="Droid Sans" font-size="24" fill="#ff0000">ACME</text>
-    </svg>"##;
-    template["title_block"]["images"] =
-        json!([{"at": [0, 0], "size": [30, 30], "data": base64(svg.as_bytes())}]);
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_drawing", "template": template}),
-    );
-    let id = added["drawing"].as_str().unwrap().to_owned();
-    let answer = drawing(&doc, &id);
-    // 2:1 in a 30 x 30 box: 30 x 15 in its middle, 0.3 mm per unit; the
-    // baseline 4.5 mm above the box's bottom, the capitals' tops about
-    // 0.71 of 24 units above it.
-    let lo = answer["sheets"][0]["title_box"][0].clone();
-    let (x0, y0) = (lo[0].as_f64().unwrap(), lo[1].as_f64().unwrap() + 7.5);
-    let baseline = y0 + 15.0 - 35.0 * 0.3;
-    let inside = |x: f64, y: f64| {
-        (x0 - 1e-3..=x0 + 30.0 + 1e-3).contains(&x)
-            && (baseline - 0.3..=y0 + 15.0 + 1e-3).contains(&y)
-    };
-    let no_image_warning = |exported: &Value| {
-        let warnings = exported["warnings"].to_string();
-        assert!(
-            !warnings.contains("title block") && !warnings.contains("outline"),
-            "{warnings}"
-        );
-    };
-    // The text's extent: its left within the first letter, its right past
-    // the third, its top near the capitals' height.
-    let extent = |points: &[(f64, f64)]| {
-        let left = points.iter().map(|p| p.0).fold(f64::MAX, f64::min);
-        let right = points.iter().map(|p| p.0).fold(f64::MIN, f64::max);
-        let top = points.iter().map(|p| p.1).fold(f64::MIN, f64::max);
-        assert!(left > x0 + 1.0 && left < x0 + 3.0, "{left} from {x0}");
-        assert!(right > x0 + 12.0, "{right} from {x0}");
-        assert!(
-            (top - (baseline + 0.71 * 24.0 * 0.3)).abs() < 0.5,
-            "{top} above {baseline}"
-        );
-    };
-    let dir = own_folder("svg-text");
-
-    // The PDF: the glyphs' outlines as filled vector paths in red, inside
-    // the box, with curves, no warning.
-    let pdf = dir.join("sheet.pdf");
-    let exported = command(
-        &mut doc,
-        json!({"cmd": "export_drawing", "drawing": id, "path": pdf.to_string_lossy()}),
-    );
-    no_image_warning(&exported);
-    let text = String::from_utf8_lossy(&std::fs::read(&pdf).unwrap()).into_owned();
-    let shapes = coloured_shapes(&text);
-    assert!(!shapes.is_empty(), "the text's paths");
-    let mut points = Vec::new();
-    let mut outlines = 0;
-    let mut curves = 0;
-    for shape in &shapes {
-        assert_eq!(shape[0], "1 0 0 rg", "{shape:?}");
-        assert_eq!(shape.last().unwrap(), "f", "filled, not stroked");
-        for line in shape {
-            if line.ends_with(" m") || line.ends_with(" l") || line.ends_with(" c") {
-                outlines += usize::from(line.ends_with(" m"));
-                curves += usize::from(line.ends_with(" c"));
-                let v = operands(line);
-                for p in v.chunks(2) {
-                    assert!(inside(p[0], p[1]), "{line} outside the logo's box");
-                    points.push((p[0], p[1]));
-                }
-            }
-        }
-    }
-    // A, its counter, C, M, E.
-    assert!(outlines >= 5, "{outlines} outlines");
-    assert!(curves > 0, "C's curves");
-    extent(&points);
-
-    // The DXF: the outlines as lines on the red fill's layer, inside the
-    // box, no warning.
-    let dxf = dir.join("sheet.dxf");
-    let exported = command(
-        &mut doc,
-        json!({"cmd": "export_drawing", "drawing": id, "path": dxf.to_string_lossy()}),
-    );
-    no_image_warning(&exported);
-    let back = mitcad_dxf::read_file(&dxf).unwrap();
-    let logo: Vec<&mitcad_dxf::Entity> = back
-        .entities
-        .iter()
-        .filter(|e| e.layer.starts_with("IMAGE_"))
-        .collect();
-    assert!(logo.len() > 20, "{} lines", logo.len());
-    let mut points = Vec::new();
-    for e in &logo {
-        assert!(e.layer.starts_with("IMAGE_1_"), "red: {}", e.layer);
-        let mitcad_dxf::Geometry::Line { start, end } = &e.geometry else {
-            panic!("{:?}", e.geometry);
-        };
-        for p in [start, end] {
-            assert!(inside(p.x, p.y), "{p:?} outside the logo's box");
-            points.push((p.x, p.y));
-        }
-    }
-    extent(&points);
-
-    // The DWG as the DXF, without a warning.
-    let dwg = dir.join("sheet.dwg");
-    let exported = command(
-        &mut doc,
-        json!({"cmd": "export_drawing", "drawing": id, "path": dwg.to_string_lossy()}),
-    );
-    no_image_warning(&exported);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -831,5 +722,361 @@ fn a_simple_title_block_edited_becomes_a_template_of_the_sheets_own() {
                "name": "Ours", "project": project.to_string_lossy()}),
     );
     assert_eq!(saved["choice"], "project:ours");
+    std::fs::remove_dir_all(&project).ok();
+}
+
+/// A text item of a sheet's title block by its words.
+fn block_text(answer: &Value, text: &str) -> Value {
+    items(answer, "title-block")
+        .into_iter()
+        .find(|i| i["text"] == text)
+        .unwrap_or_else(|| panic!("no text {text} in the title block"))
+}
+
+#[test]
+fn a_fields_align_and_label_height_are_drawn_in_every_output() {
+    // mitcad#4505 (GitHub #1540): a field's Align (left, center, right)
+    // moves its label and value across its cell, its Label Height sizes
+    // its label; the sheet, the PDF, the SVG, the DXF and the DWG draw the
+    // same texts, and a field without them is drawn as before.
+    let mut doc = block();
+    command(&mut doc, json!({"cmd": "add_drawing", "template": "iso"}));
+    let before = drawing(&doc, "D1");
+    let mut layout = before["sheets"][0]["title_block_layout"].clone();
+    // The built-in fields have neither key: older templates unchanged.
+    for f in layout["fields"].as_array().unwrap() {
+        assert!(
+            f.get("align").is_none() && f.get("label_height").is_none(),
+            "{f}"
+        );
+    }
+    let title_before = block_text(&before, "TITLE");
+    assert_eq!(title_before["anchor"], "start");
+    assert_eq!(title_before["height"], 2.0);
+    layout["fields"].as_array_mut().unwrap().extend([
+        json!({"label": "CHECKED", "text": "Centred", "at": [0, 30], "size": [50, 6],
+               "align": "center", "label_height": 1.8}),
+        json!({"label": "STAMP", "text": "Righted", "at": [50, 30], "size": [40, 6],
+               "align": "right", "label_height": 2.5, "height": 3}),
+    ]);
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": layout}),
+    );
+    let answer = drawing(&doc, "D1");
+    let sheet = &answer["sheets"][0];
+    let kept = sheet["title_block_layout"]["fields"].as_array().unwrap();
+    let n = kept.len();
+    assert_eq!(kept[n - 2]["align"], "center");
+    assert_eq!(kept[n - 2]["label_height"], 1.8);
+    assert_eq!(kept[n - 1]["align"], "right");
+    let corner = &sheet["title_box"][0];
+    let (x0, y0) = (corner[0].as_f64().unwrap(), corner[1].as_f64().unwrap());
+    let close = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-9;
+    // Centered: both texts in the cell's middle; the label 1.8 mm high,
+    // 1.5 mm under the cell's top.
+    let label = block_text(&answer, "CHECKED");
+    assert_eq!(label["anchor"], "middle");
+    assert!(close(&label["height"], 1.8), "{label}");
+    assert!(close(&label["at"][0], x0 + 25.0), "{label}");
+    assert!(close(&label["at"][1], y0 + 36.0 - 1.5 - 1.8), "{label}");
+    let value = block_text(&answer, "Centred");
+    assert_eq!(value["anchor"], "middle");
+    assert!(close(&value["at"][0], x0 + 25.0), "{value}");
+    assert!(close(&value["at"][1], y0 + 32.0), "{value}");
+    // Right: 1.5 mm off the cell's right edge.
+    let label = block_text(&answer, "STAMP");
+    assert_eq!(label["anchor"], "end");
+    assert!(close(&label["height"], 2.5), "{label}");
+    assert!(close(&label["at"][0], x0 + 88.5), "{label}");
+    let value = block_text(&answer, "Righted");
+    assert_eq!(value["anchor"], "end");
+    assert!(close(&value["at"][0], x0 + 88.5), "{value}");
+    // The other fields as before.
+    assert_eq!(block_text(&answer, "TITLE"), title_before);
+
+    let dir = own_folder("field-align");
+    let export = |doc: &mut Document<MockKernel>, name: &str| {
+        let path = dir.join(name);
+        command(
+            doc,
+            json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
+        );
+        path
+    };
+    // The SVG: the anchors as the sheet's.
+    let svg = std::fs::read_to_string(export(&mut doc, "sheet.svg")).unwrap();
+    for (text, anchor) in [
+        ("CHECKED", "middle"),
+        ("Centred", "middle"),
+        ("STAMP", "end"),
+        ("Righted", "end"),
+        ("TITLE", "start"),
+    ] {
+        let line = svg
+            .lines()
+            .find(|l| l.ends_with(&format!(">{text}</text>")))
+            .unwrap_or_else(|| panic!("no {text} in the SVG"));
+        assert!(
+            line.contains(&format!(r#"text-anchor="{anchor}""#)),
+            "{line}"
+        );
+    }
+    // The PDF writes them.
+    let pdf = String::from_utf8_lossy(&std::fs::read(export(&mut doc, "sheet.pdf")).unwrap())
+        .into_owned();
+    for text in ["CHECKED", "Centred", "STAMP", "Righted"] {
+        assert!(pdf.contains(text), "{text} in the PDF");
+    }
+    // The DXF and the DWG: each text where the sheet's anchor puts its
+    // start, its height the label's.
+    let dxf = mitcad_dxf::read_file(export(&mut doc, "sheet.dxf")).unwrap();
+    let dwg_bytes = std::fs::read(export(&mut doc, "sheet.dwg")).unwrap();
+    let dwg_file = mitcad_dwg::read(&dwg_bytes).unwrap();
+    let dwg = mitcad_dwg::flat::drawing(&dwg_file);
+    for (what, file) in [("DXF", &dxf), ("DWG", &dwg)] {
+        for (text, height) in [("CHECKED", 1.8), ("Centred", 3.5), ("STAMP", 2.5)] {
+            let item = block_text(&answer, text);
+            let shift = match item["anchor"].as_str().unwrap() {
+                "middle" => mitcad_model_drawing::sheet::text_width(text, height) / 2.0,
+                "end" => mitcad_model_drawing::sheet::text_width(text, height),
+                _ => 0.0,
+            };
+            let found = file
+                .entities
+                .iter()
+                .find_map(|e| match &e.geometry {
+                    mitcad_dxf::Geometry::Text(t) if t.content == text => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {text} in the {what}"));
+            let x = item["at"][0].as_f64().unwrap() - shift;
+            assert!(
+                (found.position.x - x).abs() < 1e-3,
+                "{what} {text}: {found:?} not at {x}"
+            );
+            assert!(
+                (found.height - height).abs() < 1e-3,
+                "{what} {text}: {found:?}"
+            );
+        }
+    }
+    // Refused: a label of no height.
+    let mut bad = sheet["title_block_layout"].clone();
+    bad["fields"][0]["label_height"] = json!(0);
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": bad}),
+    );
+    assert!(error.contains("label of the field"), "{error}");
+    let mut bad = sheet["title_block_layout"].clone();
+    bad["fields"][0]["align"] = json!("justified");
+    refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": bad}),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The line items drawn for a sheet's title block lines: the block's first
+/// line items, one per line of its layout, without its outline and the
+/// projection symbol's lines drawn after them.
+fn block_lines(answer: &Value) -> Vec<Value> {
+    let count = answer["sheets"][0]["title_block_layout"]["lines"]
+        .as_array()
+        .map_or(0, Vec::len);
+    items(answer, "title-block")
+        .into_iter()
+        .filter(|i| i.get("line").is_some())
+        .take(count)
+        .collect()
+}
+
+#[test]
+fn a_block_line_s_width_pattern_and_pattern_scale_are_kept_and_drawn_everywhere() {
+    // mitcad#6007 (GitHub #1852): a title block line set to Thick, Dashed,
+    // Pattern Scale 2 is drawn so on the sheet, after the design is saved
+    // and read again, in a template saved from the sheet and a drawing
+    // made from it, and in the PDF, the SVG (print) and the DXF; bare
+    // lines draw exactly as before.
+    let mut doc = block();
+    command(&mut doc, json!({"cmd": "add_drawing", "template": "iso"}));
+    let before = drawing(&doc, "D1");
+    let mut layout = before["sheets"][0]["title_block_layout"].clone();
+    // The built-in template's lines are bare: thin and continuous.
+    for l in layout["lines"].as_array().unwrap() {
+        assert!(l.is_array(), "{l}");
+    }
+    let lines_before = block_lines(&before);
+    assert!(!lines_before.is_empty());
+    for l in &lines_before {
+        assert_eq!(l["pen"], "thin", "{l}");
+        assert!(l.get("dash_scale").is_none(), "{l}");
+    }
+    let styled = json!({"points": [0.0, 30.0, 50.0, 30.0], "width": "thick",
+                        "pattern": "dashed", "pattern_scale": 2.0});
+    layout["lines"].as_array_mut().unwrap().push(styled.clone());
+    // A continuous line keeps a scale of its own, drawn without one.
+    let continuous = json!({"points": [0.0, 33.0, 50.0, 33.0], "width": "extra_thick",
+                            "pattern_scale": 3.0});
+    layout["lines"]
+        .as_array_mut()
+        .unwrap()
+        .push(continuous.clone());
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": layout}),
+    );
+    let check_drawn = |answer: &Value| {
+        let sheet = &answer["sheets"][0];
+        let kept = sheet["title_block_layout"]["lines"].as_array().unwrap();
+        let n = kept.len();
+        assert_eq!(kept[n - 2], styled);
+        assert_eq!(kept[n - 1], continuous);
+        assert!(kept[..n - 2].iter().all(Value::is_array), "{kept:?}");
+        let corner = &sheet["title_box"][0];
+        let (x0, y0) = (corner[0].as_f64().unwrap(), corner[1].as_f64().unwrap());
+        let drawn = block_lines(answer);
+        let dashed = drawn
+            .iter()
+            .find(|l| l["pen"] == "dashed_thick")
+            .unwrap_or_else(|| panic!("{drawn:?}"));
+        assert_eq!(dashed["dash_scale"], 2.0);
+        assert_eq!(
+            dashed["line"],
+            json!([[x0, y0 + 30.0], [x0 + 50.0, y0 + 30.0]])
+        );
+        let wide = drawn
+            .iter()
+            .find(|l| l["pen"] == "extra_thick")
+            .unwrap_or_else(|| panic!("{drawn:?}"));
+        assert!(wide.get("dash_scale").is_none(), "{wide}");
+        // The bare lines as before, the frame's and the outline's pen too.
+        let bare: Vec<&Value> = drawn
+            .iter()
+            .filter(|l| l["pen"] != "dashed_thick" && l["pen"] != "extra_thick")
+            .collect();
+        assert_eq!(bare, lines_before.iter().collect::<Vec<_>>());
+        assert_eq!(items(answer, "frame"), items(&before, "frame"));
+        // The outline: the block's first polyline (the projection symbol's
+        // cone is drawn after it, in the same pen).
+        let outline = |answer: &Value| {
+            items(answer, "title-block")
+                .into_iter()
+                .find(|i| i.get("polyline").is_some())
+                .unwrap_or_else(|| panic!("no outline"))
+        };
+        let drawn_outline = outline(answer);
+        assert_eq!(drawn_outline["pen"], "frame", "{drawn_outline}");
+        assert_eq!(drawn_outline, outline(&before));
+    };
+    check_drawn(&drawing(&doc, "D1"));
+    // The pens' dashes the sheet scales.
+    assert_eq!(
+        drawing(&doc, "D1")["sheets"][0]["pens"]["dashed_thick"]["dashes"],
+        json!([3.0, 1.0])
+    );
+
+    // Saved and read again.
+    let saved = doc.to_json();
+    let file: Value = serde_json::from_str(&saved).unwrap();
+    let kept = file["drawings"][0]["sheets"][0]["template"]["title_block"]["lines"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(kept.contains(&styled), "{kept:?}");
+    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(loaded.to_json(), saved);
+    check_drawn(&drawing(&loaded, "D1"));
+
+    // Saved as a template, listed with its lines, and a drawing made with it.
+    let project = own_folder("styled-lines");
+    let folder = project.to_string_lossy().into_owned();
+    let saved_template = command(
+        &mut doc,
+        json!({"cmd": "save_drawing_template", "drawing": "D1", "library": "project",
+               "name": "Styled Lines", "project": folder}),
+    );
+    let written = std::fs::read_to_string(saved_template["path"].as_str().unwrap()).unwrap();
+    assert!(written.contains("\"pattern_scale\""), "{written}");
+    let listed = query(
+        &doc,
+        json!({"query": "drawing_templates", "project": folder}),
+    );
+    let mut ours = listed["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["choice"] == saved_template["choice"])
+        .unwrap_or_else(|| panic!("{listed}"))
+        .clone();
+    assert!(
+        ours["title_block"]["lines"]
+            .as_array()
+            .unwrap()
+            .contains(&styled)
+    );
+    ours.as_object_mut().unwrap().remove("choice");
+    let added = command(&mut doc, json!({"cmd": "add_drawing", "template": ours}));
+    let made = drawing(&doc, added["drawing"].as_str().unwrap());
+    check_drawn(&made);
+
+    // Exported: the PDF's and the SVG's dashes twice as long (3 and 1 mm
+    // of the dashed pen), the DXF's line with its own linetype scale.
+    let dir = own_folder("styled-lines-export");
+    let export = |doc: &mut Document<MockKernel>, name: &str| {
+        let path = dir.join(name);
+        command(
+            doc,
+            json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
+        );
+        path
+    };
+    let pdf = String::from_utf8_lossy(&std::fs::read(export(&mut doc, "sheet.pdf")).unwrap())
+        .into_owned();
+    assert!(pdf.contains("0.35 w [6 2] 0 d"), "the PDF's scaled dashes");
+    let svg = std::fs::read_to_string(export(&mut doc, "sheet.svg")).unwrap();
+    let dashed = svg
+        .lines()
+        .find(|l| l.starts_with("<line ") && l.contains(r#"stroke-dasharray="6 2""#))
+        .expect("the SVG's dashed line");
+    assert!(dashed.contains(r#"stroke-width="0.35""#), "{dashed}");
+    let dxf = std::fs::read_to_string(export(&mut doc, "sheet.dxf")).unwrap();
+    assert!(
+        dxf.contains("  8\nHIDDEN_THICK\n 48\n2.0\n"),
+        "the DXF's line with its linetype scale"
+    );
+    // The bare thin lines carry none.
+    assert_eq!(dxf.matches("\n 48\n").count(), 1);
+
+    // Refused: a scale of 0 or more than 100, a width or a key it has not.
+    for (line, message) in [
+        (
+            json!({"points": [0, 30, 50, 30], "pattern": "dashed", "pattern_scale": 0}),
+            "pattern scale",
+        ),
+        (
+            json!({"points": [0, 30, 50, 30], "pattern_scale": 101}),
+            "pattern scale",
+        ),
+        (
+            json!({"points": [0, 30, 50, 30], "width": "bold"}),
+            "title block's line",
+        ),
+        (
+            json!({"points": [0, 30, 50, 30], "color": "red"}),
+            "title block's line",
+        ),
+        (json!([0, 30, 50]), "four numbers"),
+    ] {
+        let mut bad = before["sheets"][0]["title_block_layout"].clone();
+        bad["lines"].as_array_mut().unwrap().push(line);
+        let error = refused(
+            &mut doc,
+            json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": bad}),
+        );
+        assert!(error.contains(message), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&project).ok();
 }

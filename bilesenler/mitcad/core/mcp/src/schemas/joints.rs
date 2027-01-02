@@ -76,18 +76,71 @@ fn vec3(description: &str) -> Value {
            "description": format!("{description}: [x, y, z] in mm")})
 }
 
+/// A joint's origin: [`line_origin`] with the optional direction of an
+/// origin on a point (`OriginInput::direction`, mitcad#3185 and
+/// mitcad#5360). The slide's line refuses one (`check_slide_direction`),
+/// so only a joint's own origins take it.
+fn origin(description: &str) -> Value {
+    let mut origin = line_origin(description);
+    origin["properties"]["direction"] = json!({
+        "type": "object",
+        "description": "Only for an origin on a point (a vertex, a sketch point, the origin point or a construction or fixed point) or on an edge (a straight edge's middle, a circular edge's center): its z axis points along this geometry of the same component, a reference, so the frame turns when that geometry turns. The x axis is then the default for that z; frame_override applies after it",
+        "properties": {
+            "geometry": {"type": ["string", "object"], "description": "Geometry with an axis or a plane, named as an origin's geometry is: a straight edge (from its start to its end), a circular edge, a sketch line, an origin, construction or fixed axis, a cylindrical, conical or toroidal face, or a planar face (its outward normal), an origin, construction or fixed plane or a joint origin (its normal); a point or a body is refused"},
+            "reverse": flag(false, "The z axis points the other way")
+        },
+        "required": ["geometry"],
+        "additionalProperties": false
+    });
+    origin
+}
+
+/// A joint's `offset_from` (mitcad#5789): per offset a pair of references,
+/// one on each side.
+fn offset_from() -> Value {
+    let pair = |field: &str| {
+        let side = |which: &str| {
+            let mut r = line_origin(&format!(
+                "On origin {which}'s occurrence: a planar face, an origin, construction or fixed plane, a joint origin, a point, a circular edge (its center) or an axis square to {field}'s direction"
+            ));
+            if let Some(p) = r["properties"].as_object_mut() {
+                p.remove("frame_override");
+            }
+            r
+        };
+        json!({
+            "type": "object",
+            "description": format!("{field} measured from b to a along the joint's axis, where the joint places its frame (its free motions at 0): 0 keeps two faces flush whatever the parts' sizes"),
+            "properties": {"a": side("A"), "b": side("B")},
+            "required": ["a", "b"],
+            "additionalProperties": false
+        })
+    };
+    json!({
+        "type": "object",
+        "description": "What x_offset, y_offset and offset are measured from, each optional; without one an offset is the plain value along the joint's axis",
+        "properties": {
+            "x_offset": pair("x_offset"),
+            "y_offset": pair("y_offset"),
+            "offset": pair("offset")
+        },
+        "additionalProperties": false
+    })
+}
+
 /// A joint origin: geometry of an occurrence, with an optional frame
 /// override.
-fn origin(description: &str) -> Value {
+fn line_origin(description: &str) -> Value {
     json!({
         "type": "object",
         "description": description,
         "properties": {
             "occurrence": {"type": "string", "default": "", "description": "The occurrence by a path from the joint's component, uids or names (\"O1/O4\", \"Arm:1\"); \"\" or left out: the component's own geometry"},
             "geometry": {"type": ["string", "object"], "description": "The geometry the frame is on: an origin plane, axis or point (\"xy\", \"z\", \"origin\"), a construction feature (\"F5\"), or an object naming a face, edge or vertex of a body ({\"body\", \"face\"}), a sketch's curve or point ({\"sketch\", \"curve\"}, {\"sketch\", \"point\"}); model_reference {\"section\": \"Joints\"}"},
-            "frame_override": {"type": "object", "description": "The frame moved or turned: origin, z_axis, x_axis, shift ([x, y, z] each, all optional); relative: {origin, z_axis, x_axis, nearest} in the resolved frame's own axes instead (BUILD's parts on a plane or a face)",
+            "frame_override": {"type": "object", "description": "The frame moved or turned: origin, z_axis, x_axis, shift ([x, y, z] each, all optional); relative: {origin, z_axis, x_axis, nearest} in the resolved frame's own axes instead (BUILD's parts on a plane or a face); thread_end: the threaded end of the other side stands in this hole or on this round end (its Gap)",
                 "properties": {"origin": {"type": "array"}, "z_axis": {"type": "array"}, "x_axis": {"type": "array"}, "shift": {"type": "array"},
-                    "relative": {"type": "object", "properties": {"origin": {"type": "array"}, "z_axis": {"type": "array"}, "x_axis": {"type": "array"}, "nearest": {"type": "boolean"}}, "additionalProperties": false}},
+                    "relative": {"type": "object", "properties": {"origin": {"type": "array"}, "z_axis": {"type": "array"}, "x_axis": {"type": "array"}, "nearest": {"type": "boolean"}}, "additionalProperties": false},
+                    "thread_end": {"type": "boolean"}},
                 "additionalProperties": false}
         },
         "required": ["geometry"],
@@ -134,6 +187,13 @@ fn link_side(description: &str) -> Value {
     })
 }
 
+/// A study key's flexible occurrence (mitcad#4955).
+fn key_occurrence() -> Value {
+    text(
+        "A joint of a flexible occurrence's component: that occurrence (uid or name), which the key moves alone; left out: the design's own joint",
+    )
+}
+
 /// A key of a motion study.
 fn key() -> Value {
     json!({
@@ -141,6 +201,7 @@ fn key() -> Value {
         "properties": {
             "joint": joint(),
             "motion": motion("The joint's motion"),
+            "occurrence": key_occurrence(),
             "points": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "prefixItems": [{"type": "number"}, {"type": ["number", "string"]}]},
                        "description": "[step, value] points: the value (mm or radians, or an expression) at that step"}
         },
@@ -168,6 +229,8 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "slide_axis": slide_axis(),
                 "a": origin("The first origin (the occurrence that moves)"),
                 "b": origin("The second origin"),
+                "x_offset": value_input("An offset along the joint's x axis as angle turns it"),
+                "y_offset": value_input("An offset along the joint's y axis as angle turns it"),
                 "offset": value_input("An offset along the joint's z axis"),
                 "angle": value_input("An angle about the joint's z axis"),
                 "flip": flag(false, "Flips the joint's z axis"),
@@ -176,7 +239,10 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "start": {"type": "object", "description": format!("The motions' values where the joint starts, {MOTION_VALUES} (numbers only)"),
                           "propertyNames": {"enum": MOTIONS}},
                 "name": text("Its name; default the next Joint<n>"),
-                "component": component()
+                "component": component(),
+                "name_by_kind": flag(false, "Without a name: named after its kind (Revolute1) instead of Joint<n>"),
+                "offset_from": offset_from(),
+                "gap": value_input("Between two threaded ends (connection points with a thread): how far the outside thread's shoulder stays off the inside thread's rim, 0 or more; left out, the ends' default gap")
             },
             "required": ["kind", "a", "b"],
             "examples": [
@@ -197,7 +263,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "position": position(),
                 "name": text("Its name"),
                 "component": component(),
-                "slide_direction": origin("A slider's line: a straight edge, a sketch line or an axis whose direction the slide_axis is turned along"),
+                "slide_direction": line_origin("A slider's line: a straight edge, a sketch line or an axis whose direction the slide_axis is turned along"),
                 "slide_reverse": flag(false, "Slides the other way along slide_direction")
             },
             "required": ["kind", "a", "b"],
@@ -206,7 +272,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         "add_rigid_group" => json!({
             "description": "Adds a rigid group: occurrences that move as one. Result: uid, name.",
             "properties": {
-                "occurrences": ids("The occurrences (uids or names, or paths from the group's component): those placed in it, or parts of one Flexible placement in it"),
+                "occurrences": ids("Two or more occurrences (uids or names, or paths from the group's component), each listed once: those placed in it, parts of its Flexible placements (a path through them), or both: members at different levels make a group across levels, joined per level and the levels held to each other"),
                 "name": text("Its name"),
                 "component": component()
             },
@@ -263,7 +329,8 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "offset": value_input("b's value where a's is zero"),
                 "as_built": {"type": "boolean", "description": "Without an offset: keep the joints where they are (the default for every coupling but a cam)"},
                 "name": text("Its name"),
-                "component": component()
+                "component": component(),
+                "name_by_kind": flag(false, "Without a name: named after its type (Gears1, RackPinion1, Screw1, Ratio1, Cam1) instead of MotionLink<n>")
             },
             "required": ["a", "b", "coupling"],
             "examples": [{"cmd": "add_motion_link", "a": {"joint": "Revolute1", "motion": "rz"}, "b": {"joint": "Slider1", "motion": "tz"}, "coupling": {"type": "ratio", "ratio": 2}}]
@@ -338,11 +405,12 @@ pub(super) fn spec(name: &str) -> Option<Value> {
             "examples": [{"cmd": "delete_motion_study", "name": "Swing"}]
         }),
         "set_study_key" => json!({
-            "description": "Keys a joint's motion at a step of a study (Add Key). Result: joint, motion, step, value.",
+            "description": "Keys a joint's motion at a step of a study (Add Key). Result: joint, motion, step, value; occurrence for a flexible occurrence's key.",
             "properties": {
                 "study": study(),
                 "joint": joint(),
                 "motion": motion("The joint's motion"),
+                "occurrence": key_occurrence(),
                 "step": {"type": "number", "description": "The step"},
                 "value": value_input("The value; where the joint is when left out")
             },
@@ -355,6 +423,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
                 "study": study(),
                 "joint": joint(),
                 "motion": motion("The joint's motion"),
+                "occurrence": key_occurrence(),
                 "step": {"type": "number", "description": "The step; every key of the motion when left out"}
             },
             "required": ["study", "joint", "motion"],
@@ -372,7 +441,7 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         "add_contact_set" => json!({
             "description": "Adds a contact set: occurrences whose bodies stop each other's motion. Result: name.",
             "properties": {
-                "name": text("Its name, unique; default the next Contact Set <n>"),
+                "name": text("Its name, unique; default the next Contact<n> (Contact1, Contact2, ...)"),
                 "occurrences": ids("Its occurrences (paths of uids or names)"),
                 "suppressed": flag(false, "Suppressed")
             },

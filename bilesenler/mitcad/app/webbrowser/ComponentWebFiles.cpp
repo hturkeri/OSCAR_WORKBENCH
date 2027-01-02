@@ -67,6 +67,9 @@ WebFileCheck checkWebFileName(const QString& fileName) {
   case FileKind::Solidcraft:
   case FileKind::Dwg:
   case FileKind::ThreeDm:
+  case FileKind::Sldprt:
+  case FileKind::Xt:
+  case FileKind::Par:
     return {WebFileKind::Document, QString()};
   case FileKind::Drawing:
     return refused(Text::tr("MitCad brings DXF and SVG drawings into sketches, not in as components (.%1).")
@@ -123,6 +126,17 @@ QString webComponentName(const QString& fileName) {
   const QString base = QFileInfo(fileName).fileName();
   const qsizetype dot = base.lastIndexOf(QLatin1Char('.'));
   return (dot > 0 ? base.left(dot) : base).trimmed();
+}
+
+QString webFreeComponentName(const QString& name, const QStringList& taken) {
+  if (name.isEmpty()) {
+    return name;
+  }
+  QString free = name;
+  for (int number = 2; taken.contains(free); ++number) {
+    free = QStringLiteral("%1 (%2)").arg(name, QString::number(number));
+  }
+  return free;
 }
 
 QString webPartNumber(const QString& componentName) {

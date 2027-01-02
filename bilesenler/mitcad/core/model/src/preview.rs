@@ -20,6 +20,9 @@
 //! - `overlay` (mitcad#1488, `preview/overlay.rs`): what Print Analysis'
 //!   functions find (or the bodies failed features read), drawn over the
 //!   bodies, with its summary.
+//! - The image references and decals the design shows (mitcad#7204,
+//!   `preview/images.rs`), as the 3D view draws them; the camera does not
+//!   frame them.
 //! - `format: "svg"` (mitcad#1736, `preview/lines.rs`): line art, the
 //!   edges the drawings' projection sees, instead of a shaded picture.
 
@@ -47,14 +50,58 @@ use crate::transform::Transform;
 // The overlay's analyses (mitcad#1488).
 mod overlay;
 
+// Bodies absurdly far apart (mitcad#7853).
+mod far;
+
 // Line art as SVG (mitcad#1736): the edges seen, hidden lines removed.
 mod lines;
+
+// Image references and decals (mitcad#7204).
+mod images;
 
 // Mesh bodies shaded with their sharp edges kept (mitcad#2852).
 #[cfg(test)]
 mod shading_tests;
+// The bodies' names made once, when first asked for (mitcad#5994).
+#[cfg(test)]
+mod lazy_names_tests;
 pub use lines::LineArt;
 pub use mitcad_preview::Format;
+
+/// The bodies' names a picture's warnings and progress use, as
+/// [`Document::body_name`] gives them, made once and only when the first
+/// is asked for (mitcad#5994): a name per body drawn, each making every
+/// body's names, was quadratic in the bodies, and the saved picture of an
+/// imported building (12 600 bodies) spent minutes on names no warning
+/// used.
+pub(crate) struct LazyBodyNames<'a, K: Kernel> {
+    document: &'a Document<K>,
+    names: std::cell::OnceCell<BTreeMap<BodyUid, String>>,
+}
+
+impl<'a, K: Kernel> LazyBodyNames<'a, K> {
+    pub(crate) fn new(document: &'a Document<K>) -> Self {
+        Self {
+            document,
+            names: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The body's name ([`Document::body_name`]'s).
+    pub(crate) fn name(&self, uid: BodyUid) -> String {
+        self.names
+            .get_or_init(|| self.document.body_display_names())
+            .get(&uid)
+            .cloned()
+            .unwrap_or_else(|| uid.to_string())
+    }
+
+    /// Whether the names were made (for the tests).
+    #[cfg(test)]
+    pub(crate) fn made(&self) -> bool {
+        self.names.get().is_some()
+    }
+}
 
 /// Encodings at most per picture for the byte budget, and the longer
 /// side a smaller picture never goes below (`ui_screenshot`'s).
@@ -72,6 +119,9 @@ pub struct PreviewPlan {
     pub warnings: Vec<String>,
     /// The placements drawn.
     pub instances: Vec<InstanceView>,
+    /// Which of them lie absurdly far from what the camera looks at
+    /// (mitcad#7853); empty where none does, as in nearly every design.
+    pub apart: Vec<bool>,
 }
 
 /// One encoded picture.
@@ -201,27 +251,25 @@ impl<K: Kernel> Document<K> {
             .collect()
     }
 
+    /// The bounding box of a placement, in the design's coordinates.
+    fn instance_box(&self, instance: &InstanceView) -> Option<Aabb> {
+        let shape = self.body_shape(instance.body)?;
+        let b = self.kernel().bounding_box(shape).ok()??;
+        Aabb::of_points(b.corners().map(|c| instance.transform.apply_point(c)))
+    }
+
     /// The bounding box of placements, in the design's coordinates.
     fn instances_box(&self, instances: &[&InstanceView]) -> Option<Aabb> {
-        let mut found: Option<Aabb> = None;
-        for instance in instances {
-            let Some(shape) = self.body_shape(instance.body) else {
-                continue;
-            };
-            let Ok(Some(b)) = self.kernel().bounding_box(shape) else {
-                continue;
-            };
-            let placed = Aabb::of_points(b.corners().map(|c| instance.transform.apply_point(c)));
-            found = match (found, placed) {
-                (Some(f), Some(p)) => Some(f.union(p)),
-                (f, p) => f.or(p),
-            };
-        }
-        found
+        instances
+            .iter()
+            .filter_map(|instance| self.instance_box(instance))
+            .reduce(Aabb::union)
     }
 
     /// `model_render`'s camera and bodies, without drawing: what every
-    /// quality frames (the ray traced picture of mitcad#1489 too).
+    /// quality frames (the ray traced picture of mitcad#1489 too). Where
+    /// the bodies are in groups absurdly far apart, "all" of them are those
+    /// of the group the application's Fit frames (mitcad#7853).
     pub fn preview_camera(&self, args: &RenderArgs) -> Result<PreviewPlan, ModelError> {
         let all = self.preview_instances();
         let isolation = self.isolation();
@@ -271,15 +319,18 @@ impl<K: Kernel> Document<K> {
         if instances.is_empty() {
             warnings.push("no body is drawn".to_owned());
         }
+        // The bodies drawn in groups absurdly far apart: worked out when
+        // they are framed, or drawn with an orthographic depth.
+        let groups: std::cell::OnceCell<far::FarGroups> = std::cell::OnceCell::new();
+        let grouped = || {
+            groups.get_or_init(|| {
+                let boxes = instances.iter().map(|i| self.instance_box(i)).collect();
+                far::FarGroups::new(boxes, args.size)
+            })
+        };
         let (bounds, explicit) = match &args.fit {
-            Fit::Default => (
-                self.instances_box(&instances.iter().collect::<Vec<_>>()),
-                false,
-            ),
-            Fit::All => (
-                self.instances_box(&instances.iter().collect::<Vec<_>>()),
-                true,
-            ),
+            Fit::Default => (grouped().framed(), false),
+            Fit::All => (grouped().framed(), true),
             Fit::Items(ids) => {
                 let mask = self.named_mask(ids, &all)?;
                 let named: Vec<&InstanceView> = all
@@ -313,21 +364,58 @@ impl<K: Kernel> Document<K> {
         )
         .map_err(invalid)?;
         warnings.extend(more);
+        let apart = match camera.projection {
+            Projection::Orthographic => grouped().apart(&camera),
+            Projection::Perspective => Vec::new(),
+        };
         Ok(PreviewPlan {
             camera,
             warnings,
             instances,
+            apart,
         })
     }
 
-    /// The scene of the placements: each body meshed once.
+    /// A picture begins in a model job (the live server's `model_render`,
+    /// mitcad#5519): for tests the job's delay
+    /// ([`crate::RecomputeMonitor::set_test_delay`]) makes it that much
+    /// longer, ending early on a cancel; a cancelled job stops. Without a
+    /// job (the headless server) nothing.
+    fn picture_begins(&self) -> Result<(), ModelError> {
+        if let Some(monitor) = self.monitor() {
+            monitor.test_pause();
+        }
+        self.export_stopped()
+    }
+
+    /// The placement `position` of `total` of a picture in a model job
+    /// (mitcad#5519): the job's progress shows the body it draws and how
+    /// far the picture is; a cancelled job stops before the body.
+    fn picture_step(
+        &self,
+        position: usize,
+        total: usize,
+        body: BodyUid,
+        names: &LazyBodyNames<'_, K>,
+    ) -> Result<(), ModelError> {
+        if let Some(monitor) = self.monitor() {
+            monitor.evaluating(&names.name(body));
+            // The cancel is the check below, with the memory guard's reason.
+            let _ = monitor.enter(position, total);
+        }
+        self.export_stopped()
+    }
+
+    /// The scene of the placements: each body meshed once. A cancelled
+    /// model job stops between the bodies (mitcad#5519).
     fn preview_scene(
         &self,
         instances: &[InstanceView],
         looks: &inspect::Looks,
         print_colors: bool,
+        apart: &[bool],
         warnings: &mut Vec<String>,
-    ) -> (Scene, Vec<BodyUid>) {
+    ) -> Result<(Scene, Vec<BodyUid>), ModelError> {
         struct Meshed {
             faces: FaceMeshes,
             kind: BodyKind,
@@ -338,21 +426,27 @@ impl<K: Kernel> Document<K> {
         let mut meshed: BTreeMap<BodyUid, Option<Meshed>> = BTreeMap::new();
         let mut scene = Scene::default();
         let mut bodies = Vec::new();
+        // (A set beside the list: a search of the list per placement was
+        // quadratic in the bodies, mitcad#5994.)
+        let mut listed = std::collections::BTreeSet::new();
+        let names = LazyBodyNames::new(self);
         for (index, instance) in instances.iter().enumerate() {
+            self.picture_step(index, instances.len(), instance.body, &names)?;
             let entry = meshed.entry(instance.body).or_insert_with(|| {
-                self.mesh_body(instance.body, warnings)
-                    .map(|(faces, kind, colors, see_through)| Meshed {
+                self.mesh_body(instance.body, &names, warnings).map(
+                    |(faces, kind, colors, see_through)| Meshed {
                         faces,
                         kind,
                         colors,
                         see_through,
                         surfaces: self.face_surfaces(instance.body),
-                    })
+                    },
+                )
             });
             let Some(body) = entry else {
                 continue;
             };
-            if !bodies.contains(&instance.body) {
+            if listed.insert(instance.body) {
                 bodies.push(instance.body);
             }
             let transparent = instance.transparent || body.see_through;
@@ -375,16 +469,17 @@ impl<K: Kernel> Document<K> {
                     transparent,
                     double_sided: body.kind == BodyKind::Sheet,
                     faceted: body.kind == BodyKind::Mesh,
+                    apart: apart.get(index).copied().unwrap_or(false),
                     ..Mesh::default()
                 },
             );
             // The print colours by height (mitcad#1596).
             if print_colors {
-                self.print_color_mesh(&mut mesh, instance, warnings);
+                self.print_color_mesh(&mut mesh, instance, &names, warnings);
             }
             scene.meshes.push(mesh);
         }
-        (scene, bodies)
+        Ok((scene, bodies))
     }
 
     /// A placed mesh in the colours of the filaments its placement prints
@@ -397,6 +492,7 @@ impl<K: Kernel> Document<K> {
         &self,
         mesh: &mut Mesh,
         instance: &InstanceView,
+        names: &LazyBodyNames<'_, K>,
         warnings: &mut Vec<String>,
     ) {
         let colors = self.print_colors(
@@ -404,7 +500,12 @@ impl<K: Kernel> Document<K> {
             Some(instance.path.as_slice()),
             &instance.transform,
         );
-        let name = self.body_name(instance.body);
+        // (The name only for a note, mitcad#5994.)
+        let name = if colors.notes.is_empty() {
+            String::new()
+        } else {
+            names.name(instance.body)
+        };
         for note in &colors.notes {
             let note = format!("{name}: {note}");
             if !warnings.contains(&note) {
@@ -494,15 +595,18 @@ impl<K: Kernel> Document<K> {
     fn mesh_body(
         &self,
         uid: BodyUid,
+        names: &LazyBodyNames<'_, K>,
         warnings: &mut Vec<String>,
     ) -> Option<(FaceMeshes, BodyKind, Vec<[f64; 3]>, bool)> {
         let shape = self.body_shape(uid)?;
-        let name = self.body_name(uid);
+        // The name only for a warning (mitcad#5994).
+        let not_drawn =
+            |e: &dyn std::fmt::Display| format!("{} ({uid}) is not drawn: {e}", names.name(uid));
         let kind = match self.kernel().body_kind(shape) {
             Ok(BodyKind::Empty) => return None,
             Ok(kind) => kind,
             Err(e) => {
-                warnings.push(format!("{name} ({uid}) is not drawn: {e}"));
+                warnings.push(not_drawn(&e));
                 return None;
             }
         };
@@ -522,12 +626,14 @@ impl<K: Kernel> Document<K> {
             Ok(faces) if kind == BodyKind::Mesh => crease_shaded(faces),
             Ok(faces) => faces,
             Err(e) => {
-                warnings.push(format!("{name} ({uid}) is not drawn: {e}"));
+                warnings.push(not_drawn(&e));
                 return None;
             }
         };
         // A copy's appearance is its source's too (mitcad#3103).
-        let look = self.body_appearance(uid).and_then(|id| self.appearance(id));
+        let look = self
+            .shown_appearance(uid)
+            .and_then(|id| self.appearance(id));
         let see_through = look.is_some_and(|a| a.opacity < 1.0 || a.transmission > 0.5);
         let (base, own) = self.body_display_colors(uid);
         let count = faces.face_triangles.len().max(1);
@@ -547,7 +653,7 @@ impl<K: Kernel> Document<K> {
     /// [`Kernel::faces`]' order, in theirs.
     pub fn body_display_colors(&self, uid: BodyUid) -> ([f64; 3], BTreeMap<usize, [f64; 3]>) {
         let look = self
-            .body_appearance(uid)
+            .shown_appearance(uid)
             .and_then(|id| self.appearance(id))
             .map(|a| a.display_color());
         let base = look.unwrap_or_else(|| self.imported_color(uid).unwrap_or(raster::BODY_COLOR));
@@ -572,6 +678,9 @@ impl<K: Kernel> Document<K> {
         max_bytes: Option<u64>,
     ) -> Result<Preview, ModelError> {
         let started = Instant::now();
+        // In a model job (mitcad#5519) a cancel stops the picture before
+        // each body and each drawing.
+        self.picture_begins()?;
         let plan = self.preview_camera(args)?;
         let mut warnings = plan.warnings;
         let looks = self.preview_looks(&plan.instances, &args.inspect, &mut warnings);
@@ -579,8 +688,9 @@ impl<K: Kernel> Document<K> {
             &plan.instances,
             &looks,
             args.inspect.print_colors,
+            &plan.apart,
             &mut warnings,
-        );
+        )?;
         // What an analysis finds, over the bodies drawn (mitcad#1488).
         let overlay_started = Instant::now();
         let overlay = match &args.overlay {
@@ -598,6 +708,8 @@ impl<K: Kernel> Document<K> {
             None => None,
         };
         let overlay_ms = elapsed(overlay_started);
+        // Image references and decals (mitcad#7204).
+        scene.images = self.preview_images(&plan.instances, &mut warnings)?;
         let prepared = raster::prepare(&scene);
         let inspection = raster::Inspection {
             section: args.inspect.section,
@@ -629,6 +741,7 @@ impl<K: Kernel> Document<K> {
                 edges: picture.edges,
             }
         };
+        self.export_stopped()?;
         let full = draw(args.size);
         let inline = match max_bytes {
             Some(budget) if full.png.len() as u64 > budget => {
@@ -648,6 +761,7 @@ impl<K: Kernel> Document<K> {
                         factor = f64::from(BUDGET_MIN_SIDE) / f64::from(longest);
                     }
                     let side = |s: u32| ((f64::from(s) * factor).round() as u32).max(1);
+                    self.export_stopped()?;
                     let encoded = draw([side(width), side(height)]);
                     last = (encoded.png.len(), encoded.width, encoded.height);
                     if encoded.png.len() as u64 <= budget {

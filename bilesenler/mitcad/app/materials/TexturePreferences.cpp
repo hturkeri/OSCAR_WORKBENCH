@@ -53,7 +53,7 @@ TexturePreferencesBox::TexturePreferencesBox(QWidget* parent)
   m_add->setToolTip(tr("Chooses a folder to add"));
   m_remove = new QPushButton(tr("Remove"));
   m_remove->setObjectName(QStringLiteral("textureFolderRemove"));
-  m_remove->setToolTip(tr("Removes the selected folders from the list (the files stay)"));
+  m_remove->setToolTip(tr("Removes the selected folders from the list; the files stay"));
   m_remove->setEnabled(false);
   for (QPushButton* button : {m_add, m_remove}) {
     button->setAutoDefault(false);
@@ -71,6 +71,7 @@ TexturePreferencesBox::TexturePreferencesBox(QWidget* parent)
                                    [](const TextureSourceEntry& entry) { return entry.usesNetwork; });
   if (network) {
     m_network = new QCheckBox(tr("Allow texture sources on the &internet"));
+    m_network->setObjectName(QStringLiteral("texturesAllowNetwork"));
     m_network->setChecked(m_settings.allowNetwork);
     m_network->setToolTip(tr("Online texture libraries are searched only when this is on"));
     layout->addWidget(m_network);

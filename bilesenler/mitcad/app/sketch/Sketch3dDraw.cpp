@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QRegularExpression>
 
 #include "SketchLengthText.hpp"
 
@@ -43,6 +44,7 @@ int kindOrder(SnapKind kind) {
   case SnapKind::OnFace:
     return 7;
   case SnapKind::Free:
+  case SnapKind::Placed:
     break;
   }
   return 8;
@@ -359,7 +361,7 @@ std::optional<Xyz> placePoint(const Ray3& ray, const Xyz& anchor, const Placemen
 
 bool SnapTarget::discrete() const {
   return kind == SnapKind::Point || kind == SnapKind::Origin || kind == SnapKind::LinkedPoint ||
-         kind == SnapKind::Center || kind == SnapKind::Midpoint;
+         kind == SnapKind::Center || kind == SnapKind::Midpoint || kind == SnapKind::Placed;
 }
 
 bool SnapTarget::continuous() const { return kind == SnapKind::OnCurve || kind == SnapKind::OnEdge; }
@@ -387,6 +389,8 @@ const char* snapKindSource(SnapKind kind) {
     return QT_TRANSLATE_NOOP("Sketch3d", "Along %1");
   case SnapKind::OnFace:
     return QT_TRANSLATE_NOOP("Sketch3d", "On Face");
+  case SnapKind::Placed:
+    return QT_TRANSLATE_NOOP("Sketch3d", "Placed Point");
   case SnapKind::Free:
     break;
   }
@@ -405,6 +409,21 @@ QJsonValue linkedSource(const QJsonValue& source) {
     s.insert(QStringLiteral("link"), QJsonObject{{QStringLiteral("source"), occurrence}});
   }
   return s;
+}
+
+// A source of another component goes with `unlink_if_moved` (mitcad#6140):
+// when a feature after the sketch moves it relative to the sketch's
+// component (a joint made later), the point stays where it was placed, not
+// attached, and the model says so.
+void insertSource(QJsonObject& cmd, const QString& key, const PlacedPoint& point) {
+  const QJsonValue source = pointSource(point);
+  if (source.isNull() || source.isUndefined()) {
+    return;
+  }
+  cmd.insert(key, source);
+  if (source.toObject().contains(QStringLiteral("occurrence"))) {
+    cmd.insert(QStringLiteral("unlink_if_moved"), true);
+  }
 }
 
 } // namespace
@@ -460,6 +479,37 @@ QJsonArray snapPlaces(const SnapTarget& target) {
     return QJsonArray();
   }
   return sourcePlaces(linkedSource(target.source));
+}
+
+bool snapRuns(const SnapTarget& target, const QSet<QString>& off) {
+  const auto runs = [&off](const char* kind) { return !off.contains(QLatin1String(kind)); };
+  switch (target.kind) {
+  case SnapKind::Point:
+    return runs(target.curveEnd ? "endpoint" : "node");
+  case SnapKind::Center:
+    return runs("center") || (target.curveEnd && runs("endpoint"));
+  case SnapKind::Origin:
+    return runs("origin");
+  case SnapKind::LinkedPoint: {
+    const QJsonObject source = target.source.toObject();
+    if (source.contains(QStringLiteral("datum"))) {
+      return runs("node"); // a construction point
+    }
+    // Another sketch's point does not say what it is of its curves.
+    return runs("endpoint") || (source.contains(QStringLiteral("point")) && runs("node"));
+  }
+  case SnapKind::Midpoint:
+    return runs("midpoint");
+  case SnapKind::OnCurve:
+  case SnapKind::OnEdge:
+  case SnapKind::OnFace:
+    return runs("nearest");
+  case SnapKind::Free:
+  case SnapKind::Guide:
+  case SnapKind::Placed:
+    break;
+  }
+  return true;
 }
 
 bool snapsOntoStart(const SnapTarget& snap, const Xyz& start) {
@@ -545,6 +595,15 @@ bool SegmentInput::anyEdited() const {
   return std::any_of(offsets.begin(), offsets.end(), [](const TypedValue& v) { return v.edited; });
 }
 
+bool SegmentInput::extends(int end) const {
+  const TypedValue& value = extensions[static_cast<std::size_t>(end)];
+  if (!value.edited || !value.valid) {
+    return false;
+  }
+  static const QRegularExpression plainNumber(QStringLiteral("^\\s*[-+]?[0-9.,]+\\s*[^0-9+*/^()-]*$"));
+  return value.value != 0.0 || !plainNumber.match(value.expression).hasMatch();
+}
+
 void SegmentInput::clearOtherMode() {
   if (mode == Mode::AxisLength) {
     for (TypedValue& value : offsets) {
@@ -560,6 +619,9 @@ void SegmentInput::clearAll() {
     value.clear();
   }
   length.clear();
+  for (TypedValue& value : extensions) {
+    value.clear();
+  }
 }
 
 Xyz typedEnd(const Xyz& start, const Xyz& pointer, const SegmentInput& input, const Frame3& frame) {
@@ -670,6 +732,21 @@ QString formatLength(double millimetres, double unitMillimetres, NumberStyle dec
 // ---------------------------------------------------------------------------
 // Commands
 
+std::array<Xyz, 2> extendedLine(const Xyz& start, const Xyz& end, const SegmentInput& input) {
+  std::array<Xyz, 2> ends{start, end};
+  const auto along = unit(sub(end, start));
+  if (!along) {
+    return ends;
+  }
+  for (std::size_t k = 0; k < 2; ++k) {
+    const TypedValue& value = input.extensions[k];
+    if (value.edited && value.valid && value.value > 0.0) {
+      ends[k] = add(ends[k], scaled(*along, k == 0 ? -value.value : value.value));
+    }
+  }
+  return ends;
+}
+
 QJsonObject lineCommand(const QString& sketch, const PlacedPoint& start, const PlacedPoint& end,
                         const SegmentInput& input, std::optional<Axis3> keepAxis, bool construction,
                         const Frame3& frame) {
@@ -704,12 +781,14 @@ QJsonObject lineCommand(const QString& sketch, const PlacedPoint& start, const P
       cmd.insert(QStringLiteral("sense"), along < 0.0 ? QStringLiteral("negative") : QStringLiteral("positive"));
     }
   }
-  if (const QJsonValue source = pointSource(start); !source.isNull() && !source.isUndefined()) {
-    cmd.insert(QStringLiteral("start_source"), source);
+  if (input.extends(0)) {
+    cmd.insert(QStringLiteral("start_extension"), input.extensions[0].expression);
   }
-  if (const QJsonValue source = pointSource(end); !source.isNull() && !source.isUndefined()) {
-    cmd.insert(QStringLiteral("end_source"), source);
+  if (input.extends(1)) {
+    cmd.insert(QStringLiteral("end_extension"), input.extensions[1].expression);
   }
+  insertSource(cmd, QStringLiteral("start_source"), start);
+  insertSource(cmd, QStringLiteral("end_source"), end);
   return cmd;
 }
 
@@ -717,9 +796,7 @@ QJsonObject pointCommand(const QString& sketch, const PlacedPoint& point) {
   QJsonObject cmd{{QStringLiteral("cmd"), QStringLiteral("sketch3d.add_point")},
                   {QStringLiteral("sketch"), sketch},
                   {QStringLiteral("at"), xyzJson(point.at)}};
-  if (const QJsonValue source = pointSource(point); !source.isNull() && !source.isUndefined()) {
-    cmd.insert(QStringLiteral("source"), source);
-  }
+  insertSource(cmd, QStringLiteral("source"), point);
   return cmd;
 }
 
@@ -895,17 +972,13 @@ QJsonObject arcCommand(const QString& sketch, const ArcRequest& arc) {
   if (arc.construction) {
     cmd.insert(QStringLiteral("construction"), true);
   }
-  if (const QJsonValue source = pointSource(arc.start); !source.isNull() && !source.isUndefined()) {
-    cmd.insert(QStringLiteral("start_source"), source);
-  }
-  if (const QJsonValue source = pointSource(arc.end); !source.isNull() && !source.isUndefined()) {
-    cmd.insert(QStringLiteral("end_source"), source);
-  }
+  insertSource(cmd, QStringLiteral("start_source"), arc.start);
+  insertSource(cmd, QStringLiteral("end_source"), arc.end);
   return cmd;
 }
 
 QJsonObject splineCommand(const QString& sketch, const std::vector<PlacedPoint>& points, bool controlPoints,
-                          bool closed, bool construction) {
+                          bool closed, bool construction, int degree) {
   QJsonArray inputs;
   for (const PlacedPoint& point : points) {
     inputs.append(pointInput(point));
@@ -914,7 +987,7 @@ QJsonObject splineCommand(const QString& sketch, const std::vector<PlacedPoint>&
                   {QStringLiteral("sketch"), sketch},
                   {QStringLiteral("points"), inputs}};
   if (controlPoints) {
-    cmd.insert(QStringLiteral("degree"), std::min(3, static_cast<int>(points.size()) - 1));
+    cmd.insert(QStringLiteral("degree"), madeSplineDegree(degree, points.size()));
   } else if (closed) {
     cmd.insert(QStringLiteral("closed"), true);
   }
@@ -942,7 +1015,7 @@ QJsonArray followUps(const QString& sketch, const std::vector<PlacedPoint>& poin
       if (!source.isNull() && !source.isUndefined()) {
         QJsonObject attach = command("sketch3d.attach");
         attach.insert(QStringLiteral("point"), id);
-        attach.insert(QStringLiteral("source"), source);
+        insertSource(attach, QStringLiteral("source"), point);
         out.append(attach);
       }
     }
@@ -1027,12 +1100,12 @@ std::vector<Xyz> fitSplinePreview(const std::vector<Xyz>& points, bool closed) {
   return out;
 }
 
-std::vector<Xyz> controlSplinePreview(const std::vector<Xyz>& control) {
+std::vector<Xyz> controlSplinePreview(const std::vector<Xyz>& control, int chosen) {
   const int n = static_cast<int>(control.size());
   if (n < 2) {
     return control;
   }
-  const int degree = std::min(3, n - 1);
+  const int degree = madeSplineDegree(chosen, control.size());
   std::vector<double> knots;
   for (int i = 0; i <= degree; ++i) {
     knots.push_back(0.0);
@@ -1127,12 +1200,29 @@ std::optional<Xyz> endTangent(const Sketch3dModel& model, const QString& curveId
   return std::nullopt;
 }
 
+namespace {
+
+// The curves a Tangent Arc can continue at an end, by their type.
+bool continuableType(const Sketch3dCurve& curve) {
+  return curve.type == QStringLiteral("line") || curve.type == QStringLiteral("arc") ||
+         curve.type == QStringLiteral("spline") || curve.type == QStringLiteral("fitted_spline");
+}
+
+} // namespace
+
+bool hasContinuableCurve(const Sketch3dModel& model) {
+  return std::any_of(model.curves.begin(), model.curves.end(), [&model](const Sketch3dCurve& curve) {
+    return continuableType(curve) &&
+           std::any_of(curve.points.begin(), curve.points.end(),
+                       [&](const QString& point) { return endTangent(model, curve.id, point).has_value(); });
+  });
+}
+
 QStringList continuableCurves(const Sketch3dModel& model, const QString& point) {
   QStringList free;
   QStringList joined;
   for (const Sketch3dCurve& curve : model.curves) {
-    if (curve.type != QStringLiteral("line") && curve.type != QStringLiteral("arc") &&
-        curve.type != QStringLiteral("spline") && curve.type != QStringLiteral("fitted_spline")) {
+    if (!continuableType(curve)) {
       continue;
     }
     if (!endTangent(model, curve.id, point)) {
@@ -1145,6 +1235,36 @@ QStringList continuableCurves(const Sketch3dModel& model, const QString& point) 
     (alone ? free : joined) << curve.id;
   }
   return free + joined;
+}
+
+QString continuedCurve(const Sketch3dModel& model, const QStringList& curves, const QString& point,
+                       const Xyz& toward) {
+  if (curves.isEmpty()) {
+    return QString();
+  }
+  const Sketch3dPoint* at = model.point(point);
+  const auto way = at != nullptr ? unit(sub(toward, at->at)) : std::nullopt;
+  if (!way) {
+    return curves.first();
+  }
+  QString best = curves.first();
+  std::optional<Xyz> bestDirection = endTangent(model, best, point);
+  for (const QString& curve : curves) {
+    const auto direction = endTangent(model, curve, point);
+    if (!direction) {
+      continue;
+    }
+    if (!bestDirection) {
+      best = curve;
+      bestDirection = direction;
+      continue;
+    }
+    if (distance(*direction, *bestDirection) > 1e-6 && dot(*direction, *way) > dot(*bestDirection, *way)) {
+      best = curve;
+      bestDirection = direction;
+    }
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------------------

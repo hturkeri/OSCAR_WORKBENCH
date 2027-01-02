@@ -82,6 +82,11 @@ QString dialogViewRefusal(const QString& id) {
   if (!opensDialog(id)) {
     return QStringLiteral("it opens no dialog: ui_command runs it");
   }
+  // AI assistant content (mitcad#5776): what assistants may read is the
+  // user's decision alone, never an agent's.
+  if (id == QStringLiteral("file.review_ai_content") || id == QStringLiteral("file.design_instructions")) {
+    return QStringLiteral("only the user reviews and approves what AI assistants may read");
+  }
   for (const char* prefix : {"file.", "insert."}) {
     if (id.startsWith(QLatin1String(prefix))) {
       return QStringLiteral("its dialog reads or writes files");
@@ -105,6 +110,9 @@ QStringList nearestCommandIds(const CommandRegistry& registry, const QString& wa
   // (fewer shared words first negated, edits, id) per command.
   std::vector<std::tuple<int, int, QString>> ranked;
   for (const auto& def : registry.commands()) {
+    if (def->withheld) {
+      continue; // not offered on this computer now (mitcad#7161)
+    }
     QStringList own = wordsOf(def->id);
     own += wordsOf(def->name);
     int shared = 0;
@@ -147,6 +155,9 @@ QJsonObject commandListing(const CommandRegistry& registry, const QString& searc
   const QStringList words = search.toLower().split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
   QJsonArray commands;
   for (const auto& def : registry.commands()) {
+    if (def->withheld) {
+      continue;
+    }
     const QString found =
         QStringList{def->id, def->name, def->keywords.join(QLatin1Char(' '))}.join(QLatin1Char(' ')).toLower();
     const bool matches =

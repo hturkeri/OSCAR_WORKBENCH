@@ -101,19 +101,27 @@
 #     starts and no longer waiting for it as it ends; Finish of the
 #     converted sketch keeps the Home view it was seen from, not the 2D
 #     editor's top view.
-# The Windows test is tools/ui-windows-sketch3d-test.ps1, the macOS one
-# tools/ui-macos-sketch3d-test.sh (tools/ui-scripts/sketch3d.mitcad-ui).
+#
+# Two tests of one script (mitcad#6062, a bundle check's 100 s limit): this
+# one makes everything up to Helix and Extrude after the conversion;
+# tools/ui-sketch3d-more-test.sh (UI_SKETCH3D_PART=more, run twice a day,
+# tools/test-categories.tsv) makes Fillet, the plane-bound tools and Rib.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-sketch3d-test.sh [screenshot.png]
 
 source "$(dirname "$0")/ui-test-lib.sh"
+UI_SKETCH3D_PART=${UI_SKETCH3D_PART:-main}
+# No multisampling (mitcad#6062, as mitcad#5989): the test reads logged
+# places and states, never the view's pixels, and four samples on the
+# software renderer make every frame, and with it every step's sync, dearer.
+export MITCAD_VIEWPORT_AA=off
 
 SHOT=${1:-}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sketch3d.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sketch3d.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 FILE=$WORK/route.mitcad
 
@@ -198,13 +206,50 @@ $badges"
   echo "ok   $1"
 }
 
+# palette_click "Palette <name>": a click on a box of the Sketch Palette,
+# wheeled first into the palette's view when it lies outside it: the
+# Command card can be shorter than the palette, which scrolls in it
+# (mitcad#2872, mitcad#5991), and its scroll logs the places again (as
+# tools/ui-sketch-hide-bodies-test.sh and Ui-PaletteReveal do).
+palette_click() {
+  local view vxy vsize vx vy vh y button
+  for _ in $(seq 1 12); do
+    view=$(grep -E '^Palette view at ' "$UI_LOG" | tail -1)
+    y=$(grep -E "^$1 at " "$UI_LOG" | tail -1 | sed 's/.* at [0-9]*,\([0-9]*\)$/\1/')
+    [ -n "$view" ] && [ -n "$y" ] || break
+    read -r _ _ _ vxy _ vsize <<< "$view"
+    vx=${vxy%,*}
+    vy=${vxy#*,}
+    vh=${vsize#*x}
+    if [ "$y" -lt $((vy + 8)) ]; then
+      button=4 # above the view: wheel up
+    elif [ "$y" -gt $((vy + vh - 8)) ]; then
+      button=5 # below it: wheel down
+    else
+      break
+    fi
+    ui_mark
+    # Near its left edge, over the boxes' labels: not over Dimension text's
+    # drop-down or Look At on the right, which would take the wheel.
+    xdotool mousemove $((X + (vx + 12) * UI_SCALE)) $((Y + (vy + vh / 2) * UI_SCALE)) click "$button"
+    ui_expect_new "Palette scrolled to " "the palette scrolled towards ${1#Palette }"
+    ui_sync
+  done
+  ui_mark
+  ui_click_logged "$1"
+}
+
 ui_start_display
 # Keys of the test's own for some tools without one (Fit Point Spline goes
 # through the command search, which S opens).
 mkdir -p "$UI_CONFIG/Mitcad"
 printf '[shortcuts]\nsketch.arc_center=F8\nsketch.arc_tangent=F12\nsketch.fillet=F7\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
+# Smooth view transitions off: a fit moves the camera at once, not in a
+# glide of frames drawn in software (mitcad#6062).
+printf '\n[view]\nanimate=false\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
 ui_start_app --open "$FILE"
 ui_step "fit (F6)"                       ui_key F6
+if [ "$UI_SKETCH3D_PART" = main ]; then
 ui_expect_log "Browser Root/Sketches/3DSketch1 at" "the Browser lists the 3D sketch under Sketches"
 ui_expect_log "Browser sketch DOF: " "the Browser knows the sketches' freedoms"
 grep -F "Browser sketch DOF: " "$UI_LOG" | tail -1 | grep -qE "3DSketch1 [0-9]+" ||
@@ -402,11 +447,14 @@ echo "--- A Fit Point Spline and a Tangent Arc"
 ui_mark
 ui_step "Fit Point Spline (search)"      ui_command "Fit Point Spline"
 ui_expect_new "3D sketch tool Fit Point Spline: started" "the spline tool draws in the 3D sketch"
-ui_step "click its first point"          ui_view_click 42 62
+# In percent of the room the cards leave, where the view fitted the model
+# (mitcad#5991): in percent of the whole window the spline's end lay on
+# the place of the box's face that the On Face step below clicks.
+UI_VIEW_FREE=1 ui_step "click its first point"  ui_view_click 42 62
 ui_expect_new "3D sketch Fit Point Spline: pending point 1" "a pending point"
-ui_step "click its second point"         ui_view_click 50 55
+UI_VIEW_FREE=1 ui_step "click its second point" ui_view_click 50 55
 ui_expect_new "3D sketch Fit Point Spline: pending point 2" "a second"
-ui_step "click its third point"          ui_view_click 58 60
+UI_VIEW_FREE=1 ui_step "click its third point"  ui_view_click 58 60
 ui_expect_new "3D sketch Fit Point Spline: pending point 3" "a third"
 ui_mark
 ui_step "Enter (ends it)"                ui_key Return
@@ -649,7 +697,7 @@ ui_expect_new "Sketch editor follows the history: Sketch1 is a 2D sketch" "the 2
 ui_expect_new "Palette palette3dSketch at" "the Sketch Palette's 3D Sketch box"
 [ -n "$SHOT" ] && ui_capture "${SHOT%.png}-before-conversion.png"
 ui_mark
-ui_step "check 3D Sketch"                ui_click_logged "Palette palette3dSketch"
+ui_step "check 3D Sketch"                palette_click "Palette palette3dSketch"
 ui_expect_new "Palette: 3D Sketch checked for F3" "the box asks for the conversion"
 ui_expect_new "Converted Sketch1 (F3) to a 3D sketch: dof 0" "converted again"
 ui_expect_new "3D Sketch Palette 3D Sketch at" "the 3D Sketch Palette's box placed afresh"
@@ -713,6 +761,13 @@ ui_step "cancel (Esc)"                   ui_key Escape
 ui_expect_new "Command Extrude cancelled" "nothing added"
 ui_crashed && ui_fail "the application ended after Extrude"
 echo "ok   the application keeps running"
+fi
+
+if [ "$UI_SKETCH3D_PART" = more ]; then
+ui_expect_log "Timeline 3DSketch1 at" "3DSketch1 in the timeline"
+ui_mark
+ui_step "the Home view"                  ui_click_logged "View home"
+ui_expect_new "View home" "seen from the Home view"
 
 echo "--- Fillet (mitcad#1548): the triangle's corners, a dragged radius and a typed one"
 ui_double_click_expect "Timeline 3DSketch1" "Editing 3D sketch F2 (3DSketch1)" "3DSketch1 is edited for the fillets"
@@ -1011,6 +1066,7 @@ echo "ok   the 3D Sketch box no longer waits for a tool (mitcad#1592)"
 ui_mark
 ui_step "finish (Ctrl+Enter)"            ui_key ctrl+Return
 ui_expect_new "Sketch finished" "finished"
+fi
 grep -q "Recompute failed" "$UI_LOG" && ui_fail "a recompute failed"
 
 ui_crashed && ui_fail "the application crashed"

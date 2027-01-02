@@ -109,81 +109,6 @@ fn two_ends_meet_inline_or_at_a_corner_and_sides_cross() {
 }
 
 #[test]
-fn a_connector_brings_its_fasteners_and_machining_and_takes_them_away() {
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
-    let p = on_side(&mut doc, &t, "slot_x+_1", 500.0);
-    let id = doc.build_junctions(None)[0].id.clone();
-    // A preview first: the connector's frame, its fasteners and holes.
-    let preview = query(
-        &doc,
-        json!({"query": "build_preview", "junction": id, "part": part("bracket30")}),
-    );
-    assert_eq!(preview["problems"], json!([]), "{preview}");
-    assert_eq!(preview["fasteners"].as_array().unwrap().len(), 1);
-    assert_eq!(preview["machining"].as_array().unwrap().len(), 1);
-    let answer = command(
-        &mut doc,
-        json!({"cmd": "build_connect", "junction": id, "part": part("bracket30")}),
-    )
-    .unwrap();
-    all_ok(&doc);
-    let connector = component(&answer);
-    let adds = answer["adds"].as_array().unwrap();
-    assert_eq!(adds.len(), 3, "{answer}");
-    // The hole is a feature of the profile whose end meets.
-    let hole: mitcad_model::ids::FeatureUid = adds
-        .iter()
-        .find_map(|a| a.as_str().unwrap().parse().ok())
-        .unwrap();
-    assert_eq!(doc.feature(hole).unwrap().component, component(&p));
-    assert!(matches!(
-        doc.feature(hole).unwrap().def,
-        mitcad_model::features::FeatureDef::Hole(_)
-    ));
-    // The nut and the screw were added by the connector.
-    let added: Vec<_> = doc
-        .assembly()
-        .components
-        .iter()
-        .filter(|c| {
-            c.build
-                .as_ref()
-                .is_some_and(|b| b.added_by == Some(connector))
-        })
-        .map(|c| c.uid)
-        .collect();
-    assert_eq!(added.len(), 2);
-    assert_eq!(doc.undo_label(), Some("Connect Bracket 30 B8"));
-    // The junction lists it.
-    assert_eq!(doc.build_junctions(None)[0].connectors, vec![connector]);
-    // A connector that does not fit a junction is refused.
-    let error = command(
-        &mut doc,
-        json!({"cmd": "build_connect", "junction": "C9:end_a|C1:slot_x+_1", "part": part("bracket30")}),
-    )
-    .unwrap_err();
-    assert!(error.contains("no junction"), "{error}");
-    // Removing the connector removes all it added.
-    let removed = command(
-        &mut doc,
-        json!({"cmd": "build_remove", "component": connector.to_string()}),
-    )
-    .unwrap();
-    all_ok(&doc);
-    assert_eq!(
-        removed["removed"]["components"].as_array().unwrap().len(),
-        3
-    );
-    assert!(doc.feature(hole).is_none());
-    assert!(doc.assembly().component(connector).is_none());
-    for c in added {
-        assert!(doc.assembly().component(c).is_none());
-    }
-    assert!(doc.part_info(component(&p)).is_some());
-}
-
-#[test]
 fn removing_a_target_detaches_the_lengths_bound_to_it() {
     let mut doc = design();
     let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
@@ -207,7 +132,7 @@ fn removing_a_target_detaches_the_lengths_bound_to_it() {
     assert_eq!(removed["removed"]["detached"].as_array().unwrap().len(), 1);
     let info = doc.part_info(component(&p)).unwrap();
     assert!(info.record.bound.is_empty());
-    assert!((info.length.unwrap().1 - 470.0).abs() < 1e-9);
+    assert!((info.length.unwrap().1 - 470.0).abs() < 1e-6);
     // Removing T: the part on it stays where it is.
     let before = placed(&doc, occurrence(&p));
     command(

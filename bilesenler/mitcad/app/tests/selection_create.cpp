@@ -3,20 +3,29 @@
 // buttons (at most four, Extrude first, Loft only with two or more
 // profiles, none for an empty or mixed selection), whether a command can
 // use the whole selection (its first selection input), and the row's
-// buttons, changed in place.
+// buttons, changed in place. The Component row (mitcad#4355): placed
+// components give its commands, a mix of components and faces none. The
+// tiles wrap onto more rows rather than cut a label (mitcad#5574).
 #include "UnitTests.hpp"
 #include "framework/SelectionCreate.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 
+#include <QCoreApplication>
 #include <QLabel>
+#include <QLayout>
 #include <QObject>
+#include <QScrollArea>
+#include <QSizePolicy>
 #include <QString>
 #include <QStringList>
 #include <QToolButton>
+#include <QVBoxLayout>
 #include <QVariant>
 #include <QVector>
+#include <QWidget>
 
 #include "framework/Command.hpp"
 #include "framework/MacToolButtonStyle.hpp"
@@ -102,6 +111,34 @@ int selectionCreateTests() {
   CHECK(selectionCreateCandidates({plane}) == QStringList({extrude, QStringLiteral("sketch.create")}));
   CHECK(selectionCreateCandidates({}).isEmpty());
   CHECK(selectionCreateCandidates({profileA, top}).isEmpty());
+
+  // The Simulate workspace's "Add to study" row (mitcad#5947): the shown
+  // tab's commands, none of Design's.
+  const auto simulate = [](std::initializer_list<const char*> names) {
+    QStringList list;
+    for (const char* name : names) {
+      list << QStringLiteral("simulate.") + QLatin1String(name);
+    }
+    return list;
+  };
+  CHECK(simulationCreateCandidates({top}, QStringLiteral("thermal")) ==
+        simulate({"temperature", "convection", "radiation", "heat_flux"}));
+  CHECK(simulationCreateCandidates({top, side}, QStringLiteral("static")) ==
+        simulate({"fixed", "force", "pressure", "frictionless"}));
+  CHECK(simulationCreateCandidates({top}, QStringLiteral("thermal_stress")) ==
+        simulate({"fixed", "force", "pressure", "frictionless"}));
+  CHECK(simulationCreateCandidates({body}, QStringLiteral("thermal")) ==
+        simulate({"material", "heat_generation", "radiation"}));
+  CHECK(simulationCreateCandidates({body, other}, QStringLiteral("modal")) == simulate({"material"}));
+  CHECK(simulationCreateCandidates({rim}, QStringLiteral("thermal")) == simulate({"temperature"}));
+  CHECK(simulationCreateCandidates({straight}, QStringLiteral("static")) ==
+        simulate({"fixed", "displacement", "force"}));
+  CHECK(simulationCreateCandidates({top, body}, QStringLiteral("static")).isEmpty());
+  CHECK(simulationCreateCandidates({}, QStringLiteral("static")).isEmpty());
+  CHECK(simulationCreateCandidates({profileA}, QStringLiteral("static")).isEmpty());
+  const auto noForce = [](const QString& id) { return id != QLatin1String("simulate.force"); };
+  CHECK(simulationCreateCommands({top}, QStringLiteral("static"), noForce) ==
+        simulate({"fixed", "pressure", "frictionless"}));
 
   // The row: the candidates that fit, at most four, Extrude first.
   const auto every = [](const QString&) { return true; };
@@ -265,8 +302,8 @@ int selectionCreateTests() {
   SelectionCreatePanel panel;
   installMacToolButtonStyle(&panel);
   CHECK(panel.isHidden());
-  CHECK(panel.findChildren<QToolButton*>().size() == kSelectionCreateButtons);
-  CHECK(panel.button(-1) == nullptr && panel.button(kSelectionCreateButtons) == nullptr);
+  CHECK(panel.findChildren<QToolButton*>().size() == kSelectionCreateRowButtons);
+  CHECK(panel.button(-1) == nullptr && panel.button(kSelectionCreateRowButtons) == nullptr);
   CHECK(!panel.setEntries({}));
   using Entry = SelectionCreatePanel::Entry;
   const Entry extrudeEntry{extrude, QStringLiteral("Extrude"), QStringLiteral("extrude"), QStringLiteral("Pushes")};
@@ -276,6 +313,7 @@ int selectionCreateTests() {
   const Entry sketchEntry{QStringLiteral("sketch.create"), QStringLiteral("Create Sketch"), QStringLiteral("sketch"),
                           QString()};
   const Entry loftEntry{QStringLiteral("solid.loft"), QStringLiteral("Loft"), QStringLiteral("loft"), QString()};
+  const Entry todoEntry{QStringLiteral("comment.add"), QStringLiteral("To-do"), QStringLiteral("comment"), QString()};
   CHECK(panel.setEntries({extrudeEntry, revolveEntry, sweepEntry}));
   CHECK(!panel.isHidden());
   CHECK(!panel.button(0)->isHidden() && !panel.button(1)->isHidden() && !panel.button(2)->isHidden());
@@ -284,19 +322,24 @@ int selectionCreateTests() {
   CHECK(panel.button(0)->accessibleName() == QStringLiteral("Extrude"));
   CHECK(panel.button(0)->toolTip() == QStringLiteral("Extrude\nPushes"));
   CHECK(panel.button(1)->toolTip() == QStringLiteral("Revolve"));
-  CHECK(panel.button(0)->toolButtonStyle() == Qt::ToolButtonTextUnderIcon);
-  CHECK(panel.button(0)->autoRaise());
-  CHECK(panel.button(0)->iconSize() == QSize(24, 24));
+  for (int index = 0; index < kSelectionCreateRowButtons; ++index) {
+    CHECK(panel.button(index)->toolButtonStyle() == Qt::ToolButtonTextUnderIcon);
+    CHECK(panel.button(index)->autoRaise());
+    CHECK(panel.button(index)->iconSize() == QSize(24, 24));
 #ifdef MITCAD_MAC_UI
-  CHECK(panel.button(0)->property("macFlatToolButton").toBool());
+    CHECK(panel.button(index)->property("macFlatToolButton").toBool());
 #endif
+  }
   CHECK(!panel.setEntries({extrudeEntry, revolveEntry, sweepEntry})); // the same: nothing changes
   QToolButton* first = panel.button(0);
-  CHECK(panel.setEntries({extrudeEntry, sketchEntry, revolveEntry, sweepEntry, loftEntry}));
-  CHECK(panel.entries().size() == kSelectionCreateButtons); // the first four
-  CHECK(panel.button(0) == first);                          // the same button, in place
-  CHECK(panel.findChildren<QToolButton*>().size() == kSelectionCreateButtons);
+  // Four commands and To-do after them (mitcad#8137) fill the row; an entry
+  // more than it has buttons is left out.
+  CHECK(panel.setEntries({extrudeEntry, sketchEntry, revolveEntry, sweepEntry, todoEntry, loftEntry}));
+  CHECK(panel.entries().size() == kSelectionCreateRowButtons);
+  CHECK(panel.button(0) == first); // the same button, in place
+  CHECK(panel.findChildren<QToolButton*>().size() == kSelectionCreateRowButtons);
   CHECK(!panel.button(3)->isHidden());
+  CHECK(!panel.button(4)->isHidden() && panel.button(4)->accessibleName() == QStringLiteral("To-do"));
   CHECK(panel.button(1)->text() == QStringLiteral("Create\nSketch"));
   CHECK(panel.button(1)->accessibleName() == QStringLiteral("Create Sketch"));
   QStringList requested;
@@ -308,40 +351,14 @@ int selectionCreateTests() {
   CHECK(panel.setEntries({}));
   CHECK(panel.isHidden());
   CHECK(panel.button(0)->isHidden() && panel.button(0)->text().isEmpty());
+  CHECK(panel.button(0)->accessibleName().isEmpty());
   requested.clear();
   panel.button(0)->click(); // a hidden button asks for nothing
   CHECK(requested.isEmpty());
 
-  // Whole-body shortcuts reuse those same controls and route their exact
-  // command IDs even when two-word captions are wrapped below their icons.
-  const Entry rectangularEntry{QStringLiteral("solid.rectangular_pattern"), QStringLiteral("Rectangular Pattern"),
-                               QStringLiteral("rectangular-pattern"), QStringLiteral("Copies in rows")};
-  const Entry circularEntry{QStringLiteral("solid.circular_pattern"), QStringLiteral("Circular Pattern"),
-                            QStringLiteral("circular-pattern"), QString()};
-  const Entry mirrorEntry{QStringLiteral("solid.mirror"), QStringLiteral("Mirror"), QStringLiteral("mirror"), QString()};
-  const Entry combineEntry{QStringLiteral("solid.combine"), QStringLiteral("Combine"), QStringLiteral("combine"), QString()};
-  CHECK(panel.setEntries({rectangularEntry, circularEntry, mirrorEntry, combineEntry}));
-  CHECK(panel.button(0) == first);
-  CHECK(panel.button(0)->text() == QStringLiteral("Rectangular\nPattern"));
-  CHECK(panel.button(1)->text() == QStringLiteral("Circular\nPattern"));
-  CHECK(panel.button(0)->accessibleName() == QStringLiteral("Rectangular Pattern"));
-  CHECK(panel.button(0)->toolTip() == QStringLiteral("Rectangular Pattern\nCopies in rows"));
-  for (int index = 0; index < kSelectionCreateButtons; ++index) {
-    CHECK(!panel.button(index)->isHidden());
-    CHECK(panel.button(index)->autoRaise());
-    CHECK(panel.button(index)->toolButtonStyle() == Qt::ToolButtonTextUnderIcon);
-#ifdef MITCAD_MAC_UI
-    CHECK(panel.button(index)->property("macFlatToolButton").toBool());
-#endif
-    panel.button(index)->click();
-  }
-  CHECK(requested == QStringList({rectangularEntry.id, circularEntry.id, mirrorEntry.id, combineEntry.id}));
+  // Filled again after the empty row: the panel and its button come back.
   CHECK(panel.setEntries({sketchEntry}));
-  CHECK(panel.button(0) == first);
-  CHECK(panel.button(1)->isHidden() && panel.button(1)->accessibleName().isEmpty());
-  requested.clear();
-  panel.button(1)->click();
-  CHECK(requested.isEmpty());
+  CHECK(!panel.isHidden() && !panel.button(0)->isHidden() && panel.button(1)->isHidden());
   panel.button(0)->click();
   CHECK(requested == QStringList({sketchEntry.id}));
 
@@ -350,6 +367,154 @@ int selectionCreateTests() {
   docked.setSectionTitle(new QLabel(QStringLiteral("CREATE")));
   CHECK(docked.title().isEmpty() && docked.isFlat());
   CHECK(docked.findChild<QLabel*>() != nullptr);
+
+  // The Component row (mitcad#4355): placed components, one or several,
+  // give its commands and no Create row; the root, or a mix of components
+  // and faces, gives neither.
+  const SelectionItem base{SelectKind::Component, QStringLiteral("C1"), QString(), QString(), QStringLiteral("O1")};
+  const SelectionItem lid{SelectKind::Component, QStringLiteral("C2"), QString(), QString(), QStringLiteral("O2")};
+  const SelectionItem nested{SelectKind::Component, QStringLiteral("C3"), QString(), QString(),
+                             QStringLiteral("O2/O5")};
+  const SelectionItem root{SelectKind::Component, QStringLiteral("C0"), QString(), QString(), QString()};
+  CHECK(selectionCreateKind({base}) == SelectionCreateKind::Components);
+  CHECK(selectionCreateKind({base, lid, nested}) == SelectionCreateKind::Components);
+  CHECK(selectionCreateKind({base, top}) == SelectionCreateKind::None);
+  CHECK(selectionCreateKind({base, body}) == SelectionCreateKind::None);
+  CHECK(selectionCreateKind({root}) == SelectionCreateKind::None);
+  CHECK(selectionCreateKind({base, root}) == SelectionCreateKind::None);
+  CHECK(selectionCreateCandidates({base, lid}).isEmpty());
+  CHECK(selectionCreateCommands({base, lid}, every).isEmpty());
+  const QString copyId = QLatin1String(kComponentCopy);
+  const QString moveId = QLatin1String(kComponentMoveCopy);
+  const QString materialId = QLatin1String(kComponentMaterial);
+  const QString groundId = QLatin1String(kComponentGround);
+  const QString ungroundId = QLatin1String(kComponentUnground);
+  const QString selectableId = QLatin1String(kComponentSelectable);
+  CHECK(moveId == QStringLiteral("solid.move")); // the registered Move/Copy
+  const QStringList componentRow = {copyId, moveId, materialId, groundId, selectableId};
+  CHECK(selectionComponentCommands({base, lid}, false) == componentRow);
+  CHECK(selectionComponentCommands({base}, false) == componentRow);
+  CHECK(componentRow.size() == kSelectionComponentButtons);
+  // Every one grounded: Unground in Ground's place; a mix shows Ground.
+  CHECK(selectionComponentCommands({base, lid}, true) ==
+        QStringList({copyId, moveId, materialId, ungroundId, selectableId}));
+  CHECK(selectionComponentCommands({base, top}, false).isEmpty());
+  CHECK(selectionComponentCommands({base, top}, true).isEmpty());
+  CHECK(selectionComponentCommands({top}, false).isEmpty());
+  CHECK(selectionComponentCommands({body, other}, false).isEmpty());
+  CHECK(selectionComponentCommands({root}, false).isEmpty());
+  CHECK(selectionComponentCommands({}, false).isEmpty());
+
+  // The row: its own title, name and five buttons; Selectable a check
+  // that shows the state the window gives it, not the click's.
+  SelectionCreatePanel componentPanel(QStringLiteral("Component"), QStringLiteral("selectionComponent"),
+                                      kSelectionComponentButtons);
+  CHECK(componentPanel.objectName() == QStringLiteral("selectionComponentPanel"));
+  CHECK(componentPanel.title() == QStringLiteral("Component"));
+  CHECK(componentPanel.buttonCount() == kSelectionComponentButtons);
+  CHECK(componentPanel.findChildren<QToolButton*>().size() == kSelectionComponentButtons);
+  CHECK(componentPanel.button(4) != nullptr && componentPanel.button(5) == nullptr);
+  CHECK(componentPanel.button(0)->objectName() == QStringLiteral("selectionComponent0"));
+  CHECK(panel.buttonCount() == kSelectionCreateRowButtons); // the Create row's own number
+  const Entry copyEntry{copyId, QStringLiteral("Copy"), QStringLiteral("copy"), QString()};
+  const Entry moveEntry{moveId, QStringLiteral("Move/Copy"), QStringLiteral("move"), QString()};
+  const Entry materialEntry{materialId, QStringLiteral("Material"), QStringLiteral("material"), QString()};
+  const Entry groundEntry{groundId, QStringLiteral("Ground"), QStringLiteral("ground"), QString()};
+  Entry selectableEntry{selectableId, QStringLiteral("Selectable"), QStringLiteral("select"), QString()};
+  selectableEntry.checked = 1;
+  CHECK(componentPanel.setEntries({copyEntry, moveEntry, materialEntry, groundEntry, selectableEntry}));
+  CHECK(!componentPanel.isHidden());
+  for (int index = 0; index < kSelectionComponentButtons; ++index) {
+    CHECK(!componentPanel.button(index)->isHidden());
+  }
+  CHECK(!componentPanel.button(0)->isCheckable());
+  CHECK(componentPanel.button(4)->isCheckable() && componentPanel.button(4)->isChecked());
+  CHECK(componentPanel.button(1)->text() == QStringLiteral("Move/Copy"));
+  QStringList chosen;
+  QObject::connect(&componentPanel, &SelectionCreatePanel::commandRequested, &componentPanel,
+                   [&chosen](const QString& id) { chosen << id; });
+  for (int index = 0; index < kSelectionComponentButtons; ++index) {
+    componentPanel.button(index)->click();
+  }
+  CHECK(chosen == componentRow);
+  CHECK(componentPanel.button(4)->isChecked()); // the window's state, until it gives another
+  Entry unchecked = selectableEntry;
+  unchecked.checked = 0;
+  CHECK(componentPanel.setEntries({copyEntry, moveEntry, materialEntry, groundEntry, unchecked}));
+  CHECK(!componentPanel.button(4)->isChecked());
+
+  // Whole labels on the tiles (mitcad#5574: "Mo…py", "Ma…al", "Sel…ble"):
+  // one row while each tile has its whole label's room, else fewer
+  // columns, the tiles spread evenly over the rows.
+  CHECK(SelectionCreatePanel::tileColumns(5, 70, 400, 2) == 5);
+  CHECK(SelectionCreatePanel::tileColumns(5, 70, 250, 2) == 3); // three and two
+  CHECK(SelectionCreatePanel::tileColumns(5, 70, 160, 2) == 2); // two, two and one
+  CHECK(SelectionCreatePanel::tileColumns(5, 70, 60, 2) == 1);
+  CHECK(SelectionCreatePanel::tileColumns(4, 70, 230, 2) == 2); // two and two, not three and one
+  CHECK(SelectionCreatePanel::tileColumns(5, 70, 0, 2) == 5);   // no width yet: one row
+  CHECK(SelectionCreatePanel::tileColumns(1, 70, 10, 2) == 1);
+  CHECK(SelectionCreatePanel::tileColumns(0, 70, 400, 2) == 1);
+  // The row itself: wide, five tiles on one row; narrow, fewer columns
+  // and every label still whole.
+  int need = 0;
+  for (int index = 0; index < kSelectionComponentButtons; ++index) {
+    need = std::max(need, componentPanel.button(index)->sizeHint().width());
+  }
+  componentPanel.show();
+  componentPanel.resize(need * kSelectionComponentButtons + 200, 300);
+  componentPanel.layout()->activate();
+  CHECK(componentPanel.columns() == kSelectionComponentButtons);
+  CHECK(componentPanel.cutLabels().isEmpty());
+  CHECK(componentPanel.button(0)->y() == componentPanel.button(4)->y()); // one row
+  componentPanel.resize(need * 3 + 60, 300);
+  componentPanel.layout()->activate();
+  CHECK(componentPanel.columns() == 3);
+  CHECK(componentPanel.cutLabels().isEmpty());
+  CHECK(componentPanel.button(3)->y() > componentPanel.button(0)->y()); // Ground on the second row
+  CHECK(componentPanel.button(3)->x() == componentPanel.button(0)->x());
+  for (int index = 0; index < kSelectionComponentButtons; ++index) {
+    CHECK(componentPanel.button(index)->width() >= componentPanel.button(index)->sizeHint().width());
+  }
+  // Its height for a width counts the rows, so the card's height and its
+  // scroll area see the second row.
+  CHECK(componentPanel.hasHeightForWidth());
+  CHECK(componentPanel.heightForWidth(need * 3 + 60) > componentPanel.heightForWidth(need * 5 + 200));
+  componentPanel.hide();
+
+  // In a scroll area as the card's idle page has it (mitcad#5574's first
+  // version moved the buttons from the panel's resize event, and the scroll
+  // area resized its page without end, a stack overflow): across the widths
+  // where the row wraps and heights with and without a scroll bar, the page
+  // settles and every label stays whole.
+  {
+    QScrollArea scroll;
+    scroll.setWidgetResizable(true);
+    scroll.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto* page = new QWidget;
+    page->setSizePolicy(QSizePolicy::Ignored, page->sizePolicy().verticalPolicy());
+    auto* pageLayout = new QVBoxLayout(page);
+    auto* scrolled = new SelectionCreatePanel(QStringLiteral("Component"), QStringLiteral("scrolledComponent"),
+                                              kSelectionComponentButtons);
+    pageLayout->addWidget(scrolled);
+    pageLayout->addStretch();
+    scroll.setWidget(page);
+    CHECK(scrolled->setEntries({copyEntry, moveEntry, materialEntry, groundEntry, selectableEntry}));
+    scroll.show();
+    for (int width = need * 2 + 100; width <= need * 6 + 100; width += 7) {
+      for (const int height : {50, 120, 400}) {
+        scroll.resize(width, height);
+        QCoreApplication::processEvents(); // the layout requests the resize posts
+        QCoreApplication::processEvents(); // and those their layouts post
+        CHECK(scrolled->cutLabels().isEmpty());
+      }
+    }
+    scroll.hide();
+  }
+
+  CHECK(componentPanel.setEntries({copyEntry}));
+  CHECK(!componentPanel.button(4)->isCheckable() && componentPanel.button(4)->isHidden());
+  CHECK(componentPanel.setEntries({}));
+  CHECK(componentPanel.isHidden());
 
   return failures;
 }

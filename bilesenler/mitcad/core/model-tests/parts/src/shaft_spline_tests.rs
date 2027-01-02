@@ -6,11 +6,13 @@
 //! the refusals, in words. A hub component's bore mating a shaft
 //! component's spline (mitcad#2708): its spaces on the shaft's teeth where
 //! the two are assembled, following the shaft's tooth count and the
-//! occurrences' moves, and the failures in words.
+//! occurrences' moves, and the failures in words. The same
+//! mate through Replace Component of the shaft and Save Component as Design
+//! of the hub (mitcad#6486).
 
 use serde_json::{Value, json};
 
-use mitcad_model::features::{SketchPlane, ValueInput};
+use mitcad_model::features::{FeatureDef, SketchPlane, ValueInput};
 use mitcad_model::ids::{ComponentUid, FeatureUid, OccurrenceUid};
 use mitcad_model::kernel::{Axis, Cylinder};
 use mitcad_model::test_support::def;
@@ -389,7 +391,7 @@ fn tooth(doc: &Document<MockKernel>, uid: FeatureUid) -> [f64; 3] {
         .last_result()
         .result(uid)
         .and_then(|r| r.output.as_ref())
-        .and_then(|o| o.mounts.as_ref())
+        .and_then(|o| o.extras.mounts.as_ref())
         .and_then(|m| m.get("spline").copied())
         .unwrap_or_else(|| panic!("{uid} has no frame spline"));
     std::array::from_fn(|r| frame.linear[r][0])
@@ -548,4 +550,238 @@ fn a_hub_component_mates_a_shaft_component_spline_where_they_are_assembled() {
     }
     let deleted = doc.delete_feature(outside, true).unwrap();
     assert_eq!(deleted, vec![outside, inside]);
+}
+
+// ---------------------------------------------------------------------------
+// The mate through Replace Component and Save Component as Design
+// (mitcad#6486)
+
+/// Where the shaft's component is placed.
+fn shaft_place() -> Transform {
+    turned(90.0, 0.0)
+}
+
+/// Where the hub's component is placed.
+fn hub_place() -> Transform {
+    turned(30.0, 10.0)
+}
+
+/// A shaft's component `name` at [`shaft_place`]: a bar 62.5 across, with
+/// the ISO 4156 spline `sizes` when given: that spline.
+fn shaft_component(
+    doc: &mut Document<MockKernel>,
+    name: &str,
+    diameter: &str,
+    sizes: Option<Value>,
+) -> Option<FeatureUid> {
+    doc.activate_component(ComponentUid::ROOT).unwrap();
+    doc.create_component(Some(name), shaft_place(), true)
+        .unwrap();
+    let (body, side) = bar(doc, diameter, "62.5 mm", 40.0);
+    let made = sizes.map(|mut sizes| {
+        sizes["standard"] = json!("iso_4156");
+        sizes["module"] = json!(2.5);
+        let uid = add(doc, spline(&body, &side, sizes)).unwrap();
+        ok(doc, uid);
+        uid
+    });
+    doc.activate_component(ComponentUid::ROOT).unwrap();
+    made
+}
+
+/// The hub's component at [`hub_place`], placed by `occurrence`, its bore's
+/// spline mating `mate` of the component O1 places: that spline.
+fn hub_component(doc: &mut Document<MockKernel>, occurrence: &str, mate: FeatureUid) -> FeatureUid {
+    doc.create_component(Some("Hub"), hub_place(), true)
+        .unwrap();
+    let (hub, wall) = bar(doc, "hub_d", "80 mm", 20.0);
+    bore(doc, &wall, 25.0, 20.0);
+    let inside = add(
+        doc,
+        spline(
+            &hub,
+            &wall,
+            json!({"mate": mate, "mate_link": {"source": "O1", "target": occurrence}}),
+        ),
+    )
+    .unwrap();
+    ok(doc, inside);
+    doc.activate_component(ComponentUid::ROOT).unwrap();
+    inside
+}
+
+/// Whether the hub's space 1 lies on the shaft's tooth 1 in the assembly.
+fn on_the_teeth(doc: &Document<MockKernel>, outside: FeatureUid, inside: FeatureUid) -> bool {
+    near3(
+        shaft_place().apply_vector(tooth(doc, outside)),
+        hub_place().apply_vector(tooth(doc, inside)),
+    )
+}
+
+/// The shaft's sizes are the saved spline's own, its angle the one it has in
+/// the hub.
+#[test]
+fn a_hub_saved_as_a_design_keeps_its_mates_sizes_and_angle_as_its_own() {
+    let dir = mitcad_model::testing::unique_temp_dir("6486-hub");
+    let mut doc = Document::new(MockKernel::default());
+    let outside = shaft_component(
+        &mut doc,
+        "Shaft",
+        "shaft_d",
+        Some(json!({"teeth": 24, "fit": "f", "angle": "10 deg",
+                    "pressure_angle": "30 deg", "root": "fillet"})),
+    )
+    .unwrap();
+    hub_component(&mut doc, "O2", outside);
+    let before = doc.to_json();
+    let path = dir.join("Hub.mitcad");
+    command(
+        &mut doc,
+        json!({"cmd": "save_component_as_design", "component": "Hub", "path": path}),
+    );
+    assert_eq!(doc.to_json(), before);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let saved = Document::from_json(&text, MockKernel::default()).unwrap();
+    let spline = saved
+        .features()
+        .find_map(|f| match &f.def {
+            FeatureDef::ShaftSpline(s) => Some(s),
+            _ => None,
+        })
+        .expect("the hub's spline")
+        .map_params(&mut |_, id| saved.parameters().value(*id).ok_or(()))
+        .unwrap();
+    assert_eq!(spline.mate, None);
+    assert_eq!(spline.mate_link, None);
+    assert_eq!(
+        spline.standard,
+        Some(mitcad_model::features::SplineStandard::Iso4156)
+    );
+    assert_eq!(spline.module, Some(2.5));
+    assert_eq!(spline.teeth, Some(24.0));
+    assert_eq!(
+        spline.root,
+        Some(mitcad_model::features::SplineRoot::Fillet)
+    );
+    // The fit is the shaft's: a hub is H.
+    assert_eq!(spline.fit, None);
+    // 10 + 90 - 30 degrees about the bore.
+    let degrees = |v: Option<f64>| v.unwrap().to_degrees();
+    assert!((degrees(spline.pressure_angle) - 30.0).abs() < 1.0e-9);
+    assert!((degrees(spline.angle) - 70.0).abs() < 1.0e-9);
+    mitcad_model::testing::remove_temp(&dir);
+}
+
+#[test]
+fn a_replaced_shafts_spline_is_the_hubs_mate_again_or_is_listed_as_not_found() {
+    // In all occurrences and in This one: the code differs (the old
+    // component goes, or stays).
+    for all in [true, false] {
+        let mut doc = Document::new(MockKernel::default());
+        let old = shaft_component(
+            &mut doc,
+            "Shaft",
+            "old_d",
+            Some(json!({"teeth": 24, "angle": "10 deg"})),
+        )
+        .unwrap();
+        // The replacement's spline has another name, a tooth less and its
+        // tooth 1 elsewhere.
+        let new = shaft_component(
+            &mut doc,
+            "Shaft B",
+            "new_d",
+            Some(json!({"teeth": 23, "angle": "35 deg"})),
+        )
+        .unwrap();
+        // And a shaft without a spline.
+        shaft_component(&mut doc, "Plain", "plain_d", None);
+        let inside = hub_component(&mut doc, "O4", old);
+        assert!(on_the_teeth(&doc, old, inside));
+        let made = sweeps(&doc, inside);
+        let hub_name = doc.feature(inside).unwrap().name.clone();
+
+        let reply = command(
+            &mut doc,
+            json!({"cmd": "replace_component", "occurrence": "O1", "all": all,
+                   "with": "Shaft B"}),
+        );
+        assert_eq!(reply["unmatched"], 0, "{reply}");
+        assert_eq!(reply["removed"], all, "{reply}");
+        let rows = reply["references"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{reply}");
+        assert_eq!(rows[0]["feature"], json!(inside), "{reply}");
+        assert_eq!(rows[0]["feature_name"], hub_name, "{reply}");
+        assert_eq!(rows[0]["slot"], "mate", "{reply}");
+        assert_eq!(rows[0]["matched"], "name", "{reply}");
+        // The hub's spline mates the replacement's, on its teeth.
+        ok(&doc, inside);
+        let feature = query(&doc, json!({"query": "feature", "uid": inside}));
+        assert_eq!(feature["def"]["mate"], json!(new), "{feature}");
+        assert_eq!(
+            feature["def"]["mate_link"],
+            json!({"source": "O1", "target": "O4"}),
+            "{feature}"
+        );
+        assert!(on_the_teeth(&doc, new, inside));
+        assert_ne!(
+            sweeps(&doc, inside).last(),
+            made.last(),
+            "the outline of 23 spaces"
+        );
+        assert_eq!(doc.feature(old).is_none(), all);
+        doc.undo();
+        ok(&doc, inside);
+        assert!(on_the_teeth(&doc, old, inside));
+
+        // Without a spline: listed, and the hub's stays and says so.
+        let reply = command(
+            &mut doc,
+            json!({"cmd": "replace_component", "occurrence": "O1", "all": all,
+                   "with": "Plain"}),
+        );
+        assert_eq!(reply["unmatched"], 1, "{reply}");
+        let rows = reply["references"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{reply}");
+        assert_eq!(rows[0]["feature"], json!(inside), "{reply}");
+        assert_eq!(rows[0]["slot"], "mate", "{reply}");
+        assert_eq!(rows[0]["matched"], Value::Null, "{reply}");
+        assert_eq!(
+            rows[0]["message"],
+            "the replacement has no shaft spline that matches it; it stays, marked as broken, \
+             until it is given new geometry"
+        );
+        let words = "the component it mates with has no such spline: pick the shaft's spline";
+        assert!(
+            failure(&doc, inside).contains(words),
+            "{}",
+            failure(&doc, inside)
+        );
+        // The design reads back with it.
+        let mut opened = Document::from_json(&doc.to_json(), MockKernel::default()).unwrap();
+        opened.recompute();
+        assert!(
+            failure(&opened, inside).contains(words),
+            "{}",
+            failure(&opened, inside)
+        );
+        // Given the other shaft's spline, seen in its occurrence, it is
+        // made again.
+        let (body, face) = match &doc.feature(inside).unwrap().def {
+            FeatureDef::ShaftSpline(s) => (s.body.to_string(), s.face.to_string()),
+            other => panic!("a shaft spline, got {other:?}"),
+        };
+        doc.edit_feature(
+            inside,
+            &def(spline(
+                &body,
+                &face,
+                json!({"mate": new, "mate_link": {"source": "O2", "target": "O4"}}),
+            )),
+        )
+        .unwrap();
+        ok(&doc, inside);
+        assert!(on_the_teeth(&doc, new, inside));
+    }
 }

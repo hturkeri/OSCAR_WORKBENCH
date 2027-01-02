@@ -20,21 +20,17 @@
 #include <vector>
 
 #include "DocumentFrame.hpp"
+#include "browser/BrowserController.hpp"
 #include "framework/ChromeStyle.hpp"
 #include "framework/DesignTags.hpp"
 #include "framework/DockState.hpp"
+#include "framework/FloatingPanelWindow.hpp"
 #include "framework/PanelLayouts.hpp"
 #include "framework/SettingsTransfer.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
-
-// The separator between a floating panel's own name and its design's in
-// its title bar: "Browser — Bracket".
-const QString& titleSeparator() {
-  static const QString separator = QStringLiteral(" — ");
-  return separator;
-}
 
 QList<QDockWidget*> docksOf(const QMainWindow& window) {
   return window.findChildren<QDockWidget*>(QString(), Qt::FindDirectChildrenOnly);
@@ -48,6 +44,9 @@ void MainWindow::setDockShownQuietly(QDockWidget* dock, bool shown) {
   }
   QAction* toggle = dock->toggleViewAction();
   const QSignalBlocker blocker(toggle);
+  if (shown) {
+    placeWhereLastShown(dock); // mitcad#6947
+  }
   dock->setVisible(shown);
 }
 
@@ -162,11 +161,18 @@ QString MainWindow::designCueName() const {
 }
 
 void MainWindow::updateDesignCue() {
+  m_designCueShownName = designCueName();
+  logname::remember(logname::Kind::Design, m_designCueShownName);
+  // The Parameters window shows its design's dot and name too (mitcad#5185,
+  // mitcad#6769).
+  if (m_controller != nullptr) {
+    m_controller->setDesignCue(m_designCueShownName, m_designTag, m_designTagOverride);
+  }
   if (m_nativeUi) {
     return;
   }
   if (m_floating == nullptr) {
-    const QString name = designCueName();
+    const QString& name = m_designCueShownName;
     QStringList floating;
     for (QDockWidget* dock : docksOf(*this)) {
       // Floated or docked again: its title follows.
@@ -185,7 +191,10 @@ void MainWindow::updateDesignCue() {
         plain = current;
       }
       dock->setProperty("mitcadPanelTitle", plain);
-      const QString wanted = dock->isFloating() && !name.isEmpty() ? plain + titleSeparator() + name : plain;
+      // Framed panels show the design cue separately inside the window.
+      const bool combinedTitle = dock->isFloating() && !FloatingPanelWindow::installedOn(dock) && !name.isEmpty();
+      // "Projects — Bracket" (designCueTitle).
+      const QString wanted = combinedTitle ? designCueTitle(plain, name) : plain;
       dock->setProperty("mitcadPanelCueTitle", wanted);
       if (current != wanted) {
         dock->setWindowTitle(wanted);
@@ -201,7 +210,7 @@ void MainWindow::updateDesignCue() {
       }
     }
     const QString line = QStringLiteral("Design cue: '%1' %2; floating: %3")
-                             .arg(name, designDotDescription(),
+                             .arg(logname::design(name), designDotDescription(),
                                   floating.isEmpty() ? QStringLiteral("none") : floating.join(QStringLiteral(", ")));
     if (line != m_loggedDesignCue) {
       m_loggedDesignCue = line;
@@ -235,14 +244,14 @@ void MainWindow::rememberDesignPanelLayout() {
     const bool had = savedDesignPanelLayout(settings, m_filePath).valid();
     forgetDesignPanelLayout(settings, m_filePath);
     qInfo().noquote() << QStringLiteral("Design panel layout: %1 as the default '%2'%3")
-                             .arg(name, chosen.name,
+                             .arg(logname::file(name), chosen.name,
                                   had ? QStringLiteral(", its own forgotten") : QString());
     return;
   }
   const KeptDockState kept = dockStateOf(*this, dockArrangementLeftOut(), shownOutside);
   saveDesignPanelLayout(settings, m_filePath, kept, shapes);
   qInfo().noquote() << QStringLiteral("Design panel layout kept: %1: %2")
-                           .arg(name, dockArrangementDescription(*this, kept.docks));
+                           .arg(logname::file(name), dockArrangementDescription(*this, kept.docks));
 }
 
 void MainWindow::designPanelLayoutOpened(const QString& previous) {
@@ -382,14 +391,18 @@ void MainWindow::coverFloatingPanels(const QList<QRect>& frames) {
       newly << name;
     }
   }
+  // One hidden for good while covered (keepDockHidden) keeps its frame in
+  // m_coveredFrames until this design is the active one again: shown again
+  // before that, it stays covered and the next call here weighs its place
+  // (showDocksAgain, mitcad#4494).
   m_coveredDocks = covered;
   if (!newly.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Floating panels covered by the active design's: %1 (%2)")
-                             .arg(newly.join(QStringLiteral(", ")), designCueName());
+                             .arg(newly.join(QStringLiteral(", ")), logname::design(designCueName()));
   }
   if (!freed.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Floating panels uncovered: %1 (%2)")
-                             .arg(freed.join(QStringLiteral(", ")), designCueName());
+                             .arg(freed.join(QStringLiteral(", ")), logname::design(designCueName()));
   }
 }
 
@@ -422,7 +435,7 @@ void MainWindow::uncoverFloatingPanels() {
   }
   if (!freed.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Floating panels uncovered: %1 (%2)")
-                             .arg(freed.join(QStringLiteral(", ")), designCueName());
+                             .arg(freed.join(QStringLiteral(", ")), logname::design(designCueName()));
   }
 }
 

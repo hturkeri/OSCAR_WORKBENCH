@@ -244,6 +244,44 @@ const Allowed kAllowed[] = {
      "with_borders(): a distance for the detail of its placed error"},
     {"surface_chains.cpp", "std::snprintf(text, sizeof text, \"%.4g\", value)",
      "short_number(): a measured value for an error's detail, placed_error()"},
+    {"faceops.cpp", "offset_trace(\"face \" + std::to_string(f)",
+     "trace_offset(): the offset of faces' developer trace on stderr with MITCAD_IMPORT_TRACE (mitcad#4443), not a "
+     "user text"},
+    {"faceops.cpp", "beyond = \"face \" + std::to_string(g)",
+     "trace_offset(): the face beyond an edge in the offset's developer trace (mitcad#4443), not a user text"},
+    {"faceops.cpp", "offset_trace(\"  edge \"",
+     "trace_offset(): an edge of a moved face in the offset's developer trace (mitcad#4443), not a user text"},
+    {"moved_seams.cpp", "about = \"face \" + std::to_string(f)",
+     "edges_near_seam(): a face looked at in the seam move's developer trace, printed by the Shell with "
+     "MITCAD_SHELL_TRACE (mitcad#4662), not a user text"},
+    {"node_dressup.cpp", "\"%s%.4g mm3 in %.4g x %.4g x %.4g mm\"",
+     "solids_traced(): a solid's volume and box size in the tube nodes' developer trace on stderr with "
+     "MITCAD_DRESSUP_TRACE (mitcad#5074), not a point and not a user text"},
+    {"blend.cpp", "trace_line(\"conic re-cut: edge \"",
+     "trace_invalid_recut(): an edge of a re-cut that did not check valid in the dressups' developer trace "
+     "(MITCAD_DRESSUP_TRACE, mitcad#5074, collected for tests mitcad#5148), not a user text"},
+    {"cutouts.cpp", "\" (near point (%.4g, %.4g, %.4g) of its edge)\"",
+     "overflow_failure(): the place of the edge where the rounding reaches past the far edge, for the "
+     "detail of the narrow face's words, placed_error() below (mitcad#5447)"},
+    {"dressup.cpp", "sizeof point, \"(%.4g, %.4g, %.4g)\", sharp_point",
+     "kernel_text_worded(): the place where the rounding's faces meet at a sharp angle, for the detail of "
+     "the kernel's failure in words, placed_error() below (mitcad#5447)"},
+    {"dressup.cpp", "chain_jogs_trace(\"the selected edge \"",
+     "over_chain_jogs(): a selected edge not found once on the body without the jogs, in the dressups' developer "
+     "trace (MITCAD_DRESSUP_TRACE, mitcad#5169), not a user text"},
+    {"chain_jogs.cpp", "\"face \" + std::to_string(face)",
+     "face_label(): a face in the jogs' developer trace (MITCAD_DRESSUP_TRACE, mitcad#5169), not a user text"},
+    {"chain_jogs.cpp", "trace_line(\"chain jogs: the short edge \"",
+     "trace_jog(): a short edge and its point in the jogs' developer trace (MITCAD_DRESSUP_TRACE, mitcad#5169), "
+     "not a user text"},
+    {"draft_cutouts.cpp", "trace(\"  face \"",
+     "trace_failed_draft(): a drafted face and its fixed plane in the draft's developer trace on stderr with "
+     "MITCAD_DRAFT_TRACE (mitcad#6526), not a user text"},
+    {"nearest_curve.cpp", "std::string point_text(",
+     "point_text()'s own head: a point for the detail of placed_error() (mitcad#6977)"},
+    {"boolean.cpp", "tell(\"face \" + std::to_string(k)",
+     "trace_broken_merge(): a face that the merge broke, in the booleans' developer trace on stderr with "
+     "MITCAD_BOOLEAN_TRACE (W-367), not a user text"},
 };
 
 bool allowed(const std::string& file, const std::string& text) {

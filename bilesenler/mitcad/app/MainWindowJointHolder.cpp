@@ -36,6 +36,8 @@
 
 #include "browser/JointHolderQuestion.hpp"
 #include "files/LinkedSource.hpp"
+#include "framework/Diagnostics.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -55,11 +57,18 @@ bool MainWindow::decideJointHolder(CommandSession& session, const QJsonArray& pa
   const QString name = session.def().name;
   const QPointer<CommandSession> guard(&session);
   QJsonObject answer;
+  // The query and the question's preparation, on a UI test's slow step
+  // (mitcad#5772: a pick that asks took 2 s outside the pick place
+  // searches); ended before the question, whose own event loop runs the
+  // next steps.
+  ScopedTiming preparing("joint holder question");
   try {
+    ScopedTiming query("joint holder query");
     answer = queryObject({{QStringLiteral("query"), QStringLiteral("joint_holder")},
                           {QStringLiteral("occurrences"), paths}});
   } catch (const std::exception& e) {
-    qDebug().noquote() << QStringLiteral("%1 component not found: %2").arg(name, QString::fromUtf8(e.what()));
+    qDebug().noquote() << QStringLiteral("%1 component not found: %2")
+                              .arg(name, logname::text(QString::fromUtf8(e.what())));
     return false;
   }
   // A rigid group's members reach the free parts of Flexible placements
@@ -96,6 +105,7 @@ bool MainWindow::decideJointHolder(CommandSession& session, const QJsonArray& pa
     return true;
   }
   const JointHolderQuestion question = jointHolderQuestion(answer, command, offer);
+  preparing.finish();
   if (offer != JointHolderOffer::Holder) {
     return answerLinkedHolder(session, question, name, held, notice);
   }
@@ -110,7 +120,7 @@ bool MainWindow::decideJointHolder(CommandSession& session, const QJsonArray& pa
     QString logged = question.text();
     logged.replace(QLatin1Char('\n'), QLatin1Char(' '));
     qDebug().noquote() << QStringLiteral("%1 component asked: %2 [%3, %4]")
-                              .arg(name, logged, question.makeButton(), question.keepButton())
+                              .arg(name, logname::text(logged), question.makeButton(), question.keepButton())
                               .remove(QLatin1Char('&'));
     const JointHolderAnswer reply = askJointHolder(this, question, name);
     const QString again = reply.dontAskAgain ? QStringLiteral(", don't ask again") : QString();
@@ -153,7 +163,7 @@ bool MainWindow::answerLinkedHolder(CommandSession& session, const JointHolderQu
   QString logged = question.text();
   logged.replace(QLatin1Char('\n'), QLatin1Char(' '));
   qDebug().noquote() << QStringLiteral("%1 component asked: %2 [%3, %4]")
-                            .arg(name, logged, question.makeButton(), question.keepButton())
+                            .arg(name, logname::text(logged), question.makeButton(), question.keepButton())
                             .remove(QLatin1Char('&'));
   const JointHolderAnswer reply = askJointHolder(this, question, name);
   const bool flexible = question.offer == JointHolderOffer::Flexible;
@@ -189,7 +199,8 @@ bool MainWindow::answerLinkedHolder(CommandSession& session, const JointHolderQu
                                   {QStringLiteral("flexible"), true}});
     }
     if (!session.runActivation(commands, tr("Make %1 Flexible").arg(placements))) {
-      qDebug().noquote() << QStringLiteral("%1: making %2 Flexible refused: %3").arg(name, placements, m_lastError);
+      qDebug().noquote() << QStringLiteral("%1: making %2 Flexible refused: %3")
+                                .arg(name, placements, logname::text(m_lastError));
       return false;
     }
     qDebug().noquote() << QStringLiteral("%1 Flexible for %2").arg(placements, name);
@@ -201,7 +212,7 @@ bool MainWindow::answerLinkedHolder(CommandSession& session, const JointHolderQu
   // the linked design is edited here with the holder active.
   qDebug().noquote() << QStringLiteral("%1 component answer: edit %2 in place").arg(name, question.linkedName);
   const QString target = question.component;
-  QTimer::singleShot(0, this, [this, target] {
+  afterEventWhenReadable(*this, this, [this, target] {
     cancelCommands();
     editInPlace(target);
   });

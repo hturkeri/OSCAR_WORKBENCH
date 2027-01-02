@@ -1082,6 +1082,21 @@ std::function<std::optional<Manipulator>(const CommandState&, const CommandConte
 
 // ---------------------------------------------------------------------------
 
+std::optional<gp_Pnt> snapOnFace(const SelectionItem& face, double tolerance, const CommandContext& context) {
+  if (!face.at) {
+    return std::nullopt;
+  }
+  const auto info = faceInfo(face, context, true);
+  if (!info) {
+    return std::nullopt;
+  }
+  return place::snap(gp_Pnt((*face.at)[0], (*face.at)[1], (*face.at)[2]), info->snaps, tolerance);
+}
+
+double clickStep(double pixel) { return std::isfinite(pixel) && pixel > 0.0 ? dragStep(pixel) : 0.01; }
+
+QColor referenceColor(int which) { return which == 0 ? kReference1Color : kReference2Color; }
+
 QVector<InputDef> placeInputs(const PlacePanel& panel) {
   const auto offered = [panel](const CommandState& state) { return offeredIn(panel, state); };
   const auto isPlaced = [panel](const CommandState& state) { return placeForm(state, panel) != PlaceForm::None; };
@@ -1138,6 +1153,8 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
                            logPlace(state, panel, context);
                          }
                        })
+                       .withTooltip(QObject::tr("The edge or line Distance 1 is measured from; the nearest straight "
+                                                "edge until you pick one"))
                        .withVisible(onFace);
   first.itemsText = referenceText;
   // The references in the same colours whatever comes before them (Check
@@ -1152,6 +1169,8 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
                             logPlace(state, panel, context);
                           }
                         })
+                        .withTooltip(QObject::tr("The edge or line Distance 2 is measured from; the nearest straight "
+                                                 "edge until you pick one"))
                         .withVisible(onFace);
   second.itemsText = referenceText;
   second.color = kReference2Color;
@@ -1186,6 +1205,8 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
             }
           })
           .withItemsText(fixedText)
+          .withTooltip(QObject::tr("Where it goes: a shaft's or hole's round edge or side, an axis, a point, or a "
+                                   "face or plane"))
           .withVisible(offered),
       // A point's plane (mitcad#656), the guess shown and re-picked at will.
       selectionInput(kOnPlane, QObject::tr("Plane"), SelectKind::Plane | SelectKind::Face, 0, 1)
@@ -1206,6 +1227,8 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
             logPlace(state, panel, context);
           })
           .withItemsText(fixedText)
+          .withTooltip(QObject::tr("The plane or flat face the feature lies on at the point; first the origin "
+                                   "plane facing you"))
           .withVisible([panel](const CommandState& state) {
             return placeForm(state, panel) == PlaceForm::Point && !state.object(kPlane).isEmpty();
           }),
@@ -1215,12 +1238,14 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
           .withManipulator(dimension(0))
           .withOnChange(pointMoved)
           .withBesidePrevious()
+          .withTooltip(QObject::tr("How far the point lies from Reference 1"))
           .withVisible(onFace),
       second,
       valueInput(kOffset2, QObject::tr("Distance 2"), ValueKind::Length, QStringLiteral("0 mm"))
           .withManipulator(dimension(1))
           .withOnChange(pointMoved)
           .withBesidePrevious()
+          .withTooltip(QObject::tr("How far the point lies from Reference 2"))
           .withVisible(onFace),
   };
   if (panel.along || panel.turns) {
@@ -1254,6 +1279,7 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
               return m;
             })
             .withHandleWhenHidden()
+            .withTooltip(QObject::tr("Moves the feature along its axis from where it is placed"))
             .withVisible(alongShown),
         flipInput(kFlip, QObject::tr("Flip")).withBesidePrevious().withVisible(alongShown),
     };
@@ -1273,6 +1299,8 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
                            state.setObject(kNoAlignSide, QJsonObject());
                            state.setObject(kNoAlign, QJsonObject());
                          })
+                         .withTooltip(QObject::tr("The edge, line or flat face Angle is measured from; empty on a "
+                                                  "face: Reference 1"))
                          .withVisible(alignShown);
     // Empty on a face it is Reference 1 (mitcad#656: never a hidden axis),
     // and its button says so in Reference 1's colour; an origin plane's
@@ -1313,6 +1341,7 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
               return m;
             })
             .withHandleWhenHidden()
+            .withTooltip(QObject::tr("Turns the feature about its axis, from the line Align to gives"))
             .withVisible(angleShown),
         align,
     };
@@ -1320,6 +1349,7 @@ QVector<InputDef> placeInputs(const PlacePanel& panel) {
   if (panel.clearance) {
     InputDef clearance =
         valueInput(kClearance, QObject::tr("Bore Clearance"), ValueKind::Length, QStringLiteral("0 mm"))
+            .withTooltip(QObject::tr("Added to the shaft's diameter for the bore on the shaft"))
             .withVisible([panel](const CommandState& state) { return onShaft(state, panel); });
     if (!panel.printedFit.isEmpty()) {
       clearance.withPrintedFit(panel.printedFit);
@@ -1879,6 +1909,16 @@ double referenceAngle(const CommandState& state, const CommandContext& context) 
   return std::atan2(along.Dot(gp_Vec(info->frame.y)), along.Dot(gp_Vec(info->frame.x)));
 }
 
+SelectionItem placeHeldItem(const CommandState& state) { return itemFromJson(state.object(kItem)); }
+
+std::optional<std::pair<gp_Dir, gp_Dir>> placeSides(const CommandState& state, const PlacePanel& panel) {
+  const auto sides = sidesOf(state);
+  if (placeForm(state, panel) != PlaceForm::Face || !sides) {
+    return std::nullopt;
+  }
+  return std::make_pair(sides->first, sides->second);
+}
+
 QString shaftNote(const QJsonObject& values, const CommandContext& context) {
   if (!values.contains(QStringLiteral("shaft_diameter")) || !values.contains(QStringLiteral("bore_diameter")) ||
       !values.value(QStringLiteral("shaft_diameter")).isDouble()) {
@@ -1924,16 +1964,25 @@ QJsonObject occurrenceLinkOf(const CommandContext& context, const SelectionItem&
   }
   // As linkOf for a panel seen where the active component is (initPlace).
   const QString active = components.value(QStringLiteral("active")).toString(QStringLiteral("C0"));
-  const QJsonArray occurrences = components.value(QStringLiteral("occurrences")).toArray();
-  const QString component = componentAt(occurrences, item.occurrence);
-  if (component.isEmpty() || component == active) {
+  return occurrenceLinkOf(context, item, active, QString());
+}
+
+QJsonObject occurrenceLinkOf(const CommandContext& context, const SelectionItem& item, const QString& component,
+                             const QString& target) {
+  if (item.kind != SelectKind::Face && item.kind != SelectKind::Edge) {
+    return QJsonObject();
+  }
+  const QJsonArray occurrences = occurrencesOf(context);
+  const QString picked = componentAt(occurrences, item.occurrence);
+  if (picked.isEmpty() || picked == component) {
     return QJsonObject();
   }
   QJsonObject link{{QStringLiteral("source"), item.occurrence}};
-  if (active != QStringLiteral("C0")) {
-    const QString target = pathTo(occurrences, QString(), active);
-    if (!target.isEmpty()) {
-      link.insert(QStringLiteral("target"), target);
+  if (component != QStringLiteral("C0")) {
+    const bool placed = !target.isEmpty() && componentAt(occurrences, target) == component;
+    const QString seen = placed ? target : pathTo(occurrences, QString(), component);
+    if (!seen.isEmpty()) {
+      link.insert(QStringLiteral("target"), seen);
     }
   }
   return link;

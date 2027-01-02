@@ -3,9 +3,9 @@
 // planar face alone, or sketch profiles and curves; a click on a face
 // while they hold a profile (an edited boss whose Start is Object, the arm
 // face it starts at clicked while Profiles was still the active input) is
-// not taken, and the status bar says to click Start Object first, instead
-// of the panel's "not both" error; the face they hold is taken again so
-// that its click removes it.
+// not taken; the face they hold is taken again so that its click removes it.
+// In a new Extrude without a distance yet that face is where it ends
+// (mitcad#8068).
 // The profile they take by themselves as they start (mitcad#1226): on a
 // sketch on a face, a shape drawn there before the face's leftover region
 // around the drawn shapes.
@@ -13,18 +13,22 @@
 // region of a 3D sketch as the newest unused profile is taken alone,
 // without the planar `sketch` query that refuses a 3D sketch (Helix threw
 // out of its start after Convert to 3D Sketch); a QR code's region still
-// brings the code's other dark regions (mitcad#473).
+// brings the code's other dark regions (mitcad#473). The sketch's type is
+// asked without what the sketch draws (mitcad#6639).
 // Extrude's and Revolve's start and whole sketch picks (mitcad#2194,
 // GitHub mitcad/Mitcad#545): the unused members of the sketch's outline
 // set (a plate's ring and an island in a hole, not the holes), the region
 // alone once they are used or when the sketch's closed curves cross, which
 // the panel then says; Show profiles leaves the holes unfilled.
+// A sketch text whose letters are all taken is one entry, the text, on
+// every way they come in (mitcad#7368, framework/TextProfiles.hpp).
 #include "UnitTests.hpp"
 #include "commands/ProfilePicks.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -39,6 +43,7 @@
 #include <TopoDS_Shape.hxx>
 
 #include "framework/Command.hpp"
+#include "framework/TextProfiles.hpp"
 
 namespace {
 
@@ -60,8 +65,6 @@ using mitcad::SelectionItem;
 using mitcad::SelectKind;
 using mitcad::cmd::automaticProfile;
 using mitcad::cmd::newestProfile;
-using mitcad::cmd::ProfilesCommand;
-using mitcad::cmd::profilesRefused;
 using mitcad::cmd::profilesTake;
 
 SelectionItem face(const char* name, const char* occurrence = "") {
@@ -98,26 +101,76 @@ void takeTests() {
   CHECK(!profilesTake(inner, {face("F2:side(c9[c15,c16])", "O2")}));
 }
 
-void hintTests() {
-  const SelectionItem inner = face("F2:side(c9[c15,c16])", "O1");
-  // Taken: no hint.
-  CHECK(profilesRefused(inner, {}, true, ProfilesCommand::Extrude, QStringLiteral("object")).isEmpty());
-  // A face that is not planar is refused as before, without this hint.
-  CHECK(profilesRefused(inner, {kProfile}, false, ProfilesCommand::Extrude, QStringLiteral("object")).isEmpty());
-  // Start: Object shown: pick there.
-  const QString object = profilesRefused(inner, {kProfile}, true, ProfilesCommand::Extrude, QStringLiteral("object"));
-  CHECK(object.contains(QStringLiteral("click Start Object")));
-  // Another start: set it to Object.
-  const QString plane =
-      profilesRefused(inner, {kProfile}, true, ProfilesCommand::Extrude, QStringLiteral("profile_plane"));
-  CHECK(plane.contains(QStringLiteral("set Start to Object")));
-  // Revolve has no start: clear Profiles to revolve the face.
-  const QString revolve = profilesRefused(inner, {kProfile}, true, ProfilesCommand::Revolve);
-  CHECK(revolve.contains(QStringLiteral("to revolve the face")) && !revolve.contains(QStringLiteral("Start")));
-  CHECK(profilesRefused(face("F2:side(c4[c7,c15])", "O1"), {inner}, true, ProfilesCommand::Extrude)
-            .contains(QStringLiteral("one planar face")));
-  CHECK(profilesRefused(kProfile, {inner}, true, ProfilesCommand::Extrude).contains(QStringLiteral("extruded alone")));
-  CHECK(profilesRefused(kProfile, {inner}, true, ProfilesCommand::Revolve).contains(QStringLiteral("revolved alone")));
+// A face clicked beside the sketch profiles is where a new Extrude ends
+// (mitcad#8068, GitHub mitcad/Mitcad#2125), only while nothing else says how
+// far it goes; the click, another face, the take-back and the panel's Undo.
+void faceEndTests() {
+  using mitcad::cmd::endExtrudeAtFace;
+  using mitcad::cmd::faceEndsExtrude;
+  using mitcad::cmd::undoFaceEnd;
+  const auto extent = [](const CommandState& state) { return state.choice(QStringLiteral("extent")); };
+  const auto object = [](const CommandState& state) { return state.items(QStringLiteral("object")); };
+  CommandState fresh;
+  fresh.setChoice(QStringLiteral("type"), QStringLiteral("solid"));
+  fresh.setChoice(QStringLiteral("direction"), QStringLiteral("one_side"));
+  fresh.setChoice(QStringLiteral("start"), QStringLiteral("profile_plane"));
+  fresh.setChoice(QStringLiteral("extent"), QStringLiteral("distance"));
+  fresh.setChoice(QStringLiteral("object_extend"), QStringLiteral("adjacent"));
+  fresh.setText(QStringLiteral("distance"), QStringLiteral("0 mm"));
+  fresh.setValue(QStringLiteral("distance"), 0.0);
+  fresh.setItems(QStringLiteral("profiles"), {kProfile});
+  const SelectionItem top = face("F2:end(r{c1})");
+  const SelectionItem step = face("F4:end(r{c1})");
+  SelectionItem round = face("F2:side(c1)");
+  round.geometry = QStringLiteral("cylinder");
+  CHECK(faceEndsExtrude(top, fresh));
+  CHECK(faceEndsExtrude(round, fresh));
+  CHECK(!faceEndsExtrude(kProfile, fresh));
+
+  // What leaves the face to the refusal, or to Profiles when they are empty.
+  const auto refusedWith = [&](const std::function<void(CommandState&)>& change) {
+    CommandState state = fresh;
+    change(state);
+    return !faceEndsExtrude(top, state);
+  };
+  CHECK(refusedWith([](CommandState& s) { s.setItems(QStringLiteral("profiles"), {}); }));
+  CHECK(refusedWith([&](CommandState& s) { s.setItems(QStringLiteral("profiles"), {step}); }));
+  CHECK(refusedWith([](CommandState& s) { s.setValue(QStringLiteral("distance"), 5.0); }));
+  CHECK(refusedWith([](CommandState& s) { s.setChoice(QStringLiteral("direction"), QStringLiteral("two_sides")); }));
+  CHECK(refusedWith([](CommandState& s) { s.setChoice(QStringLiteral("direction"), QStringLiteral("symmetric")); }));
+  CHECK(refusedWith([](CommandState& s) { s.setChoice(QStringLiteral("type"), QStringLiteral("thin")); }));
+  CHECK(refusedWith([](CommandState& s) { s.setChoice(QStringLiteral("extent"), QStringLiteral("to_object")); }));
+  CHECK(refusedWith([](CommandState& s) { s.setChoice(QStringLiteral("start"), QStringLiteral("object")); }));
+  CHECK(refusedWith([](CommandState& s) { s.setStartsNewFeature(false); })); // edited
+
+  // The click, then another face; the same face again changes nothing.
+  CommandState state = fresh;
+  const auto back = endExtrudeAtFace(top, state);
+  CHECK(back != nullptr && extent(state) == QStringLiteral("to_object") && object(state) == Selection{top});
+  CHECK(state.choice(QStringLiteral("object_extend")) == QStringLiteral("selected"));
+  CHECK(endExtrudeAtFace(top, state) == nullptr);
+  CHECK(faceEndsExtrude(step, state));
+  const auto backToTop = endExtrudeAtFace(step, state);
+  CHECK(object(state) == Selection{step});
+  // The second refused by the model: the first is the Object again.
+  CHECK(backToTop(state));
+  CHECK(extent(state) == QStringLiteral("to_object") && object(state) == Selection{top});
+  // One Undo: the distance as it was, no Object; a second has nothing to do.
+  CommandState undone = state;
+  CHECK(undoFaceEnd(undone));
+  CHECK(extent(undone) == QStringLiteral("distance") && object(undone).isEmpty());
+  CHECK(undone.text(QStringLiteral("distance")) == QStringLiteral("0 mm"));
+  CHECK(!undoFaceEnd(undone));
+  // The first refused: everything as before it.
+  CHECK(back(state));
+  CHECK(extent(state) == QStringLiteral("distance") && object(state).isEmpty());
+  CHECK(state.choice(QStringLiteral("object_extend")) == QStringLiteral("adjacent"));
+  CHECK(faceEndsExtrude(top, state));
+  // An extent chosen since stays.
+  const auto late = endExtrudeAtFace(top, state);
+  state.setChoice(QStringLiteral("extent"), QStringLiteral("through_all"));
+  CHECK(!late(state) && !undoFaceEnd(state));
+  CHECK(extent(state) == QStringLiteral("through_all"));
 }
 
 // A row of the model's `profiles` query.
@@ -190,7 +243,15 @@ public:
     if (name == QStringLiteral("components") && !m_active.isEmpty()) {
       return QJsonObject{{QStringLiteral("active"), m_active}};
     }
+    // The sheet metal bodies, when given (mitcad#7363).
+    if (name == QStringLiteral("sheet_bodies")) {
+      return m_sheets;
+    }
     if (name == QStringLiteral("feature")) {
+      ++m_features;
+      if (!request.value(QStringLiteral("brief")).toBool()) {
+        ++m_wholeFeatures;
+      }
       if (m_spatial.contains(uid)) {
         return QJsonObject{{QStringLiteral("uid"), uid}, {QStringLiteral("type"), QStringLiteral("spatial_sketch")}};
       }
@@ -217,13 +278,30 @@ public:
 
   // The sketches the `sketch` query was asked for.
   const QStringList& asked() const { return m_asked; }
+  // How often the `feature` query was asked, and of them those with what a
+  // sketch draws (without `brief`, mitcad#6639).
+  int features() const { return m_features; }
+  int wholeFeatures() const { return m_wholeFeatures; }
+
+  // The view draws every sketch but these (mitcad#5378).
+  bool sketchDrawn(const QString& sketch) const override { return !m_hidden.contains(sketch); }
+  void setHidden(const QStringList& hidden) { m_hidden = hidden; }
+  // The rows of the `sheet_bodies` query (mitcad#7363).
+  void setSheets(const QJsonArray& sheets) { m_sheets = sheets; }
+  // The sketches' names by uid, for the `timeline` query.
+  void setNames(const QHash<QString, QString>& names) { m_names = names; }
 
 private:
   QJsonArray m_profiles;
   QJsonObject m_planar;
   QStringList m_spatial;
   QString m_active;
+  QStringList m_hidden;
+  QHash<QString, QString> m_names;
+  QJsonArray m_sheets;
   mutable QStringList m_asked;
+  mutable int m_features = 0;
+  mutable int m_wholeFeatures = 0;
 };
 
 // Profiles as newestProfile leaves them in a new command's state; empty,
@@ -269,6 +347,7 @@ void startTests() {
     CHECK(profiles.size() == 1);
     CHECK(holds(profiles, "F7", "r{c1[c2,c4]}"));
     CHECK(!model.asked().contains(QStringLiteral("F7")));
+    CHECK(model.features() == 1 && model.wholeFeatures() == 0);
   }
   // A planar sketch the model no longer answers for (just taken back): its
   // region alone, no throw.
@@ -293,6 +372,9 @@ void startTests() {
     CHECK(profiles.size() == 2);
     CHECK(holds(profiles, "F5", "r{a}"));
     CHECK(holds(profiles, "F5", "r{b}"));
+    // The 2D sketch's type asked without its entities (mitcad#6639).
+    CHECK(model.asked() == QStringList{QStringLiteral("F5")});
+    CHECK(model.features() == 1 && model.wholeFeatures() == 0);
   }
   // Profiles already held (an edited feature): left as they are, the
   // model not asked.
@@ -713,17 +795,373 @@ void sketchTests() {
   }
 }
 
+// Extrude's starting areas for its Operation (mitcad#7363, GitHub
+// mitcad/Mitcad#2032): the reported flange sketch, the material around two
+// cutouts drawn on a sheet metal face. A Cut starts with the cutouts, not
+// with the material to keep; the user's own areas stay.
+void sheetCutTests() {
+  using mitcad::cmd::profilesForOperation;
+  const char* ring = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
+  const QString operation = QStringLiteral("operation");
+  const QString profiles = QStringLiteral("profiles");
+  const QJsonArray rows{marked("F1", ring, Mark::Member), marked("F1", "r{c9}", Mark::Hole),
+                        marked("F1", "r{c11}", Mark::Hole)};
+  const QJsonObject planar{
+      {QStringLiteral("F1"),
+       QJsonObject{{QStringLiteral("plane"), QJsonObject{{QStringLiteral("face"), QStringLiteral("F4:sheet_front(0)")},
+                                                         {QStringLiteral("body"), QStringLiteral("F3.b0")}}}}}};
+  const auto sheet = [](const char* status) {
+    return QJsonArray{QJsonObject{{QStringLiteral("body"), QStringLiteral("F3.b0")},
+                                  {QStringLiteral("status"), QString::fromLatin1(status)}}};
+  };
+  const auto outline = [&](const CommandState& state) {
+    return state.items(profiles).size() == 1 && holds(state.items(profiles), "F1", ring);
+  };
+  const auto cutouts = [&](const CommandState& state) {
+    return state.items(profiles).size() == 2 && holds(state.items(profiles), "F1", "r{c9}") &&
+           holds(state.items(profiles), "F1", "r{c11}");
+  };
+  const auto choose = [&](CommandState& state, const CommandContext& model, const char* value) {
+    state.setChoice(operation, QString::fromLatin1(value));
+    profilesForOperation(state, model);
+  };
+  ProfileModel model(rows, planar, QStringList());
+  model.setSheets(sheet("valid"));
+  // The outline set for New Body and Join, the cutouts for Cut, and back.
+  {
+    CommandState state = sketchStart(model, false);
+    CHECK(outline(state));
+    choose(state, model, "cut");
+    CHECK(cutouts(state));
+    choose(state, model, "join");
+    CHECK(outline(state));
+  }
+  // Chosen by the model from the tool: the cutouts again after a change of
+  // direction, but where the cutouts themselves suggest Join (over holes
+  // there already), the outline set stays until the inputs change.
+  {
+    const auto automatic = [&](CommandState& state, const char* value) {
+      state.setChoice(operation, QString::fromLatin1(value));
+      mitcad::cmd::profilesForAutoOperation(state, model);
+    };
+    const auto deep = [](CommandState& state, const char* typed) {
+      state.setExpression(QStringLiteral("distance"), QString::fromLatin1(typed));
+    };
+    CommandState state = sketchStart(model, false);
+    deep(state, "-5 mm");
+    automatic(state, "cut");
+    CHECK(cutouts(state));
+    deep(state, "5 mm");
+    automatic(state, "join");
+    CHECK(outline(state));
+    deep(state, "-5 mm");
+    automatic(state, "cut");
+    CHECK(cutouts(state));
+    automatic(state, "join");
+    CHECK(outline(state));
+    automatic(state, "cut");
+    CHECK(outline(state));
+    deep(state, "-6 mm");
+    automatic(state, "join");
+    automatic(state, "cut");
+    CHECK(cutouts(state));
+    // By hand the Cut takes them whatever the model said.
+    automatic(state, "join");
+    automatic(state, "cut");
+    CHECK(outline(state));
+    choose(state, model, "cut");
+    CHECK(cutouts(state));
+  }
+  // Areas the user chose stay: the ring picked again for a Cut, and one
+  // selected before the command.
+  {
+    const SelectionItem plate{SelectKind::Profile, QStringLiteral("F1"), QString::fromLatin1(ring),
+                              QStringLiteral("plane")};
+    CommandState state = sketchStart(model, false);
+    choose(state, model, "cut");
+    state.setItems(profiles, {plate});
+    choose(state, model, "cut");
+    CHECK(outline(state));
+    CommandState before = sketchStart(model, false, {plate});
+    choose(before, model, "cut");
+    CHECK(outline(before));
+  }
+  // No valid sheet metal under the sketch: the outline set, as ever.
+  for (const QJsonArray& sheets : {QJsonArray{}, sheet("invalid")}) {
+    model.setSheets(sheets);
+    CommandState state = sketchStart(model, false);
+    choose(state, model, "cut");
+    CHECK(outline(state));
+  }
+}
+
+// A model whose `profile` query knows a text as its letters, and any other
+// region as itself.
+class TextModel : public ProfileModel {
+public:
+  explicit TextModel(const QJsonArray& profiles)
+      : ProfileModel(profiles, QJsonObject(), QStringList()), m_rows(profiles) {}
+
+  QJsonValue query(const QJsonObject& request) const override {
+    if (request.value(QStringLiteral("query")).toString() != QStringLiteral("profile")) {
+      return ProfileModel::query(request);
+    }
+    const QString region = request.value(QStringLiteral("region")).toString();
+    QJsonArray regions;
+    for (const QJsonValue& value : m_rows) {
+      const QJsonObject row = value.toObject();
+      if (row.value(QStringLiteral("sketch")) != request.value(QStringLiteral("sketch"))) {
+        continue;
+      }
+      const QString text = row.value(QStringLiteral("text_ink")).toArray().at(0).toString();
+      const QString key = row.value(QStringLiteral("region")).toString();
+      if (key == region || QStringLiteral("r{%1}").arg(text) == region) {
+        regions.append(key);
+      }
+    }
+    return QJsonObject{{QStringLiteral("regions"), regions}};
+  }
+
+private:
+  QJsonArray m_rows;
+};
+
+// A row of the `profiles` query with `texts`: a region of the text `text`,
+// one of its letters' strokes or an opening in one.
+enum class Part { Ink, Opening };
+
+QJsonObject textRow(const char* region, Mark mark, const char* text, Part part, bool consumed = false) {
+  QJsonObject row = marked("F5", region, mark, consumed);
+  row.insert(part == Part::Ink ? QStringLiteral("text_ink") : QStringLiteral("text_openings"),
+             QJsonArray{QString::fromLatin1(text)});
+  return row;
+}
+
+const char* const kI = "r{t7.g0.c0}";
+const char* const kO = "r{t7.g1.c0}";
+const char* const kInO = "r{t7.g1.c1}";
+const char* const kPlate = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
+
+// The text `t7` of the sketch F5, "IO", alone in it.
+QJsonArray textRows(bool consumed = false) {
+  return QJsonArray{textRow(kI, Mark::Member, "t7", Part::Ink, consumed),
+                    textRow(kO, Mark::Member, "t7", Part::Ink, consumed),
+                    textRow(kInO, Mark::Hole, "t7", Part::Opening)};
+}
+
+SelectionItem area(const char* key, const char* occurrence = "") {
+  return {SelectKind::Profile, QStringLiteral("F5"), QString::fromLatin1(key), QStringLiteral("plane"),
+          QString::fromLatin1(occurrence)};
+}
+
+bool only(const Selection& profiles, const char* key) { return profiles.size() == 1 && holds(profiles, "F5", key); }
+
+// Every letter of a text is the text, one entry that follows it
+// (mitcad#7368), however the letters come in; a part of it stays the
+// letters picked.
+void completeTextTests() {
+  const QString profiles = QStringLiteral("profiles");
+  // The start on a sketch of one text: the text, for every profile command,
+  // its openings left open; an input of one region per entry keeps one.
+  {
+    const TextModel model(textRows());
+    CHECK(only(outlineStart(model).items(profiles), "r{t7}"));
+    CHECK(only(started(model), "r{t7}"));
+    CommandState state;
+    mitcad::cmd::newestRegion(state, model);
+    CHECK(state.items(profiles).size() == 1 && !holds(state.items(profiles), "F5", "r{t7}"));
+  }
+  // The text used: an opening in it alone, as before.
+  {
+    const TextModel model(textRows(true));
+    CHECK(only(outlineStart(model).items(profiles), kInO));
+    CHECK(only(started(model), kInO));
+  }
+  // A line across the I: its stroke in two pieces, the sketch's curves
+  // cross, and still it draws nothing but the text.
+  const char* const left = "r{t7.g0.c0[c9,c9],c9[t7.g0.c0,t7.g0.c0]}";
+  const char* const right = "r{c9[t7.g0.c0,t7.g0.c0],t7.g0.c0[c9,c9]}";
+  QJsonArray split{textRow(left, Mark::Crossing, "t7", Part::Ink), textRow(right, Mark::Crossing, "t7", Part::Ink),
+                   textRow(kO, Mark::Crossing, "t7", Part::Ink), textRow(kInO, Mark::Crossing, "t7", Part::Opening)};
+  {
+    const TextModel model(split);
+    const CommandState state = outlineStart(model);
+    CHECK(only(state.items(profiles), "r{t7}"));
+    CHECK(mitcad::cmd::crossingNote(state, model).isEmpty());
+    // With another region of crossing curves its areas are to be clicked.
+    QJsonArray more = split;
+    more.append(marked("F5", "r{c10[c11,c11]}", Mark::Crossing));
+    const TextModel crossing(more);
+    const CommandState clicks = outlineStart(crossing);
+    CHECK(only(clicks.items(profiles), "r{c10[c11,c11]}"));
+    CHECK(!mitcad::cmd::crossingNote(clicks, crossing).isEmpty());
+  }
+  // A plate around the text: Extrude's start is the outline set, without
+  // the letters; the commands that take one profile take the text of the
+  // letter they would take, never the plate with it.
+  {
+    const TextModel model(QJsonArray{marked("F5", kPlate, Mark::Member),
+                                     textRow(kInO, Mark::Member, "t7", Part::Opening),
+                                     textRow(kI, Mark::Hole, "t7", Part::Ink),
+                                     textRow(kO, Mark::Hole, "t7", Part::Ink)});
+    const Selection start = outlineStart(model).items(profiles);
+    CHECK(start.size() == 2 && holds(start, "F5", kPlate) && holds(start, "F5", kInO));
+    CHECK(only(started(model), "r{t7}"));
+  }
+  // Two texts: one entry each; of a text used already, none.
+  {
+    QJsonArray rows = textRows();
+    rows.append(textRow("r{t8.g0.c0}", Mark::Member, "t8", Part::Ink));
+    const Selection both = outlineStart(TextModel(rows)).items(profiles);
+    CHECK(both.size() == 2 && holds(both, "F5", "r{t7}") && holds(both, "F5", "r{t8}"));
+    CHECK(only(started(TextModel(rows)), "r{t8}"));
+    QJsonArray used = textRows(true);
+    used.append(textRow("r{t8.g0.c0}", Mark::Member, "t8", Part::Ink));
+    CHECK(only(outlineStart(TextModel(used)).items(profiles), "r{t8}"));
+  }
+  // Extrude's Sketch set to the text's sketch, and the whole sketch picked
+  // into Profiles that hold a letter of it: the text, once.
+  {
+    QJsonArray rows = textRows();
+    rows.append(marked("F6", "r{c1}", Mark::Member));
+    const TextModel model(rows);
+    CommandState state = sketchStart(model, false);
+    CHECK(sketchHeld(state) == QStringLiteral("F6"));
+    chooseSketch(state, model, area(kI, "O3"));
+    CHECK(only(state.items(profiles), "r{t7}"));
+    CHECK(state.items(profiles).first().occurrence == QStringLiteral("O3"));
+    CommandState picked;
+    picked.setItems(profiles, {area(kI), {SelectKind::Sketch, QStringLiteral("F5"), QString(), QString()}});
+    mitcad::cmd::expandWholeSketches(picked, model);
+    CHECK(only(picked.items(profiles), "r{t7}"));
+  }
+
+  const TextModel model(textRows());
+  const mitcad::ItemResolver resolve = mitcad::profileResolver(model);
+  const mitcad::TextProfilesOf texts = [&model](const QString& sketch) {
+    return mitcad::textProfilesOf(sketch, model);
+  };
+  // Letter by letter: the last one makes it the text, in the first one's
+  // place; an opening picked beside them stays picked.
+  {
+    const SelectionItem circle = area("r{c5}");
+    CHECK(mitcad::withWholeTexts({}, {area(kI)}, model) == Selection{area(kI)});
+    const Selection whole =
+        mitcad::withWholeTexts({area(kI), area(kInO), circle}, {area(kI), area(kInO), circle, area(kO)}, model);
+    CHECK(whole.size() == 3);
+    CHECK(whole.first().name == QStringLiteral("r{t7}") && holds(whole, "F5", kInO) && holds(whole, "F5", "r{c5}"));
+    // The letters of a feature saved with them stay, whatever is added.
+    const Selection saved{area(kI), area(kO)};
+    const Selection added{area(kI), area(kO), circle};
+    CHECK(mitcad::withWholeTexts(saved, added, model) == added);
+    // The letters of two occurrences are two texts' parts.
+    const Selection apart{area(kI, "O1"), area(kO, "O2")};
+    CHECK(mitcad::withWholeTexts({}, apart, model) == apart);
+    const Selection placed = mitcad::withWholeTexts({}, {area(kI, "O2"), area(kO, "O2")}, model);
+    CHECK(only(placed, "r{t7}") && placed.first().occurrence == QStringLiteral("O2"));
+  }
+  // A letter clicked out of the text leaves the others, and back in makes
+  // it the text again.
+  {
+    Selection held{area("r{t7}")};
+    CHECK(!mitcad::toggleEntry(held, area(kO), resolve));
+    CHECK(only(held, kI));
+    const Selection before = held;
+    CHECK(mitcad::toggleEntry(held, area(kO), resolve));
+    CHECK(only(mitcad::withWholeTexts(before, held, model), "r{t7}"));
+  }
+  // A split stroke: the text with its last piece, not before.
+  {
+    const TextModel pieces(split);
+    const Selection part{area(left), area(kO)};
+    CHECK(mitcad::withWholeTexts({}, part, pieces) == part);
+    CHECK(only(mitcad::withWholeTexts(part, {area(left), area(kO), area(right)}, pieces), "r{t7}"));
+  }
+  // A frame leaves the openings of the letters it took; one framed without
+  // its letter is meant.
+  {
+    const Selection framed = mitcad::withoutFramedOpenings({area(kPlate), area(kInO), area(kO)}, resolve, texts);
+    CHECK(framed.size() == 2 && holds(framed, "F5", kPlate) && holds(framed, "F5", kO));
+    CHECK(mitcad::withoutFramedOpenings({area(kInO)}, resolve, texts).size() == 1);
+  }
+  // For an input of one region per entry: the text's letters.
+  {
+    const Selection letters = mitcad::withLettersOfTexts({area("r{t7}"), area("r{c5}")}, model);
+    CHECK(letters.size() == 3 && holds(letters, "F5", kI) && holds(letters, "F5", kO) && holds(letters, "F5", "r{c5}"));
+  }
+}
+
+// A whole sketch text as one profile (mitcad#4339, GitHub
+// mitcad/Mitcad#1506): a click on a text's outline is the profile
+// `r{t<n>}` at the occurrence clicked; a letter's region, another curve and
+// a text's curve of a 3D sketch's name stay as they are. The entry is one
+// of its own: never the letters it means now, even of a one-letter text,
+// while a letter clicked inside it is a piece of it.
+void wholeTextTests() {
+  using mitcad::cmd::isTextOutlinePick;
+  using mitcad::cmd::wholeTextProfile;
+  SelectionItem outline{SelectKind::SketchCurve, QStringLiteral("F5"), QStringLiteral("t7"), QStringLiteral("text"),
+                        QStringLiteral("O1")};
+  outline.at = std::array<double, 3>{1.0, 2.0, 0.0};
+  CHECK(isTextOutlinePick(outline));
+  const SelectionItem whole = wholeTextProfile(outline);
+  CHECK(whole.kind == SelectKind::Profile);
+  CHECK(whole.owner == QStringLiteral("F5"));
+  CHECK(whole.name == QStringLiteral("r{t7}"));
+  CHECK(whole.occurrence == QStringLiteral("O1"));
+  CHECK(whole.at.has_value());
+  CHECK(mitcad::isWholeTextProfile(whole));
+  CHECK(whole.reference().toObject().value(QStringLiteral("region")).toString() == QStringLiteral("r{t7}"));
+  const SelectionItem letter{SelectKind::Profile, QStringLiteral("F5"), QStringLiteral("r{t7.g0.c0}"), QString()};
+  CHECK(!isTextOutlinePick(letter));
+  CHECK(!mitcad::isWholeTextProfile(letter));
+  CHECK(wholeTextProfile(letter) == letter);
+  CHECK(!isTextOutlinePick(kCurve));
+  CHECK(wholeTextProfile(kCurve) == kCurve);
+  const SelectionItem glyph{SelectKind::SketchCurve, QStringLiteral("F5"), QStringLiteral("t7.g0.c0"), QString()};
+  CHECK(!isTextOutlinePick(glyph));
+  // A one-letter text and its letter mean the same region now, and are
+  // still two entries; the letter clicked inside a held text is a piece of
+  // it, the text clicked beside held letters is no piece of them.
+  const mitcad::ItemResolver resolve = [](const SelectionItem&) {
+    return QStringList{QStringLiteral("r{t7.g0.c0}")};
+  };
+  CHECK(!mitcad::sameEntry(whole, letter, resolve));
+  CHECK(mitcad::sameEntry(whole, whole, resolve));
+  CHECK(mitcad::containsEntry({whole}, letter, resolve));
+  CHECK(!mitcad::containsEntry({letter}, whole, resolve));
+  Selection held{letter};
+  CHECK(mitcad::toggleEntry(held, whole, resolve));
+  CHECK(held.size() == 2);
+  CHECK(!mitcad::toggleEntry(held, whole, resolve));
+  CHECK(held.size() == 1 && held.first() == letter);
+  // The outline gives way to the text's letters and counters under the
+  // cursor (setTextOutlinesBehindLetters), not to a region around them.
+  CHECK(mitcad::isTextOutline(outline));
+  CHECK(!mitcad::isTextOutline(glyph));
+  CHECK(mitcad::isTextRegion(letter));
+  CHECK(mitcad::isTextRegion(
+      SelectionItem{SelectKind::Profile, QStringLiteral("F5"), QStringLiteral("r{t7.g1.c0,t7.g1.c1}"), QString()}));
+  CHECK(!mitcad::isTextRegion(whole));
+  CHECK(!mitcad::isTextRegion(SelectionItem{SelectKind::Profile, QStringLiteral("F5"),
+                                            QStringLiteral("r{c1[c4,c2],c2[c1,c3],t7.g0.c0}"), QString()}));
+  CHECK(!mitcad::isTextRegion(glyph));
+  completeTextTests();
+}
+
 } // namespace
 
 int profilePicksTests() {
   failures = 0;
   takeTests();
-  hintTests();
+  faceEndTests();
   automaticTests();
   startTests();
   outlineTests();
   componentTests();
   sketchTests();
+  sheetCutTests();
+  wholeTextTests();
   if (failures == 0) {
     std::printf("profile picks tests passed\n");
   }

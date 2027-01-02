@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/framework/CutTargetsPanel.cpp app/framework/CutTargetsPanel.hpp app/commands/ExtrudeCommands.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/Command.hpp app/framework/CommandPanel.cpp
-# check-all sources: core/model/src/features/extrude_scope.rs tools/cli
+# check-all sources: core/model/src/features/extrude_scope.rs tools/cli app/commands/CommandSupport.cpp
 # Extrude Cut's Affected components start unchecked for what the view hides
 # (mitcad#475), through the real UI: a new cut from Part A's sketch goes
 # through Part A's two blocks and Part B's block above them, with Part B's
 # light bulb off and Part A's second block hidden:
 #   - Part B starts unchecked, marked "(hidden)", and can be checked and
 #     unchecked again; Part A starts partial (its hidden block unchecked);
-#   - the committed feature's cut_scope lists Part B in `excluded` and the
-#     hidden block in `excluded_bodies`; the shown block was cut;
+#   - the committed feature's cut_scope includes Part A alone (a part's
+#     new cut starts so, mitcad#4588) and lists the hidden block in
+#     `excluded_bodies`; the shown block was cut;
 #   - Part A hidden afterwards, editing the cut keeps its checks as stored.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
@@ -90,7 +91,7 @@ ui_step "distance 50"                    ui_type_in "Panel Extrude input distanc
 ui_expect_new "Preview Extrude: " "previewed"
 operation=$(grep -o "Extrude: \(automatic \)\?Operation = [A-Za-z ]*" "$UI_LOG" | tail -1 | sed 's/.*= //')
 case ${operation:-New Body} in
-"New Body") downs=2 ;;
+"New Body") downs=3 ;;
 Join) downs=1 ;;
 Cut) downs=0 ;;
 *) ui_fail "unexpected operation '$operation'" ;;
@@ -103,7 +104,11 @@ fi
 ui_expect_log "Extrude: hidden targets start unchecked: " "the hidden targets were taken out"
 ui_expect_log "Cut target C2@O2: eligible, unchecked, intersects, hidden" "Part B starts unchecked, marked hidden"
 ui_expect_log "Cut target C1@O1: eligible, partial, intersects" "Part A partial: its hidden block unchecked"
+# A Command card ends above the window's lower edge and scrolls its list
+# even here (mitcad#5991): the row scrolled into its view first.
+ui_panel_reveal "Cut target row C2@O2"
 ui_expect_log "Cut target row C2@O2 at " "Part B's row laid out"
+row_place=$(grep "Cut target row C2@O2 at " "$UI_LOG" | tail -1 | sed 's/.* at //')
 
 echo "--- Part B can be checked"
 ui_mark
@@ -121,11 +126,15 @@ ui_expect_new "Preview Extrude: ok" "previewed without it"
 
 echo "--- Committed"
 ui_mark
-# The list keeps the keys (Enter): the OK button, where the panel showed it
-# (a window high enough that it did not scroll for the list).
-[ "$(grep "Cut target row C2@O2 at " "$UI_LOG" | head -1 | sed 's/.* at //')" = \
-  "$(grep "Cut target row C2@O2 at " "$UI_LOG" | tail -1 | sed 's/.* at //')" ] ||
-  ui_fail "the panel scrolled: its logged places are stale"
+# The list keeps the keys (Enter): the OK button, where the panel showed it.
+# The Command card scrolls its list as the rows change (mitcad#5991: it
+# ends above the window's lower edge); the places the panel logged after
+# its last scroll are current: the row's among them.
+last_view=$(grep -n "^Panel Extrude view y " "$UI_LOG" | tail -1 | cut -d: -f1)
+if [ "$(grep "Cut target row C2@O2 at " "$UI_LOG" | tail -1 | sed 's/.* at //')" != "$row_place" ]; then
+  tail -n +"${last_view:-1}" "$UI_LOG" | grep -q "^Cut target row C2@O2 at " ||
+    ui_fail "the panel scrolled: its logged places are stale"
+fi
 ui_step "OK"                             ui_click_logged "Panel Extrude OK"
 ui_expect_new "Added extrude (Cut)" "the cut added" 30
 # The strip over the shown block, 16 x 4 x 10 mm, went; the others stay.
@@ -135,8 +144,8 @@ expect_none "(F3.b0): volume" "Part B's block not cut"
 ui_mark
 ui_step "save (Ctrl+S)"                  ui_key ctrl+s
 ui_expect_new "Saved $FILE" "saved"
-expect_scope '.targets.type == "automatic"' "an automatic scope"
-expect_scope '.targets.excluded == [{"component": "C2", "occurrence": "O2"}]' "Part B in excluded"
+expect_scope '.targets.type == "explicit"' "an explicit scope (a part's new cut, mitcad#4588)"
+expect_scope '.targets.included == [{"component": "C1", "occurrence": "O1"}]' "Part A alone included"
 expect_scope '.targets.excluded_bodies == [{"component": "C1", "occurrence": "O1", "body": "F2.b0"}]' \
   "the hidden block in excluded_bodies"
 

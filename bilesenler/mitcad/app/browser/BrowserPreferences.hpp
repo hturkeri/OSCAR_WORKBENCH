@@ -140,6 +140,15 @@ SketchButtonClick browserSketchButtonClick();
 // Saves the choice and tells every window's Browser when it changed;
 // Restore Defaults saves Double.
 void setBrowserSketchButtonClick(SketchButtonClick click);
+// The sketch's Show eye after each sketch button (mitcad#7398, GitHub
+// mitcad/Mitcad#2016, Preferences > Browser and Timeline > "Show sketch
+// eyes on feature rows"; settings "browser/sketchButtonEyes"), off by
+// default: shows or hides the sketch with a click while the feature's row
+// is folded (BrowserPanel::setSketchEyes). Only while the buttons are on;
+// every window's Browser follows a change at once; Restore Defaults turns
+// it off.
+bool browserSketchButtonEyes();
+void setBrowserSketchButtonEyes(bool on);
 
 // Component activation action (mitcad#3417, GitHub mitcad/Mitcad#1151,
 // Preferences > Assembly; settings "browser/componentActivationAction"):
@@ -195,6 +204,56 @@ inline bool activationExpandsTarget(ComponentActivationAction action) {
 bool browserLinkedRowEditInPlace();
 void setBrowserLinkedRowEditInPlace(bool on);
 
+// The room of the History list's rows (mitcad#4121, GitHub
+// mitcad/Mitcad#1384, Preferences > Display > History list row spacing),
+// the same three heights as the Browser's rows (BrowserRowSpacing,
+// spacedBrowserRowHeight) and independent of them: Standard, the default,
+// the rows as they always were; Compact shows more rows in a short list;
+// Comfortable gives roomier rows. Every window's History list follows a
+// change at once (TimelineHistoryList::setRowSpacing). The settings value
+// is the Browser's word ("compact", "standard", "comfortable"); an unknown
+// value is Standard.
+// The saved choice (settings "timeline/historyRowSpacing"), Standard
+// without one.
+BrowserRowSpacing historyRowSpacing();
+// Saves the choice and tells every window's History list
+// (historyRowSpacingChanged) when it changed; Restore Defaults saves
+// Standard.
+void setHistoryRowSpacing(BrowserRowSpacing spacing);
+
+// Where a sketch's work steps show (mitcad#5214, GitHub mitcad/Mitcad#1705,
+// Preferences › Display › Sketch steps): InPlace, the default, shows them
+// in the timeline's place while a sketch is edited (the timeline out of
+// sight meanwhile, as it always was); Above keeps the timeline in its place,
+// the edited sketch marked in it, and shows the steps above it, and outside
+// sketch mode shows a sketch's steps above its cell or row while the
+// pointer rests on it or while it is the one sketch selected in the
+// timeline (MainWindowSketchSteps.cpp). Every window follows a change at
+// once.
+enum class SketchStepsPlace { InPlace, Above };
+// The choice's settings value ("in-place", "above") and back; an unknown
+// value is InPlace.
+QString sketchStepsPlaceId(SketchStepsPlace place);
+SketchStepsPlace sketchStepsPlaceFromId(const QString& id);
+// The saved choice (settings "timeline/sketchSteps"), InPlace without one.
+SketchStepsPlace sketchStepsPlace();
+// Saves the choice and tells every window (sketchStepsPlaceChanged) when it
+// changed; Restore Defaults saves InPlace.
+void setSketchStepsPlace(SketchStepsPlace place);
+
+// Whether the Floating layout's Timeline strip is dragged out by its edge
+// into a window of its own (mitcad#6989, Preferences › Browser and Timeline
+// › Drag the Timeline out by its edge; settings "floating/timelineDragOut",
+// beside "floating/timelineWindow/" and not in it, which Restore Default
+// Layout forgets), on by default. Off, a drag on the strip's edge leaves it
+// at the bottom; View › Panels › Timeline in Separate Window works either
+// way (MainWindow::setUpTimelinePanel). Every window follows a change at
+// once; Restore Defaults turns it on.
+bool timelineDragOut();
+// Saves the choice and tells every window (timelineDragOutChanged) when it
+// changed.
+void setTimelineDragOut(bool on);
+
 // Tells the windows' Browsers that the preference changed.
 class BrowserPreferencesNotifier : public QObject {
   Q_OBJECT
@@ -220,12 +279,22 @@ signals:
   // again with browserShowDesignPolicy().
   void showDesignPolicyChanged();
   // The sketch buttons were turned on or off, or their click changed
-  // (mitcad#3199): both read again with browserSketchButtons() and
-  // browserSketchButtonClick().
+  // (mitcad#3199), or their Show eyes were turned on or off (mitcad#7398):
+  // all read again with browserSketchButtons(), browserSketchButtonClick()
+  // and browserSketchButtonEyes().
   void sketchButtonsChanged();
   // Edit in Place from a linked component's row was turned on or off
   // (mitcad#3617), read again with browserLinkedRowEditInPlace().
   void linkedRowEditChanged();
+  // The History list rows' spacing changed (mitcad#4121), read again with
+  // historyRowSpacing().
+  void historyRowSpacingChanged();
+  // Where a sketch's work steps show changed (mitcad#5214), read again
+  // with sketchStepsPlace().
+  void sketchStepsPlaceChanged();
+  // The Timeline strip's drag-out by its edge was turned on or off
+  // (mitcad#6989), read again with timelineDragOut().
+  void timelineDragOutChanged();
 };
 
 } // namespace mitcad

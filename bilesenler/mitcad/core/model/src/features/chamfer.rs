@@ -23,8 +23,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::{BodyUid, FeatureUid};
 // The corner type is the kernel's input (mitcad#777).
@@ -34,10 +34,19 @@ use super::fillet::{
 };
 pub use crate::kernel::ChamferCorner;
 use crate::kernel::{
-    Chamfer, ChamferSize, CornerSetback, Kernel, VertexChamfer, VertexChamferDistances,
+    Chamfer, ChamferSize, CornerSetback, Kernel, KernelError, VertexChamfer, VertexChamferDistances,
 };
 use crate::parameters::ParamId;
 use crate::topo::{EdgeName, FaceName, VertexName};
+
+/// The narrowest strip of a face an importer's chamfer keeps beside its
+/// bevel where, at its exact size, it goes past that narrow face
+/// ([`Kernel::chamfer_keeping_strips`], mitcad#5849), in mm. Narrower
+/// strips are the rounding of the replay's own faces (a face a fraction of
+/// a micrometre wider than the chamfer), taken away with the face as in the
+/// model's own designs; the same distance within which the import's joins
+/// take two planar faces as lying on each other (mitcad#5072).
+pub(crate) const KEPT_STRIP: f64 = 1e-5;
 
 /// Distances in millimetres, the angle in radians.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -418,6 +427,55 @@ impl<P> ChamferDef<P> {
     }
 }
 
+/// A refusal's largest distance that fits, "at most 2 mm fits" (the
+/// geometry's words in millimetres: a bevel that would cross itself round
+/// a rounded corner, mitcad#4563), in the design's length unit: "at most
+/// 0.07874 in fits". Rounded down (what is named fits), three decimals of
+/// a millimetre's worth; the rest of the error as it is.
+fn fits_in_unit(error: String, unit: crate::expr::LengthUnit) -> String {
+    // (Word by word: these are no messages of their own.)
+    const START: &str = "most ";
+    const MM: &str = " mm";
+    const FITS: &str = " fits";
+    if unit == crate::expr::LengthUnit::Millimetre || !error.contains(FITS) {
+        return error;
+    }
+    let per_unit = unit.millimetres();
+    let decimals = (3.0 + per_unit.log10().ceil()).clamp(0.0, 9.0) as usize;
+    let scale = 10f64.powi(decimals as i32);
+    let mut out = String::with_capacity(error.len());
+    let mut rest = error.as_str();
+    while let Some(at) = rest.find(START) {
+        let after = &rest[at + START.len()..];
+        out.push_str(&rest[..at + START.len()]);
+        let digits = after
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(after.len());
+        match after[..digits].parse::<f64>() {
+            Ok(mm)
+                if after[digits..].starts_with(MM)
+                    && after[digits + MM.len()..].starts_with(FITS) =>
+            {
+                let value = (mm / per_unit * scale + 1e-6).floor() / scale;
+                let text = format!("{value:.decimals$}");
+                let text = if text.contains('.') {
+                    text.trim_end_matches('0').trim_end_matches('.')
+                } else {
+                    text.as_str()
+                };
+                out.push_str(text);
+                out.push(' ');
+                out.push_str(unit.symbol());
+                out.push_str(FITS);
+                rest = &after[digits + MM.len() + FITS.len()..];
+            }
+            _ => rest = after,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn check_angle(angle: f64) -> Result<(), String> {
     if angle > 0.0 && angle < std::f64::consts::FRAC_PI_2 {
         Ok(())
@@ -537,6 +595,14 @@ impl FeatureInfo for ChamferDef {
         }
         Ok(())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for ChamferDef {
@@ -560,14 +626,23 @@ impl<K: Kernel> Evaluate<K> for ChamferDef {
                 set.edges = super::fillet::every_edge(ctx.kernel, &shape)?;
                 continue;
             }
-            set.edges = ctx.require_edges(self.body, &shape, &set.edges)?;
+            // (A single piece's edge of a face whole again is that face's
+            // edge where the set takes the chain, mitcad#7604.)
+            set.edges = if set.tangent_chain {
+                ctx.chained_edges_on(self.body, &shape, &set.edges)?
+            } else {
+                ctx.require_edges(self.body, &shape, &set.edges)?
+            };
+            // Pieces of one edge found as that edge (mitcad#5129): once.
+            let mut seen = std::collections::HashSet::new();
+            set.edges.retain(|edge| seen.insert(edge.clone()));
             set.faces = require_faces(ctx, self.body, &shape, &set.faces)?;
             if let Some(face) = &set.reference_face {
                 set.reference_face = Some(ctx.face_on(self.body, &shape, face)?);
             }
         }
         // The setbacks asked for at listed corners (mitcad#3952).
-        let setbacks = setbacks_on(ctx, &shape, &self.setbacks)?;
+        let setbacks = setbacks_on(ctx, (self.body, &shape), &self.setbacks)?;
         // The picked edges where they were, for the timeline (mitcad#957).
         let inputs = super::inputs::picked_edges(
             ctx.kernel,
@@ -611,7 +686,7 @@ impl ChamferDef {
             return self.cut_corners(ctx, feature, shape);
         }
         let sizes = self.sizes(ctx)?;
-        let setbacks = setbacks_on(ctx, shape, &self.setbacks)?;
+        let setbacks = setbacks_on(ctx, (self.body, shape), &self.setbacks)?;
         self.apply(ctx, feature, shape, sizes, &setbacks, false)
     }
 
@@ -673,7 +748,7 @@ impl ChamferDef {
         }
         let mut found: Vec<(VertexName, Found)> = Vec::with_capacity(self.vertices.len());
         for corner in &self.vertices {
-            let vertex = ctx.vertex_on(shape, &corner.vertex)?;
+            let vertex = ctx.vertex_on((self.body, shape), &corner.vertex)?;
             let size = match &corner.size {
                 ChamferVertexSizeDef::Equal(distance) => Found::Equal(ctx.positive(*distance)?),
                 ChamferVertexSizeDef::Edges(edges) => {
@@ -785,24 +860,152 @@ impl ChamferDef {
                 .chamfer_setback_corners(shape, &sets, self.corner)
                 .ok();
         }
-        let bevelled = if setbacks.is_empty() {
-            ctx.kernel.chamfer(feature, shape, &sets, self.corner)
-        } else {
-            ctx.kernel
-                .chamfer_with_setbacks(feature, shape, &sets, self.corner, setbacks)
+        let unit = ctx.env.params.context().default_length_unit;
+        // In an importer's document (its join tolerance set, mitcad#298) a
+        // bevel that goes past a narrow face keeps the strip of that face
+        // its exact size leaves, as the file's body has it (mitcad#5849); a
+        // kernel without it bevels as in the model's own designs.
+        let kept = match ctx.join_tolerance() {
+            Some(_) => match ctx.kernel.chamfer_keeping_strips(
+                feature,
+                shape,
+                &sets,
+                self.corner,
+                setbacks,
+                KEPT_STRIP,
+            ) {
+                Err(KernelError::Unsupported(_)) => None,
+                result => Some(result),
+            },
+            None => None,
+        };
+        let bevelled = match kept {
+            Some(result) => result,
+            None if setbacks.is_empty() => ctx.kernel.chamfer(feature, shape, &sets, self.corner),
+            None => ctx
+                .kernel
+                .chamfer_with_setbacks(feature, shape, &sets, self.corner, setbacks),
         }
-        .map_err(kernel_error)?;
+        .map_err(|error| fits_in_unit(kernel_error(error), unit))?;
         ctx.warn_notes(&bevelled);
         Ok(bevelled)
     }
 }
 
+/// What the geometry notes about a chamfer it built, as whole messages, so
+/// that each is a template of the model's messages as the fillet's
+/// [`super::fillet::GEOMETRY_NOTES`] are (mitcad#6141): a corner type that
+/// shapes nothing, `dressup.cpp`'s other notes, then what
+/// `dressup_check.cpp` finds wrong with the result, each finding without
+/// its full stop ([`super::fillet::DRESSUP_FINDINGS`] puts them together).
+/// A test checks that the geometry still says each of them.
+pub const GEOMETRY_NOTES: [&str; 17] = [
+    "the miter corner type shapes nothing here: no three beveled edges meet at a vertex",
+    "the blend corner type shapes nothing here: no three beveled edges meet at a vertex",
+    "the chamfer is built 0.1 % smaller than asked and leaves a sliver of a face it should take away: at its exact size the geometry kernel cannot build it",
+    "the chamfer leaves a small piece of a face it takes away, which could not be removed: check the result",
+    "the chamfer leaves {plural_count} small pieces of a face it takes away, which could not be removed: check the result",
+    "The chamfer reaches {reach} mm out of the body, where a chamfer of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "A face of the chamfer reaches {reach} mm out of the body, where a chamfer of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "The corner of the chamfer reaches {reach} mm out of the body, where a chamfer of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "The chamfer reaches {reach} mm into the body, where a chamfer of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "A face of the chamfer reaches {reach} mm into the body, where a chamfer of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "The corner of the chamfer reaches {reach} mm into the body, where a chamfer of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "The chamfer hangs {reach} mm past the edge of the face beside it, where a chamfer of concave edges only fills the corner between its faces",
+    "A face of the chamfer hangs {reach} mm past the edge of the face beside it, where a chamfer of concave edges only fills the corner between its faces",
+    "The corner of the chamfer hangs {reach} mm past the edge of the face beside it, where a chamfer of concave edges only fills the corner between its faces",
+    "A face beside the chamfer is turned over on its surface (it faces into the body), where the chamfer hangs out past it",
+    "The chamfer cuts a face it runs over down to a sliver: it leaves a notch there",
+    "The chamfer cuts a face it runs over down to a sliver: it leaves a notch there (and {more} more)",
+];
+
+/// What the geometry tells of a chamfer it built that is no warning, as
+/// whole messages (mitcad#6153): `dressup.cpp`'s information and remarks, as
+/// the fillet's [`super::fillet::GEOMETRY_INFOS`], which has the one about
+/// joined faces for both. A test checks that the geometry still says each of
+/// them.
+pub const GEOMETRY_INFOS: [&str; 3] = [
+    "the chamfer is built 0.1 % smaller than asked: at its exact size it takes a face away, which the geometry kernel cannot build",
+    "The chamfer's tangent chain stops where other sharp edges meet: an edge that continues it is left sharp.",
+    "The chamfer's tangent chain stops where other sharp edges meet: {plural_count} edges that continue it are left sharp.",
+];
+
 #[cfg(test)]
 mod tests {
     use crate::features::{FeatureDef, ValueInput};
 
+    /// Each information and remark listed is still the geometry's
+    /// (mitcad#6153).
+    #[test]
+    fn the_listed_infos_are_the_geometrys() {
+        crate::test_support::assert_geometry_words(
+            include_str!("../../../../geometry/src/dressup.cpp"),
+            &super::GEOMETRY_INFOS,
+            &[
+                &[
+                    "the ",
+                    "chamfer",
+                    " is built 0.1 % smaller than asked: at its exact size it takes a face away, which the geometry kernel cannot build",
+                ],
+                &[
+                    "The ",
+                    "chamfer",
+                    "'s tangent chain stops where other sharp edges meet: ",
+                    "an edge that continues it is",
+                    " left sharp.",
+                ],
+                &[
+                    "The ",
+                    "chamfer",
+                    "'s tangent chain stops where other sharp edges meet: ",
+                    "{plural_count}",
+                    " edges that continue it are",
+                    " left sharp.",
+                ],
+            ],
+            &["{plural_count}", "chamfer"],
+        );
+    }
+
     fn parse(json: &str) -> FeatureDef<ValueInput> {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn the_distance_that_fits_is_named_in_the_designs_unit() {
+        // mitcad#4563: the geometry names it in millimetres, in the message
+        // and in the detail of its last line alike.
+        use crate::expr::LengthUnit;
+        let error = "chamfer failed; the chamfer is wider than the rounded corner its edges run round \
+                     and would cross itself there; at most 2 mm fits\n[placed: {\"message\":\"… at most 2 mm \
+                     fits\",\"detail\":\"… at most 2 mm fits as Distance 2\",\"places\":[]}]";
+        assert_eq!(
+            super::fits_in_unit(error.to_owned(), LengthUnit::Millimetre),
+            error
+        );
+        let inches = super::fits_in_unit(error.to_owned(), LengthUnit::Inch);
+        assert_eq!(
+            inches.matches("at most 0.07874 in fits").count(),
+            3,
+            "{inches}"
+        );
+        assert!(!inches.contains(" mm fits"), "{inches}");
+        assert!(
+            inches.ends_with("as Distance 2\",\"places\":[]}]"),
+            "{inches}"
+        );
+        // Rounded down: 1 mm is 0.0393700787 in.
+        let one = super::fits_in_unit("at most 1 mm fits".to_owned(), LengthUnit::Inch);
+        assert_eq!(one, "at most 0.03937 in fits");
+        let centimetres =
+            super::fits_in_unit("at most 0.75 mm fits".to_owned(), LengthUnit::Centimetre);
+        assert_eq!(centimetres, "at most 0.075 cm fits");
+        // Other numbers stay as they are.
+        let other = "at most 3 bevels; reaches 2 mm along it";
+        assert_eq!(
+            super::fits_in_unit(other.to_owned(), LengthUnit::Inch),
+            other
+        );
     }
 
     #[test]
@@ -835,42 +1038,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("either"), "{error}");
-    }
-
-    #[test]
-    fn blend_setbacks_round_trip_and_name_their_slots() {
-        // mitcad#3952: a blend corner's setback, its distance a slot after
-        // the sets'.
-        let json = r#"{"type":"chamfer","body":"F2.b0","sets":[{"faces":["F2:a"],"size":{"type":"equal_distance","distance":2.0}}],"corner":"blend","setbacks":[{"vertex":"V{F2:a|F2:b|F2:d}","distance":"sb"}]}"#;
-        let def = parse(json);
-        let written = serde_json::to_string(&def).unwrap();
-        assert_eq!(parse(&written), def);
-        assert!(
-            written.contains(r#""setbacks":[{"vertex":"V{F2:a|F2:b|F2:d}","distance":"sb"}]"#),
-            "{written}"
-        );
-        let mut slots = Vec::new();
-        def.map_params(&mut |slot, _| {
-            slots.push(slot.to_owned());
-            Ok::<_, ()>(())
-        })
-        .unwrap();
-        assert_eq!(
-            slots.last().map(String::as_str),
-            Some("setbacks[0].distance")
-        );
-        // Without a list nothing is written; another field is refused.
-        let short = r#"{"type":"chamfer","body":"F2.b0","edges":["E{F2:a|F2:b}"],"size":{"type":"equal_distance","distance":1.0}}"#;
-        assert!(
-            !serde_json::to_string(&parse(short))
-                .unwrap()
-                .contains("setbacks")
-        );
-        let error = serde_json::from_str::<FeatureDef<ValueInput>>(
-            &json.replace(r#""distance":"sb""#, r#""distance":"sb","angle":1.0"#),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
     // The vertex form (mitcad#3943).

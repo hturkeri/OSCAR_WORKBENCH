@@ -12,216 +12,29 @@
 //! sketch can let it follow a parameter
 //! ([`crate::def::SketchDef::conic_rhos`]).
 //!
+//! A pattern's copies of a conic and its mirror image
+//! ([`crate::def::SketchDef::conic_links`]) have their original's Rho
+//! (mitcad#6468): set on any of them it is set on the original, and each
+//! solve gives it to the copies.
+//!
 //! A piece of a conic is again a conic on the same curve: the piece's end
 //! tangents meet at a new apex and it has a Rho of its own ([`piece`]).
-//! That is how Trim, Break, Split and Extend keep a conic.
+//! That is how Trim, Break, Split and Extend keep a conic. The curve, its
+//! pieces and its checks are in `mitcad-geom2d` (mitcad#4730), re-exported
+//! here; the tool and Rho stay with the sketch.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::def::SketchDef;
 use crate::edit::{PointInput, SketchEdit};
-use crate::geometry::{Nurbs, P2, add, cross, dist, norm, scale, sub};
 use crate::ids::EntityUid;
+use crate::parameters::Parameters;
 use crate::values::ValueInput;
-use crate::{ConicRho, Entity, EntityKind};
+use crate::{ConicRho, ConstraintKind, ConstraintUid, Entity, EntityKind, Ref};
 use mitcad_expr::Unit;
 use mitcad_model_base::internal::values::resolve_value_as;
 
-/// Rho a conic tool starts with: a parabola.
-pub const DEFAULT_RHO: f64 = 0.5;
-
-/// The middle weight of a conic of `rho`: `rho / (1 - rho)`.
-pub fn weight(rho: f64) -> f64 {
-    rho / (1.0 - rho)
-}
-
-/// The Rho of a conic whose middle weight (with end weights 1) is `w`.
-pub fn rho_of_weight(w: f64) -> f64 {
-    w / (1.0 + w)
-}
-
-/// Refuses a Rho outside the open range (0, 1), in words.
-pub fn check_rho(rho: f64) -> Result<(), String> {
-    if rho.is_finite() && rho > 0.0 && rho < 1.0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "Rho must be between 0 and 1 (0.5 a parabola, less an ellipse, more a hyperbola), got {rho}"
-        ))
-    }
-}
-
-/// Refuses the points of a conic that make none: two of them at one place,
-/// or the apex on the line through the ends (the end tangents then do not
-/// meet in a shoulder).
-pub fn check_points(start: P2, end: P2, apex: P2) -> Result<(), String> {
-    let tolerance = 1e-9;
-    if dist(start, end) <= tolerance {
-        return Err("the conic's start and end are at the same place".to_owned());
-    }
-    if dist(start, apex) <= tolerance || dist(end, apex) <= tolerance {
-        return Err("the conic's shoulder is at one of its ends".to_owned());
-    }
-    let chord = sub(end, start);
-    let offset = cross(chord, sub(apex, start)).abs() / norm(chord);
-    if offset <= tolerance * norm(chord).max(1.0) {
-        return Err("the conic's shoulder is on the line through its ends".to_owned());
-    }
-    Ok(())
-}
-
-/// [`check_points`] and [`check_rho`].
-pub fn check(start: P2, end: P2, apex: P2, rho: f64) -> Result<(), String> {
-    check_rho(rho)?;
-    check_points(start, end, apex)
-}
-
-/// The conic as a rational quadratic B-spline (one Bezier span on [0, 1]).
-pub fn nurbs(start: P2, apex: P2, end: P2, rho: f64) -> Nurbs {
-    Nurbs {
-        degree: 2,
-        control: vec![start, apex, end],
-        weights: vec![1.0, weight(rho), 1.0],
-        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-    }
-}
-
-/// The point of the conic at parameter `t` (any real `t` where the curve's
-/// denominator is not zero: the conic's own continuation outside [0, 1]).
-pub fn point(start: P2, apex: P2, end: P2, rho: f64, t: f64) -> Option<P2> {
-    let w = weight(rho);
-    let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t);
-    let d = b0 + b1 + b2;
-    if d.abs() <= 1e-15 {
-        return None;
-    }
-    Some(scale(
-        add(add(scale(start, b0), scale(apex, b1)), scale(end, b2)),
-        1.0 / d,
-    ))
-}
-
-/// A conic by its points and Rho.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ConicPiece {
-    pub start: P2,
-    pub apex: P2,
-    pub end: P2,
-    pub rho: f64,
-}
-
-impl ConicPiece {
-    /// The conic a solved curve is: one rational quadratic Bezier span on
-    /// [0, 1] (as the solve makes a conic), its middle weight scaled to end
-    /// weights 1. None for any other curve.
-    pub fn of_curve(curve: &crate::geometry::Curve2) -> Option<Self> {
-        let crate::geometry::Curve2::Nurbs(n) = curve else {
-            return None;
-        };
-        if n.degree != 2 || n.control.len() != 3 || n.domain() != (0.0, 1.0) {
-            return None;
-        }
-        let w = |i: usize| n.weights.get(i).copied().unwrap_or(1.0);
-        let middle = w(1) / (w(0) * w(2)).sqrt();
-        Some(Self {
-            start: n.control[0],
-            apex: n.control[1],
-            end: n.control[2],
-            rho: rho_of_weight(middle),
-        })
-    }
-
-    /// [`piece`] of this conic.
-    pub fn piece(&self, t0: f64, t1: f64) -> Option<Self> {
-        piece(self.start, self.apex, self.end, self.rho, t0, t1)
-    }
-
-    /// [`point`] of this conic.
-    pub fn point(&self, t: f64) -> Option<P2> {
-        point(self.start, self.apex, self.end, self.rho, t)
-    }
-
-    /// The conic as a curve.
-    pub fn curve(&self) -> crate::geometry::Curve2 {
-        crate::geometry::Curve2::Nurbs(nurbs(self.start, self.apex, self.end, self.rho))
-    }
-}
-
-/// The piece of the conic between parameters `t0 < t1` as a conic of its
-/// own on the same curve: its ends the conic's points there, its apex where
-/// its end tangents meet, its own Rho. The parameters may lie outside
-/// [0, 1] (the conic's own continuation, for Extend). None where the piece
-/// is no conic with a shoulder between its ends: it reaches the curve's
-/// asymptote (a hyperbola) or turns through half an ellipse or more.
-pub fn piece(start: P2, apex: P2, end: P2, rho: f64, t0: f64, t1: f64) -> Option<ConicPiece> {
-    if t1 - t0 <= 1e-12 {
-        return None;
-    }
-    let w = weight(rho);
-    // Homogeneous control points (x w, y w, w) and their blossom.
-    let q = [
-        [start[0], start[1], 1.0],
-        [apex[0] * w, apex[1] * w, w],
-        [end[0], end[1], 1.0],
-    ];
-    let blossom = |u: f64, v: f64| -> [f64; 3] {
-        let c0 = (1.0 - u) * (1.0 - v);
-        let c1 = (1.0 - u) * v + u * (1.0 - v);
-        let c2 = u * v;
-        let mut out = [0.0; 3];
-        for (k, o) in out.iter_mut().enumerate() {
-            *o = c0 * q[0][k] + c1 * q[1][k] + c2 * q[2][k];
-        }
-        out
-    };
-    let (a, m, b) = (blossom(t0, t0), blossom(t0, t1), blossom(t1, t1));
-    // The end weights are the curve's denominators there: positive on a
-    // piece without an asymptote. The middle one, scaled to end weights 1,
-    // must be positive for the end tangents to meet ahead of both ends.
-    if a[2] <= 1e-12 || b[2] <= 1e-12 || m[2] <= 1e-12 {
-        return None;
-    }
-    let w_piece = m[2] / (a[2] * b[2]).sqrt();
-    let piece = ConicPiece {
-        start: [a[0] / a[2], a[1] / a[2]],
-        apex: [m[0] / m[2], m[1] / m[2]],
-        end: [b[0] / b[2], b[1] / b[2]],
-        rho: rho_of_weight(w_piece),
-    };
-    check(piece.start, piece.end, piece.apex, piece.rho)
-        .ok()
-        .map(|_| piece)
-}
-
-/// The parameter of the conic at `p`, a point of the curve or of its
-/// continuation (near it), by Newton's method on the distance from a
-/// sampled start, also outside [0, 1] within `[lo, hi]`.
-pub fn parameter_of(start: P2, apex: P2, end: P2, rho: f64, p: P2, lo: f64, hi: f64) -> f64 {
-    let at = |t: f64| point(start, apex, end, rho, t);
-    let mut best = (0.0, f64::INFINITY);
-    let steps = 400;
-    for i in 0..=steps {
-        let t = lo + (hi - lo) * i as f64 / steps as f64;
-        if let Some(q) = at(t) {
-            let d = dist(q, p);
-            if d < best.1 {
-                best = (t, d);
-            }
-        }
-    }
-    // Refine by golden-section on the distance around the best sample.
-    let h = (hi - lo) / steps as f64;
-    let (mut a, mut b) = ((best.0 - h).max(lo), (best.0 + h).min(hi));
-    let g = 0.5 * (5f64.sqrt() - 1.0);
-    let d = |t: f64| at(t).map_or(f64::INFINITY, |q| dist(q, p));
-    for _ in 0..100 {
-        let c = b - g * (b - a);
-        let e = a + g * (b - a);
-        if d(c) < d(e) {
-            b = e;
-        } else {
-            a = c;
-        }
-    }
-    0.5 * (a + b)
-}
+pub use mitcad_geom2d::conic::*;
 
 // The Conic Curve tool and its Rho (`sketch.conic`, `sketch.set_rho`).
 impl SketchEdit<'_> {
@@ -278,14 +91,17 @@ impl SketchEdit<'_> {
     /// parameter's name or an expression of parameters, which the conic
     /// then follows (as its own parameter, slot `conics[c5].rho`, for an
     /// expression). An empty name stops it following a parameter; it keeps
-    /// the value it has. Refused in words for a value outside (0, 1).
+    /// the value it has. Refused in words for a value outside (0, 1). A
+    /// pattern's or a mirror's copy has its original's Rho: the original's
+    /// is set, and all of them take it (mitcad#6468).
     pub fn set_conic_rho(&mut self, id: EntityUid, rho: &ValueInput) -> Result<(), String> {
+        let id = self.def.conic_original(id);
         let current = match self.def.entity(id).map(|e| &e.kind) {
             Some(EntityKind::Conic { rho, .. }) => *rho,
-            Some(other) => {
+            Some(_) => {
                 return Err(crate::said(
                     "only a conic has a Rho",
-                    format!("c{} is a {}, not a conic", id.0, other.type_name()),
+                    format!("c{} is not a conic", id.0),
                 ));
             }
             None => return Err(format!("curve c{} does not exist", id.0)),
@@ -333,167 +149,134 @@ impl SketchEdit<'_> {
         if let Some(EntityKind::Conic { rho, .. }) = self.def.entity_mut(id).map(|e| &mut e.kind) {
             *rho = value;
         }
+        let copied = self.def.conic_sources();
+        follow_originals(&copied, &mut self.def.entities);
         Ok(())
+    }
+
+    /// Ends the links of the mirrored conics whose symmetry `gone` takes
+    /// away (constraints about to be removed): a Symmetry between a point
+    /// of the copy and a point of its original. The copy keeps its Rho.
+    pub(crate) fn unlink_conics(&mut self, gone: &BTreeSet<ConstraintUid>) {
+        if self.def.conic_links.is_empty() {
+            return;
+        }
+        let pairs: Vec<(EntityUid, EntityUid)> = self
+            .def
+            .constraints
+            .iter()
+            .filter(|c| gone.contains(&c.id))
+            .filter_map(|c| match &c.kind {
+                ConstraintKind::Symmetric {
+                    a: Ref::Point(a),
+                    b: Ref::Point(b),
+                    ..
+                } => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        let mut links = std::mem::take(&mut self.def.conic_links);
+        links.retain(|l| {
+            let points = |id: EntityUid| {
+                let e = self.def.entity(id);
+                e.map(|e| e.kind.points()).unwrap_or_default()
+            };
+            let (copy, of) = (points(l.curve), points(l.of));
+            !pairs.iter().any(|(a, b)| {
+                (of.contains(a) && copy.contains(b)) || (of.contains(b) && copy.contains(a))
+            })
+        });
+        self.def.conic_links = links;
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::geometry::Curve2;
+// The copies of a conic and their originals (mitcad#6468).
 
-    const S: P2 = [0.0, 0.0];
-    const A: P2 = [10.0, 10.0];
-    const E: P2 = [20.0, 0.0];
-
-    fn curve(rho: f64) -> Curve2 {
-        Curve2::Nurbs(nurbs(S, A, E, rho))
-    }
-
-    /// The implicit conic through the five points `pts`, its coefficients
-    /// (a x² + b xy + c y² + d x + e y + f) with a = 1 (the conics of these
-    /// tests, symmetric about x = 10, all have an x² term; they pass
-    /// through the origin, so f is no coefficient to scale by).
-    fn fit(pts: &[P2]) -> [f64; 6] {
-        // b xy + c y² + d x + e y + f = -x², by Gauss-Jordan elimination.
-        let mut m: Vec<[f64; 6]> = pts
+impl<P> SketchDef<P> {
+    /// The original of each conic that is a pattern's copy or a mirror
+    /// image, by the copy; empty for a sketch without such conics.
+    pub fn conic_sources(&self) -> BTreeMap<EntityUid, EntityUid> {
+        let conics: BTreeSet<EntityUid> = self
+            .entities
             .iter()
-            .map(|p| [p[0] * p[1], p[1] * p[1], p[0], p[1], 1.0, -p[0] * p[0]])
+            .filter(|e| matches!(e.kind, EntityKind::Conic { .. }))
+            .map(|e| e.id)
             .collect();
-        for col in 0..5 {
-            let pivot = (col..5)
-                .max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))
-                .unwrap();
-            m.swap(col, pivot);
-            let lead = m[col];
-            for (row, r) in m.iter_mut().enumerate() {
-                if row != col {
-                    let f = r[col] / lead[col];
-                    for (x, l) in r.iter_mut().zip(lead) {
-                        *x -= f * l;
-                    }
-                }
+        if conics.len() < 2 {
+            return BTreeMap::new();
+        }
+        let mirrored = self.conic_links.iter().map(|l| (l.curve, l.of));
+        let patterned = self
+            .patterns
+            .iter()
+            .flat_map(|p| &p.copies)
+            .flat_map(|c| &c.entities)
+            .map(|(original, copy)| (copy.uid(), original.uid()));
+        mirrored
+            .chain(patterned)
+            .filter(|(copy, of)| copy != of && conics.contains(copy) && conics.contains(of))
+            .collect()
+    }
+
+    /// The conic whose Rho a conic has: a copy's original, through copies
+    /// of copies; any other curve itself.
+    pub fn conic_original(&self, curve: EntityUid) -> EntityUid {
+        original_of(&self.conic_sources(), curve)
+    }
+}
+
+impl SketchDef {
+    /// The conics' stored Rho as their parameters have it now, where that
+    /// is valid, and their copies': a changed parameter runs no edit of the
+    /// sketch, which stores it.
+    pub fn refresh_conic_rhos(&mut self, params: &Parameters) {
+        for i in 0..self.conic_rhos.len() {
+            let (curve, param) = (self.conic_rhos[i].curve, self.conic_rhos[i].value);
+            let Some(value) = params.value(param).filter(|v| check_rho(*v).is_ok()) else {
+                continue;
+            };
+            if let Some(EntityKind::Conic { rho, .. }) = self.entity_mut(curve).map(|e| &mut e.kind)
+            {
+                *rho = value;
             }
         }
-        let mut c = [1.0; 6];
-        for (i, r) in m.iter().enumerate() {
-            c[i + 1] = r[5] / r[i];
-        }
-        c
+        let copied = self.conic_sources();
+        follow_originals(&copied, &mut self.entities);
     }
+}
 
-    fn kind(c: &[f64; 6]) -> f64 {
-        // The discriminant b² - 4ac: zero a parabola, negative an ellipse,
-        // positive a hyperbola (relative to the size of the terms).
-        (c[1] * c[1] - 4.0 * c[0] * c[2]) / (c[0].abs() + c[1].abs() + c[2].abs()).powi(2)
-    }
-
-    /// Rho 0.5 is a parabola: its sampled points satisfy the parabola
-    /// through the ends with its axis along the apex's direction, here
-    /// y = x (20 - x) / 20, within 1e-6 mm; 0.3 and 0.7 are an elliptical
-    /// and a hyperbolic arc.
-    #[test]
-    fn rho_chooses_parabola_ellipse_and_hyperbola() {
-        let c = curve(0.5);
-        for i in 0..=50 {
-            let p = c.point(i as f64 / 50.0);
-            let y = p[0] * (20.0 - p[0]) / 20.0;
-            assert!((p[1] - y).abs() < 1e-6, "{p:?}");
-        }
-        let five = |rho: f64| {
-            let c = curve(rho);
-            let pts: Vec<P2> = [0.05, 0.25, 0.5, 0.7, 0.95]
-                .iter()
-                .map(|t| c.point(*t))
-                .collect();
-            let coefficients = fit(&pts);
-            // Every other sample is on that conic too.
-            for i in 0..=40 {
-                let p = c.point(i as f64 / 40.0);
-                let v = coefficients[0] * p[0] * p[0]
-                    + coefficients[1] * p[0] * p[1]
-                    + coefficients[2] * p[1] * p[1]
-                    + coefficients[3] * p[0]
-                    + coefficients[4] * p[1]
-                    + coefficients[5];
-                assert!(v.abs() < 1e-6, "rho {rho}: {v}");
-            }
-            kind(&coefficients)
-        };
-        assert!(five(0.3) < -1e-6, "an ellipse");
-        assert!(five(0.7) > 1e-6, "a hyperbola");
-    }
-
-    /// The end tangents run through the apex.
-    #[test]
-    fn end_tangents_pass_through_the_apex() {
-        for rho in [0.2, 0.5, 0.8] {
-            let c = curve(rho);
-            let [p0, d0, _] = c.eval(0.0);
-            let [p1, d1, _] = c.eval(1.0);
-            assert!(cross(d0, sub(A, p0)).abs() < 1e-9 * norm(d0));
-            assert!(cross(d1, sub(A, p1)).abs() < 1e-9 * norm(d1));
-            assert!(crate::geometry::dot(d0, sub(A, p0)) > 0.0);
-            assert!(crate::geometry::dot(d1, sub(p1, A)) > 0.0);
+/// The original at the end of a copy's chain in `sources` (copy to
+/// original).
+fn original_of(sources: &BTreeMap<EntityUid, EntityUid>, curve: EntityUid) -> EntityUid {
+    let mut at = curve;
+    // No longer than the copies there are, should a file's go in a circle.
+    for _ in 0..sources.len() {
+        match sources.get(&at) {
+            Some(of) => at = *of,
+            None => break,
         }
     }
+    at
+}
 
-    /// A piece is a conic on the same curve.
-    #[test]
-    fn a_piece_is_a_conic_on_the_same_curve() {
-        for rho in [0.3, 0.5, 0.7] {
-            let whole = curve(rho);
-            let p = piece(S, A, E, rho, 0.2, 0.65).expect("a piece");
-            let part = Curve2::Nurbs(nurbs(p.start, p.apex, p.end, p.rho));
-            for i in 0..=30 {
-                let q = part.point(i as f64 / 30.0);
-                let (_, d) = whole.closest(q);
-                assert!(d < 1e-6, "rho {rho}: {d}");
-            }
-            assert!(dist(p.start, whole.point(0.2)) < 1e-9);
-            assert!(dist(p.end, whole.point(0.65)) < 1e-9);
-            // The whole range gives the conic back.
-            let same = piece(S, A, E, rho, 0.0, 1.0).unwrap();
-            assert!((same.rho - rho).abs() < 1e-12);
-            assert!(dist(same.apex, A) < 1e-9);
+/// Gives each copy in `sources` ([`SketchDef::conic_sources`]) its
+/// original's Rho.
+pub(crate) fn follow_originals(sources: &BTreeMap<EntityUid, EntityUid>, entities: &mut [Entity]) {
+    if sources.is_empty() {
+        return;
+    }
+    let rhos: BTreeMap<EntityUid, f64> = entities
+        .iter()
+        .filter_map(|e| match e.kind {
+            EntityKind::Conic { rho, .. } => Some((e.id, rho)),
+            _ => None,
+        })
+        .collect();
+    for e in entities.iter_mut().filter(|e| sources.contains_key(&e.id)) {
+        if let EntityKind::Conic { rho, .. } = &mut e.kind
+            && let Some(own) = rhos.get(&original_of(sources, e.id))
+        {
+            *rho = *own;
         }
-    }
-
-    /// Extending along the conic's own continuation, as far as it has a
-    /// shoulder.
-    #[test]
-    fn extension_follows_the_curve() {
-        let p = piece(S, A, E, 0.5, 0.0, 1.3).expect("a longer parabola");
-        let longer = Curve2::Nurbs(nurbs(p.start, p.apex, p.end, p.rho));
-        for i in 0..=30 {
-            let q = longer.point(i as f64 / 30.0);
-            let y = q[0] * (20.0 - q[0]) / 20.0;
-            assert!((q[1] - y).abs() < 1e-6, "{q:?}");
-        }
-        // A hyperbola stops short of its asymptote.
-        assert!(piece(S, A, E, 0.9, 0.0, 50.0).is_none());
-    }
-
-    #[test]
-    fn refusals_are_in_words() {
-        assert!(check_rho(0.0).unwrap_err().contains("between 0 and 1"));
-        assert!(check_rho(1.0).is_err());
-        assert!(check_rho(f64::NAN).is_err());
-        assert!(check_points(S, S, A).unwrap_err().contains("same place"));
-        assert!(check_points(S, E, S).unwrap_err().contains("shoulder"));
-        assert!(
-            check_points(S, E, [5.0, 0.0])
-                .unwrap_err()
-                .contains("line through its ends")
-        );
-        assert!(check(S, E, A, 0.5).is_ok());
-    }
-
-    #[test]
-    fn parameters_are_found_back() {
-        let t = parameter_of(S, A, E, 0.4, point(S, A, E, 0.4, 0.37).unwrap(), 0.0, 1.0);
-        assert!((t - 0.37).abs() < 1e-7, "{t}");
-        let t = parameter_of(S, A, E, 0.5, point(S, A, E, 0.5, 1.2).unwrap(), -1.0, 2.0);
-        assert!((t - 1.2).abs() < 1e-7, "{t}");
     }
 }

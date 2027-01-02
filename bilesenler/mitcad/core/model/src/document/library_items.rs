@@ -17,14 +17,19 @@
 //!   a hand) changed since is marked `changed`, until the design takes the
 //!   change (`update_from_print_library`) or keeps its own values
 //!   (`decline_print_library_update`, remembered per library version).
+//! - **Changed here**: a copy's row lists the settings in which it differs
+//!   from the library's item as it is now (`changes`, mitcad#7111,
+//!   `library_changes.rs`), declined or not.
 //! - **Chosen in one step**: choosing a library's item for a body, a
 //!   component or the design's printer and process copies it in, or
 //!   reuses the design's copy, in the same undo step as the choice.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use super::library_changes::library_changes;
 use super::{DocState, Document, ModelError, invalid};
 use crate::appearance::{Appearance, library_appearance};
 use crate::ids::ComponentUid;
@@ -56,7 +61,8 @@ pub fn writable_library(text: &str) -> Result<LibraryKind, ModelError> {
 }
 
 /// An item of a library by kind and id.
-pub(crate) fn library_item<'a>(
+#[doc(hidden)]
+pub fn library_item<'a>(
     libraries: &'a Libraries,
     library: LibraryKind,
     kind: ItemKind,
@@ -72,10 +78,8 @@ pub(crate) fn library_item<'a>(
 }
 
 /// The folder of the user's or the project's library.
-pub(crate) fn library_folder(
-    libraries: &Libraries,
-    library: LibraryKind,
-) -> Result<PathBuf, ModelError> {
+#[doc(hidden)]
+pub fn library_folder(libraries: &Libraries, library: LibraryKind) -> Result<PathBuf, ModelError> {
     if library == LibraryKind::Base {
         return Err(invalid(
             "the base library is MitCad's component library: save to the user's or the project's",
@@ -98,10 +102,12 @@ pub(crate) fn library_folder(
 /// what the other side left: a file another design saved since stays as
 /// it is.
 #[derive(Clone, Debug)]
-pub(crate) struct FileWrite {
+#[doc(hidden)]
+pub struct FileWrite {
     path: PathBuf,
     before: Option<Vec<u8>>,
     after: Option<Vec<u8>>,
+    reviewed: bool,
 }
 
 impl FileWrite {
@@ -113,18 +119,60 @@ impl FileWrite {
             path,
             before,
             after,
+            reviewed: false,
         }
     }
 
+    /// An edit based on a snapshot of the item's content. Keep the actual
+    /// bytes for Undo, including any formatting from outside MitCad.
+    #[doc(hidden)]
+    pub fn reviewed_item(
+        path: PathBuf,
+        relative: &str,
+        expected: &ItemData,
+        edited: &ItemData,
+    ) -> Result<Self, ModelError> {
+        let before = std::fs::read(&path).map_err(|_| reviewed_file_changed())?;
+        if crate::print_library::parse_item(relative, &before).as_ref() != Ok(expected) {
+            return Err(reviewed_file_changed());
+        }
+        Ok(Self {
+            path,
+            before: Some(before),
+            after: Some(edited.text().into_bytes()),
+            reviewed: true,
+        })
+    }
+
     /// Writing an item's file into a library folder, at the item's place.
-    pub(super) fn item(folder: &Path, data: &ItemData) -> Self {
+    #[doc(hidden)]
+    pub fn item(folder: &Path, data: &ItemData) -> Self {
         let path = folder.join(crate::print_library::item_path(data.kind(), data.id()));
         Self::new(path, Some(data.text().into_bytes()))
     }
 
-    pub(super) fn path(&self) -> &Path {
+    #[doc(hidden)]
+    pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+/// Writes a file whole or not at all (mitcad#4520): the content goes into a
+/// file beside it, which then replaces it, so that a failed write leaves
+/// the file as it was.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{name}.mitcad-write"));
+    if let Err(error) = std::fs::write(&temporary, bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
 }
 
 /// Puts a file's content in place, or removes the file (None).
@@ -135,7 +183,7 @@ fn put_file(path: &Path, content: Option<&[u8]>) -> Result<(), ModelError> {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| invalid(format!("cannot make {}: {e}", parent.display())))?;
             }
-            std::fs::write(path, bytes)
+            write_atomic(path, bytes)
                 .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
         }
         None => match std::fs::remove_file(path) {
@@ -162,6 +210,16 @@ fn sides(file: &FileWrite, back: bool) -> (&Option<Vec<u8>>, &Option<Vec<u8>>) {
 /// content after). A file that no longer holds the other side's content
 /// is left as it is. On an error the files written go back.
 pub(super) fn write_files(files: &[FileWrite], back: bool) -> Result<(), ModelError> {
+    write_file_changes(files, back, false)
+}
+
+fn reviewed_file_changed() -> ModelError {
+    invalid(
+        "the print settings changed since the review; reopen Import Presets to review them again",
+    )
+}
+
+fn write_file_changes(files: &[FileWrite], back: bool, initial: bool) -> Result<(), ModelError> {
     let order: Vec<&FileWrite> = if back {
         files.iter().rev().collect()
     } else {
@@ -170,10 +228,14 @@ pub(super) fn write_files(files: &[FileWrite], back: bool) -> Result<(), ModelEr
     let mut done: Vec<&FileWrite> = Vec::new();
     for file in order {
         let (from, to) = sides(file, back);
-        if std::fs::read(&file.path).ok() != *from {
+        let write = if std::fs::read(&file.path).ok() == *from {
+            put_file(&file.path, to.as_deref())
+        } else if initial && file.reviewed {
+            Err(reviewed_file_changed())
+        } else {
             continue;
-        }
-        if let Err(error) = put_file(&file.path, to.as_deref()) {
+        };
+        if let Err(error) = write {
             for written in done.iter().rev() {
                 let (from, _) = sides(written, back);
                 let _ = put_file(&written.path, from.as_deref());
@@ -192,7 +254,8 @@ fn copied_from(origin: Option<&material::MaterialOrigin>, library: LibraryKind, 
 
 /// `name`, else `name 2`, `name 3`, ... the first that `taken` does not
 /// hold.
-pub(super) fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+#[doc(hidden)]
+pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(name) {
         return name.to_owned();
     }
@@ -283,7 +346,8 @@ fn item_appearances(
 
 impl DocState {
     /// The ids of the design's copies of a library's item.
-    pub(crate) fn copies_of(&self, library: LibraryKind, kind: ItemKind, id: &str) -> Vec<String> {
+    #[doc(hidden)]
+    pub fn copies_of(&self, library: LibraryKind, kind: ItemKind, id: &str) -> Vec<String> {
         match kind {
             ItemKind::Material => self
                 .materials
@@ -342,6 +406,7 @@ impl<K: Kernel> Document<K> {
     ) -> Result<T, ModelError> {
         let depth = self.undo.len();
         let redo = self.redo.clone();
+        let poses = self.pose_history.clone();
         match edit(self) {
             Ok(value) => {
                 if self.undo.len() > depth + 1 {
@@ -360,10 +425,11 @@ impl<K: Kernel> Document<K> {
                     let _ = write_files(&files, true);
                     self.undo.truncate(depth + 1);
                     let step = self.undo.pop().expect("the first step");
-                    self.state = step.state;
+                    self.state = Arc::unwrap_or_clone(step.state);
                     self.revision = step.revision;
                     self.redo = redo;
-                    self.preview = None;
+                    self.pose_history.go_back_to(poses);
+                    self.clear_preview();
                 }
                 Err(error)
             }
@@ -373,13 +439,14 @@ impl<K: Kernel> Document<K> {
     /// Writes library files and makes `edit` one undo step named `label`
     /// (mitcad#655): undo writes the files back, redo writes them again.
     /// When the design refuses the edit, the files go back.
-    pub(super) fn with_files<T>(
+    #[doc(hidden)]
+    pub fn with_files<T>(
         &mut self,
         label: String,
         files: Vec<FileWrite>,
         edit: impl FnOnce(&mut DocState) -> Result<T, ModelError>,
     ) -> Result<T, ModelError> {
-        write_files(&files, false)?;
+        write_file_changes(&files, false, true)?;
         match self.apply_with(move |state| edit(state).map(|value| (label, value, false))) {
             Ok(value) => {
                 if let Some(step) = self.undo.last_mut() {
@@ -448,7 +515,12 @@ impl<K: Kernel> Document<K> {
             if let Some(copy) = &copy {
                 shown.push(copy.clone());
             }
-            others.push(self.item_row(&data, Some(item.library), copy, changed, false));
+            let copied = copy.is_some();
+            let mut row = self.item_row(&data, Some(item.library), copy, changed, false);
+            if copied {
+                row["changes"] = json!(library_changes(&data, &item.data));
+            }
+            others.push(row);
         }
         // The design's items that no row shows: those of a library item
         // that is shadowed now, and those in no library.
@@ -480,7 +552,10 @@ impl<K: Kernel> Document<K> {
                 Some(item) => {
                     let changed = self.library_changed(&id, item);
                     let data = self.shown_data(item, Some(&id));
-                    self.item_row(&data, Some(item.library), Some(id), changed, false)
+                    let mut row =
+                        self.item_row(&data, Some(item.library), Some(id), changed, false);
+                    row["changes"] = json!(library_changes(&data, &item.data));
+                    row
                 }
                 None => self.item_row(&data, None, Some(id), false, false),
             });
@@ -505,7 +580,8 @@ impl<K: Kernel> Document<K> {
     /// The `library_items` query by place (`by_place`, mitcad#1135): the
     /// managers' one list model, each item where it lives and nowhere else.
     /// First every item of the kind the design has (place `design`, a copy
-    /// of a library item too, with its `source` and `changed`), then each
+    /// of a library item too, with its `source`, `changed` and `changes`,
+    /// the settings that differ from it: `library_changes.rs`), then each
     /// library item with its own fields, shadowed ones too (`shadowed`),
     /// the project's, the user's and MitCad's (the built-in materials the
     /// design does not replace first, in their order), each place by name.
@@ -549,6 +625,7 @@ impl<K: Kernel> Document<K> {
                     "id": item.data.id(),
                     "name": item.data.name(),
                 });
+                row["changes"] = json!(library_changes(&data, &item.data));
             }
             design_rows.push(row);
         }
@@ -788,13 +865,12 @@ impl<K: Kernel> Document<K> {
             (None, false) => "design",
         };
         let fields = match data {
-            ItemData::Material { material, .. } => {
-                serde_json::to_value(material).expect("materials serialize")
-            }
+            ItemData::Material { material, .. } => super::materials::material_fields(material),
             ItemData::Profile(profile) => {
                 let mut value = serde_json::to_value(profile).expect("profiles serialize");
                 if let Value::Object(fields) = &mut value {
                     fields.remove("raw");
+                    fields.remove("user_presets");
                 }
                 value
             }
@@ -855,6 +931,19 @@ impl<K: Kernel> Document<K> {
                     json!(used.map_or_else(Vec::new, |id| self.bodies_with_material(id)));
                 row["components"] =
                     json!(used.map_or_else(Vec::new, |id| self.components_with_material(id)));
+                // The other names a material made from the bundled dataset's
+                // European grade is found by (mitcad#7235): its number, its
+                // American counterpart.
+                let names = material
+                    .reference
+                    .as_ref()
+                    .and_then(crate::material_dataset::entry_of)
+                    .and_then(|entry| entry.id.as_deref())
+                    .map(crate::material_dataset::other_names)
+                    .unwrap_or_default();
+                if !names.is_empty() {
+                    row["other_names"] = json!(names);
+                }
             }
             ItemData::Profile(profile) => {
                 let chosen_by = in_design
@@ -963,6 +1052,7 @@ impl<K: Kernel> Document<K> {
                     filament: Default::default(),
                     slicer: Default::default(),
                     variants: Vec::new(),
+                    user_presets: Default::default(),
                     appearances: Vec::new(),
                     based_on: None,
                     class: None,
@@ -970,6 +1060,7 @@ impl<K: Kernel> Document<K> {
                     origin: None,
                     properties: Default::default(),
                     reference: None,
+                    machining: None,
                 },
                 Vec::new(),
             ),
@@ -1081,7 +1172,8 @@ impl<K: Kernel> Document<K> {
     /// those its list names that it does not carry. The design's copies of
     /// the item take the change too, so when it has any, `given` must be
     /// the design's appearance of that id.
-    pub(crate) fn edit_library_material_carrying(
+    #[doc(hidden)]
+    pub fn edit_library_material_carrying(
         &mut self,
         libraries: &Libraries,
         library: LibraryKind,
@@ -1267,6 +1359,7 @@ impl<K: Kernel> Document<K> {
                 // The removed copies' purge volumes set by hand (mitcad#758).
                 for id in &gone {
                     state.drop_purge_overrides_of(id);
+                    state.drop_nozzles_of_material(id);
                 }
                 Ok(())
             },

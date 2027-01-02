@@ -20,17 +20,20 @@ use mitcad_vec3::vec2::{self, perp};
 use mitcad_vec3::vec2::{add as add2, dot as dot2, norm as len2, scale as mul2, sub as sub2};
 use mitcad_vec3::{cross, dot, unit_div as unit};
 
+use super::annotate::ValueText;
 use super::clip::ViewMap;
 use super::def::Annotations;
 use super::hatching::HatchPattern;
 use super::shade::Gradient;
-use super::sheet::{Anchor, Group, Item, Pen, Sheet, text_width};
+use super::sheet::{Anchor, Group, Item, LineWidths, Pen, Sheet, text_width};
 use super::{
-    CutPlane, DrawingOptions, Orientation, P2, Projection, RoundHole, ScaleChoice, SheetSize,
-    Standard, Units, ViewCurve, ViewEdge, ViewEdgeKind, ViewName, ViewProjection, ViewSpec,
-    ViewSpline, scale_text,
+    CutPath, CutPlane, DrawingOptions, Orientation, P2, Projection, RoundHole, ScaleChoice,
+    SheetSize, Standard, Units, ViewCurve, ViewEdge, ViewEdgeKind, ViewName, ViewProjection,
+    ViewSpec, ViewSpline, scale_text,
 };
+use mitcad_model::Tolerance;
 use mitcad_model::datum::Vec3;
+use mitcad_model::drawing::annotate_def::AnnotationColor;
 use mitcad_model::internal::drawing::DIMENSION_TEXT;
 
 /// A view to lay out.
@@ -51,21 +54,39 @@ pub struct HoleInput {
     /// (the `threads` query's `depth`, mitcad#3310); None for a thread over
     /// the whole wall and for a hole without one.
     pub thread_depth: Option<f64>,
+    /// The diameter as the model writes it where its hole feature gives it
+    /// a tolerance (mitcad#8219, `Ø6.6 ±0.1`); None: `Ø` and the diameter.
+    pub size_words: Option<String>,
+}
+
+impl HoleInput {
+    /// Its diameter in words, with its tolerance where it has one.
+    fn size(&self, units: Units) -> String {
+        self.size_words
+            .clone()
+            .unwrap_or_else(|| format!("Ø{}", units.length(self.hole.diameter)))
+    }
 }
 
 /// A dimension of a sketch, in model coordinates, drawn in a view that
-/// looks along its sketch's normal.
+/// looks along its sketch's normal, with its own tolerance if it has one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SketchDimension {
-    /// Between two points, measured along `along` (a sketch axis) or
-    /// aligned with them.
+    /// Between two points, measured along `along` (a sketch axis, or
+    /// across the line a distance or a linear diameter is measured from)
+    /// or aligned with them.
     Linear {
         a: Vec3,
         b: Vec3,
         along: Option<Vec3>,
         text: Option<Vec3>,
         value: f64,
+        /// A linear diameter, written with Ø: `b` is the mirror image of `a`
+        /// across its axis.
+        diameter: bool,
         normal: Vec3,
+        /// Its own tolerance (mitcad#8219).
+        tolerance: Option<Tolerance>,
     },
     /// A circle's or arc's radius or diameter.
     Radial {
@@ -75,7 +96,18 @@ pub enum SketchDimension {
         text: Option<Vec3>,
         value: f64,
         normal: Vec3,
+        /// Its own tolerance (mitcad#8219).
+        tolerance: Option<Tolerance>,
     },
+}
+
+impl SketchDimension {
+    /// Its own tolerance, if it has one (mitcad#8219).
+    pub fn tolerance(&self) -> Option<&Tolerance> {
+        match self {
+            Self::Linear { tolerance, .. } | Self::Radial { tolerance, .. } => tolerance.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -100,6 +132,42 @@ pub struct Composed {
     pub hole_rows: usize,
     pub polygonal: bool,
     pub warnings: Vec<String>,
+    /// The model strokes of the shaded views drawn without their edges
+    /// (mitcad#4621, Edges off): left off `sheet` (the sheet, the PDF, the
+    /// SVG and the print show the faces alone), put back by
+    /// [`Composed::line_work_sheet`] for the DXF and the DWG, which draw no
+    /// shading.
+    pub kept_strokes: Vec<KeptStrokes>,
+}
+
+/// A shaded view's model strokes left off its sheet (mitcad#4621): the id
+/// of its view group, where in the group's items they go and the items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptStrokes {
+    pub group: String,
+    pub at: usize,
+    pub items: Vec<Item>,
+}
+
+impl Composed {
+    /// The sheet as line work (mitcad#4621): `sheet` with the model strokes
+    /// of shaded views drawn without edges back in their view groups, as
+    /// they would be drawn with edges; the DXF's and the DWG's, which leave
+    /// the shading out.
+    pub fn line_work_sheet(&self) -> Sheet {
+        let mut sheet = self.sheet.clone();
+        for kept in &self.kept_strokes {
+            let group = sheet
+                .groups
+                .iter_mut()
+                .find(|g| g.class == "view" && g.id.as_deref() == Some(kept.group.as_str()));
+            if let Some(group) = group {
+                let at = kept.at.min(group.items.len());
+                group.items.splice(at..at, kept.items.iter().cloned());
+            }
+        }
+        sheet
+    }
 }
 
 // Sheet lengths, mm.
@@ -113,10 +181,61 @@ const LABEL_TEXT: f64 = 2.0;
 pub(crate) const ARROW_LENGTH: f64 = 3.0;
 // ISO 129-1: a closed filled arrowhead of 30 degrees.
 const ARROW_HALF_WIDTH: f64 = 0.8;
-pub(crate) const EXTENSION_GAP: f64 = 1.0;
+/// How far an extension line stands off what it starts from unless its
+/// drawing's Extension Line Gap says otherwise (mitcad#4359).
+pub const EXTENSION_GAP: f64 = mitcad_model::drawing::def::EXTENSION_GAP;
 pub(crate) const EXTENSION_BEYOND: f64 = 2.0;
 // How far a dimension's text keeps clear of its line or arc.
 pub(crate) const TEXT_GAP: f64 = 1.0;
+
+/// The sizes a dimension of the 2D drafting is laid out with
+/// (mitcad#4745): its style's DIMASZ, DIMGAP and DIMEXE in paper
+/// millimetres, in force while [`with_dimension_sizes`] lays it out; the
+/// sheets' own sizes ([`ARROW_LENGTH`], [`TEXT_GAP`],
+/// [`EXTENSION_BEYOND`]) at every other time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DimensionSizes {
+    pub arrow: f64,
+    pub text_gap: f64,
+    pub extension_beyond: f64,
+}
+
+thread_local! {
+    static DIMENSION_SIZES: std::cell::Cell<Option<DimensionSizes>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with a drafting dimension's sizes in force on this thread.
+pub(crate) fn with_dimension_sizes<T>(sizes: DimensionSizes, f: impl FnOnce() -> T) -> T {
+    let before = DIMENSION_SIZES.with(|s| s.replace(Some(sizes)));
+    let out = f();
+    DIMENSION_SIZES.with(|s| s.set(before));
+    out
+}
+
+fn dimension_sizes() -> Option<DimensionSizes> {
+    DIMENSION_SIZES.with(std::cell::Cell::get)
+}
+
+/// An arrowhead's length, mm.
+pub(crate) fn arrow_length() -> f64 {
+    dimension_sizes().map_or(ARROW_LENGTH, |s| s.arrow)
+}
+
+/// An arrowhead's half width: 30 degrees whatever its length.
+fn arrow_half_width() -> f64 {
+    ARROW_HALF_WIDTH * arrow_length() / ARROW_LENGTH
+}
+
+/// How far an extension line runs past its dimension line, mm.
+pub(crate) fn extension_beyond() -> f64 {
+    dimension_sizes().map_or(EXTENSION_BEYOND, |s| s.extension_beyond)
+}
+
+/// How far a dimension's text keeps clear of its line or arc, mm.
+pub(crate) fn text_gap() -> f64 {
+    dimension_sizes().map_or(TEXT_GAP, |s| s.text_gap)
+}
 const DIMENSION_OFFSET: f64 = 10.0;
 // The room around a view for its dimensions (left, below) and leaders.
 const ROOM_LEFT: f64 = 16.0;
@@ -133,6 +252,108 @@ const BREAK_BEYOND: f64 = 3.0;
 pub const SCALES: [f64; 15] = [
     50.0, 20.0, 10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001,
 ];
+
+/// Coordinates from here on are no design's: a kernel gives the open sides
+/// of an unbounded shape's box as 1e100 (mitcad#6948).
+const UNBOUNDED: f64 = 1e50;
+
+/// Whether a coordinate is one a design can have: a number, and no open
+/// side of an unbounded shape (mitcad#6948).
+pub fn measurable(v: f64) -> bool {
+    v.abs() < UNBOUNDED
+}
+
+/// The least part of a length that is room for views (mitcad#6948): what is
+/// left beside the title block, the callouts or the hole table chooses no
+/// scale when it is less.
+const LEAST_ROOM: f64 = 0.1;
+
+/// A standard scale chosen for views on their sheet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FittedScale {
+    pub scale: f64,
+    /// Whether the views fit at it, in the room kept for them; the user is
+    /// told when they do not ([`FittedScale::warning`]).
+    pub fits: bool,
+}
+
+impl FittedScale {
+    /// What the user is told of a scale at which the views do not fit.
+    pub fn warning(&self) -> Option<String> {
+        (!self.fits).then(|| {
+            format!(
+                "at {} the views do not fit on the sheet",
+                scale_text(self.scale)
+            )
+        })
+    }
+}
+
+/// The largest scale at which `size` fits in `room`, whatever the scale
+/// (infinite for a size of nothing).
+fn largest_scale(size: P2, room: P2) -> f64 {
+    let along = |k: usize| {
+        if size[k] > 1e-9 {
+            room[k] / size[k]
+        } else {
+            f64::INFINITY
+        }
+    };
+    along(0).min(along(1))
+}
+
+/// The largest of [`SCALES`] not above `fit`; None when none is, as for a
+/// `fit` that is not above zero.
+fn standard_scale(fit: f64) -> Option<f64> {
+    SCALES.iter().copied().find(|&s| s <= fit * (1.0 + 1e-9))
+}
+
+/// The largest of [`SCALES`] at which `size` alone fits in `room`, the
+/// smallest when it fits at none; whether it does.
+fn scale_alone(size: P2, room: P2) -> (f64, bool) {
+    match standard_scale(largest_scale(size, room)) {
+        Some(s) => (s, true),
+        None => (SCALES[SCALES.len() - 1], false),
+    }
+}
+
+/// The first of `spans` along a side of the sheet `side` long that leaves
+/// room for views ([`LEAST_ROOM`]); the whole side when none does.
+fn roomy_span(spans: &[P2], side: f64) -> P2 {
+    spans
+        .iter()
+        .copied()
+        .find(|s| s[1] - s[0] >= LEAST_ROOM * side)
+        .unwrap_or([0.0, side])
+}
+
+/// The scale at which one view's box fits its sheet (mitcad#6948): the
+/// largest of [`SCALES`] at which it takes at most two fifths of the
+/// sheet's area for views (`area`, its lower left and upper right corners)
+/// each way, else the largest at which it fits in that area. A title block
+/// that leaves no area for views chooses no scale: the box then has the
+/// whole `sheet`, and does not fit. None for a box of nothing.
+pub fn view_scale(sheet: P2, area: (P2, P2), b: &Bounds) -> Option<FittedScale> {
+    if b.is_empty() {
+        return None;
+    }
+    let size = [b.width(), b.height()];
+    let spans: [P2; 2] = std::array::from_fn(|k| roomy_span(&[[area.0[k], area.1[k]]], sheet[k]));
+    let room = spans.map(|s| s[1] - s[0]);
+    let roomy = (0..2).all(|k| spans[k] == [area.0[k], area.1[k]]);
+    let part = SCALES
+        .iter()
+        .copied()
+        .find(|s| s * size[0] <= room[0] * 0.4 && s * size[1] <= room[1] * 0.4);
+    if roomy && let Some(scale) = part {
+        return Some(FittedScale { scale, fits: true });
+    }
+    let (scale, fits) = scale_alone(size, room);
+    Some(FittedScale {
+        scale,
+        fits: fits && roomy,
+    })
+}
 
 /// The frame's corners on a sheet of this size.
 pub fn frame(width: f64, height: f64) -> (P2, P2) {
@@ -162,7 +383,12 @@ impl Bounds {
             max: [f64::NEG_INFINITY; 2],
         }
     }
+    /// Widens it to hold `p`; a point that is not a number or lies on an
+    /// unbounded shape's open side ([`measurable`]) widens nothing.
     pub fn add(&mut self, p: P2) {
+        if !p.into_iter().all(measurable) {
+            return;
+        }
         for (i, v) in p.into_iter().enumerate() {
             self.min[i] = self.min[i].min(v);
             self.max[i] = self.max[i].max(v);
@@ -190,6 +416,36 @@ impl Bounds {
 fn in_sweep(angle: f64, start: f64, end: f64) -> bool {
     let t = (angle - start).rem_euclid(TAU);
     t <= end - start + 1e-12
+}
+
+/// A projection without the lines and cut faces that have a point no design
+/// can have ([`measurable`]), as an unbounded shape's (mitcad#6948): no sheet
+/// can show them.
+pub fn without_unbounded(mut projection: ViewProjection) -> ViewProjection {
+    let bounded = |p: &P2| p.iter().all(|v| measurable(*v));
+    projection.edges.retain(|edge| match &edge.curve {
+        ViewCurve::Line(p, q) => bounded(p) && bounded(q),
+        ViewCurve::Arc { center, radius, .. } => bounded(center) && measurable(*radius),
+        ViewCurve::Polyline(points) => points.iter().all(bounded),
+        ViewCurve::Spline(spline) => spline.points.iter().chain(&spline.poles).all(bounded),
+    });
+    let kept: Vec<bool> = projection
+        .cuts
+        .iter()
+        .map(|face| face.iter().flatten().all(bounded))
+        .collect();
+    if kept.contains(&false) {
+        // Each cut face's source stays beside it.
+        let mut kept_cuts = kept.iter();
+        projection
+            .cuts
+            .retain(|_| *kept_cuts.next().unwrap_or(&true));
+        let mut kept_sources = kept.iter();
+        projection
+            .cut_sources
+            .retain(|_| *kept_sources.next().unwrap_or(&true));
+    }
+    projection
 }
 
 /// The box of a view's edges and cut faces, in view coordinates.
@@ -273,6 +529,9 @@ pub struct PlacedView {
     /// How far its label is moved from under the middle of its box, sheet
     /// mm (mitcad#1909: dragged).
     pub label_offset: P2,
+    /// Its label's letters' height, sheet mm (mitcad#4360: the drawing's
+    /// View Label Height; [`LABEL_HEIGHT`] by default).
+    pub label_height: f64,
     /// Its cut faces hatched.
     pub hatch: bool,
     /// Each cut face's hatch pattern (mitcad#3135), by its index in
@@ -282,7 +541,16 @@ pub struct PlacedView {
     /// Faces shaded under the lines, each a polygon in view coordinates
     /// with its gradient in its body's colour (mitcad#2660), the farthest
     /// first.
-    pub shading: Vec<(Vec<P2>, Gradient)>,
+    /// Shared with the drawing cache's shading where the view has no
+    /// breaks (mitcad#4558: not copied for every sheet drawn).
+    pub shading: std::sync::Arc<Vec<(Vec<P2>, Gradient)>>,
+    /// Its projected model strokes drawn on the sheet (mitcad#4621): false
+    /// for a shaded view with Edges off, whose sharp edges, outlines,
+    /// tangent and hidden edges and thread roots [`render`] keeps for the
+    /// line work alone ([`Composed::kept_strokes`]); a local section's
+    /// boundary, an explode's trail lines and a Flat Pattern's bend lines
+    /// are drawn all the same.
+    pub edges: bool,
     /// The holes of the bodies it shows (indices into the sheet's holes);
     /// all of them when None.
     pub holes: Option<Vec<usize>>,
@@ -291,6 +559,75 @@ pub struct PlacedView {
     /// Texts it writes beside its lines: a Flat Pattern's bend notes
     /// (mitcad#2280).
     pub notes: Vec<ViewNote>,
+    /// Which of its bodies draw their hidden and tangent lines when the
+    /// view chose that per body (mitcad#5158); None: every body as its
+    /// `spec` says, as before.
+    pub body_lines: Option<BodyLines>,
+}
+
+/// Whether each body a view shows draws its hidden lines and its tangent
+/// lines, where the view chose that per body (mitcad#5158). The view is
+/// projected with hidden (tangent) lines when any body wants them, so that
+/// every body it shows still hides the others' lines; then only the bodies
+/// that want them keep theirs ([`BodyLines::keep`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BodyLines {
+    /// The view's own Hidden Edges and Tangent Edges: what a line of no
+    /// known body follows (a weld bead's outline the drawing adds).
+    pub hidden: bool,
+    pub tangent: bool,
+    /// Each body's (hidden, tangent), by its index among those projected
+    /// ([`ViewEdge::source`]).
+    pub bodies: Vec<(bool, bool)>,
+}
+
+impl BodyLines {
+    /// Whether the hidden lines of the body `source` are drawn.
+    pub fn hidden_of(&self, source: Option<usize>) -> bool {
+        source
+            .and_then(|k| self.bodies.get(k))
+            .map_or(self.hidden, |b| b.0)
+    }
+
+    /// Whether the tangent lines of the body `source` are drawn.
+    pub fn tangent_of(&self, source: Option<usize>) -> bool {
+        source
+            .and_then(|k| self.bodies.get(k))
+            .map_or(self.tangent, |b| b.1)
+    }
+
+    /// Whether any body draws its hidden lines: what the view is projected
+    /// with.
+    pub fn any_hidden(&self) -> bool {
+        self.bodies.iter().any(|b| b.0)
+    }
+
+    /// Whether any body draws its tangent lines.
+    pub fn any_tangent(&self) -> bool {
+        self.bodies.iter().any(|b| b.1)
+    }
+
+    /// Whether a line is drawn: a hidden one only of a body that draws its
+    /// hidden lines, a tangent one (seen or hidden) only of a body that
+    /// draws its tangent lines; every other line.
+    pub fn draws(&self, edge: &ViewEdge) -> bool {
+        (edge.visible || self.hidden_of(edge.source))
+            && (edge.kind != ViewEdgeKind::Smooth || self.tangent_of(edge.source))
+    }
+
+    /// A projection with only the lines it draws ([`BodyLines::draws`]);
+    /// its cut faces as they are.
+    pub fn keep(&self, projection: &ViewProjection) -> ViewProjection {
+        ViewProjection {
+            edges: projection
+                .edges
+                .iter()
+                .filter(|e| self.draws(e))
+                .cloned()
+                .collect(),
+            ..projection.clone()
+        }
+    }
 }
 
 /// A text a view writes beside one of its lines (mitcad#2280: a Flat
@@ -340,14 +677,32 @@ pub fn bend_note_text(up: bool, angle_degrees: f64, radius: f64, units: Units) -
     )
 }
 
+/// The note of a curved fold's crease on a Flat Pattern (mitcad#6787): its
+/// direction and angle; it is sharp and has no radius: `UP 60°`.
+pub fn crease_note_text(up: bool, angle_degrees: f64, units: Units) -> String {
+    format!(
+        "{} {}°",
+        if up { "UP" } else { "DOWN" },
+        units.number(angle_degrees.abs(), 2)
+    )
+}
+
 /// A model edge as a view sees it, to find its lines among the projected
 /// ones (mitcad#1546): a line or a circle as a pick sees it, or a curve of
-/// another kind by its two ends.
+/// another kind by the points along it (mitcad#6952: every piece of it the
+/// view draws, a closed one too), or by its two ends where the kernel
+/// samples none.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EdgeSeen {
     Seen(super::annotate::Seen),
+    Along(Vec<P2>),
     Ends(P2, P2),
 }
+
+/// How far (view mm) a line of a curved edge may lie from the chords
+/// between the points along the edge, beyond the lines' own tolerance:
+/// twice the 0.01 mm the kernel samples them within.
+const SAMPLED: f64 = 0.02;
 
 /// The pens a view's own choices give its visible lines (mitcad#1546,
 /// `DrawingView::lines`): an edge's lines (those of its body that lie on
@@ -355,10 +710,14 @@ pub enum EdgeSeen {
 /// (wide; tangent edges and threads' roots narrow). The hidden lines keep
 /// the view's dashes. Bodies by their index among those the view
 /// projected (an edge's `source`).
+///
+/// A choice also leaves its lines out of the view (mitcad#5933: `shown`
+/// false, its hidden lines too) or draws its visible lines in a color of
+/// their own (`color`; [`LinePens::look`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinePens {
-    pub bodies: Vec<(usize, Pen)>,
-    pub edges: Vec<(usize, EdgeSeen, Pen)>,
+    pub bodies: Vec<(usize, LineChoice)>,
+    pub edges: Vec<(usize, EdgeSeen, LineChoice)>,
     /// How far (view mm) a projected line may lie from an edge and be one
     /// of its lines.
     pub tolerance: f64,
@@ -399,6 +758,11 @@ impl EdgeSeen {
             // An edge seen end on draws no line of its own.
             Self::Seen(super::annotate::Seen::Point(_)) => false,
             Self::Seen(seen) => points.iter().all(|p| seen.distance(*p) <= tolerance),
+            Self::Along(along) => points.iter().all(|p| {
+                along.windows(2).any(|w| {
+                    super::annotate::segment_distance(*p, w[0], w[1]) <= tolerance + SAMPLED
+                })
+            }),
             Self::Ends(a, b) => {
                 let (first, last) = match curve {
                     ViewCurve::Arc { .. } => (points[0], points[1]),
@@ -411,32 +775,147 @@ impl EdgeSeen {
     }
 }
 
+/// What a view's choice of an edge, a body or an occurrence gives its
+/// lines (mitcad#1546, mitcad#5933): the visible lines' pen and color, and
+/// whether its lines are drawn at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineChoice {
+    pub pen: Pen,
+    /// None: the sheet's ink.
+    pub color: Option<AnnotationColor>,
+    pub shown: bool,
+    /// Its pen is not chosen (mitcad#6952, `LineStyle::plain`): its lines
+    /// keep the view's own.
+    pub plain: bool,
+}
+
+impl From<Pen> for LineChoice {
+    fn from(pen: Pen) -> Self {
+        Self {
+            pen,
+            color: None,
+            shown: true,
+            plain: false,
+        }
+    }
+}
+
+/// How a view draws one of its projected lines ([`LinePens::look`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineLook {
+    pub pen: Pen,
+    /// None: the sheet's ink.
+    pub color: Option<AnnotationColor>,
+    /// False: left out of the view (mitcad#5933).
+    pub shown: bool,
+}
+
 impl LinePens {
-    /// The pen of a projected line of the view.
-    pub fn pen(&self, edge: &super::ViewEdge) -> Pen {
+    /// The choice that names a projected line of body `source`: its edge's
+    /// (the line lies on the edge), else its body's.
+    fn choice(&self, edge: &super::ViewEdge) -> Option<&LineChoice> {
+        self.choice_of(&edge.curve, edge.source?, self.tolerance)
+    }
+
+    /// [`Self::choice`] of a line `curve` of body `source` that may lie
+    /// `tolerance` from its edge.
+    fn choice_of(&self, curve: &ViewCurve, source: usize, tolerance: f64) -> Option<&LineChoice> {
+        self.edges
+            .iter()
+            .find(|(s, seen, _)| *s == source && seen.holds(curve, tolerance))
+            .map(|(.., choice)| choice)
+            .or_else(|| {
+                self.bodies
+                    .iter()
+                    .find(|(s, _)| *s == source)
+                    .map(|(_, choice)| choice)
+            })
+    }
+
+    /// How the view draws a projected line: the pen and color of its
+    /// choice for a visible line (a hidden line keeps the view's dashes and
+    /// ink), and whether it is drawn: not where its choice leaves it out,
+    /// visible or hidden.
+    pub fn look(&self, edge: &super::ViewEdge) -> LineLook {
         let plain = match edge_pen(edge.visible, edge.kind) {
             // A revolved cross-section's outline (mitcad#4013).
             Pen::Thick if self.narrow => Pen::Thin,
             pen => pen,
         };
-        let Some(source) = edge.source.filter(|_| edge.visible) else {
-            return plain;
+        let mut look = LineLook {
+            pen: plain,
+            color: None,
+            shown: true,
         };
-        self.edges
-            .iter()
-            .find(|(s, seen, _)| *s == source && seen.holds(&edge.curve, self.tolerance))
-            .map(|(.., pen)| *pen)
-            .or_else(|| {
-                self.bodies
-                    .iter()
-                    .find(|(s, _)| *s == source)
-                    .map(|(_, pen)| *pen)
-            })
-            .unwrap_or(plain)
+        if self.bodies.is_empty() && self.edges.is_empty() {
+            return look;
+        }
+        if let Some(choice) = self.choice(edge) {
+            look.shown = choice.shown;
+            if edge.visible {
+                if !choice.plain {
+                    look.pen = choice.pen;
+                }
+                look.color = choice.color;
+            }
+        }
+        look
+    }
+
+    /// The pen of a projected line of the view.
+    pub fn pen(&self, edge: &super::ViewEdge) -> Pen {
+        self.look(edge).pen
+    }
+
+    /// Whether the view draws a projected line (mitcad#5933): false where
+    /// its choice leaves it out.
+    pub fn shows(&self, edge: &super::ViewEdge) -> bool {
+        self.look(edge).shown
+    }
+
+    /// Whether a choice leaves out a line of the body `source` that another
+    /// projection of the view's bodies has (mitcad#6952: one with every
+    /// line, which a pick asks why the view draws nothing there), a line of
+    /// which may lie `tolerance` from its edge.
+    pub fn leaves_out(&self, curve: &ViewCurve, source: Option<usize>, tolerance: f64) -> bool {
+        source
+            .and_then(|source| self.choice_of(curve, source, tolerance))
+            .is_some_and(|choice| !choice.shown)
+    }
+
+    /// Whether any of its choices leaves lines out.
+    pub fn hides_any(&self) -> bool {
+        self.bodies.iter().any(|(_, c)| !c.shown) || self.edges.iter().any(|(.., c)| !c.shown)
     }
 }
 
 impl PlacedView {
+    /// Whether it draws the hidden lines of the body `source` (its index
+    /// among those projected; None, a line of no known body): its own per
+    /// body choice where it has one (mitcad#5158), else its spec's.
+    pub fn draws_hidden(&self, source: Option<usize>) -> bool {
+        self.body_lines
+            .as_ref()
+            .map_or(self.spec.hidden, |b| b.hidden_of(source))
+    }
+
+    /// Whether it draws the tangent lines of the body `source`, as
+    /// [`PlacedView::draws_hidden`].
+    pub fn draws_tangent(&self, source: Option<usize>) -> bool {
+        self.body_lines
+            .as_ref()
+            .map_or(self.spec.smooth, |b| b.tangent_of(source))
+    }
+
+    /// Whether it draws every body's hidden and tangent lines: then no
+    /// edge it projects is left out of it.
+    pub fn draws_all_hidden_and_tangent(&self) -> bool {
+        match &self.body_lines {
+            None => self.spec.hidden && self.spec.smooth,
+            Some(b) => b.hidden && b.tangent && b.bodies.iter().all(|(h, t)| *h && *t),
+        }
+    }
+
     /// Its box on the sheet.
     pub fn sheet_box(&self) -> Bounds {
         let mut b = Bounds::empty();
@@ -449,33 +928,48 @@ impl PlacedView {
 
     /// Its label as the sheet draws it (mitcad#1909): its text under the
     /// middle of its box, moved by its `label_offset`; None without a label
-    /// or when it shows nothing.
+    /// or when it shows nothing. Its letters are `label_height` high, and
+    /// their tops stand [`LABEL_CLEAR`] under the box at any height
+    /// (mitcad#4360).
     pub fn label_group(&self) -> Option<Group> {
         let text = self.label.as_ref()?;
+        let at = self.label_at()?;
+        let mut label = Group::new("view-label");
+        label.text(at, self.label_height, 0.0, Anchor::Middle, text.clone());
+        Some(label)
+    }
+
+    /// Where its label stands on the sheet (mitcad#4635: what Snap to Grid
+    /// puts on the sheet's grid when the label is dragged): its text's
+    /// anchor, the middle of its baseline, moved by its `label_offset`;
+    /// None without a label or when the view shows nothing.
+    pub fn label_at(&self) -> Option<P2> {
+        self.label.as_ref()?;
         if self.bounds.is_empty() {
             return None;
         }
         let lo = self.map.at(self.bounds.min);
         let hi = self.map.at(self.bounds.max);
-        let mut label = Group::new("view-label");
-        label.text(
-            [
-                (lo[0] + hi[0]) / 2.0 + self.label_offset[0],
-                lo[1] - LABEL_BELOW + self.label_offset[1],
-            ],
-            LABEL_HEIGHT,
-            0.0,
-            Anchor::Middle,
-            text.clone(),
-        );
-        Some(label)
+        Some([
+            (lo[0] + hi[0]) / 2.0 + self.label_offset[0],
+            lo[1] - LABEL_CLEAR - self.label_height + self.label_offset[1],
+        ])
     }
 }
 
-/// How far below a view's box its label's baseline lies, and its letters'
-/// height, sheet mm.
-const LABEL_BELOW: f64 = 9.0;
-const LABEL_HEIGHT: f64 = 5.0;
+/// The class of the group of a view's lines drawn in a color of their own
+/// (mitcad#5933, [`LineChoice::color`]): after the view's own group, with
+/// its id; in a DXF or DWG file on the layers `VIEW_LINES_<COLOR>_<pen>`.
+pub const COLORED_LINES: &str = "view-lines";
+
+/// The letters' height of a view's label and of its section and detail
+/// letters by default, sheet mm (mitcad#4360: the drawing's View Label
+/// Height).
+pub const LABEL_HEIGHT: f64 = mitcad_model::drawing::def::LABEL_HEIGHT;
+/// How far below a view's box the top of its label's letters stands,
+/// sheet mm: their baseline 9 mm under the box at the default height, and
+/// further under it as the letters grow (mitcad#4360).
+const LABEL_CLEAR: f64 = 4.0;
 
 /// A section's cutting plane drawn across a view.
 #[derive(Debug, Clone, PartialEq)]
@@ -494,6 +988,10 @@ pub struct SectionMark {
     /// How far each letter stands behind its arrow, sheet mm (mitcad#3466:
     /// the drawing's; [`LETTER_GAP`] by default).
     pub letter_gap: f64,
+    /// Its letters' height, sheet mm (mitcad#4360: the drawing's View
+    /// Label Height, so that they match the section's label;
+    /// [`SECTION_LETTER`] by default).
+    pub letter_height: f64,
     /// Where its line was drawn on the view, along it as `span` measures
     /// (mitcad#3954: the ends a drag moves); None for a section without a
     /// parent.
@@ -510,13 +1008,23 @@ pub struct SectionMark {
     /// their places [`ARROW_REACH`] past the cut, away from the view
     /// positive, the line's start's first; each letter follows its arrow.
     pub arrow_offsets: [f64; 2],
+    /// How the sheet the view made here is on is named beside its letter,
+    /// when that is another sheet than this one (mitcad#6961).
+    pub reference: Option<String>,
+    /// Its Section Depth (mitcad#6983), model mm behind the cut; None:
+    /// everything behind it.
+    pub depth: Option<f64>,
+    /// Its cutting legs when its line has more than one (`corners`), as the
+    /// kernel cuts them: where its depth lies behind each.
+    pub path: Option<CutPath>,
 }
 
 /// How far a section's letter stands behind its arrow by default, sheet
 /// mm (mitcad#3466).
 pub const LETTER_GAP: f64 = mitcad_model::drawing::def::LETTER_GAP;
-/// A section letter's height on its parent's cutting line, sheet mm.
-pub const SECTION_LETTER: f64 = 5.0;
+/// A section letter's height on its parent's cutting line by default,
+/// sheet mm (mitcad#4360: the drawing's View Label Height).
+pub const SECTION_LETTER: f64 = LABEL_HEIGHT;
 
 /// A detail's circle drawn on its parent.
 #[derive(Debug, Clone, PartialEq)]
@@ -526,6 +1034,136 @@ pub struct DetailMark {
     pub center: P2,
     pub radius: f64,
     pub letter: String,
+    /// Its letter's height, sheet mm (mitcad#4360: the drawing's View
+    /// Label Height; [`LABEL_HEIGHT`] by default).
+    pub letter_height: f64,
+    /// Its letter moved by hand (mitcad#4635): its offset on the sheet
+    /// (mm) from its place up and right of the circle; zero where it
+    /// stands as always.
+    pub letter_offset: P2,
+    /// How the sheet the view made here is on is named beside its letter,
+    /// when that is another sheet than this one (mitcad#6961).
+    pub reference: Option<String>,
+}
+
+/// An auxiliary view's viewing arrow on its parent (mitcad#5184): a thin
+/// arrow pointing along the direction of sight at the middle of the edge
+/// the view was taken square to, standing off it on the side the view
+/// looks from, with the view's letter behind it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewArrowMark {
+    /// The view it is drawn on (an index into the sheet's views).
+    pub on: usize,
+    /// The model point it points at: the edge's middle.
+    pub origin: Vec3,
+    /// The auxiliary view's direction to its eye (in the parent's plane).
+    pub toward_eye: Vec3,
+    pub letter: String,
+    /// How far its letter stands behind the arrow, sheet mm (the drawing's
+    /// letter gap, as a section's).
+    pub letter_gap: f64,
+    /// Its letter's height, sheet mm (the drawing's View Label Height).
+    pub letter_height: f64,
+    /// Its letter moved by hand: its offset on the sheet (mm) from its
+    /// place behind the arrow.
+    pub letter_offset: P2,
+    /// The arrow moved by hand along its line of sight, sheet mm from its
+    /// place [`ARROW_REACH`] off the edge, away from the edge positive; its
+    /// letter follows it.
+    pub arrow_offset: f64,
+    /// How the sheet the view made here is on is named beside its letter,
+    /// when that is another sheet than this one (mitcad#6961).
+    pub reference: Option<String>,
+}
+
+/// Where an auxiliary view's viewing arrow stands on the sheet
+/// (mitcad#5184): its tip, the way out from the edge along it (a unit
+/// vector, what a drag of the arrow moves along) and its letter's anchor
+/// (the middle of its baseline).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewArrowPlace {
+    pub tip: P2,
+    pub outward: P2,
+    pub letter: P2,
+}
+
+/// How long a viewing arrow's shaft is, sheet mm (as a section arrow's).
+const VIEW_ARROW_SHAFT: f64 = 8.0;
+
+/// A viewing arrow's place on the sheet; None when the view it is drawn on
+/// is not drawn or does not see the direction of sight across its plane.
+pub fn view_arrow_place(views: &[PlacedView], mark: &ViewArrowMark) -> Option<ViewArrowPlace> {
+    let view = views.get(mark.on)?;
+    let x = view.spec.x_axis;
+    let y = view.spec.y_axis();
+    let out = [dot(mark.toward_eye, x), dot(mark.toward_eye, y)];
+    if len2(out) < 1e-9 {
+        return None;
+    }
+    let outward = unit2(out);
+    let at = view.map.at(view.spec.project(mark.origin));
+    let tip = add2(at, mul2(outward, ARROW_REACH + mark.arrow_offset));
+    let tail = add2(tip, mul2(outward, VIEW_ARROW_SHAFT));
+    // As a section's letter behind its arrow (mitcad#4360: a taller
+    // letter further from it, its baseline lower).
+    let grown = (mark.letter_height - SECTION_LETTER) / 2.0;
+    let drop = mark.letter_height * DIMENSION_TEXT / (2.0 * SECTION_LETTER);
+    let label = add2(tail, mul2(outward, mark.letter_gap + grown));
+    Some(ViewArrowPlace {
+        tip,
+        outward,
+        letter: add2([label[0], label[1] - drop], mark.letter_offset),
+    })
+}
+
+/// An auxiliary view's viewing arrow with its letter (mitcad#5184).
+fn view_arrow(views: &[PlacedView], mark: &ViewArrowMark) -> Option<Group> {
+    let place = view_arrow_place(views, mark)?;
+    let mut g = Group::new("view-arrow");
+    let tail = add2(place.tip, mul2(place.outward, VIEW_ARROW_SHAFT));
+    let sight = mul2(place.outward, -1.0);
+    g.line(Pen::Thin, tail, sub2(place.tip, mul2(sight, 0.5)));
+    arrow(&mut g, place.tip, sight);
+    g.text(
+        place.letter,
+        mark.letter_height,
+        0.0,
+        Anchor::Middle,
+        mark.letter.clone(),
+    );
+    letter_reference(
+        &mut g,
+        mark.reference.as_deref(),
+        place.letter,
+        mark.letter_height,
+        sight,
+    );
+    Some(g)
+}
+
+/// The letters' height of another sheet named beside a letter `height`
+/// high, sheet mm (mitcad#6961): half of it, not under ISO 3098's smallest,
+/// 2.5 mm, unless the letter itself is smaller.
+fn reference_height(height: f64) -> f64 {
+    (height / 2.0).max(2.5).min(height)
+}
+
+/// The sheet a view is on named under its letter at `at` (the middle of the
+/// letter's baseline), or over it where the arrow, whose direction of sight
+/// is `sight`, stands under the letter (mitcad#6961); nothing for a view of
+/// this sheet.
+fn letter_reference(g: &mut Group, reference: Option<&str>, at: P2, height: f64, sight: P2) {
+    let Some(reference) = reference else {
+        return;
+    };
+    let small = reference_height(height);
+    let gap = 0.4 * small;
+    let y = if sight[1] < -0.5 {
+        at[1] + height + gap
+    } else {
+        at[1] - gap - small
+    };
+    g.text([at[0], y], small, 0.0, Anchor::Middle, reference);
 }
 
 /// A sheet's size, orientation and projection method.
@@ -534,6 +1172,10 @@ pub struct SheetSetup {
     pub size: SheetSize,
     pub orientation: Orientation,
     pub projection: Projection,
+    /// Its drawing's Line Widths (mitcad#4683): what its lines are drawn
+    /// and written with, and what a detail smaller than the pen is
+    /// measured by.
+    pub widths: LineWidths,
 }
 
 impl SheetSetup {
@@ -542,6 +1184,7 @@ impl SheetSetup {
             size: options.sheet,
             orientation: options.orientation,
             projection: options.projection,
+            widths: LineWidths::ISO_128,
         }
     }
 
@@ -567,6 +1210,9 @@ pub struct TitleInfo {
     /// fields filled in (mitcad#707 phase 4): drawn instead of the simple
     /// title block above.
     pub template: Option<super::template::Filled>,
+    /// The scale as an architectural scale (mitcad#5022), `3/4" = 1'-0"`,
+    /// written in place of its ratio; None writes the ratio.
+    pub scale_text: Option<String>,
 }
 
 /// What a sheet shows.
@@ -575,9 +1221,14 @@ pub struct SheetContent {
     pub views: Vec<PlacedView>,
     pub sections: Vec<SectionMark>,
     pub details: Vec<DetailMark>,
+    /// The auxiliary views' viewing arrows on their parents (mitcad#5184).
+    pub arrows: Vec<ViewArrowMark>,
     /// In the coordinates of the views' model.
     pub holes: Vec<HoleInput>,
     pub sketch_dimensions: Vec<SketchDimension>,
+    /// The words of those of them that have a tolerance (mitcad#8219), by
+    /// their index: the model's writer's. The others are their value alone.
+    pub sketch_words: BTreeMap<usize, ValueText>,
     /// Drawn after the views and their marks: the annotations of a kept
     /// drawing's views and sheet (mitcad#707, `annotate`).
     pub annotations: Vec<Group>,
@@ -591,8 +1242,8 @@ fn unit2(a: P2) -> P2 {
 /// A filled arrowhead whose tip is at `tip`, pointing along `direction`.
 pub(crate) fn arrow(group: &mut Group, tip: P2, direction: P2) {
     let d = unit2(direction);
-    let base = sub2(tip, mul2(d, ARROW_LENGTH));
-    let side = mul2(perp(d), ARROW_HALF_WIDTH);
+    let base = sub2(tip, mul2(d, arrow_length()));
+    let side = mul2(perp(d), arrow_half_width());
     group.items.push(Item::Fill {
         points: vec![tip, add2(base, side), sub2(base, side)],
     });
@@ -643,7 +1294,7 @@ pub(crate) fn box_crossing(a: P2, b: P2, c: P2, half: P2) -> Option<(f64, f64)> 
 /// (its box `c ± half`, the text gap around it): ASME's dimension line with
 /// its value in a break (mitcad#2047).
 pub(crate) fn broken_line(g: &mut Group, a: P2, b: P2, c: P2, half: P2) {
-    let clear = [half[0] + TEXT_GAP, half[1] + TEXT_GAP];
+    let clear = [half[0] + text_gap(), half[1] + text_gap()];
     match box_crossing(a, b, c, clear) {
         None => g.line(Pen::Thin, a, b),
         Some((t0, t1)) => {
@@ -668,8 +1319,8 @@ pub(crate) fn unidirectional_middle(fa: P2, fb: P2, towards: P2, half: P2) -> P2
     if fits_in_line(fa, fb, towards, half) {
         mul2(add2(fa, fb), 0.5)
     } else {
-        let reach = reach_along(towards, half) + TEXT_GAP;
-        add2(fb, mul2(towards, ARROW_LENGTH + 2.0 + reach))
+        let reach = reach_along(towards, half) + text_gap();
+        add2(fb, mul2(towards, arrow_length() + 2.0 + reach))
     }
 }
 
@@ -678,7 +1329,7 @@ pub(crate) fn unidirectional_middle(fa: P2, fb: P2, towards: P2, half: P2) -> P2
 /// text gap on each side (ASME, mitcad#2621): with the arrows outside when
 /// they have no room beside it.
 pub(crate) fn fits_in_line(fa: P2, fb: P2, towards: P2, half: P2) -> bool {
-    2.0 * (reach_along(towards, half) + TEXT_GAP) <= len2(sub2(fb, fa)) + 1e-9
+    2.0 * (reach_along(towards, half) + text_gap()) <= len2(sub2(fb, fa)) + 1e-9
 }
 
 /// Whether a dimension line from `fa` to `fb` has its arrows outside,
@@ -694,10 +1345,10 @@ pub(crate) fn arrows_outside(fa: P2, fb: P2, text: Option<(P2, P2)>) -> bool {
     let Some((c, half)) = text else {
         return false;
     };
-    let clear = [half[0] + TEXT_GAP, half[1] + TEXT_GAP];
+    let clear = [half[0] + text_gap(), half[1] + text_gap()];
     match box_crossing(fa, fb, c, clear) {
         Some((t0, t1)) => {
-            t0 * length < ARROW_LENGTH - 1e-9 || (1.0 - t1) * length < ARROW_LENGTH - 1e-9
+            t0 * length < arrow_length() - 1e-9 || (1.0 - t1) * length < arrow_length() - 1e-9
         }
         None => false,
     }
@@ -708,7 +1359,7 @@ pub(crate) fn arrows_outside(fa: P2, fb: P2, text: Option<(P2, P2)>) -> bool {
 /// between): they go outside, pointing in ([`arrows_outside`]; a circle's
 /// diameter seen end on too, mitcad#4120).
 pub(crate) fn too_short_for_arrows(length: f64) -> bool {
-    length < 2.0 * ARROW_LENGTH + 1.0
+    length < 2.0 * arrow_length() + 1.0
 }
 
 /// A dimension line's arrows at its feet `fa` and `fb` (the line along
@@ -716,13 +1367,26 @@ pub(crate) fn too_short_for_arrows(length: f64) -> bool {
 /// pointing in, each with a short line on beyond its foot.
 pub(crate) fn dimension_arrows(g: &mut Group, fa: P2, fb: P2, towards: P2, outside: bool) {
     if outside {
-        g.line(Pen::Thin, fa, sub2(fa, mul2(towards, ARROW_LENGTH + 2.0)));
-        g.line(Pen::Thin, fb, add2(fb, mul2(towards, ARROW_LENGTH + 2.0)));
+        g.line(Pen::Thin, fa, sub2(fa, mul2(towards, arrow_length() + 2.0)));
+        g.line(Pen::Thin, fb, add2(fb, mul2(towards, arrow_length() + 2.0)));
         arrow(g, fa, towards);
         arrow(g, fb, mul2(towards, -1.0));
     } else {
         arrow(g, fa, mul2(towards, -1.0));
         arrow(g, fb, towards);
+    }
+}
+
+/// One arrow of a dimension line at its foot (mitcad#5481: the other end
+/// hidden), `out` (unit) the way out of the line there: inside pointing
+/// out, or `outside` pointing in with a short line on beyond the foot, as
+/// [`dimension_arrows`] draws each.
+pub(crate) fn dimension_arrow(g: &mut Group, foot: P2, out: P2, outside: bool) {
+    if outside {
+        g.line(Pen::Thin, foot, add2(foot, mul2(out, arrow_length() + 2.0)));
+        arrow(g, foot, mul2(out, -1.0));
+    } else {
+        arrow(g, foot, out);
     }
 }
 
@@ -768,7 +1432,7 @@ pub(crate) fn elbow_line(
     let middle = mul2(add2(fa, fb), 0.5);
     g.line(Pen::Thin, fa, fb);
     // The bend at least past the arrow's short line beyond its foot.
-    let reach = length / 2.0 + ARROW_LENGTH + 2.0;
+    let reach = length / 2.0 + arrow_length() + 2.0;
     let u = along_offset.unwrap_or(reach);
     let u = if u < -reach { u } else { u.max(reach) };
     let out = if u >= 0.0 { along } else { mul2(along, -1.0) };
@@ -780,20 +1444,22 @@ pub(crate) fn elbow_line(
     let shoulder = beside.max(ASME_SHOULDER);
     let end = add2(knee, [side * shoulder, 0.0]);
     g.line(Pen::Thin, knee, end);
-    add2(end, [side * (TEXT_GAP + half[0]), 0.0])
+    add2(end, [side * (text_gap() + half[0]), 0.0])
 }
 
 /// A linear dimension between `a` and `b` (sheet points) measured along
 /// `direction`, its dimension line `offset` away on the side of
 /// `perp(direction)` (negative: the other side); its value written to
-/// `standard` (mitcad#2047).
+/// `standard` (mitcad#2047), its extension lines `gap` off the points
+/// (mitcad#4359: the drawing's Extension Line Gap).
 fn linear_dimension(
     a: P2,
     b: P2,
     direction: P2,
     offset: f64,
-    text: &str,
+    words: &ValueText,
     standard: Standard,
+    gap: f64,
 ) -> Group {
     let mut g = Group::new("dimension");
     let d = unit2(direction);
@@ -806,11 +1472,11 @@ fn linear_dimension(
     let side = if offset >= 0.0 { 1.0 } else { -1.0 };
     for (from, foot) in [(a, fa), (b, fb)] {
         let reach = dot2(sub2(foot, from), n) * side;
-        if reach > EXTENSION_GAP {
+        if reach > gap {
             g.line(
                 Pen::Thin,
-                add2(from, mul2(n, side * EXTENSION_GAP)),
-                add2(foot, mul2(n, side * EXTENSION_BEYOND)),
+                add2(from, mul2(n, side * gap)),
+                add2(foot, mul2(n, side * extension_beyond())),
             );
         }
     }
@@ -820,7 +1486,7 @@ fn linear_dimension(
         // outside when they have no room beside it), beyond its end with
         // the line run on to it, or on an upright line too short for it on
         // a shoulder outside, away from the picks (mitcad#2621).
-        let half = [text_width(text, DIMENSION_TEXT) / 2.0, DIMENSION_TEXT / 2.0];
+        let (half, lift) = words.half_box(DIMENSION_TEXT);
         let outside = if elbowed(fa, fb, towards, half) {
             let up = upright(towards);
             let ahead = [up.cos(), up.sin()];
@@ -831,13 +1497,7 @@ fn linear_dimension(
                 1.0
             };
             let c = elbow_line(&mut g, fa, fb, ahead, None, to, 0.0, half);
-            g.text(
-                [c[0], c[1] - DIMENSION_TEXT / 2.0],
-                DIMENSION_TEXT,
-                0.0,
-                Anchor::Middle,
-                text,
-            );
+            write_words(&mut g, [c[0], c[1] - lift], 0.0, Anchor::Middle, words);
             true
         } else {
             let c = unidirectional_middle(fa, fb, towards, half);
@@ -845,13 +1505,7 @@ fn linear_dimension(
             if len2(sub2(c, mul2(add2(fa, fb), 0.5))) > 1e-9 {
                 broken_line(&mut g, fb, c, c, half);
             }
-            g.text(
-                [c[0], c[1] - DIMENSION_TEXT / 2.0],
-                DIMENSION_TEXT,
-                0.0,
-                Anchor::Middle,
-                text,
-            );
+            write_words(&mut g, [c[0], c[1] - lift], 0.0, Anchor::Middle, words);
             arrows_outside(fa, fb, Some((c, half)))
         };
         dimension_arrows(&mut g, fa, fb, towards, outside);
@@ -862,14 +1516,35 @@ fn linear_dimension(
     let angle = upright(towards);
     let up = [-angle.sin(), angle.cos()];
     let middle = mul2(add2(fa, fb), 0.5);
-    g.text(
-        add2(middle, mul2(up, TEXT_GAP)),
-        DIMENSION_TEXT,
+    // The lower of two stacked deviations hangs under the baseline.
+    let below = words.rise(DIMENSION_TEXT).0;
+    write_words(
+        &mut g,
+        add2(middle, mul2(up, text_gap() - below)),
         angle,
         Anchor::Middle,
-        text,
+        words,
     );
     g
+}
+
+/// A value alone as a dimension's words.
+fn plain_words(text: &str) -> ValueText {
+    ValueText {
+        text: text.to_owned(),
+        main: text.to_owned(),
+        ..ValueText::default()
+    }
+}
+
+/// Writes a dimension's words on a baseline: one text, or with two
+/// deviations over each other as the annotations have them (mitcad#8219).
+fn write_words(g: &mut Group, at: P2, angle: f64, anchor: Anchor, words: &ValueText) {
+    if words.upper.is_some() {
+        words.write(g, at, angle, anchor, DIMENSION_TEXT);
+    } else {
+        g.text(at, DIMENSION_TEXT, angle, anchor, words.text.clone());
+    }
 }
 
 /// The height of a callout's text lines.
@@ -947,7 +1622,7 @@ pub fn hole_text(h: &HoleInput, units: Units) -> HoleText {
         (None, None) => None,
     };
     HoleText {
-        size: format!("Ø{}", units.length(hole.diameter)),
+        size: h.size(units),
         depth: if hole.through {
             "THRU".to_owned()
         } else {
@@ -997,7 +1672,7 @@ pub fn hole_callout(
     } else {
         depth(hole.depth)
     };
-    let size = format!("Ø{}", units.length(hole.diameter));
+    let size = h.size(units);
     let count = if count > 1 {
         format!("{count}x ")
     } else {
@@ -1267,7 +1942,9 @@ pub struct Layout {
 /// An export's views in a grid after the projection method, at a scale
 /// that fits beside the hole table and the callouts (or the one given),
 /// each view's box centred in its cell, the grid centred above the title
-/// block.
+/// block. When the callouts, the dimensions and the hole table leave no
+/// room for the views, the scale is the largest at which the views' own
+/// boxes fit, that room drawn together, with a warning (mitcad#6948).
 pub fn layout(
     options: &DrawingOptions,
     units: Units,
@@ -1305,8 +1982,8 @@ pub fn layout(
 
     // The area of the views.
     let table_width = plan.table_width;
-    let area_min = [frame_min[0] + 4.0, frame_min[1] + TITLE_HEIGHT + 4.0];
-    let area_max = [
+    let mut area_min = [frame_min[0] + 4.0, frame_min[1] + TITLE_HEIGHT + 4.0];
+    let mut area_max = [
         frame_max[0]
             - 4.0
             - if table_width > 0.0 {
@@ -1348,7 +2025,7 @@ pub fn layout(
                 .fold(0.0, f64::max)
         })
         .collect();
-    let row_above: Vec<f64> = rows
+    let mut row_above: Vec<f64> = rows
         .iter()
         .map(|r| {
             cells
@@ -1362,21 +2039,19 @@ pub fn layout(
     let room_y = ROOM_BELOW * rows.len() as f64 + row_above.iter().sum::<f64>();
     let sum_w: f64 = col_width.iter().sum();
     let sum_h: f64 = row_height.iter().sum();
-    let avail_w = area_max[0] - area_min[0];
-    let avail_h = area_max[1] - area_min[1];
-    let fit = {
-        let sx = if sum_w > 1e-9 {
-            (avail_w - room_x) / sum_w
-        } else {
-            f64::INFINITY
-        };
-        let sy = if sum_h > 1e-9 {
-            (avail_h - room_y) / sum_h
-        } else {
-            f64::INFINITY
-        };
-        sx.min(sy)
-    };
+    let sums = [sum_w, sum_h];
+    let mut avail_w = area_max[0] - area_min[0];
+    let mut avail_h = area_max[1] - area_min[1];
+    let left_over = [avail_w - room_x, avail_h - room_y];
+    let fit = largest_scale(sums, left_over);
+    // Whether the room kept around the views leaves any for them.
+    let roomy = [avail_w, avail_h]
+        .into_iter()
+        .zip(left_over)
+        .zip(sums)
+        .all(|((avail, left), sum)| sum <= 1e-9 || left >= LEAST_ROOM * avail.max(0.0));
+    // How much of the room around the views is kept.
+    let mut kept = [1.0f64; 2];
     let scale = match options.scale {
         ScaleChoice::Fixed(s) => {
             if s > fit * (1.0 + 1e-9) && !views.is_empty() {
@@ -1387,30 +2062,50 @@ pub fn layout(
             }
             s
         }
-        ScaleChoice::Fit => match SCALES.iter().find(|&&s| s <= fit * (1.0 + 1e-9)) {
-            Some(&s) => s,
+        ScaleChoice::Fit => match standard_scale(fit).filter(|_| roomy) {
+            Some(s) => s,
+            // The room kept around them leaves the views none, or they are
+            // larger than the sheet at every scale: the scale of their own
+            // boxes, beside the hole table, else over it, else on the whole
+            // sheet (mitcad#6948).
             None => {
-                let s = SCALES[SCALES.len() - 1];
-                if !views.is_empty() {
-                    warnings.push(format!(
-                        "at {} the views do not fit on the sheet",
-                        scale_text(s)
-                    ));
-                }
-                s
+                let across = roomy_span(
+                    &[
+                        [area_min[0], area_max[0]],
+                        [area_min[0], frame_max[0] - 4.0],
+                    ],
+                    width,
+                );
+                let up = roomy_span(&[[area_min[1], area_max[1]]], height);
+                area_min = [across[0], up[0]];
+                area_max = [across[1], up[1]];
+                avail_w = across[1] - across[0];
+                avail_h = up[1] - up[0];
+                let (scale, _) = scale_alone(sums, [avail_w, avail_h]);
+                kept = [
+                    ((avail_w - scale * sum_w) / room_x).clamp(0.0, 1.0),
+                    ((avail_h - scale * sum_h) / room_y).clamp(0.0, 1.0),
+                ];
+                warnings.extend(FittedScale { scale, fits: false }.warning());
+                scale
             }
         },
     };
+    let [room_left, room_right] = [ROOM_LEFT, ROOM_RIGHT].map(|r| r * kept[0]);
+    let room_below = ROOM_BELOW * kept[1];
+    for a in &mut row_above {
+        *a *= kept[1];
+    }
 
     // Each view's place: centred in its cell, the grid centred in the area.
     let col_sheet: Vec<f64> = col_width
         .iter()
-        .map(|w| scale * w + ROOM_LEFT + ROOM_RIGHT)
+        .map(|w| scale * w + room_left + room_right)
         .collect();
     let row_sheet: Vec<f64> = row_height
         .iter()
         .zip(&row_above)
-        .map(|(h, a)| scale * h + ROOM_BELOW + a)
+        .map(|(h, a)| scale * h + room_below + a)
         .collect();
     let total_w: f64 = col_sheet.iter().sum();
     let total_h: f64 = row_sheet.iter().sum();
@@ -1421,7 +2116,7 @@ pub fn layout(
         let ci = cols.iter().position(|x| *x == c).unwrap_or(0);
         let ri = rows.iter().position(|x| *x == r).unwrap_or(0);
         let x =
-            left + col_sheet[..ci].iter().sum::<f64>() + ROOM_LEFT + scale * col_width[ci] / 2.0;
+            left + col_sheet[..ci].iter().sum::<f64>() + room_left + scale * col_width[ci] / 2.0;
         let y = top
             - row_sheet[..ri].iter().sum::<f64>()
             - row_above[ri]
@@ -1502,12 +2197,15 @@ pub fn compose(options: &DrawingOptions, units: Units, input: &SheetInput) -> Co
             bounds: *bounds,
             label: view.name.is_none().then(|| "SECTION A-A".to_owned()),
             label_offset: [0.0, 0.0],
+            label_height: LABEL_HEIGHT,
             hatch: true,
-            shading: Vec::new(),
+            shading: Default::default(),
+            edges: true,
             holes: None,
             pens: LinePens::default(),
             notes: Vec::new(),
             cut_patterns: Vec::new(),
+            body_lines: None,
         });
     }
     // Touching bodies hatched apart (mitcad#3135): every view projects the
@@ -1526,10 +2224,14 @@ pub fn compose(options: &DrawingOptions, units: Units, input: &SheetInput) -> Co
                 letter: "A".to_owned(),
                 letter_offsets: [[0.0; 2]; 2],
                 letter_gap: LETTER_GAP,
+                letter_height: SECTION_LETTER,
                 line: None,
                 corners: Vec::new(),
                 end_normal: None,
                 arrow_offsets: [0.0; 2],
+                reference: None,
+                depth: None,
+                path: None,
             })
         })
         .into_iter()
@@ -1538,8 +2240,10 @@ pub fn compose(options: &DrawingOptions, units: Units, input: &SheetInput) -> Co
         views,
         sections,
         details: Vec::new(),
+        arrows: Vec::new(),
         holes: input.holes.clone(),
         sketch_dimensions: input.sketch_dimensions.clone(),
+        sketch_words: BTreeMap::new(),
         annotations: Vec::new(),
     };
     let title = TitleInfo {
@@ -1568,9 +2272,9 @@ pub fn edge_pen(visible: bool, kind: ViewEdgeKind) -> Pen {
         (_, ViewEdgeKind::Bend { up: true }) => Pen::Chain,
         (_, ViewEdgeKind::Bend { up: false }) => Pen::Phantom,
         (_, ViewEdgeKind::Trail) => Pen::Phantom,
-        // A local section's boundary (mitcad#3589): continuous narrow,
-        // never hidden.
-        (_, ViewEdgeKind::LocalBoundary) => Pen::Thin,
+        // A local section's boundary (mitcad#3589) and a trail line's
+        // arrowhead (mitcad#7285): continuous narrow, never hidden.
+        (_, ViewEdgeKind::LocalBoundary | ViewEdgeKind::TrailArrow) => Pen::Thin,
         (false, _) => Pen::Hidden,
         (true, ViewEdgeKind::Smooth | ViewEdgeKind::ThreadRoot) => Pen::Thin,
         (true, _) => Pen::Thick,
@@ -1595,20 +2299,25 @@ pub fn render(
         Some(filled) => filled.template.frame(width, height),
         None => frame(width, height),
     };
-    // A template's block with its revision table's room (mitcad#722),
-    // none when it draws no block (mitcad#2325).
-    let title_height = title
-        .template
-        .as_ref()
-        .map_or(TITLE_HEIGHT, |filled| filled.template.title_room());
+    // The height for the hole table and its top: above a template's block
+    // with its revision table's room (mitcad#722), none when it draws no
+    // block (mitcad#2325); under a revision table in the frame's corner
+    // (mitcad#6259).
+    let (room, room_top) = match title.template.as_ref().map(|filled| &filled.template) {
+        Some(t) if t.corner_table(width, height).is_some() => {
+            let (bottom, top) = t.free_band(width, height);
+            (top - bottom, top)
+        }
+        Some(t) => (frame_max[1] - frame_min[1] - t.title_room(), frame_max[1]),
+        None => (frame_max[1] - frame_min[1] - TITLE_HEIGHT, frame_max[1]),
+    };
     let mut groups = Vec::new();
     let views = &content.views;
     let specs: Vec<PlanView<'_>> = views.iter().map(PlanView::of).collect();
     let plan = plan(&specs, &content.holes, annotations, units);
     let hole_count: usize = plan.tagged.iter().map(|(_, h)| h.len()).sum();
     // Rows that fit beside the views, above the title block.
-    let room_rows =
-        ((frame_max[1] - frame_min[1] - title_height - 12.0) / ROW_HEIGHT).floor() as usize;
+    let room_rows = ((room - 12.0) / ROW_HEIGHT).floor() as usize;
     let shown_rows = plan.table_rows.len().min(room_rows.saturating_sub(3));
     if shown_rows < plan.table_rows.len() {
         warnings.push(format!(
@@ -1620,12 +2329,13 @@ pub fn render(
     // The views.
     let mut polygonal = false;
     let mut dimensions = 0;
+    let mut kept_strokes = Vec::new();
     for view in views {
         let place = &view.map;
         polygonal |= view.projection.polygonal;
         let mut g = Group::new("view");
         g.id = Some(view.id.clone());
-        for (polygon, paint) in &view.shading {
+        for (polygon, paint) in view.shading.iter() {
             let Some(&first) = polygon.first() else {
                 continue;
             };
@@ -1663,12 +2373,43 @@ pub fn render(
             .iter()
             .cloned()
             .partition(|e| e.kind == ViewEdgeKind::LocalBoundary);
-        let mut drawn = super::convention::simplified(&model, place.scale);
+        // Measured by the drawing's own pens (mitcad#4683).
+        let mut drawn = super::convention::simplified_with(&model, place.scale, &setup.widths);
         drawn.extend(boundaries);
+        // A shaded view drawn without its edges (mitcad#4621): its model
+        // strokes kept for the line work alone, where they would go.
+        let mut kept = Vec::new();
+        let kept_at = g.items.len();
+        // The lines of a color of their own (mitcad#5933), each color's in
+        // a group after the view's, with the view's id: drawn, exported and
+        // printed in it as an annotation's color is.
+        let mut colored: Vec<Group> = Vec::new();
         for edge in &drawn {
-            // The view's own pens of edges and bodies (mitcad#1546).
-            let pen = view.pens.pen(edge);
-            g.items.push(match &edge.curve {
+            // The view's own pens of edges and bodies (mitcad#1546), their
+            // colors and the lines left out (mitcad#5933).
+            let look = view.pens.look(edge);
+            if !look.shown {
+                continue;
+            }
+            let pen = look.pen;
+            let items = if !view.edges && model_stroke(edge.kind) {
+                &mut kept
+            } else if let Some(color) = look.color {
+                let k = match colored.iter().position(|c| c.color == Some(color)) {
+                    Some(k) => k,
+                    None => {
+                        let mut c = Group::new(COLORED_LINES);
+                        c.id = Some(view.id.clone());
+                        c.color = Some(color);
+                        colored.push(c);
+                        colored.len() - 1
+                    }
+                };
+                &mut colored[k].items
+            } else {
+                &mut g.items
+            };
+            items.push(match &edge.curve {
                 ViewCurve::Line(p, q) => Item::Line {
                     pen,
                     a: place.at(*p),
@@ -1696,6 +2437,13 @@ pub fn render(
                 }
             });
         }
+        if !kept.is_empty() {
+            kept_strokes.push(KeptStrokes {
+                group: view.id.clone(),
+                at: kept_at,
+                items: kept,
+            });
+        }
         // A Flat Pattern's bend notes (mitcad#2280), but in a band a break
         // takes out.
         for note in &view.notes {
@@ -1713,6 +2461,7 @@ pub fn render(
             break_lines(&mut g, view);
         }
         groups.push(g);
+        groups.extend(colored);
         if view.bounds.is_empty() {
             continue;
         }
@@ -1729,16 +2478,18 @@ pub fn render(
                 [hi[0], lo[1]],
                 [1.0, 0.0],
                 -DIMENSION_OFFSET,
-                &units.length(view.bounds.width()),
+                &plain_words(&units.length(view.bounds.width())),
                 units.standard,
+                EXTENSION_GAP,
             ));
             groups.push(linear_dimension(
                 lo,
                 [lo[0], hi[1]],
                 [0.0, 1.0],
                 DIMENSION_OFFSET,
-                &units.length(view.bounds.height()),
+                &plain_words(&units.length(view.bounds.height())),
                 units.standard,
+                EXTENSION_GAP,
             ));
             dimensions += 2;
         }
@@ -1753,6 +2504,12 @@ pub fn render(
     for mark in &content.details {
         if let Some(view) = views.get(mark.on) {
             groups.push(detail_circle(view, mark));
+        }
+    }
+    // The auxiliary views' viewing arrows (mitcad#5184).
+    for mark in &content.arrows {
+        if let Some(g) = view_arrow(views, mark) {
+            groups.push(g);
         }
     }
     // The annotations placed on the views and the sheet.
@@ -1853,7 +2610,7 @@ pub fn render(
 
     // Sketch dimensions in the views that look along their sketches.
     if annotations.sketch_dimensions {
-        for dim in &content.sketch_dimensions {
+        for (i, dim) in content.sketch_dimensions.iter().enumerate() {
             let normal = match dim {
                 SketchDimension::Linear { normal, .. } | SketchDimension::Radial { normal, .. } => {
                     *normal
@@ -1866,12 +2623,17 @@ pub fn render(
             let Some(view) = target else {
                 continue;
             };
-            if let Some(g) = sketch_dimension(
+            let words = match content.sketch_words.get(&i) {
+                Some(words) => words.clone(),
+                None => plain_words(&sketch_text(dim, units)),
+            };
+            if let Some(g) = sketch_dimension_words(
                 dim,
                 &view.spec,
                 &view.map,
-                &sketch_text(dim, units),
+                &words,
                 units.standard,
+                EXTENSION_GAP,
             ) {
                 groups.push(g);
                 dimensions += 1;
@@ -1885,7 +2647,7 @@ pub fn render(
         let table_width = plan.table_width;
         let columns = plan.columns;
         let x0 = frame_max[0] - 4.0 - table_width;
-        let mut y = frame_max[1] - 4.0;
+        let mut y = room_top - 4.0;
         let mut table = Group::new("hole-table");
         table.text(
             [x0, y - 3.0],
@@ -1946,7 +2708,7 @@ pub fn render(
 
     // The frame and the title block: a template's, or the simple one.
     match &title.template {
-        Some(filled) => groups.extend(super::template::draw(filled, width, height)),
+        Some(filled) => groups.extend(super::template::draw(filled, setup.size, width, height)),
         None => {
             let mut frame_group = Group::new("frame");
             frame_group.rect(Pen::Frame, frame_min, frame_max);
@@ -1969,6 +2731,7 @@ pub fn render(
             height,
             title: title.title.clone(),
             groups,
+            widths: setup.widths,
         },
         scale,
         views: views.len(),
@@ -1977,6 +2740,25 @@ pub fn render(
         hole_rows,
         polygonal,
         warnings,
+        kept_strokes,
+    }
+}
+
+/// Whether an edge of a view is one of its projected model strokes
+/// (mitcad#4621: what a shaded view without Edges leaves off its sheet):
+/// sharp edges, outlines, tangent edges and thread roots, seen or hidden;
+/// not what the drawing adds over the view (a local section's boundary,
+/// an explode's trail lines, a Flat Pattern's bend lines).
+pub fn model_stroke(kind: ViewEdgeKind) -> bool {
+    match kind {
+        ViewEdgeKind::Sharp
+        | ViewEdgeKind::Smooth
+        | ViewEdgeKind::Outline
+        | ViewEdgeKind::ThreadRoot => true,
+        ViewEdgeKind::Trail
+        | ViewEdgeKind::TrailArrow
+        | ViewEdgeKind::Bend { .. }
+        | ViewEdgeKind::LocalBoundary => false,
     }
 }
 
@@ -2069,7 +2851,20 @@ fn section_line(views: &[PlacedView], mark: &SectionMark) -> Option<Group> {
         let start = sub2(end, mul2(sight, 8.0));
         g.line(Pen::Thin, start, sub2(end, mul2(sight, 0.5)));
         arrow(&mut g, sub2(end, mul2(sight, 0.5)), sight);
-        g.text(at, SECTION_LETTER, 0.0, Anchor::Middle, mark.letter.clone());
+        g.text(
+            at,
+            mark.letter_height,
+            0.0,
+            Anchor::Middle,
+            mark.letter.clone(),
+        );
+        letter_reference(
+            &mut g,
+            mark.reference.as_deref(),
+            at,
+            mark.letter_height,
+            sight,
+        );
     }
     Some(g)
 }
@@ -2091,22 +2886,47 @@ pub fn section_letters(views: &[PlacedView], mark: &SectionMark) -> Option<[P2; 
     Some(section_letters_at(&line, mark))
 }
 
-/// The box of a section's letter on the sheet whose anchor is `at`
-/// (mitcad#3466): its lower left and upper right corners.
-pub fn section_letter_box(letter: &str, at: P2) -> [P2; 2] {
-    let half = text_width(letter, SECTION_LETTER) / 2.0;
-    [
-        [at[0] - half, at[1]],
-        [at[0] + half, at[1] + SECTION_LETTER],
-    ]
+/// The middle of a section's line as it is drawn on its parent, halfway
+/// along it from arrow to arrow (mitcad#6959: the zone its label names);
+/// None when no view sees its plane edge on.
+pub fn section_middle(views: &[PlacedView], mark: &SectionMark) -> Option<P2> {
+    let points = mark_line(views, mark)?.points;
+    let mut left = points
+        .windows(2)
+        .map(|w| len2(sub2(w[1], w[0])))
+        .sum::<f64>()
+        / 2.0;
+    for w in points.windows(2) {
+        let leg = sub2(w[1], w[0]);
+        let length = len2(leg);
+        if left <= length {
+            return Some(add2(w[0], mul2(unit2(leg), left)));
+        }
+        left -= length;
+    }
+    points.last().copied()
+}
+
+/// The box of a section's letter `height` high on the sheet whose anchor
+/// is `at` (mitcad#3466, mitcad#4360): its lower left and upper right
+/// corners.
+pub fn section_letter_box(letter: &str, at: P2, height: f64) -> [P2; 2] {
+    let half = text_width(letter, height) / 2.0;
+    [[at[0] - half, at[1]], [at[0] + half, at[1] + height]]
 }
 
 fn section_letters_at(line: &MarkLine, mark: &SectionMark) -> [P2; 2] {
     let n = line.points.len();
+    // A letter taller or shorter than the default stands as much further
+    // from or nearer to its arrow as half its height grows, and its
+    // baseline as far under its place in proportion (mitcad#4360): the
+    // default height as always.
+    let grown = (mark.letter_height - SECTION_LETTER) / 2.0;
+    let drop = mark.letter_height * DIMENSION_TEXT / (2.0 * SECTION_LETTER);
     let place = |end: P2, sight: P2, offset: P2| {
         let start = sub2(end, mul2(sight, 8.0));
-        let label = sub2(start, mul2(sight, mark.letter_gap));
-        add2([label[0], label[1] - DIMENSION_TEXT / 2.0], offset)
+        let label = sub2(start, mul2(sight, mark.letter_gap + grown));
+        add2([label[0], label[1] - drop], offset)
     };
     [
         place(line.points[0], line.sight[0], mark.letter_offsets[0]),
@@ -2123,6 +2943,24 @@ pub struct SectionHandles {
     pub corners: Vec<P2>,
     pub ends: [P2; 2],
     pub outward: [P2; 2],
+    /// Where the section's depth ends (mitcad#6983), a line behind each
+    /// cutting leg; empty without a depth. For the selection's handles
+    /// only: never drawn on the sheet, printed or exported.
+    pub depth_lines: Vec<DepthLine>,
+}
+
+/// The line on the parent where a section's depth ends behind one of its
+/// cutting legs (mitcad#6983), parallel to the leg.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthLine {
+    /// The leg's index among the section's cutting legs (0 for a straight
+    /// line).
+    pub leg: usize,
+    /// Its two ends on the sheet.
+    pub line: [P2; 2],
+    /// The way behind the leg on the sheet, a unit vector: the depth grows
+    /// that way.
+    pub behind: P2,
 }
 
 /// A section mark's handles on the sheet (mitcad#3954); None when no view
@@ -2154,7 +2992,103 @@ pub fn section_handles(views: &[PlacedView], mark: &SectionMark) -> Option<Secti
         corners,
         ends: [line.points[0], line.points[n - 1]],
         outward: line.outward,
+        depth_lines: depth_lines(view, mark),
     })
+}
+
+/// The lines where a section's depth ends on the view its line is drawn on
+/// (mitcad#6983), one behind each cutting leg: as long as the leg's stretch,
+/// across the view's box where it is open, and between an angled section's
+/// bends' planes (none for a leg whose stretch closes before the depth).
+fn depth_lines(view: &PlacedView, mark: &SectionMark) -> Vec<DepthLine> {
+    let Some(depth) = mark.depth else {
+        return Vec::new();
+    };
+    // A leg in the view's plane: a point of its plane, its direction, the
+    // way behind it, and its stretch along it.
+    struct Leg {
+        at: P2,
+        along: P2,
+        behind: P2,
+        from: f64,
+        to: f64,
+    }
+    let spec = &view.spec;
+    let flat = |v: Vec3| [dot(v, spec.x_axis), dot(v, spec.y_axis())];
+    let normal = mark.plane.normal;
+    let behind = |normal: Vec3| flat(normal.map(|v| -v));
+    let origin = spec.project(mark.plane.origin);
+    let mut legs: Vec<Leg> = match &mark.path {
+        None => {
+            let [from, to] = mark.span.unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
+            vec![Leg {
+                at: origin,
+                along: unit2(flat(cross(normal, spec.toward_eye))),
+                behind: behind(normal),
+                from,
+                to,
+            }]
+        }
+        Some(CutPath::Offset { along, legs }) => legs
+            .iter()
+            .map(|leg| Leg {
+                at: sub2(origin, mul2(behind(normal), leg.depth)),
+                along: flat(*along),
+                behind: behind(normal),
+                from: leg.from,
+                to: leg.to,
+            })
+            .collect(),
+        Some(CutPath::Aligned(cut)) => cut
+            .legs
+            .iter()
+            .map(|leg| Leg {
+                at: spec.project(leg.start),
+                along: flat(leg.along),
+                behind: behind(leg.normal),
+                from: leg.from,
+                to: leg.to,
+            })
+            .collect(),
+    };
+    // At an angled section's bends the lines meet on the planes between the
+    // legs, longer or shorter than the legs themselves.
+    if matches!(mark.path, Some(CutPath::Aligned(_))) {
+        for k in 1..legs.len() {
+            let between = add2(legs[k - 1].along, legs[k].along);
+            let shift = |leg: &Leg| {
+                depth * dot2(leg.behind, between) / dot2(leg.along, between).max(f64::EPSILON)
+            };
+            let (before, after) = (shift(&legs[k - 1]), shift(&legs[k]));
+            legs[k - 1].to -= before;
+            legs[k].from -= after;
+        }
+    }
+    let b = view.bounds;
+    let corners = [b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]];
+    legs.iter()
+        .enumerate()
+        .filter_map(|(k, leg)| {
+            let reach = corners.map(|c| dot2(sub2(c, leg.at), leg.along));
+            let from = if leg.from.is_finite() {
+                leg.from
+            } else {
+                reach.into_iter().fold(leg.to, f64::min)
+            };
+            let to = if leg.to.is_finite() {
+                leg.to
+            } else {
+                reach.into_iter().fold(from, f64::max)
+            };
+            let at = add2(leg.at, mul2(leg.behind, depth));
+            let end = |t: f64| view.map.at(add2(at, mul2(leg.along, t)));
+            (to > from).then(|| DepthLine {
+                leg: k,
+                line: [end(from), end(to)],
+                behind: leg.behind,
+            })
+        })
+        .collect()
 }
 
 /// A section line as it is drawn on the sheet: its points from its start
@@ -2255,7 +3189,7 @@ fn mark_line(views: &[PlacedView], mark: &SectionMark) -> Option<MarkLine> {
 }
 
 /// A detail's circle on its parent, thin, with its letter beside it.
-fn detail_circle(view: &PlacedView, mark: &DetailMark) -> Group {
+pub fn detail_circle(view: &PlacedView, mark: &DetailMark) -> Group {
     let mut g = Group::new("detail-circle");
     let center = view.map.at(mark.center);
     let radius = mark.radius * view.map.scale;
@@ -2266,16 +3200,52 @@ fn detail_circle(view: &PlacedView, mark: &DetailMark) -> Group {
         start: 0.0,
         end: TAU,
     });
-    let at = add2(center, mul2([FRAC_1_SQRT_2, FRAC_1_SQRT_2], radius + 2.0));
-    g.text(at, 5.0, 0.0, Anchor::Start, mark.letter.clone());
+    let at = detail_letter_at(view, mark);
+    g.text(
+        at,
+        mark.letter_height,
+        0.0,
+        Anchor::Start,
+        mark.letter.clone(),
+    );
+    // The sheet the detail is on, after its letter (mitcad#6961).
+    if let Some(reference) = &mark.reference {
+        let small = reference_height(mark.letter_height);
+        let x = at[0] + text_width(&mark.letter, mark.letter_height) + 0.6 * small;
+        g.text([x, at[1]], small, 0.0, Anchor::Start, reference.clone());
+    }
     g
+}
+
+/// Where a detail's letter stands on the sheet (mitcad#4635): its text's
+/// anchor (the start of its baseline), up and right of its circle and
+/// moved by its `letter_offset`.
+pub fn detail_letter_at(view: &PlacedView, mark: &DetailMark) -> P2 {
+    let center = view.map.at(mark.center);
+    let radius = mark.radius * view.map.scale;
+    add2(
+        add2(center, mul2([FRAC_1_SQRT_2, FRAC_1_SQRT_2], radius + 2.0)),
+        mark.letter_offset,
+    )
+}
+
+/// The box of a detail's letter `height` high on the sheet whose anchor
+/// is `at` (mitcad#4635): its lower left and upper right corners, the
+/// text starting at its anchor.
+pub fn detail_letter_box(letter: &str, at: P2, height: f64) -> [P2; 2] {
+    [at, [at[0] + text_width(letter, height), at[1] + height]]
 }
 
 /// A sketch dimension's value as File › Export Drawing writes it.
 pub(crate) fn sketch_text(dim: &SketchDimension, units: Units) -> String {
     match dim {
-        SketchDimension::Linear { value, .. } => units.length(value.abs()),
-        SketchDimension::Radial {
+        SketchDimension::Linear {
+            diameter: false,
+            value,
+            ..
+        } => units.length(value.abs()),
+        SketchDimension::Linear { value, .. }
+        | SketchDimension::Radial {
             diameter: true,
             value,
             ..
@@ -2285,7 +3255,8 @@ pub(crate) fn sketch_text(dim: &SketchDimension, units: Units) -> String {
 }
 
 /// A dimension of a sketch in a view that looks along its normal, its
-/// value written `text` to `standard` (mitcad#2047).
+/// value written `text` to `standard` (mitcad#2047), its extension lines
+/// `gap` off its points (mitcad#4359: the drawing's Extension Line Gap).
 #[doc(hidden)]
 pub fn sketch_dimension(
     dim: &SketchDimension,
@@ -2293,6 +3264,21 @@ pub fn sketch_dimension(
     place: &ViewMap,
     text: &str,
     standard: Standard,
+    gap: f64,
+) -> Option<Group> {
+    sketch_dimension_words(dim, spec, place, &plain_words(text), standard, gap)
+}
+
+/// [`sketch_dimension`] with its value's words, a tolerance's deviations
+/// among them (mitcad#8219).
+#[doc(hidden)]
+pub fn sketch_dimension_words(
+    dim: &SketchDimension,
+    spec: &ViewSpec,
+    place: &ViewMap,
+    words: &ValueText,
+    standard: Standard,
+    gap: f64,
 ) -> Option<Group> {
     let to_sheet = |p: Vec3| place.at(spec.project(p));
     match dim {
@@ -2322,7 +3308,7 @@ pub fn sketch_dimension(
             if offset.abs() < 6.0 {
                 offset = if offset < 0.0 { -6.0 } else { 6.0 };
             }
-            let mut g = linear_dimension(pa, pb, d, offset, text, standard);
+            let mut g = linear_dimension(pa, pb, d, offset, words, standard, gap);
             g.class = "sketch-dimension";
             Some(g)
         }
@@ -2343,19 +3329,18 @@ pub fn sketch_dimension(
             let mut g = Group::new("sketch-dimension");
             g.line(Pen::Thin, on, end);
             arrow(&mut g, on, mul2(direction, -1.0));
-            let label = text.to_owned();
             let anchor = if direction[0] >= 0.0 {
                 Anchor::Start
             } else {
                 Anchor::End
             };
             let shift = if direction[0] >= 0.0 { 1.0 } else { -1.0 };
-            g.text(
+            write_words(
+                &mut g,
                 [end[0] + shift, end[1] - DIMENSION_TEXT / 2.0],
-                DIMENSION_TEXT,
                 0.0,
                 anchor,
-                label,
+                words,
             );
             Some(g)
         }
@@ -2364,7 +3349,18 @@ pub fn sketch_dimension(
 
 /// A text fitted into a cell's width: smaller down to 2 mm, then cut.
 pub(crate) fn fitted(text: &str, height: f64, width: f64) -> (String, f64) {
-    let w = text_width(text, height);
+    fitted_in(text, height, width, super::sheet::TextFace::default())
+}
+
+/// [`fitted`] measured in a face (mitcad#5430: a bold value is wider).
+pub(crate) fn fitted_in(
+    text: &str,
+    height: f64,
+    width: f64,
+    face: super::sheet::TextFace,
+) -> (String, f64) {
+    let measure = |t: &str, h: f64| super::sheet::text_width_in(t, h, face);
+    let w = measure(text, height);
     if w <= width {
         return (text.to_owned(), height);
     }
@@ -2373,7 +3369,7 @@ pub(crate) fn fitted(text: &str, height: f64, width: f64) -> (String, f64) {
         return (text.to_owned(), smaller);
     }
     let mut cut: String = text.to_owned();
-    while !cut.is_empty() && text_width(&format!("{cut}..."), 2.0) > width {
+    while !cut.is_empty() && measure(&format!("{cut}..."), 2.0) > width {
         cut.pop();
     }
     (format!("{cut}..."), 2.0)
@@ -2420,7 +3416,11 @@ fn title_block(
         };
     cell("TITLE", &title.title, x0, split, row1, top, 5.0);
     // With the drawing's decimal separator (mitcad#4118).
-    let scale = units.separator.write(&scale_text(scale));
+    // An architectural scale as it was chosen (mitcad#5022).
+    let scale = title
+        .scale_text
+        .clone()
+        .unwrap_or_else(|| units.separator.write(&scale_text(scale)));
     cell("SCALE", &scale, split, right, row1, top, 5.0);
     let (label, value) = match &title.number {
         Some(number) => ("DRAWING NO.", number.clone()),
@@ -2553,6 +3553,7 @@ pub fn cut_plane(origin: Vec3, normal: Vec3) -> Option<CutPlane> {
         normal,
         bound: None,
         cross_section: false,
+        depth: None,
     })
 }
 
@@ -2615,6 +3616,7 @@ mod tests {
             hole: hole(6.6, true, 10.0),
             thread: None,
             thread_depth: None,
+            size_words: None,
         };
         plain.hole.counterbore = Some((11.0, 6.8));
         assert_eq!(
@@ -2629,6 +3631,7 @@ mod tests {
             hole: hole(5.0, false, 12.0),
             thread: None,
             thread_depth: None,
+            size_words: None,
         };
         sunk.hole.countersink = Some((10.0, std::f64::consts::FRAC_PI_2));
         assert_eq!(
@@ -2645,6 +3648,7 @@ mod tests {
             hole: hole(5.0, false, 15.0),
             thread: Some("M6x1 - 6H".to_owned()),
             thread_depth: None,
+            size_words: None,
         };
         assert_eq!(
             hole_callout(&tapped, 1, Some(15.0), Units::MM, CalloutStyle::Symbols),

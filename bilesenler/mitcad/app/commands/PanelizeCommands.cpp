@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// Panelize (mitcad#2005; commands.md, "Panelize"): the picked planar faces
+// Panelize (mitcad#2005; reference/build.md, "Panelize"): the picked planar faces
 // of a body split off as panels of one thickness, bodies or components,
-// step by step; Remove Remainder drops what is left; Sheet Parts (on for a
-// new Panelize, mitcad#3337) makes each panel a sheet part. In the SOLID
-// tab's MODIFY group, after Split Body.
+// step by step; Remove Remainder drops what is left; Split Remainder (on
+// for a new Panelize, mitcad#7514) makes each loose piece left a body of
+// its own; Sheet Parts (on for a new Panelize, mitcad#3337) makes each
+// panel a sheet part. In the SOLID tab's MODIFY group, after Split Body.
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -28,6 +29,7 @@ CommandDef panelizeCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Planar faces of one body, one panel each; faces that meet at an "
                                    "edge go in separate steps")),
       valueInput(QStringLiteral("thickness"), QObject::tr("Thickness"), ValueKind::Length, QStringLiteral("18 mm"))
+          .withTooltip(QObject::tr("The panels' thickness: how far each face is pushed into the body"))
           .withStepMinimum(0.0)
           .withManipulator([](const CommandState& state, const CommandContext& model) -> std::optional<Manipulator> {
             const Selection& faces = state.items(QStringLiteral("faces"));
@@ -51,6 +53,11 @@ CommandDef panelizeCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("Panels as bodies, or each in a component of its own")),
       checkInput(QStringLiteral("remove_remainder"), QObject::tr("Remove Remainder"), false)
           .withTooltip(QObject::tr("Removes what is left of the body after this step")),
+      // On for a new Panelize; a saved one without it keeps the one body its
+      // later features name (mitcad#7514).
+      checkInput(QStringLiteral("split_remainder"), QObject::tr("Split Remainder"), true)
+          .withTooltip(QObject::tr("Makes each loose piece left of the body a body of its own"))
+          .withVisible([](const CommandState& state) { return !state.checked(QStringLiteral("remove_remainder")); }),
       // On for a new Panelize; a saved one without it stays off (mitcad#3337).
       checkInput(QStringLiteral("sheet_parts"), QObject::tr("Sheet Parts"), true)
           .withTooltip(QObject::tr("Makes each panel a sheet part with its flat size, for the sheet list and nesting")),
@@ -74,6 +81,9 @@ CommandDef panelizeCommand(const CommandContext& context) {
     if (state.checked(QStringLiteral("remove_remainder"))) {
       result.def.insert(QStringLiteral("remove_remainder"), true);
     }
+    if (state.checked(QStringLiteral("split_remainder"))) {
+      result.def.insert(QStringLiteral("split_remainder"), true);
+    }
     if (state.checked(QStringLiteral("sheet_parts"))) {
       result.def.insert(QStringLiteral("sheet_parts"), true);
     }
@@ -94,6 +104,8 @@ CommandDef panelizeCommand(const CommandContext& context) {
                                                   ? QStringLiteral("components")
                                                   : QStringLiteral("bodies"));
     state.setChecked(QStringLiteral("remove_remainder"), feature.value(QStringLiteral("remove_remainder")).toBool());
+    // A saved Panelize without the value left one body.
+    state.setChecked(QStringLiteral("split_remainder"), feature.value(QStringLiteral("split_remainder")).toBool());
     // A saved Panelize without the value made plain bodies.
     state.setChecked(QStringLiteral("sheet_parts"), feature.value(QStringLiteral("sheet_parts")).toBool());
   };

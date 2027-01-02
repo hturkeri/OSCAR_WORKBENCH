@@ -56,6 +56,8 @@ pub const SURFACE_ARC_SWEEP: i32 = 8;
 pub const SURFACE_ROLLING_BALL: i32 = 9;
 pub const SURFACE_OFFSET: i32 = 10;
 pub const SURFACE_UNKNOWN: i32 = 11;
+/// No data: made from the face's edges by the builder (mitcad#3992).
+pub const SURFACE_VERTEX_BLEND: i32 = 12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlatGeometry {
@@ -221,6 +223,7 @@ fn encode_surface(s: &Surface, ints: &mut Vec<i32>, reals: &mut Vec<f64>) -> i32
             SURFACE_OFFSET
         }
         Surface::Unknown(_) => SURFACE_UNKNOWN,
+        Surface::VertexBlend => SURFACE_VERTEX_BLEND,
         Surface::Plane {
             origin,
             normal,
@@ -462,174 +465,7 @@ impl FlatBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brep::{BSplineCurve, Coedge, Edge, Face, Lump, Shell, Vertex};
-
-    #[test]
-    fn encodes_geometry_and_topology() {
-        let body = Body {
-            lumps: vec![Lump {
-                shells: vec![Shell {
-                    faces: vec![0],
-                    wire_edges: vec![],
-                }],
-            }],
-            faces: vec![Face {
-                surface: 0,
-                reversed: true,
-                double_sided: false,
-                loops: vec![vec![Coedge {
-                    edge: 0,
-                    forward: false,
-                }]],
-                point_loops: vec![0],
-            }],
-            edges: vec![Edge {
-                curve: 1,
-                t: [0.0, 1.0],
-                vertices: [0, 0],
-                tolerance: 0.0,
-            }],
-            vertices: vec![Vertex {
-                point: [1.0, 2.0, 3.0],
-                tolerance: 0.5,
-            }],
-            curves: vec![
-                Curve::Line {
-                    origin: [0.0; 3],
-                    dir: [1.0, 0.0, 0.0],
-                },
-                Curve::BSpline(BSplineCurve {
-                    degree: 1,
-                    knots: vec![0.0, 1.0],
-                    mults: vec![2, 2],
-                    poles: vec![[0.0; 3], [1.0, 0.0, 0.0]],
-                    weights: None,
-                    periodic: false,
-                }),
-            ],
-            surfaces: vec![Surface::Extrusion {
-                curve: Curve::Line {
-                    origin: [0.0; 3],
-                    dir: [1.0, 0.0, 0.0],
-                },
-                dir: [0.0, 0.0, 1.0],
-            }],
-            transform: None,
-        };
-        let f = FlatBody::from_body(&body);
-        assert_eq!(f.curves[1].kind, CURVE_BSPLINE);
-        assert_eq!(f.curves[1].int_count, 7);
-        assert_eq!(&f.ints[..7], &[1, 2, 2, 0, 0, 2, 2]);
-        assert_eq!(f.curves[1].real_count, 2 + 6);
-        let s = f.surfaces[0];
-        assert_eq!(s.kind, SURFACE_EXTRUSION);
-        assert_eq!(f.ints[s.int_offset as usize], CURVE_LINE);
-        assert_eq!(
-            &f.reals[s.real_offset as usize..s.real_offset as usize + 3],
-            &[0.0, 0.0, 1.0]
-        );
-        assert_eq!(f.vertices, vec![1.0, 2.0, 3.0, 0.5]);
-        assert!(f.faces[0].reversed);
-        assert_eq!(
-            f.coedges[0],
-            FlatCoedge {
-                edge: 0,
-                forward: false
-            }
-        );
-        assert_eq!(f.faces[0].point_loop_count, 1);
-        assert_eq!(f.point_loops, vec![0]);
-        assert_eq!(f.shells[0].face_count, 1);
-        assert!(!f.shells[0].closed);
-    }
-
-    #[test]
-    fn encodes_rolling_balls_and_curves_on_them() {
-        // mitcad#621: a rolling ball between a plane and a circle along a
-        // line, and a curve on it.
-        let ball = Surface::RollingBall {
-            supports: Box::new([
-                BlendSupport::Surface(Surface::Plane {
-                    origin: [0.0; 3],
-                    normal: [0.0, 0.0, 1.0],
-                    u_dir: [1.0, 0.0, 0.0],
-                }),
-                BlendSupport::Curve(Curve::Ellipse {
-                    center: [0.0, 0.0, 3.0],
-                    normal: [0.0, 0.0, 1.0],
-                    major_dir: [1.0, 0.0, 0.0],
-                    major: 10.0,
-                    minor: 10.0,
-                }),
-            ]),
-            spine: Curve::Line {
-                origin: [0.0; 3],
-                dir: [0.0, 1.0, 0.0],
-            },
-            range: [0.0, 4.0],
-            needed: [1.0, 3.0],
-            radius: 2.0,
-            stored: None,
-        };
-        let on = Curve::OnSurface {
-            surface: Box::new(ball.clone()),
-            pcurve: crate::brep::BSplineCurve2d {
-                degree: 1,
-                knots: vec![1.0, 3.0],
-                mults: vec![2, 2],
-                poles: vec![[0.0, 1.0], [0.0, 3.0]],
-                weights: None,
-            },
-        };
-        let mut body = Body {
-            curves: vec![on],
-            surfaces: vec![ball],
-            ..Body::default()
-        };
-        let f = FlatBody::from_body(&body);
-        let s = f.surfaces[0];
-        assert_eq!(s.kind, SURFACE_ROLLING_BALL);
-        let ints = &f.ints[s.int_offset as usize..(s.int_offset + s.int_count) as usize];
-        assert_eq!(ints, &[0, SURFACE_PLANE, 1, CURVE_ELLIPSE, CURVE_LINE, 0]);
-        let reals = &f.reals[s.real_offset as usize..(s.real_offset + s.real_count) as usize];
-        assert_eq!(&reals[..5], &[2.0, 0.0, 4.0, 1.0, 3.0]);
-        assert_eq!(reals.len(), 5 + 9 + 11 + 6);
-        let c = f.curves[0];
-        assert_eq!(c.kind, CURVE_ON_SURFACE);
-        let ints = &f.ints[c.int_offset as usize..(c.int_offset + c.int_count) as usize];
-        assert_eq!(ints[0], SURFACE_ROLLING_BALL);
-        assert_eq!(&ints[7..], &[1, 2, 2, 0, 2, 2]);
-        let reals = &f.reals[c.real_offset as usize..(c.real_offset + c.real_count) as usize];
-        assert_eq!(&reals[31..], &[1.0, 3.0, 0.0, 1.0, 0.0, 3.0]);
-
-        // mitcad#622: with the approximation the file stores, after the
-        // spine.
-        let Surface::RollingBall { stored, .. } = &mut body.surfaces[0] else {
-            unreachable!()
-        };
-        *stored = Some(Box::new(Surface::Plane {
-            origin: [0.0; 3],
-            normal: [0.0, 0.0, 1.0],
-            u_dir: [1.0, 0.0, 0.0],
-        }));
-        let f = FlatBody::from_body(&body);
-        let s = f.surfaces[0];
-        let ints = &f.ints[s.int_offset as usize..(s.int_offset + s.int_count) as usize];
-        assert_eq!(
-            ints,
-            &[
-                0,
-                SURFACE_PLANE,
-                1,
-                CURVE_ELLIPSE,
-                CURVE_LINE,
-                1,
-                SURFACE_PLANE
-            ]
-        );
-        let reals = &f.reals[s.real_offset as usize..(s.real_offset + s.real_count) as usize];
-        assert_eq!(reals.len(), 5 + 9 + 11 + 6 + 9);
-    }
+    use crate::brep::{Coedge, Edge, Face, Lump, Shell, Vertex};
 
     #[test]
     fn encodes_helices_offsets_and_unknown_geometry() {

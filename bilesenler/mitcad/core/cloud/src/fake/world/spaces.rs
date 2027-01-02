@@ -490,13 +490,19 @@ impl World {
         {
             return Response::error(409, "name_taken", "The name is taken.", None);
         }
+        if kind == "file"
+            && name != self.resources[id].name
+            && let Some(refused) = self.project_file_refused(&parent, &name)
+        {
+            return refused;
+        }
         if let Some(licence) = body.get("licence").and_then(Value::as_str)
             && !LICENCES.contains(&licence)
         {
             return Response::error(
                 400,
                 "unknown_licence",
-                "MitCad Cloud does not take that licence.",
+                "MitCad Cloud does not take that license.",
                 None,
             );
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Values that change along something (SurfaceLaws.hpp), and the commands
 // made with them or along a spine (the SURFACE tab's CREATE group;
-// commands.md and app/COMMANDS.md "Laws, Variable Offset and Section
+// mihad-additions.md and app/command-notes/mihad-additions.md "Laws, Variable Offset and Section
 // Surface"):
 //
 // - Ruled Surface's width and angle along its edges (its panel is

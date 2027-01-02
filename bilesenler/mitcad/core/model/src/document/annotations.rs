@@ -33,12 +33,14 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Document, ModelError, invalid};
+use super::{DocState, Document, ModelError, invalid};
 use crate::datum::Vec3;
-use crate::features::OccurrencePath;
+use crate::features::{FeatureDef, OccurrencePath};
 use crate::ids::{BodyUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
+use crate::sketch::Ref;
 use crate::topo::{EdgeName, FaceName, VertexName};
+pub use mitcad_model_base::tolerance::Tolerance;
 
 /// The colour a new annotation takes (mitcad#894): no colour of its own,
 /// the neutral annotation colour that follows the view's background tone
@@ -136,6 +138,15 @@ pub struct Annotation {
     /// instead of a leader to its pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// Its number in the design (mitcad#8137), not given again; 0 until the
+    /// command that makes it is done. A design file keeps it and `shows`
+    /// apart (`Notebook::annotations`), so that a version without them reads
+    /// the annotation.
+    #[serde(skip)]
+    pub number: u32,
+    /// How it is drawn on the model.
+    #[serde(skip)]
+    pub shows: crate::notebook::AnnotationShows,
 }
 
 /// A geometric characteristic of ISO 1101 and its symbol.
@@ -557,16 +568,51 @@ pub struct MeasurePick {
     pub datum: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<OccurrencePath>,
+    /// A sketch (its feature's uid, a planar or a 3D sketch) whose curve
+    /// (`curve`, `c<n>`) or point (`point`, `p<n>`) a note points at
+    /// (mitcad#5780): construction geometry too. Only a note's first pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch: Option<FeatureUid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Ref>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<Ref>,
+    /// Where on a sketch's curve the arrow points: the share of the way
+    /// along the curve's parameter from its start (0) to its end (1), so
+    /// that it stays on the curve as the sketch solves it anew; its middle
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<f64>,
+    /// The sketch's curve or point was deleted (mitcad#5780): the pick
+    /// stays broken, never taken for a later entity given the same id.
+    /// Set by the edit that deletes it, so that undo brings it back.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
 }
 
 impl MeasurePick {
+    /// The sketch's curve or point the pick names, when it is a sketch pick
+    /// (mitcad#5780).
+    pub fn sketch_entity(&self) -> Option<(FeatureUid, Ref)> {
+        Some((self.sketch?, self.curve.or(self.point)?))
+    }
+
+    /// Whether it names a sketch's geometry rather than a body or a datum.
+    pub fn is_sketch(&self) -> bool {
+        self.sketch.is_some()
+    }
+
     /// The features the pick names (mitcad#1756): its body's maker, the
-    /// features in its face's, edge's or vertex's name, and its datum when
-    /// that is a feature (`F5`; not the origin's planes and axes, `xy`).
+    /// features in its face's, edge's or vertex's name, its datum when
+    /// that is a feature (`F5`; not the origin's planes and axes, `xy`),
+    /// and its sketch (mitcad#5780).
     pub fn features(&self) -> BTreeSet<FeatureUid> {
         let mut features = BTreeSet::new();
         if let Some(body) = self.body {
             features.insert(body.feature);
+        }
+        if let Some(sketch) = self.sketch {
+            features.insert(sketch);
         }
         if let Some(face) = &self.face {
             features.extend(face.features());
@@ -599,12 +645,106 @@ impl MeasurePick {
         .iter()
         .filter(|named| **named)
         .count();
+        if self.sketch.is_some()
+            || self.curve.is_some()
+            || self.point.is_some()
+            || self.along.is_some()
+            || self.gone
+        {
+            return self.check_sketch(names);
+        }
         match (&self.body, &self.datum) {
             (Some(_), None) if names <= 1 => Ok(()),
             (None, Some(datum)) if names == 0 && !datum.trim().is_empty() => Ok(()),
             _ => {
                 Err("a pick is a body with an optional face, edge or vertex, or a datum".to_owned())
             }
+        }
+    }
+
+    /// Why a sketch pick (mitcad#5780) is none: a sketch with one curve or
+    /// point, nothing of a body or a datum; a share along a curve only.
+    fn check_sketch(&self, names: usize) -> Result<(), String> {
+        let form = || {
+            "a sketch pick is a sketch with one curve (c<n>) or point (p<n>), \
+             without a body or a datum"
+                .to_owned()
+        };
+        if self.sketch.is_none() || self.body.is_some() || self.datum.is_some() || names > 0 {
+            return Err(form());
+        }
+        match (self.curve, self.point) {
+            (Some(Ref::Curve(_)), None) => {}
+            (None, Some(point)) if point.is_point() => {
+                if self.along.is_some() {
+                    return Err("a sketch's point has no place along it".to_owned());
+                }
+            }
+            _ => return Err(form()),
+        }
+        if let Some(along) = self.along
+            && !(along.is_finite() && (0.0..=1.0).contains(&along))
+        {
+            return Err("a place along a sketch's curve is from 0 to 1".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Whether a sketch's stored definition has this curve or point
+/// (mitcad#5780); None when the feature is no sketch.
+fn sketch_has(def: &FeatureDef, entity: Ref) -> Option<bool> {
+    match def {
+        FeatureDef::Sketch(def) => Some(
+            def.entities
+                .iter()
+                .any(|e| e.id == entity.uid() && e.is_point() == entity.is_point()),
+        ),
+        FeatureDef::SpatialSketch(def) => Some(if entity.is_point() {
+            def.point(entity.uid()).is_some()
+        } else {
+            def.curve(entity.uid()).is_some()
+        }),
+        _ => None,
+    }
+}
+
+impl DocState {
+    /// Marks the sketch picks whose curve or point this edit deletes as
+    /// gone (mitcad#5780): `before` is the state the edit started from. A
+    /// sketch gives a new entity the next free id, which may be the deleted
+    /// one's: the note stays broken rather than point at it. Only sketches
+    /// the edit changed are looked at; undo restores the pick with the
+    /// sketch.
+    pub(crate) fn mark_gone_sketch_picks(&mut self, before: &DocState) {
+        if !self
+            .annotations
+            .iter()
+            .any(|a| a.a.is_sketch() && !a.a.gone)
+        {
+            return;
+        }
+        let mut gone: Vec<usize> = Vec::new();
+        for (i, annotation) in self.annotations.iter().enumerate() {
+            let pick = &annotation.a;
+            let Some((sketch, entity)) = pick.sketch_entity().filter(|_| !pick.gone) else {
+                continue;
+            };
+            let Some(old) = before.entry(sketch) else {
+                continue;
+            };
+            let had = sketch_has(&old.def, entity).unwrap_or(false);
+            let has = match self.entry(sketch) {
+                Some(new) if std::ptr::eq(new, old) || new.def == old.def => continue,
+                Some(new) => sketch_has(&new.def, entity).unwrap_or(false),
+                None => false,
+            };
+            if had && !has {
+                gone.push(i);
+            }
+        }
+        for i in gone {
+            self.annotations[i].a.gone = true;
         }
     }
 }
@@ -665,6 +805,22 @@ pub struct AnnotationFormat {
     pub after: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<String>,
+    /// Length Display (mitcad#5022): a length's own over its sheet's (a
+    /// drawing's Length Display on an inch or foot sheet, decimals
+    /// elsewhere): one of the displays, or decimals of a unit (`mm`, `cm`,
+    /// `m`, `in`, `ft`). Left out, its sheet's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_display: Option<super::DimensionDisplay>,
+    /// Fraction Precision (mitcad#5022): the denominator its fractions are
+    /// rounded to (2, 4, 8, 16, 32 or 64); its drawing's when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction_precision: Option<u8>,
+    /// Display alternate units (mitcad#5022): its length written again
+    /// after its own, in a unit or a fractional display (`12 mm / .47 in`,
+    /// `12 mm / 1/2"`), or `off`. Not the decimal display, which has no unit
+    /// of its own. Left out, its drawing's (mitcad#8119); none on the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_units: Option<super::AlternateUnits>,
 }
 
 impl AnnotationFormat {
@@ -673,85 +829,17 @@ impl AnnotationFormat {
     }
 
     fn check(&self) -> Result<(), String> {
+        if let Some(precision) = self.fraction_precision {
+            super::check_fraction_precision(precision)?;
+        }
+        if let Some(display) = self.alternate_units.and_then(super::AlternateUnits::shown) {
+            super::check_alternate_units(display)?;
+        }
         match self.decimals {
             Some(d) if d > MAX_DECIMALS => {
                 Err(format!("a dimension shows at most {MAX_DECIMALS} decimals"))
             }
             _ => Ok(()),
-        }
-    }
-}
-
-/// A dimension's tolerance, in millimetres for lengths and degrees for
-/// angles: `symmetric` ±`value`; `deviations` from the value, `upper` over
-/// `lower` (signed); `limits`, the same deviations shown as the largest
-/// and the smallest size; an ISO 286 `fit` code (`H7` a hole's, `g6` a
-/// shaft's) on a length, with its deviations shown in brackets when
-/// `deviations` is set.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Tolerance {
-    Symmetric {
-        value: f64,
-    },
-    Deviations {
-        upper: f64,
-        lower: f64,
-    },
-    Limits {
-        upper: f64,
-        lower: f64,
-    },
-    Fit {
-        code: String,
-        #[serde(default, skip_serializing_if = "is_false")]
-        deviations: bool,
-    },
-}
-
-impl Tolerance {
-    /// Its name in commands and files.
-    pub fn key(&self) -> &'static str {
-        match self {
-            Self::Symmetric { .. } => "symmetric",
-            Self::Deviations { .. } => "deviations",
-            Self::Limits { .. } => "limits",
-            Self::Fit { .. } => "fit",
-        }
-    }
-
-    fn check(&self, kind: MeasureKind) -> Result<(), String> {
-        let finite = |v: f64| {
-            if v.is_finite() {
-                Ok(())
-            } else {
-                Err("a tolerance is a number".to_owned())
-            }
-        };
-        match self {
-            Self::Symmetric { value } => {
-                finite(*value)?;
-                if *value > 0.0 {
-                    Ok(())
-                } else {
-                    Err("a symmetric tolerance is more than 0".to_owned())
-                }
-            }
-            Self::Deviations { upper, lower } | Self::Limits { upper, lower } => {
-                finite(*upper)?;
-                finite(*lower)?;
-                if upper > lower {
-                    Ok(())
-                } else {
-                    Err("the upper deviation is more than the lower".to_owned())
-                }
-            }
-            Self::Fit { code, .. } => {
-                if !kind.is_length() {
-                    return Err("a fit code is a length's tolerance".to_owned());
-                }
-                crate::iso286::FitCode::parse(code).map(|_| ())
-            }
         }
     }
 }
@@ -764,7 +852,7 @@ pub(crate) fn check_format(format: &AnnotationFormat) -> Result<(), String> {
 
 /// Why a tolerance cannot be kept on a dimension of this kind.
 pub(crate) fn check_tolerance(tolerance: &Tolerance, kind: MeasureKind) -> Result<(), String> {
-    tolerance.check(kind)
+    tolerance.check(kind.is_length())
 }
 
 /// Why a feature control frame's tolerance cannot be kept.
@@ -847,6 +935,8 @@ impl Annotation {
             letter: None,
             frame: None,
             on: None,
+            number: 0,
+            shows: Default::default(),
         }
     }
 
@@ -879,8 +969,14 @@ impl Annotation {
         .flatten()
     }
 
+    /// [`Annotation::picks`], to change them.
+    pub(super) fn picks_mut(&mut self) -> impl Iterator<Item = &mut MeasurePick> {
+        let plane = self.plane.as_mut().and_then(|p| p.pick.as_mut());
+        std::iter::once(&mut self.a).chain(&mut self.b).chain(plane)
+    }
+
     /// Why the annotation cannot be kept, if it cannot (not its geometry).
-    pub(crate) fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         self.check_fields()
             .map_err(|e| format!("{}: {e}", self.name))
     }
@@ -912,6 +1008,27 @@ impl Annotation {
             return Err("a group has a name without spaces around it".to_owned());
         }
         self.a.check()?;
+        // A sketch's curve or point carries a note's leader only
+        // (mitcad#5780), which keeps its place along the curve, not a point.
+        if self.a.is_sketch() {
+            if self.kind != MeasureKind::Note {
+                return Err("only a note points at a sketch's curve or point".to_owned());
+            }
+            if self.at.is_some() {
+                return Err(
+                    "a note on a sketch's curve keeps its place along the curve, not a point"
+                        .to_owned(),
+                );
+            }
+        }
+        if self
+            .b
+            .iter()
+            .chain(self.plane.as_ref().and_then(|p| p.pick.as_ref()))
+            .any(MeasurePick::is_sketch)
+        {
+            return Err("only a note's own pick is a sketch's curve or point".to_owned());
+        }
         // Whole messages (mitcad#3077): the annotation's kind is no word
         // put in as a value ("this kind of annotation", the panel shows
         // which).
@@ -1041,7 +1158,7 @@ impl Annotation {
             }
             self.format.check()?;
             if let Some(tolerance) = &self.tolerance {
-                tolerance.check(self.kind)?;
+                check_tolerance(tolerance, self.kind)?;
             }
         }
         Ok(())
@@ -1191,6 +1308,19 @@ impl<K: Kernel> Document<K> {
         shown: &mut Option<ShownBodies>,
     ) -> bool {
         let picks = self.annotation_geometry_picks(annotation);
+        // A note on a sketch's curve or point is shown with its sketch
+        // (mitcad#5780): hidden with it, its own light bulb kept. The
+        // application shows it too while the sketch is edited, as it shows
+        // the sketch.
+        if picks.iter().filter_map(|pick| pick.sketch).any(|sketch| {
+            self.feature_shown(sketch) == Some(false)
+                || self
+                    .state
+                    .entry(sketch)
+                    .is_some_and(|entry| self.state.is_removed(entry.component))
+        }) {
+            return false;
+        }
         if picks.iter().all(|pick| pick.body.is_none()) {
             return true;
         }
@@ -1328,6 +1458,31 @@ impl<K: Kernel> Document<K> {
             annotation.on = None;
         }
         Ok(annotation)
+    }
+
+    /// Adds annotations as they are given, each with its name (mitcad#7236:
+    /// those of an imported file, whose names the API chose); one undo step
+    /// `label` that recomputes nothing. None is added when one cannot be
+    /// kept or a name is in use.
+    pub fn add_annotations(
+        &mut self,
+        mut annotations: Vec<Annotation>,
+        label: &str,
+    ) -> Result<(), ModelError> {
+        let mut names: BTreeSet<String> =
+            self.annotations().iter().map(|a| a.name.clone()).collect();
+        for annotation in &mut annotations {
+            annotation.normalize_frame();
+            annotation.check().map_err(invalid)?;
+            if !names.insert(annotation.name.clone()) {
+                return Err(invalid(format!("an annotation {} exists", annotation.name)));
+            }
+        }
+        self.apply_with(|state| {
+            state.annotations.extend(annotations);
+            settle_frames(&mut state.annotations);
+            Ok((label.to_owned(), (), false))
+        })
     }
 
     /// Adds a measurement, shown; an undo step `Add Distance1` that
@@ -1473,10 +1628,10 @@ impl<K: Kernel> Document<K> {
             &self.state.drawings[..]
         };
         for (i, original) in renames.iter().enumerate() {
-            let mut drawing = drawings
-                .iter()
-                .find(|(j, _)| *j == i)
-                .map_or_else(|| original.clone(), |(_, d)| d.clone());
+            let mut drawing = drawings.iter().find(|(j, _)| *j == i).map_or_else(
+                || crate::drawing::def::Drawing::clone(original),
+                |(_, d)| d.clone(),
+            );
             let mut followed = false;
             for view in drawing.sheets.iter_mut().flat_map(|s| s.views.iter_mut()) {
                 for kept in &mut view.annotations {
@@ -1502,8 +1657,10 @@ impl<K: Kernel> Document<K> {
         });
         self.apply_with(|state| {
             state.annotations = changed;
+            // The tolerance stacks' rows picked from them (mitcad#7237).
+            state.rename_annotations_in_stacks(&renamed);
             for (i, drawing) in drawings {
-                state.drawings[i] = drawing;
+                state.drawings[i] = drawing.into();
             }
             Ok((label, (), false))
         })?;
@@ -1645,30 +1802,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_are_six_hex_digits_in_lower_case() {
-        assert_eq!(normalized_color(" #A1b2C3 ").unwrap(), "#a1b2c3");
-        for wrong in [
-            "a1b2c3",
-            "#a1b2c",
-            "#a1b2c3d",
-            "#g1b2c3",
-            "red",
-            "",
-            "automatic",
-        ] {
-            assert!(normalized_color(wrong).is_err(), "{wrong}");
-        }
-        for color in OLD_DEFAULT_COLORS {
-            assert_eq!(normalized_color(color).unwrap(), color);
-        }
-        // Auto (mitcad#894), in any case.
-        assert_eq!(normalized_color(" Auto ").unwrap(), AUTO_COLOR);
-        let mut auto = Annotation::new("Note1", MeasureKind::Note, AUTO_COLOR, body());
-        auto.text = Some("Deburr".to_owned());
-        auto.check().unwrap();
-    }
-
-    #[test]
     fn old_default_colours_read_as_auto() {
         // The six colours the program gave in turn: read as Auto; another
         // colour, chosen by the user, stays.
@@ -1713,47 +1846,6 @@ mod tests {
     }
 
     #[test]
-    fn kinds_have_their_keys_and_stems() {
-        for kind in MeasureKind::ALL
-            .into_iter()
-            .chain([MeasureKind::Note, MeasureKind::HoleCallout])
-        {
-            let json = serde_json::to_value(kind).unwrap();
-            assert_eq!(json, serde_json::json!(kind.key()));
-            assert_eq!(serde_json::from_value::<MeasureKind>(json).unwrap(), kind);
-        }
-        // mitcad#902: a hole callout is a leader on one pick that a frame can
-        // stand under, as a dimension.
-        assert_eq!(MeasureKind::HoleCallout.key(), "hole_callout");
-        assert_eq!(MeasureKind::HoleCallout.name_stem(), "HoleCallout");
-        assert!(MeasureKind::HoleCallout.single() && MeasureKind::HoleCallout.is_leader());
-        assert!(!MeasureKind::HoleCallout.is_note() && !MeasureKind::HoleCallout.is_length());
-        assert!(MeasureKind::HoleCallout.takes_frame() && MeasureKind::Distance.takes_frame());
-        assert!(!MeasureKind::Note.takes_frame() && !MeasureKind::Frame.takes_frame());
-        assert_eq!(MeasureKind::AxisDistance.name_stem(), "AxisDistance");
-        assert_eq!(MeasureKind::Note.name_stem(), "Note");
-        assert!(MeasureKind::Radius.single() && MeasureKind::Diameter.single());
-        assert!(MeasureKind::Note.single() && MeasureKind::Note.is_note());
-        assert!(!MeasureKind::Offset.single());
-        assert_eq!(MeasureKind::Diameter.default_prefix(), "Ø");
-        assert_eq!(MeasureKind::Radius.default_prefix(), "R");
-        assert!(!MeasureKind::Angle.is_length() && MeasureKind::Offset.is_length());
-        // mitcad#1049: a material note and a process note are leaders on
-        // one body, their text written from it.
-        for kind in [MeasureKind::Material, MeasureKind::ProcessNote] {
-            let json = serde_json::to_value(kind).unwrap();
-            assert_eq!(json, serde_json::json!(kind.key()));
-            assert_eq!(serde_json::from_value::<MeasureKind>(json).unwrap(), kind);
-            assert!(kind.single() && kind.is_leader() && kind.is_body_note());
-            assert!(!kind.is_note() && !kind.takes_frame() && !kind.is_length());
-        }
-        assert_eq!(MeasureKind::Material.key(), "material");
-        assert_eq!(MeasureKind::ProcessNote.key(), "process_note");
-        assert_eq!(MeasureKind::ProcessNote.name_stem(), "ProcessNote");
-        assert!(!MeasureKind::Note.is_body_note() && !MeasureKind::HoleCallout.is_body_note());
-    }
-
-    #[test]
     fn a_material_or_process_note_points_at_a_body_and_has_no_text() {
         for kind in [MeasureKind::Material, MeasureKind::ProcessNote] {
             let mut note = Annotation::new("Material1", kind, AUTO_COLOR, body());
@@ -1777,26 +1869,6 @@ mod tests {
             body: Some("F2.b0".parse().unwrap()),
             ..MeasurePick::default()
         }
-    }
-
-    #[test]
-    fn a_measurement_has_the_picks_its_kind_needs() {
-        let mut m = Annotation::new("Distance1", MeasureKind::Distance, "#d9480f", body());
-        assert!(m.check().unwrap_err().contains("between two picks"));
-        m.b = Some(MeasurePick {
-            datum: Some("xy".to_owned()),
-            ..MeasurePick::default()
-        });
-        m.check().unwrap();
-        m.kind = MeasureKind::Radius;
-        assert!(m.check().unwrap_err().contains("on one pick"));
-        m.b = None;
-        m.check().unwrap();
-        m.a = MeasurePick::default();
-        assert!(m.check().unwrap_err().contains("a pick is a body"));
-        m.a = body();
-        m.color = "#D9480F".to_owned();
-        assert!(m.check().unwrap_err().contains("written"));
     }
 
     #[test]

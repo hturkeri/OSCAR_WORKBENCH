@@ -29,7 +29,7 @@ pub struct GrblHal;
 /// feed hold act at once wherever they are in the stream, even inside a
 /// comment (the others are control and extended characters, which never
 /// reach the output).
-const REALTIME: &str = "?~!";
+pub(super) const REALTIME: &str = "?~!";
 
 pub(crate) fn work_offset(n: u8) -> String {
     format!("G{}", 53 + u32::from(n))
@@ -47,8 +47,17 @@ fn dynamic_length(out: &mut Output, tool: &Tool) {
 }
 
 impl PostProcessor for Grbl {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "grbl"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "grbl"
@@ -105,8 +114,17 @@ impl PostProcessor for Grbl {
 }
 
 impl PostProcessor for GrblHal {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "grblhal"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "grblHAL"

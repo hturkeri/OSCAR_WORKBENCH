@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/framework/CommandPanel.cpp app/framework/TestDriverWalk.cpp
+# check-all sources: app/framework/CommandPanel.cpp app/framework/TestDriverWalk.cpp app/framework/WalkSettle.hpp
 # check-all sources: app/commands app/files/FileCommands.cpp tools/ui-scripts/command-walk.mitcad-ui
 # The command walk in the shared Qt UI on macOS (mitcad#1473; a command smoke
 # test since mitcad#2793, in place of the language walks): the menus, the
 # Browser's rows and every command opened and closed again, in English
 # without the log of untranslated texts. It fails on a command that crashes
 # MitCad, leaves something open or cannot be closed. The shared script is
-# also run by tools/ui-command-walk-test.sh on Linux. Every translation
+# also run by tools/ui-command-walk.sh on Linux. Every translation
 # lookup MitCad makes is recorded (mitcad#2755, MITCAD_RECORD_LOOKUPS) and
 # written, sorted, to lookups.tsv beside the walk's log; the list the lookup
 # check reads, app/translations/lookups.tsv, is the Linux walk's
@@ -22,7 +22,6 @@ fi
 ui_init "$1" "$2"
 ui_fixture_documents
 
-export MITCAD_TEST_STEP_MS=100
 UI_TIMEOUT=1800
 recorded=$UI_OUT/lookups-recorded.tsv
 : > "$recorded"

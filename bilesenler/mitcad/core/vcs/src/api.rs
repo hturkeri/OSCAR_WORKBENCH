@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The version history as JSON commands, for the application and
-//! `mitcad-cli` through the C++ bridge (`core/model-api/src/commands.md`,
+//! `mitcad-cli` through the C++ bridge (`core/model-api/src/reference/documents.md`,
 //! "Version history" and "Remote repositories"). [`ProjectRepo::command`]
 //! answers in JSON, [`ProjectRepo::command_text`] in text for people;
 //! [`ProjectRepo::command_with`] runs a remote command with a [`Control`]
@@ -42,12 +42,37 @@ pub fn git_info(text: bool) -> String {
     }
 }
 
+/// How long Preferences' check waits for each answer of git (`git
+/// --version`, `git lfs version`) before it reports a timeout
+/// (mitcad#5518); remote work keeps its own idle timeout.
+pub const PREFERENCES_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The git program at `program` (Preferences, before it is chosen), its
 /// version and git-lfs's, as `git_info` answers; an empty `program` is the
-/// one remote work finds.
-pub fn git_info_at(program: &str) -> String {
-    let git = (!program.trim().is_empty()).then(|| crate::remote::GitCli::at(program.trim()));
-    json!(crate::remote::git_info(git.as_ref())).to_string()
+/// one remote work finds. Each run of git has
+/// [`PREFERENCES_GIT_TIMEOUT`]: a git (or git-lfs) that does not answer
+/// is a `timed_out` error (`error`, or `lfs_error` when only git-lfs did
+/// not answer). `environment` (a JSON object of the variables) and
+/// `temp_dir` are the process's, taken by the caller on the thread that
+/// sets the environment: the check reads nothing of it while it runs on
+/// another thread (mitcad#5518); git is looked for in them and runs with
+/// them.
+pub fn git_info_at(program: &str, environment: &str, temp_dir: &str) -> String {
+    let variables: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(environment).unwrap_or_default();
+    let taken = crate::remote::GitEnvironment {
+        variables: variables
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+        temp: Path::new(temp_dir).to_path_buf(),
+    };
+    let git = if program.trim().is_empty() {
+        crate::remote::GitCli::find_in(&taken)
+    } else {
+        Ok(crate::remote::GitCli::at(program.trim()).with_environment(taken))
+    };
+    json!(crate::remote::git_info_within(git, PREFERENCES_GIT_TIMEOUT)).to_string()
 }
 
 /// Opens a project from the remote at `url` into folder `dir`
@@ -274,6 +299,38 @@ impl ProjectRepo {
                 answer["path"] = json!(self.relative(&file)?);
                 answer
             }
+            // Milestones of designs (mitcad#8118).
+            "milestones" => {
+                let file = path()?;
+                json!({"path": self.relative(&file)?, "milestones": self.milestones(&file)?})
+            }
+            "milestone_of" => {
+                let file = path()?;
+                let found = match optional(&command, "digest") {
+                    Some(digest) => self.milestone_of_link(&file, digest)?,
+                    None => self.milestone_of(&file, optional(&command, "rev"))?,
+                };
+                json!({"path": self.relative(&file)?, "milestone": found})
+            }
+            "mark_milestone" | "rename_milestone" | "remove_milestone" => {
+                let file = path()?;
+                let author = || self.author(&command);
+                let outcome = match name.as_str() {
+                    "mark_milestone" => {
+                        let note = optional(&command, "note").unwrap_or("");
+                        let rev = text(&command, "rev")?;
+                        self.mark_milestone(&file, rev, text(&command, "name")?, note, &author()?)?
+                    }
+                    "rename_milestone" => {
+                        let id = text(&command, "id")?;
+                        self.rename_milestone(&file, id, text(&command, "name")?, &author()?)?
+                    }
+                    _ => self.remove_milestone(&file, text(&command, "id")?, &author()?)?,
+                };
+                let mut answer = serde_json::to_value(&outcome).expect("serializable");
+                answer["path"] = json!(self.relative(&file)?);
+                answer
+            }
             other => {
                 return Err(invalid(format!(
                     "unknown version history command “{other}”"
@@ -314,7 +371,7 @@ fn outcome_json(outcome: &CommitOutcome, files: &str) -> Value {
 
 // Local and Cloud projects (mitcad#89).
 
-/// Runs a command without a project (`core/model-api/src/commands.md`,
+/// Runs a command without a project (`core/model-api/src/reference/documents.md`,
 /// "Projects": inspect_folder, check_remote, create_project, clone_project,
 /// init_bare, host_keys, trust_host_key, ssh_public_key, git_info) whose
 /// progress `control` shows and whose cancel request it carries; the
@@ -519,6 +576,33 @@ fn describe(name: &str, answer: &Value) -> String {
                 "Made current again:"
             };
             let _ = writeln!(out, "{what} {}", release_line(release));
+        }
+        // Milestones of designs (mitcad#8118), each in one line as a release.
+        "milestones" => {
+            let milestones = answer["milestones"].as_array().cloned().unwrap_or_default();
+            if milestones.is_empty() {
+                let _ = writeln!(out, "{} has no milestone", field("path"));
+            } else {
+                let _ = writeln!(out, "Milestones of {}, the oldest first:", field("path"));
+            }
+            for milestone in &milestones {
+                let _ = writeln!(out, "  {}", release_line(milestone));
+            }
+        }
+        "milestone_of" => {
+            let _ = match answer.get("milestone").filter(|m| m.is_object()) {
+                Some(milestone) => writeln!(out, "{}", release_line(milestone)),
+                None => writeln!(out, "No milestone has this design's content"),
+            };
+        }
+        "mark_milestone" | "rename_milestone" | "remove_milestone" => {
+            let what = match name {
+                "mark_milestone" => "Marked",
+                "rename_milestone" if answer["commit"].is_null() => "Already named",
+                "rename_milestone" => "Renamed:",
+                _ => "Removed",
+            };
+            let _ = writeln!(out, "{what} {}", release_line(&answer["milestone"]));
         }
         _ => {
             let _ = writeln!(

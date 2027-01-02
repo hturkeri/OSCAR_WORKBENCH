@@ -23,7 +23,7 @@
 
 namespace mitcad {
 
-// The definition (commands.md, "Analyses"): {"type": "curvature_comb",
+// The definition (reference/construction-measure.md, "Analyses"): {"type": "curvature_comb",
 // "curves" (sketch curves and edges as the query takes them, with their
 // occurrences), "teeth", "size", "limit" (mm, only when more than 0)}.
 QJsonObject curvatureCombAnalysisDef(const QJsonArray& curves, const CurvatureCombSettings& settings, double limit);
@@ -59,5 +59,14 @@ void addCurvatureCombOverlay(const QJsonObject& json, const CurvatureCombColors&
 
 // A marker's label: "Radius 3 mm" in `unit` (mm when empty).
 QString curvatureCombRadiusLabel(double radius, const QString& unit);
+
+// A shown Curvature Comb in an open sketch (mitcad#5804): the curves of
+// `sketch` it combs, which the sketch draws itself so that they follow a
+// drag (SketchCurvatureComb; empty for another analysis, no sketch or none
+// of its curves), and the definition without them, which the view's
+// overlay draws (its "curves" emptied when all were the sketch's; the
+// definition as it is for another analysis or no sketch).
+SketchCurvatureComb sketchCurvatureCombOf(const QJsonObject& analysis, const QString& sketch);
+QJsonObject curvatureCombWithoutSketch(const QJsonObject& analysis, const QString& sketch);
 
 } // namespace mitcad

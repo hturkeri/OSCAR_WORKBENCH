@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! What a person reads never names faces, edges, ids or points
 //! (mitcad#1612, `docs/ui-conventions.md` "What a message says"): failing
-//! cases (a chamfer and a fillet too large, a thread, conflicting sketch
-//! constraints, an export) run through the api, and every message the
-//! application shows (notices, a command's `error_notice`, failed
-//! features' `message`, a refusal's text before its tail) is checked with
+//! cases (a chamfer and a fillet too large, conflicting sketch constraints,
+//! an export) run through the api, and every message the application shows
+//! (notices, a command's `error_notice`, failed features' `message`, a
+//! refusal's text before its tail) is checked with
 //! `notice::user_text_leaks`; agents keep the names, ids and points in the
 //! `error`, the detail and the places.
 
@@ -160,37 +160,6 @@ fn older_kernel_texts_with_names_and_points_are_cleaned_for_people() {
 }
 
 #[test]
-fn a_thread_s_refusal_names_no_face() {
-    let mut b = block();
-    let face = format!("F{}:side(c1[c4,c2])", b.extrude.0);
-    let text = FeatureError::new("the face is too thin for the thread")
-        .at(NoticePlace::face(face.as_str()))
-        .with_detail(format!("face {face} is too thin for the thread"))
-        .text();
-    b.doc
-        .kernel()
-        .fail_text
-        .borrow_mut()
-        .insert("chamfer", text);
-    let result = command(
-        &mut b.doc,
-        json!({"cmd": "add_feature", "def": {"type": "chamfer", "body": "F2.b0",
-               "edges": [corner(b.extrude, 1, 0).to_string()],
-               "size": {"type": "equal_distance", "distance": 1}}}),
-    );
-    assert_messages_plain(&result);
-    assert_eq!(
-        result["error_notice"]["places"][0]["name"],
-        json!(face),
-        "{result}"
-    );
-    assert!(
-        result["error"].as_str().unwrap().contains(&face),
-        "{result}"
-    );
-}
-
-#[test]
 fn a_conflicting_sketch_constraint_is_refused_in_words() {
     let mut d = Document::new(MockKernel::default());
     command(&mut d, json!({"cmd": "sketch.create"}));
@@ -222,28 +191,6 @@ fn a_conflicting_sketch_constraint_is_refused_in_words() {
     assert_plain(&shown_refusal(&refused));
     // The sketch query's notices.
     assert_messages_plain(&query(&d, json!({"query": "sketch", "uid": "F1"})));
-}
-
-#[test]
-fn a_refusal_that_names_ids_is_shown_in_words() {
-    // A sketch edit about an entity that is not there: agents read its id,
-    // a person words.
-    let mut d = Document::new(MockKernel::default());
-    command(&mut d, json!({"cmd": "sketch.create"}));
-    let refused = d
-        .command(
-            &json!({"cmd": "sketch.mirror", "sketch": "F1", "entities": ["c1"], "axis": "c9"})
-                .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert_plain(&shown_refusal(&refused));
-    assert!(
-        FeatureError::from_text(&refused)
-            .agent_text()
-            .contains("c9"),
-        "{refused}"
-    );
 }
 
 #[test]

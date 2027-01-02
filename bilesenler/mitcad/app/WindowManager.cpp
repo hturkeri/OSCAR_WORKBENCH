@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: MIT
 #include "WindowManager.hpp"
+#include "DocumentFrame.hpp"
 #include "MainWindow.hpp"
+#include "files/RemoteTask.hpp"
 #include "framework/AppSettings.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/DesignTags.hpp"
 #include "framework/Dialogs.hpp"
 #include "framework/DockState.hpp"
 #include "framework/InterfaceSize.hpp"
+#include "framework/MenuBarReveal.hpp"
+#include "framework/MenuSort.hpp"
+#include "framework/OpenSteps.hpp"
+#include "framework/OpeningDesign.hpp"
+#include "framework/SessionEnd.hpp"
 #include "framework/ShutdownSteps.hpp"
+#include "framework/WaitCursor.hpp"
 #include "framework/WindowPlace.hpp"
 #include "platform/MacChrome.hpp"
+#include "report/ReportCenter.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -27,6 +36,11 @@
 
 namespace mitcad {
 namespace {
+// What the closed windows left to MitCad Cloud (the edit locks' releases,
+// mitcad#6469, the uploads, mitcad#6484, the reports, mitcad#6498) has this
+// long to end as MitCad ends, all of it together, the secrets it brings for
+// the keychain included (mitcad#6839).
+constexpr int kLeftTasksMs = 2000;
 QPointer<WindowManager> manager;
 QString fileKey(const QString& path) {
   if (path.isEmpty()) return {};
@@ -56,6 +70,10 @@ WindowManager::WindowManager(bool nativeUi, QObject* parent) : QObject(parent), 
           if (window != nullptr && !window->usesNativeUi()) window->rememberDesignPanelLayout();
         }
       }
+      // And their Browser and timeline folds (mitcad#6572).
+      for (MainWindow* window : windows()) {
+        if (window != nullptr) window->rememberDesignFolds();
+      }
     });
   }
 }
@@ -79,6 +97,12 @@ WindowManager::~WindowManager() {
     const shutdown::Step sweepStep(QStringLiteral("window manager: point data swept"));
     MainWindow::sweepPointData(true);
   }
+  // The windows are gone: only now is the network waited for, and not at
+  // all while the user's session ends.
+  if (const int left = RemoteTask::ownRunning() + RemoteTask::endsHeld(); left > 0) {
+    const shutdown::Step tasksStep(QStringLiteral("window manager: %1 remote task(s) end").arg(left));
+    RemoteTask::finishOwn(session_end::ending() ? 0 : kLeftTasksMs);
+  }
   if (manager == this) manager.clear();
 }
 
@@ -101,17 +125,31 @@ void WindowManager::setActiveWindow(MainWindow* window) {
   // Again when it is activated again: a new window is made active before it
   // shows its floating docks. The designs of other tabs of its window hide
   // theirs with their tabs (MainWindow::setPagePanelsShown).
-  if (!m_nativeUi) {
-    window->uncoverFloatingPanels();
-    const QList<QRect> frames = window->shownFloatingPanelFrames();
-    for (MainWindow* other : windows()) {
-      if (other != window && other->window() != window->window()) other->coverFloatingPanels(frames);
-    }
-  }
+  if (!m_nativeUi) coverFloatingPanelsBy(window);
   if (m_active == window) return;
+  // Only the design in the active window is worked on (mitcad#6378), from
+  // the moment its window or tab is chosen.
+  if (m_active) m_active->pauseWorkTime();
   m_active = window;
+  window->noteWork();
   emit activeWindowChanged(window);
   emit windowsChanged();
+}
+
+void WindowManager::coverFloatingPanelsBy(MainWindow* window) {
+  window->uncoverFloatingPanels();
+  const QList<QRect> frames = window->shownFloatingPanelFrames();
+  for (MainWindow* other : windows()) {
+    if (other != window && other->window() != window->window()) other->coverFloatingPanels(frames);
+  }
+}
+
+void WindowManager::coverFloatingPanelsAgain() {
+  // As the active window has its floating docks now: a covering one moved
+  // away while the covered dock was off leaves its place free (mitcad#4544).
+  MainWindow* active = activeWindow();
+  if (m_nativeUi || active == nullptr) return;
+  coverFloatingPanelsBy(active);
 }
 
 MainWindow* WindowManager::createWindow(bool demo, MainWindow* source, bool separate) {
@@ -160,6 +198,7 @@ MainWindow* WindowManager::createWindow(bool demo, MainWindow* source, bool sepa
     MainWindow* from = sourceGuard ? sourceGuard.data() : m_active.data();
     window->restoreDockArrangement(m_windows.size() == 1, from);
   }
+  if (!demo) window->beginNewDesign(); // until a file, an import or a version opens in it
   emit windowsChanged();
   qInfo().noquote() << QStringLiteral("Document window created: %1 (%2 open)").arg(handle(window)).arg(m_windows.size());
   return window;
@@ -220,10 +259,13 @@ void WindowManager::present(MainWindow* window) {
     if (!window->usesNativeUi()) { window->raise(); window->activateWindow(); }
   }
   qInfo().noquote() << QStringLiteral("Document window active: %1").arg(handle(window));
+  // A design new to the window: its Parameters window, if it was open last
+  // (mitcad#6701).
+  window->queueParameterTableReopen();
 }
 
 bool WindowManager::reusable(MainWindow* window) const {
-  return window != nullptr && window->emptyUntitledDesign();
+  return window != nullptr && !window->m_madeWithNewDesign && window->emptyUntitledDesign();
 }
 
 MainWindow* WindowManager::newWindow(MainWindow* source) {
@@ -232,36 +274,42 @@ MainWindow* WindowManager::newWindow(MainWindow* source) {
   return window;
 }
 
-MainWindow* WindowManager::newDocument(MainWindow* source, const QString& preset) {
+MainWindow* WindowManager::newDocument(MainWindow* source, const QString& preset,
+                                       const std::function<void(MainWindow*)>& made) {
   // A window with no design open (mitcad#2142) is reusable: its empty
-  // untitled design waits under the Start page.
+  // untitled design waits under the Start page. One made with New Design
+  // is not (mitcad#6295): another New Design adds a document.
   const bool current = QSettings().value(QStringLiteral("documents/openInCurrentWindow"), false).toBool();
   if (source != nullptr && (reusable(source) || current)) {
-    if (source->deferForNativeCommand([this, source, preset] { newDocument(source, preset); })) return nullptr;
+    if (source->deferForNativeCommand([this, source, preset, made] { newDocument(source, preset, made); })) return nullptr;
     if (source->modelBusy()) {
       QPointer<MainWindow> waiting = source;
-      source->whenIdle(this, [this, waiting, preset] { if (waiting) newDocument(waiting, preset); });
+      source->whenIdle(this, [this, waiting, preset, made] { if (waiting) newDocument(waiting, preset, made); });
       return nullptr;
     }
     QPointer<MainWindow> guarded = source;
     if (!source->maybeSave() || !guarded || !guarded->installEmptyDocument(QString(), nullptr, preset) || !guarded) return nullptr;
+    guarded->m_madeWithNewDesign = true;
     present(guarded);
     qInfo() << "New document";
     // The new design's own hint, as New gave it before several documents
     // (a new window shows its start hint itself).
     guarded->showSketchHint(tr("Create a sketch to start modeling. S searches for commands."));
-    return source;
+    if (made) made(guarded);
+    return guarded;
   }
   MainWindow* window = createWindow(false, source, false);
   if (preset != QStringLiteral("hybrid") && !window->installEmptyDocument(QString(), nullptr, preset)) {
     window->deleteLater();
     return nullptr;
   }
+  window->m_madeWithNewDesign = true;
   // The new window's untitled design is in the default units for new
   // designs (mitcad#1036), as a reused window's (installEmptyDocument).
   qInfo().noquote() << QStringLiteral("New design in %1").arg(GeneralSettings::load().newDesignUnits);
   present(window);
   qInfo() << "New document";
+  if (made) made(window);
   return window;
 }
 
@@ -287,14 +335,20 @@ QString WindowManager::handle(MainWindow* window) const {
 }
 
 void WindowManager::showOpenDesign(MainWindow* existing) {
-  present(existing);
-  // Asked for while it is open: shown, also when its window was left on
-  // the Start page (Home) meanwhile, which would otherwise cover it, its
-  // Browser hidden, as though the open did nothing (mitcad#3821).
-  existing->leaveStartPageForDesign(QStringLiteral("an open of the design"));
-  // Opened again while open: its linked files that changed since are
-  // offered with Update (mitcad#1416); the design is not read again.
-  existing->checkLinkedFiles();
+  const QPointer<MainWindow> guard = existing;
+  // A model error while it is shown (mitcad#4335) is said in its message
+  // band; the design stays open as it was.
+  const QString failure = runOpenStep(QStringLiteral("showing the open design %1").arg(handle(existing)), [&] {
+    present(existing);
+    // Asked for while it is open: shown, also when its window was left on
+    // the Start page (Home) meanwhile, which would otherwise cover it, its
+    // Browser hidden, as though the open did nothing (mitcad#3821).
+    if (guard) existing->leaveStartPageForDesign(QStringLiteral("an open of the design"));
+    // Opened again while open: its linked files that changed since are
+    // offered with Update (mitcad#1416); the design is not read again.
+    if (guard) existing->checkLinkedFiles();
+  });
+  if (!failure.isEmpty() && guard) guard->showError(failure);
 }
 
 bool WindowManager::openingAlready(const QString& path) const {
@@ -306,6 +360,17 @@ bool WindowManager::openingAlready(const QString& path) const {
   return true;
 }
 
+bool WindowManager::openMustWait() const {
+  for (const auto& window : m_openingWindows) {
+    if (window) return true;
+  }
+  for (const MainWindow* window : windows()) {
+    if (!window->m_import.isNull()) return true;
+  }
+  const MainWindow* active = activeWindow();
+  return active != nullptr && active->m_session == nullptr && active->modelBusy();
+}
+
 void WindowManager::whenFree(MainWindow* target, std::function<void()> call) {
   // A window that opens a design is free once that open is over (its job
   // ends before the design is installed), else when its job is done.
@@ -314,6 +379,42 @@ void WindowManager::whenFree(MainWindow* target, std::function<void()> call) {
     return;
   }
   target->whenIdle(this, std::move(call));
+}
+
+MainWindow* WindowManager::shownInPlaceOf(MainWindow* hidden) const {
+  if (hidden == nullptr || !windows().contains(hidden) || hidden->m_pageWindowsShown) return nullptr;
+  if (const DocumentFrame* frame = DocumentFrame::containing(hidden)) {
+    // A page taken out of the frame keeps it as its parent for a moment.
+    return frame->documents().contains(hidden) ? frame->activeDocument() : nullptr;
+  }
+  // The system's window tabs, one window for each design.
+  MainWindow* active = activeWindow();
+  return active != hidden && mac::documentWindowTabCount(active) > 1 && mac::documentWindowTabSelected(active)
+             ? active
+             : nullptr;
+}
+
+void WindowManager::parametersLeft(MainWindow* hidden) {
+  // Once the tab is chosen and, for a design being opened, its open has
+  // begun: its window comes before it (openFile).
+  const QPointer<MainWindow> guard = hidden;
+  QTimer::singleShot(0, this, [this, guard] { showParametersFor(guard.data()); });
+}
+
+void WindowManager::showParametersFor(MainWindow* hidden) {
+  MainWindow* target = shownInPlaceOf(hidden);
+  if (target == nullptr || !windows().contains(target)) return;
+  const QPointer<MainWindow> guard = hidden;
+  const QPointer<MainWindow> shown = target;
+  whenFree(target, [this, guard, shown] {
+    // Another tab was chosen, or the design closed, meanwhile.
+    if (!shown || shownInPlaceOf(guard.data()) != shown.data()) return;
+    if (m_openingWindows.contains(shown)) {
+      showParametersFor(guard.data()); // its open began after the call was asked for
+      return;
+    }
+    shown->showParametersInPlace();
+  });
 }
 
 void WindowManager::beginOpening(const QString& path, MainWindow* target) {
@@ -350,9 +451,10 @@ MainWindow* WindowManager::openFile(MainWindow* source, const QString& path, QSt
   // A window that waits for a design (none, or its empty untitled one under
   // the Start page) and computes for a moment or opens another design right
   // now is reused, or not, once it is free: not left behind as an empty tab
-  // beside a new one for this design (mitcad#3821). Open in the current
+  // beside a new one for this design (mitcad#3821). A design made with New
+  // Design stays, so nothing waits for it (mitcad#6295). Open in the current
   // window always waits for its window.
-  if (target != nullptr && (current || target->untitledAndUnchanged()) &&
+  if (target != nullptr && (current || (!target->m_madeWithNewDesign && target->untitledAndUnchanged())) &&
       (target->modelBusy() || m_openingWindows.contains(target))) {
     QPointer<MainWindow> waiting = target;
     qInfo().noquote() << QStringLiteral("Open waits for %1 to be free").arg(handle(target));
@@ -366,15 +468,45 @@ MainWindow* WindowManager::openFile(MainWindow* source, const QString& path, QSt
     });
     return nullptr;
   }
-  const bool created = target == nullptr || (!reusable(target) && !current);
-  if (created) target = createWindow(false, source, false);
-  else if (!replaceAsked && (!target->maybeSave() || !target)) return nullptr;
+  // A model error on the way (mitcad#4335: the memory guard of model
+  // commands refused a command of the new window's untitled design, or of
+  // the Save the open asked for) stops the open, said as a failed open is
+  // (`error`); a window made for it goes, the others stay as they were.
+  const QString name = QFileInfo(path).fileName();
+  // Busy from here until the design is shown in its window (mitcad#5211),
+  // the window made for it and the UI-thread part after the open's job
+  // included; joined to Open…'s guard (WaitCursor.hpp).
+  const WaitCursor busy(QStringLiteral("open %1").arg(name), WaitCursor::Nesting::Join);
+  const QList<MainWindow*> before = windows();
+  bool created = false;
+  bool goOn = true;
+  bool ready = false; // false: an error stopped the step, or it was dropped
+  if (const QString failure = runOpenStep(QStringLiteral("the window for %1").arg(name), [&] {
+        created = target == nullptr || (!reusable(target) && !current);
+        if (created) {
+          const OpeningDesign ofOpen; // the memory guard's words (mitcad#7468)
+          target = createWindow(false, source, false);
+        } else if (!replaceAsked) goOn = target->maybeSave();
+        ready = true;
+      });
+      !ready) {
+    error = failure;
+    closeWindowsMadeSince(before, sourceGuard);
+    return nullptr;
+  }
+  if (!goOn || !target) return nullptr;
   beginOpening(path, target);
   const auto opening = qScopeGuard([this, path, target] { endOpening(path, target); });
   target->m_askImportChoices = true;
   target->m_openingNewDesign = newDesignRequest;
   target->m_openingReadOnly = readOnlyRequest;
-  const bool opened = target->openFile(path, error);
+  bool opened = false;
+  if (const QString failure =
+          runOpenStep(QStringLiteral("opening %1").arg(name), [&] { opened = target->openFile(path, error); });
+      !failure.isEmpty()) {
+    error = failure;
+    opened = false;
+  }
   if (!target) return nullptr;
   target->m_askImportChoices = false;
   target->m_openingNewDesign = false;
@@ -388,8 +520,28 @@ MainWindow* WindowManager::openFile(MainWindow* source, const QString& path, QSt
     }
     return nullptr;
   }
-  present(target);
+  presentOpened(target);
   return target;
+}
+
+void WindowManager::closeWindowsMadeSince(const QList<MainWindow*>& before, const QPointer<MainWindow>& source) {
+  // A window an open made and left without its design (mitcad#4335): closed
+  // as a failed open closes it, the window the open was asked in in front.
+  const QList<MainWindow*> now = windows();
+  for (MainWindow* window : now) {
+    if (!before.contains(window)) windowClosed(window);
+  }
+  if (source && windows().contains(source.data())) present(source);
+}
+
+void WindowManager::presentOpened(MainWindow* window) {
+  // The design is open: a model error while its window is shown
+  // (mitcad#4335) is said in that window's message band, the design kept.
+  const QPointer<MainWindow> guard = window;
+  if (const QString failure = runOpenStep(QStringLiteral("showing %1").arg(handle(window)), [&] { present(window); });
+      !failure.isEmpty() && guard) {
+    guard->showError(failure);
+  }
 }
 
 MainWindow* WindowManager::openFileBeside(MainWindow* source, const QString& path, QString& error, bool askChoices) {
@@ -400,11 +552,32 @@ MainWindow* WindowManager::openFileBeside(MainWindow* source, const QString& pat
   }
   if (openingAlready(path)) return nullptr;
   const QPointer<MainWindow> sourceGuard = source;
-  QPointer<MainWindow> target = createWindow(false, source, false);
+  const QString name = QFileInfo(path).fileName();
+  // Busy until the design is shown (mitcad#5211), as openFile.
+  const WaitCursor busy(QStringLiteral("open %1").arg(name), WaitCursor::Nesting::Join);
+  const QList<MainWindow*> before = windows();
+  QPointer<MainWindow> target;
+  // A model error of the new window's design stops the open (mitcad#4335).
+  if (const QString failure = runOpenStep(QStringLiteral("the window for %1").arg(name),
+                                          [&] {
+                                            const OpeningDesign ofOpen; // (mitcad#7468)
+                                            target = createWindow(false, source, false);
+                                          });
+      !failure.isEmpty() || !target) {
+    error = failure;
+    closeWindowsMadeSince(before, sourceGuard);
+    return nullptr;
+  }
   beginOpening(path, target);
   const auto opening = qScopeGuard([this, path, target] { endOpening(path, target); });
   target->m_askImportChoices = askChoices;
-  const bool opened = target->openFile(path, error);
+  bool opened = false;
+  if (const QString failure =
+          runOpenStep(QStringLiteral("opening %1").arg(name), [&] { opened = target->openFile(path, error); });
+      !failure.isEmpty()) {
+    error = failure;
+    opened = false;
+  }
   if (!target) return nullptr;
   target->m_askImportChoices = false;
   if (!opened) {
@@ -412,7 +585,54 @@ MainWindow* WindowManager::openFileBeside(MainWindow* source, const QString& pat
     if (sourceGuard) present(sourceGuard);
     return nullptr;
   }
-  present(target);
+  presentOpened(target);
+  return target;
+}
+
+MainWindow* WindowManager::openUnsaved(MainWindow* source, const QString& name,
+                                       const std::function<bool(MainWindow& target, QString& error)>& open,
+                                       QString& error) {
+  error.clear();
+  const bool current = QSettings().value(QStringLiteral("documents/openInCurrentWindow"), false).toBool();
+  const QPointer<MainWindow> sourceGuard = source;
+  QPointer<MainWindow> target = source;
+  // Busy until the design is shown (mitcad#5211), as openFile.
+  const WaitCursor busy(QStringLiteral("open %1").arg(name), WaitCursor::Nesting::Join);
+  const QList<MainWindow*> before = windows();
+  const bool created = target == nullptr || (!reusable(target) && !current);
+  if (created) {
+    // A model error of the new window's design stops the open (mitcad#4335).
+    target = nullptr;
+    if (const QString failure = runOpenStep(QStringLiteral("the window for %1").arg(name),
+                                            [&] {
+                                              const OpeningDesign ofOpen; // (mitcad#7468)
+                                              target = createWindow(false, source, false);
+                                            });
+        !failure.isEmpty() || !target) {
+      error = failure;
+      closeWindowsMadeSince(before, sourceGuard);
+      return nullptr;
+    }
+  }
+  // It has no path that another open could ask for, only its window.
+  beginOpening(QString(), target);
+  const auto opening = qScopeGuard([this, target] { endOpening(QString(), target); });
+  bool opened = false;
+  if (const QString failure =
+          runOpenStep(QStringLiteral("opening %1").arg(name), [&] { opened = open(*target, error); });
+      !failure.isEmpty()) {
+    error = failure;
+    opened = false;
+  }
+  if (!target) return nullptr;
+  if (!opened) {
+    if (created) {
+      windowClosed(target);
+      if (sourceGuard) present(sourceGuard);
+    }
+    return nullptr;
+  }
+  presentOpened(target);
   return target;
 }
 
@@ -432,6 +652,17 @@ bool WindowManager::closeWindow(MainWindow* window) {
   }
   if (window->deferForNativeCommand([guarded] { if (guarded) guarded->closeDocumentWindow(); })) return false;
   return guarded && guarded->closeDocumentWindow();
+}
+
+bool WindowManager::closeAllWindows() {
+  saveActiveWindowPlace();
+  const QScopedValueRollback<bool> closing(m_closingAll, true);
+  QList<QPointer<MainWindow>> open;
+  for (MainWindow* window : windows()) open.append(window);
+  for (const auto& window : open) {
+    if (window && !closeWindow(window)) return false;
+  }
+  return true;
 }
 
 bool WindowManager::quitsOnLastClose() { return GeneralSettings::load().quitOnLastClose; }
@@ -476,12 +707,14 @@ void WindowManager::windowClosed(MainWindow* window) {
   releaseMenusOf(window, QStringLiteral("its design closed"), true);
   const bool wasActive = m_active == window;
   if (wasActive) m_active.clear();
-  // The window that closes has the last place (mitcad#1710); Quit kept the
-  // active window's before it closed them all.
+  // The window that closes has the last place (mitcad#1710); Quit and an
+  // update (closeAllWindows) kept the active window's before they closed
+  // them all.
   // A saved design keeps its own panel arrangement and tab color as it
   // closes (mitcad#3634), its floating docks still shown.
   if (window != nullptr && !window->usesNativeUi()) window->rememberDesignPanelLayout();
-  if (!m_quitting && window != nullptr && !window->usesNativeUi()) {
+  if (window != nullptr) window->rememberDesignFolds(); // mitcad#6572
+  if (!m_quitting && !m_closingAll && window != nullptr && !window->usesNativeUi()) {
     saveWindowPlace(window->window());
     // The last window's docks too (mitcad#2070): MitCad ends with it, and
     // no window is left for the quit to keep them from. Before it hides,
@@ -490,7 +723,22 @@ void WindowManager::windowClosed(MainWindow* window) {
   }
   emit windowRemoved(window);
   emit windowsChanged();
-  if (window != nullptr) window->deleteLater();
+  if (window != nullptr) {
+    // A report being sent from it waits in an event loop of its own, whose
+    // dialogs belong to the window (mitcad#6498): that ends first.
+    const QPointer<MainWindow> closed = window;
+    const auto destroy = [closed] {
+      // Never in the event loop of a menu of its own, whose callers still
+      // run (mitcad#6568).
+      deleteAfterMenus(closed.data());
+    };
+    if (window->m_reports == nullptr || !window->m_reports->leaveWaiting(destroy)) {
+      destroy();
+    } else if (window->window() != window && !window->window()->isVisible()) {
+      // Its emptied frame goes on its own: not with this page in it.
+      window->setParent(nullptr);
+    }
+  }
   if (windows().isEmpty()) {
     qInfo() << "Document windows closed: empty process registry";
     // MitCad quits: from here on the shutdown's steps are logged
@@ -547,18 +795,31 @@ void WindowManager::installWindowMenu(MainWindow* window) {
     menu->setObjectName(QStringLiteral("windowMenu"));
   }
   menu->clear();
-  const auto rebuild = [this, window, menu] {
+  // One Minimize for the window's life, the window's own rather than the
+  // menu's (mitcad#6771): with the menu bar hidden the window has it too
+  // (MenuBarReveal::keepShortcuts), and QMenu::clear deletes no action
+  // another widget has. One made anew at each filling left the old one on
+  // the window, and once both were there Ctrl+M was ambiguous and ran none.
+  auto* minimize = new QAction(tr("Minimize"), window);
+  minimize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
+  connect(minimize, &QAction::triggered, window, [window] { window->minimizeDocumentWindow(); });
+  const auto rebuild = [this, window, menu, minimize] {
     menu->clear();
     menu->addAction(window->m_registry->action(QStringLiteral("window.new")));
-    auto* minimize = menu->addAction(tr("Minimize"));
-    minimize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
-    connect(minimize, &QAction::triggered, window, [window] { window->minimizeDocumentWindow(); });
+    menu->addAction(minimize);
     menu->addSeparator();
+    // Open Designs… above the designs (mitcad#4515): the list with a
+    // search.
+    if (QAction* list = window->m_registry->action(QStringLiteral("window.open_designs"))) {
+      menu->addAction(list);
+      menu->addSeparator();
+    }
     for (MainWindow* document : windows()) {
       // A window on the Start page with no design open names none
       // (mitcad#2142).
       if (!document->hasDesign()) continue;
       QAction* action = menu->addAction(document->documentName());
+      listMenuEntry(action); // the designs keep their order below the commands
       action->setCheckable(true);
       action->setChecked(document == activeWindow());
       action->setProperty("mitcadNativeActionId", QStringLiteral("window.activate.") + handle(document));
@@ -572,6 +833,9 @@ void WindowManager::installWindowMenu(MainWindow* window) {
 #endif
   };
   connect(menu, &QMenu::aboutToShow, window, rebuild);
+  // Sort menus alphabetically (mitcad#7914): its commands from A to Z, after
+  // it was filled. On macOS it is the system menu bar's.
+  if (MenuBarSettings::offered()) orderMenuWhenShown(menu);
   connect(this, &WindowManager::windowsChanged, window, [window, rebuild] {
     // Activation may come from one of the menu's own actions. Replace its
     // list after that QAction has finished dispatching, not underneath it.

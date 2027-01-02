@@ -23,9 +23,14 @@
 #include <functional>
 #include <optional>
 
+#include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
+#include <QWidget>
 
+#include "TrialCloud.hpp"
+#include "TrialOffer.hpp"
 #include "UpdateClient.hpp"
 #include "UpdateInstaller.hpp"
 
@@ -37,6 +42,7 @@ namespace mitcad {
 
 class CommandRegistry;
 class UpdateRow;
+struct ReleaseNotesList;
 
 class UpdateController : public QObject {
   Q_OBJECT
@@ -50,6 +56,8 @@ public:
     // Calls `call` once no window's model computes anything (a job's
     // progress dialog would otherwise be in the way of closing).
     std::function<void(std::function<void()> call)> whenIdle;
+    // A trial version's channel (mitcad#5973).
+    TrialCloud trialCloud;
   };
 
   // The application's one controller, made at the first call.
@@ -101,6 +109,32 @@ private:
   // The verified download replaces the installation once Mitcad has quit.
   void finish(const QString& path);
   void cancelDownload();
+  // Release Notes (mitcad#4362): the notes of every release since the
+  // installed version in a window when the offer is more than one release
+  // above it, else (or when the list cannot be read) the offer's page.
+  void showReleaseNotes();
+  void onReleaseNotesRead(const QString& json);
+  void openReleasePage();
+  void showNotesWindow(const ReleaseNotesList& list, QWidget* parent);
+  // A trial version's updates (mitcad#5973, UpdateControllerTrial.cpp).
+  bool trial() const;
+  TrialNoticeContext trialContext() const;
+  void checkTrial(bool manual);
+  void onTrialManifest(const QJsonObject& answer);
+  // The releases' check after the channel's: its offer, null when it failed.
+  void onTrialRelease(const UpdateOffer* release);
+  void showTrialNotice(const TrialNotice& notice);
+  void skipTrial();
+  void showTrialNotes();
+  void onTrialAction(const QString& id);
+  void installTrial();
+  // The one question before untested builds, then the consent and the file.
+  bool askUntested();
+  void consentAndLink();
+  void linkTrial(bool consented);
+  // Shows why the channel gave nothing and ends the install; false for an
+  // answer that is "ok".
+  bool trialRefused(const QJsonObject& answer);
   bool installable() const;
   bool canInstall() const;
   // The tests' fake offer (useTestFakeOffer).
@@ -126,6 +160,17 @@ private:
   QTimer* m_fakeTimer = nullptr;
   qint64 m_fakeReceived = 0;
   int m_fakeSeconds = 0;
+  // Release Notes clicked: the offer's page and the window clicked in, kept
+  // while the list is read; the window of the notes, while it is open.
+  QString m_notesPage;
+  QPointer<QWidget> m_notesParent;
+  QPointer<QWidget> m_notesWindow;
+  // A trial's check as answered, the answers of an earlier or cancelled one
+  // told apart by their number, and whether the row offers the release
+  // alone.
+  TrialCheck m_trial;
+  int m_trialRun = 0;
+  bool m_trialReleaseOnly = false;
 };
 
 } // namespace mitcad

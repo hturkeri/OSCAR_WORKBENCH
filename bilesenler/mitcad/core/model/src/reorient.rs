@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::Assembly;
 use crate::datum::{Datum, OriginDatum, Vec3};
+use crate::def_json::{edit_def, from_json, marked, walk_references};
 use crate::document::AnalysisDef;
 use crate::features::construction::{AxisDefinition, PlaneDefinition, PointDefinition};
 use crate::features::geom_ref::{GeomRef, PathRef, to_turned_value};
@@ -280,7 +281,8 @@ impl Turn {
             | GeomRef::Body(_)
             | GeomRef::SketchCurves { .. }
             | GeomRef::SketchPoint { .. }
-            | GeomRef::Mount { .. } => reference.clone(),
+            | GeomRef::Mount { .. }
+            | GeomRef::FeatureCurve(_) => reference.clone(),
         }
     }
 
@@ -372,9 +374,6 @@ impl Turned<'_> {
     }
 }
 
-/// Marks a parameter slot in the JSON form of a turned definition.
-const PARAM: char = '\u{1}';
-
 /// A definition of a feature of `component` (a turned one) as it is in
 /// the turned design, with the model parameters whose sign the turn
 /// changes (a Move's x, y or z that now runs along a negative axis).
@@ -390,22 +389,9 @@ pub(crate) fn turn_definition(
     }
     // Every reference and path, wherever it is, through its JSON form
     // (`geom_ref::to_turned_value`); parameters ride along as markers.
-    let mut slots = Vec::new();
-    let marked = def
-        .map_params(&mut |_, id: &ParamId| {
-            slots.push(*id);
-            Ok::<_, ()>(format!("{PARAM}{}", slots.len() - 1))
-        })
-        .expect("never fails");
+    let (marked, slots) = marked(def);
     let value = to_turned_value(&marked, ctx.turn).map_err(|e| e.to_string())?;
-    let turned: FeatureDef<String> = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    let mut out = turned.map_params(&mut |slot, marker: &String| {
-        marker
-            .strip_prefix(PARAM)
-            .and_then(|i| i.parse::<usize>().ok())
-            .and_then(|i| slots.get(i).copied())
-            .ok_or_else(|| format!("{slot} lost its parameter"))
-    })?;
+    let mut out = from_json(value, &slots)?;
     let mut negated = Vec::new();
     turn_fields(&mut out, def, component, ctx, &mut negated)?;
     Ok((out, negated))
@@ -433,12 +419,39 @@ fn turn_fields(
         }
     };
     match out {
-        FeatureDef::Sketch(sketch) => turn_sketch_plane(sketch, turn),
+        FeatureDef::Sketch(sketch) => {
+            turn_sketch_plane(sketch, turn);
+            // The points that pick projected open edges of surfaces
+            // (mitcad#4138), in the coordinates of the edge's body, as a
+            // Blend Curve's free edge ends.
+            for projection in sketch
+                .projections
+                .iter_mut()
+                .chain(sketch.unlinked_projections.iter_mut())
+            {
+                let crate::sketch::ProjectionSource::FreeEdge(free) = &mut projection.source else {
+                    continue;
+                };
+                let turn = match &projection.link {
+                    Some(link) => ctx.of(link.source_component(ctx.assembly)?),
+                    None => turn,
+                };
+                free.at = turn.vector(free.at);
+            }
+        }
         // A 3D sketch's support keeps its placed frame the same way
         // (mitcad#2465): turned, it is carried onto the turned face as the
         // turned frame.
+        // On an origin plane it goes onto the turned plane with the own
+        // frame that turns its points with the design, as a planar sketch
+        // (mitcad#5038: before, its points stayed where they were).
         FeatureDef::SpatialSketch(sketch) => {
-            turn_placed_frame(&mut sketch.support, turn);
+            let linked = sketch.planar.plane_link.is_some();
+            turn_plane_and_frame(&mut sketch.support, &mut sketch.frame, linked, turn);
+            // Its Mirrors' and patterns' planes, directions and axes
+            // (mitcad#5038): references kept in their JSON form, turned as
+            // the body commands' typed ones are.
+            turn_pattern_refs(sketch, turn)?;
         }
         FeatureDef::Move(m) => turn_move(&mut m.transform, turn, negated),
         FeatureDef::MoveOccurrence(m) => turn_move(&mut m.transform, turn, negated),
@@ -559,7 +572,7 @@ fn turn_fields(
         FeatureDef::SnapFit(snap) => {
             v(&mut snap.point);
             some(&mut snap.direction);
-            v(&mut snap.hook);
+            some(&mut snap.hook);
         }
         FeatureDef::Rest(rest) => {
             v(&mut rest.point);
@@ -630,7 +643,8 @@ fn turn_fields(
             // The points that keep pieces (mitcad#2504); a side of the
             // plane turns with the plane.
             for keep in &mut split.keep {
-                if let crate::features::split_body::KeepPiece::Point(p) = keep {
+                use crate::features::split_body::KeepPiece;
+                if let KeepPiece::Point(p) | KeepPiece::On { point: p, .. } = keep {
                     v(p);
                 }
             }
@@ -703,6 +717,7 @@ fn turn_fields(
         // linked component, which turns unless it is linked from another
         // file (as an Isoparametric Curve's point).
         FeatureDef::CurveOnFace(curve) => {
+            let own = turn;
             let link = match &curve.face {
                 GeomRef::Face { body, .. } => curve.links.get(body),
                 _ => None,
@@ -713,6 +728,43 @@ fn turn_fields(
             };
             for point in &mut curve.points {
                 *point = turn.vector(*point);
+            }
+            // The run a held end is on (mitcad#8128), in the coordinates of
+            // its curve feature's component.
+            for end in [&mut curve.start, &mut curve.end] {
+                let Some(feature) = end.run_feature() else {
+                    continue;
+                };
+                let turn = match curve.datum_links.get(&feature) {
+                    Some(link) => ctx.of(link.source_component(ctx.assembly)?),
+                    None => own,
+                };
+                for point in end.run.iter_mut().flat_map(|run| run.points_mut()) {
+                    *point = turn.vector(*point);
+                }
+            }
+        }
+        // The point that keeps one run of an Intersection or Projected Curve
+        // (mitcad#6788).
+        FeatureDef::IntersectionCurve(curve) => some(&mut curve.keep),
+        // The points that pick a Blend Curve's free edge ends (mitcad#4096),
+        // in the coordinates of the edge's body, as a Curve on Face's.
+        FeatureDef::BlendCurve(blend) => {
+            for end in [&mut blend.first, &mut blend.second] {
+                // The run an end is on (mitcad#8128), in the feature's
+                // component.
+                for point in end.run.iter_mut().flat_map(|run| run.points_mut()) {
+                    *point = turn.vector(*point);
+                }
+                let crate::features::EndCurve::FreeEdge { body, free_edges } = &mut end.curve
+                else {
+                    continue;
+                };
+                let turn = match blend.links.get(body) {
+                    Some(link) => ctx.of(link.source_component(ctx.assembly)?),
+                    None => turn,
+                };
+                free_edges.at.iter_mut().for_each(|p| *p = turn.vector(*p));
             }
         }
         _ => {}
@@ -775,6 +827,11 @@ fn turn_move(spec: &mut MoveSpec, turn: Turn, negated: &mut Vec<ParamId>) {
                 *matrix = crate::assembly::matrix_rows(&turn.conjugate(&t));
             }
         }
+        // A free move by values keeps its values (mitcad#4583): its pivot
+        // and axes turn, so that they give the turned motion.
+        MoveSpec::FreeValues { pivot, axes, .. } => {
+            crate::features::moves::free_values_carried(pivot, axes, &turn.transform());
+        }
         MoveSpec::TranslateXyz { x, y, z } | MoveSpec::PointToPosition { x, y, z, .. } => {
             permute(x, y, z)
         }
@@ -791,6 +848,19 @@ fn turn_move(spec: &mut MoveSpec, turn: Turn, negated: &mut Vec<ParamId>) {
 /// planes give their frames when evaluated (the command corrects them); a
 /// face sketch's placed frame turns with the design.
 fn turn_sketch_plane(sketch: &mut SketchDef, turn: Turn) {
+    let linked = sketch.plane_link.is_some();
+    turn_plane_and_frame(&mut sketch.plane, &mut sketch.frame, linked, turn);
+}
+
+/// [`turn_sketch_plane`] on a plane and an own frame: a planar sketch's,
+/// or a 3D sketch's support and own frame (mitcad#5038), whose points are
+/// in that frame's coordinates and so turn with it.
+fn turn_plane_and_frame(
+    plane: &mut SketchPlane,
+    own_frame: &mut Option<Box<FrameDef>>,
+    linked: bool,
+    turn: Turn,
+) {
     // The frame a face sketch had when it was placed (mitcad#2409) turns
     // with the design, so that it is carried onto the turned face as the
     // turned frame. Also on another component's face: the frame is in the
@@ -798,13 +868,13 @@ fn turn_sketch_plane(sketch: &mut SketchDef, turn: Turn) {
     // component turned in its own coordinates and the occurrences R·T·R⁻¹,
     // or a linked one placed R·T); left as it was, it would be carried
     // about the line where the old and turned planes meet, off its place.
-    if turn_placed_frame(&mut sketch.plane, turn) {
+    if turn_placed_frame(plane, turn) {
         return;
     }
-    if sketch.plane_link.is_some() {
+    if linked {
         return;
     }
-    let origin = match sketch.plane {
+    let origin = match *plane {
         SketchPlane::Xy => OriginDatum::Xy,
         SketchPlane::Xz => OriginDatum::Xz,
         SketchPlane::Yz => OriginDatum::Yz,
@@ -812,10 +882,11 @@ fn turn_sketch_plane(sketch: &mut SketchDef, turn: Turn) {
             return;
         }
     };
-    let Datum::Plane(plane) = origin.datum() else {
+    let Datum::Plane(datum_plane) = origin.datum() else {
         return;
     };
-    let axes = [plane.x_axis, plane.y_axis, plane.normal()].map(|a| turn.vector(a));
+    let axes =
+        [datum_plane.x_axis, datum_plane.y_axis, datum_plane.normal()].map(|a| turn.vector(a));
     let Some(onto) = origin_plane_facing(axes[2]) else {
         return;
     };
@@ -835,7 +906,7 @@ fn turn_sketch_plane(sketch: &mut SketchDef, turn: Turn) {
                 + 0.0
         })
     };
-    let own = sketch.frame.as_deref().copied().unwrap_or(FrameDef {
+    let own = own_frame.as_deref().copied().unwrap_or(FrameDef {
         origin: [0.0; 3],
         x_axis: [1.0, 0.0, 0.0],
         y_axis: [0.0, 1.0, 0.0],
@@ -848,12 +919,12 @@ fn turn_sketch_plane(sketch: &mut SketchDef, turn: Turn) {
     let identity = frame.origin == [0.0; 3]
         && frame.x_axis == [1.0, 0.0, 0.0]
         && frame.y_axis == [0.0, 1.0, 0.0];
-    sketch.plane = match onto {
+    *plane = match onto {
         OriginDatum::Xz => SketchPlane::Xz,
         OriginDatum::Yz => SketchPlane::Yz,
         _ => SketchPlane::Xy,
     };
-    sketch.frame = (!identity).then(|| Box::new(frame));
+    *own_frame = (!identity).then(|| Box::new(frame));
 }
 
 /// A face plane's placed frame (mitcad#2409) turned with the design;
@@ -872,6 +943,45 @@ fn turn_placed_frame(plane: &mut SketchPlane, turn: Turn) -> bool {
     true
 }
 
+/// A 3D sketch's Mirrors' and patterns' references (mitcad#5038), which
+/// the sketch keeps as JSON (`SpatialPatternRef::Reference`, read as the
+/// body commands read theirs): each read as a reference, turned by
+/// [`Turn::reference`] (an origin plane or axis onto the turned one, sense
+/// kept, or the fixed plane or axis there) and written back. The sketch's
+/// own frame axes (`{"frame": …}`) turn with its frame.
+fn turn_pattern_refs(
+    sketch: &mut crate::features::SpatialSketchDef,
+    turn: Turn,
+) -> Result<(), String> {
+    use crate::sketch::spatial_pattern::{SpatialPatternKind, SpatialPatternRef};
+    let turned = |r: &mut SpatialPatternRef| -> Result<(), String> {
+        let SpatialPatternRef::Reference(value) = r else {
+            return Ok(());
+        };
+        let reference: GeomRef = serde_json::from_value(value.clone()).map_err(|e| {
+            format!("the plane, direction or axis of a mirror or pattern cannot be read: {e}")
+        })?;
+        *value = serde_json::to_value(turn.reference(&reference)).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    for pattern in &mut sketch.patterns {
+        match &mut pattern.kind {
+            SpatialPatternKind::Mirror { plane } => turned(plane)?,
+            SpatialPatternKind::Rectangular { directions } => {
+                for d in directions {
+                    turned(&mut d.along)?;
+                }
+            }
+            SpatialPatternKind::Circular { axes } => {
+                for a in axes {
+                    turned(&mut a.axis)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The joint origins a definition names, in [`joint_origins_mut`]'s order.
 fn joint_origins(def: &FeatureDef) -> Vec<JointOrigin> {
     let mut copy = def.clone();
@@ -884,7 +994,8 @@ fn joint_origins(def: &FeatureDef) -> Vec<JointOrigin> {
 /// The joint origins a definition names, to change.
 fn joint_origins_mut(def: &mut FeatureDef) -> Vec<&mut JointOrigin> {
     match def {
-        FeatureDef::Joint(joint) => vec![&mut joint.a, &mut joint.b],
+        // With its offsets' references (mitcad#5789).
+        FeatureDef::Joint(joint) => joint.origins_mut().collect(),
         // With the slide's line (mitcad#3856).
         FeatureDef::AsBuiltJoint(joint) => joint.origins_mut().collect(),
         FeatureDef::ConstraintSet(set) => set
@@ -950,6 +1061,23 @@ pub(crate) fn turn_analysis(def: &mut AnalysisDef, ctx: &Turned<'_>) -> bool {
                 return false;
             };
             let component = match &draft.occurrence {
+                Some(path) => ctx
+                    .end(ComponentUid::ROOT, path)
+                    .unwrap_or(ComponentUid::ROOT),
+                None => ComponentUid::ROOT,
+            };
+            let turned = ctx.of(component).reference(pull);
+            let changed = turned != *pull;
+            *pull = turned;
+            changed
+        }
+        // The pull reference (mitcad#7292), as Draft Analysis'; without one
+        // the check finds the pull by itself.
+        AnalysisDef::Manufacturing(check) => {
+            let Some(pull) = &mut check.pull else {
+                return false;
+            };
+            let component = match &check.occurrence {
                 Some(path) => ctx
                     .end(ComponentUid::ROOT, path)
                     .unwrap_or(ComponentUid::ROOT),
@@ -1039,6 +1167,26 @@ pub(crate) fn turn_analysis(def: &mut AnalysisDef, ctx: &Turned<'_>) -> bool {
             }
             changed
         }
+        // Bodies and faces by their names (mitcad#5960): nothing turns.
+        AnalysisDef::SurfaceType(_) => false,
+        // A tolerance stack's direction (mitcad#7237) turns as Draft
+        // Analysis' pull; its picks are names, which a turn keeps, and
+        // without a direction it is found between them.
+        AnalysisDef::ToleranceStack(stack) => {
+            let component = match &stack.occurrence {
+                Some(path) => ctx
+                    .end(ComponentUid::ROOT, path)
+                    .unwrap_or(ComponentUid::ROOT),
+                None => ComponentUid::ROOT,
+            };
+            let Some(direction) = &mut stack.direction else {
+                return false;
+            };
+            let turned = ctx.of(component).reference(direction);
+            let changed = turned != *direction;
+            *direction = turned;
+            changed
+        }
     }
 }
 
@@ -1109,6 +1257,27 @@ pub(crate) fn turn_comment(comment: &mut crate::document::Comment, ctx: &Turned<
         *at = ctx.of(component).vector(*at);
     }
     if let Some(place) = &mut comment.place {
+        *place = ctx.of(ComponentUid::ROOT).vector(*place);
+    }
+}
+
+/// The free points and last known places of the Notebook's pins, links and
+/// Named Places (mitcad#8137), as a comment's.
+pub(crate) fn turn_notebook(notebook: &mut crate::notebook::Notebook, ctx: &Turned<'_>) {
+    for target in notebook.targets_mut() {
+        if let Some(at) = &mut target.at {
+            let component = target.component.unwrap_or(ComponentUid::ROOT);
+            *at = ctx.of(component).vector(*at);
+        }
+    }
+    let places = notebook.places.iter_mut().map(|p| &mut p.place);
+    let pins = notebook
+        .pages
+        .iter_mut()
+        .filter(|p| p.pin.is_some())
+        .filter_map(|p| std::sync::Arc::make_mut(p).pin.as_mut())
+        .map(|p| &mut p.place);
+    for place in places.chain(pins).flatten() {
         *place = ctx.of(ComponentUid::ROOT).vector(*place);
     }
 }
@@ -1287,8 +1456,8 @@ impl PieceRenames {
     }
 }
 
-/// Every string of a definition's JSON form (parameters as markers), for
-/// `visit` to read or change; the definition back when it changed one.
+/// Every reference of a definition's JSON form, for `visit` to read or
+/// change; the definition back when it changed one.
 fn visit_strings(
     def: &FeatureDef,
     visit: &mut dyn FnMut(&mut String) -> bool,
@@ -1297,46 +1466,7 @@ fn visit_strings(
     if matches!(def, FeatureDef::Base(_)) {
         return Ok(None);
     }
-    let mut slots = Vec::new();
-    let marked = def
-        .map_params(&mut |_, id: &ParamId| {
-            slots.push(*id);
-            Ok::<_, ()>(format!("{PARAM}{}", slots.len() - 1))
-        })
-        .expect("never fails");
-    let mut value = serde_json::to_value(&marked).map_err(|e| e.to_string())?;
-    fn walk(value: &mut serde_json::Value, visit: &mut dyn FnMut(&mut String) -> bool) -> bool {
-        // Every string is visited, also after one that changed.
-        let mut changed = false;
-        match value {
-            serde_json::Value::String(text) => changed = visit(text),
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    changed |= walk(item, visit);
-                }
-            }
-            serde_json::Value::Object(map) => {
-                for item in map.values_mut() {
-                    changed |= walk(item, visit);
-                }
-            }
-            _ => {}
-        }
-        changed
-    }
-    if !walk(&mut value, visit) {
-        return Ok(None);
-    }
-    let changed: FeatureDef<String> = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    changed
-        .map_params(&mut |slot, marker: &String| {
-            marker
-                .strip_prefix(PARAM)
-                .and_then(|i| i.parse::<usize>().ok())
-                .and_then(|i| slots.get(i).copied())
-                .ok_or_else(|| format!("{slot} lost its parameter"))
-        })
-        .map(Some)
+    edit_def(def, &mut |value| walk_references(value, visit))
 }
 
 /// The names a definition refers to that a geometric order numbers: faces

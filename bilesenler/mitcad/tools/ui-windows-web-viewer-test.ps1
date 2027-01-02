@@ -22,7 +22,7 @@ param(
 
 . (Join-Path $PSScriptRoot 'ui-windows-lib.ps1')
 
-Ui-Init $App $Out $QtBin @{ 'file.web_viewer' = 'F8'; 'file.update_web_viewer' = 'F12'; 'file.project_settings' = 'F11' } -StepPause 0
+Ui-Init $App $Out $QtBin @{ 'file.web_viewer' = 'F8'; 'file.project_settings' = 'F11' } -StepPause 0
 
 $cli = @('mitcad-cli.exe', '..\tools\cli\mitcad-cli.exe', 'tools\cli\mitcad-cli.exe') |
   ForEach-Object { Join-Path (Split-Path $script:UiApp) $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -48,7 +48,7 @@ $plate = Join-Path $project 'plate.mitcad'
 $bracket = Join-Path $project 'parts\bracket.mitcad'
 
 function Invoke-Cli([string[]]$Arguments) {
-  $output = & $cli @Arguments 2>&1
+  $output = Ui-Run $cli @Arguments
   if ($LASTEXITCODE -ne 0) { Ui-Fail "mitcad-cli $($Arguments -join ' '): $($output -join ' / ')" }
 }
 

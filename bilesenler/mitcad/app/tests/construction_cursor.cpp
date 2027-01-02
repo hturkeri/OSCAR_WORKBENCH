@@ -13,8 +13,9 @@
 //   High-contrast pointer settings;
 // - the contrast: the dark rim and outline at least 3:1 against the plate
 //   and against the orange (docs/ui-conventions.md, 4. Colors, rule 5);
-// - the 3D view's choice: the badge only in a sketch tool, its own cached
-//   cursor with the plain one's hot spot.
+// - the 3D view's choice: the badge only in a sketch tool with Sketch
+//   precision cross on, its own cached cursor with the plain one's hot
+//   spot; with the cross off (the default, mitcad#4442) the arrow.
 #include "UnitTests.hpp"
 
 #include <algorithm>
@@ -142,6 +143,8 @@ void pictureTests() {
         // The gap in the middle of the diagonal: the white plate shows.
         const QColor gap = image.pixelColor(plate.left() + plate.width() / 2 - 1, plate.top() + plate.height() / 2 - 1);
         CHECK(gap.alpha() == 255 && gap.lightness() > 235);
+        // The outline as drawn against the plate as drawn.
+        CHECK(contrast(image.pixelColor(plate.left(), midY), gap) >= 3.0);
         // The two dashes: a dark rim and the orange core in each half.
         int dark[2] = {0, 0};
         int core[2] = {0, 0};
@@ -164,8 +167,7 @@ void pictureTests() {
     // The same badge with either High-contrast pointer setting.
     CHECK(badgeOf[ratio - 1][0] == badgeOf[ratio - 1][1]);
   }
-  // Contrast: the rim against the white plate and against the orange.
-  CHECK(contrast(kDark, QColor(255, 255, 255)) >= 3.0);
+  // Contrast: the rim against the orange.
   CHECK(contrast(kDark, orange) >= 3.0);
 }
 
@@ -178,10 +180,16 @@ void choiceTests() {
     CHECK(viewCursor(state, dpr).shape() == Qt::ArrowCursor);
     state.highContrast = true;
     CHECK(viewCursor(state, dpr).pixmap().cacheKey() == pointerArrowCursor(dpr).pixmap().cacheKey());
-    // In a sketch tool: its own cursor, the plain one's hot spot.
+    // In a sketch tool with Sketch precision cross off (the default,
+    // mitcad#4442): the arrow, the badge drawn by the sketch overlay.
     state = ViewCursorState();
     state.sketchInput = true;
     state.toolIcon = QStringLiteral("line");
+    state.construction = true;
+    CHECK(viewCursor(state, dpr).shape() == Qt::ArrowCursor);
+    // With the cross: its own cursor, the plain one's hot spot.
+    state.construction = false;
+    state.sketchCross = true;
     const QCursor plain = viewCursor(state, dpr);
     state.construction = true;
     const QCursor badge = viewCursor(state, dpr);
@@ -202,6 +210,7 @@ void choiceTests() {
     // Off again: the plain cursor itself.
     state = ViewCursorState();
     state.sketchInput = true;
+    state.sketchCross = true;
     state.toolIcon = QStringLiteral("line");
     CHECK(viewCursor(state, dpr).pixmap().cacheKey() == plain.pixmap().cacheKey());
   }

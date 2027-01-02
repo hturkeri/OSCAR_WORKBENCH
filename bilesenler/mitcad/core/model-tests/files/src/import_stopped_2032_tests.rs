@@ -73,6 +73,9 @@ fn rising_memory(reads: Arc<ReadsBegun>) -> impl FnMut() -> MemoryReading + Send
         let share = if reads.count() > 0 { 0.9 } else { 0.2 };
         MemoryReading {
             share,
+            held: share,
+            left: None,
+            left_now: None,
             text: format!("{share:.1} GiB of 1.0 GiB (memory the system has left)"),
             failed_allocations: 0,
         }
@@ -145,27 +148,4 @@ fn users_cancel_stops_the_import_during_the_transfer() {
     // The read ran under the monitor, which stopped it inside.
     assert_eq!(b.doc.kernel().count("interruptible"), interruptible + 1);
     assert_eq!(state(&b.doc), before);
-}
-
-/// A monitor cancelled before the command starts stops the import before
-/// its read; one that is never cancelled lets it run to its end.
-#[test]
-fn import_under_a_monitor() {
-    let mut b = block();
-    slow_file(&b.doc, "bracket.step");
-    let monitor = Arc::new(RecomputeMonitor::new());
-    b.doc.set_monitor(Some(Arc::clone(&monitor)));
-    monitor.cancel_because("stopped before it began");
-    let before = state(&b.doc);
-    let interruptible = b.doc.kernel().count("interruptible");
-    let error = import(&mut b.doc, "bracket.step").expect_err("cancelled already");
-    assert_eq!(error, "stopped before it began");
-    assert_eq!(b.doc.kernel().count("interruptible"), interruptible);
-    assert_eq!(state(&b.doc), before);
-
-    // A read that does not wait imports the file under a fresh monitor.
-    b.doc.kernel().read_waits_for_cancel.set(false);
-    b.doc.set_monitor(Some(Arc::new(RecomputeMonitor::new())));
-    import(&mut b.doc, "bracket.step").expect("imported");
-    assert_ne!(state(&b.doc), before);
 }

@@ -8,12 +8,14 @@
 # checks and the disk image are tools/package-macos.sh.
 
 # The reverse-DNS identifier of the application and of the .mitcad file type
-# (Info.plist.in). It is stored in users' preferences, in the Launch Services
-# database and in the Keychain's code-signing requirements, so it cannot
-# change after a release without losing all of them: FIX IT BEFORE THE FIRST
-# RELEASE (the default is a placeholder under the maintainer's domain).
+# (Info.plist.in). It is stored in the Launch Services database and in the
+# Keychain's code-signing requirements, and an installed updater accepts only
+# its own identifier and org.mitcad.Mitcad (app/update/UpdaterMacos.sh), the
+# one this placeholder changes to once earlier versions have a way there.
+# The settings have a domain of their own (app/main.cpp), which this must
+# never match but for case (mitcad#3940).
 set(MITCAD_BUNDLE_ID "fi.nocodo.mitcad" CACHE STRING
-  "macOS bundle identifier (CFBundleIdentifier); fix before the first release")
+  "macOS bundle identifier (CFBundleIdentifier)")
 if(MITCAD_3DXWARE_PREVIEW)
   set(MITCAD_BUNDLE_ID "org.mitcad.3dxware-test")
 endif()
@@ -58,11 +60,12 @@ if(MITCAD_3DXWARE_PREVIEW)
     "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" COMMAND_ERROR_IS_FATAL ANY)
 endif()
 
-# --- Application icon: mitcad.svg -> Mitcad.icns, at build time ---------------
+# --- Application icon: shared branding -> Mitcad.icns, at build time ---------
 # mitcad-iconset (Qt Gui and Svg) renders the SVG to the PNG sizes of an
 # .iconset directory and Apple's iconutil makes the .icns of it.
 find_program(MITCAD_ICONUTIL iconutil REQUIRED)
-set(MITCAD_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon/mitcad.svg")
+set(MITCAD_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/branding/mitcad.svg")
+set(MITCAD_SMALL_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/branding/mitcad-small.svg")
 set(MITCAD_ICONSET_DIR "${CMAKE_CURRENT_BINARY_DIR}/${MITCAD_BUNDLE_ICON_FILE}.iconset")
 set(MITCAD_ICNS "${CMAKE_CURRENT_BINARY_DIR}/${MITCAD_BUNDLE_ICON_FILE}.icns")
 
@@ -72,9 +75,9 @@ target_link_libraries(mitcad-iconset PRIVATE Qt6::Gui Qt6::Svg mitcad_warnings)
 add_custom_command(
   OUTPUT "${MITCAD_ICNS}"
   COMMAND "${CMAKE_COMMAND}" -E rm -rf "${MITCAD_ICONSET_DIR}"
-  COMMAND mitcad-iconset "${MITCAD_ICON_SVG}" "${MITCAD_ICONSET_DIR}"
+  COMMAND mitcad-iconset "${MITCAD_ICON_SVG}" "${MITCAD_SMALL_ICON_SVG}" "${MITCAD_ICONSET_DIR}"
   COMMAND "${MITCAD_ICONUTIL}" -c icns "${MITCAD_ICONSET_DIR}" -o "${MITCAD_ICNS}"
-  DEPENDS mitcad-iconset "${MITCAD_ICON_SVG}"
+  DEPENDS mitcad-iconset "${MITCAD_ICON_SVG}" "${MITCAD_SMALL_ICON_SVG}"
   COMMENT "Rendering the application icon"
   VERBATIM)
 set_source_files_properties("${MITCAD_ICNS}" PROPERTIES
@@ -95,6 +98,10 @@ set_target_properties(mitcad PROPERTIES
   # Where the installed bundle finds its libraries; macdeployqt puts Qt there
   # and DeployDeps.cmake.in the rest. The build tree keeps its own rpaths.
   INSTALL_RPATH "@executable_path/../Frameworks")
+# The post-build signature seals the bundle's Info.plist. A plist-only
+# change must relink and sign the application in an existing build tree.
+set_property(TARGET mitcad APPEND PROPERTY LINK_DEPENDS
+  "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
 # Room for install_name_tool to lengthen rpaths and install names at install
 # time (CMake's rpath rewrite, macdeployqt).
 target_link_options(mitcad PRIVATE LINKER:-headerpad_max_install_names)
@@ -156,6 +163,8 @@ install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
   DESTINATION "${MITCAD_LICENSES_DIR}" RENAME Mitcad-LICENSE.txt)
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/droid-sans/LICENSE.txt"
   DESTINATION "${MITCAD_LICENSES_DIR}" RENAME DroidSans-Apache-2.0.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/relief-singleline/OFL.txt"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME ReliefSingleLine-OFL-1.1.txt)
 # The annotations' lettering (mitcad#902), in Resources/fonts as a file.
 if(EXISTS "${PROJECT_SOURCE_DIR}/third_party/fonts/iso-lettering/LICENSE.txt")
   install(FILES "${PROJECT_SOURCE_DIR}/third_party/fonts/iso-lettering/LICENSE.txt"
@@ -172,6 +181,26 @@ install(FILES "${PROJECT_SOURCE_DIR}/third_party/material-properties/NOTICE"
 # SolidCraft's format upgrade steps, adapted for the .solidcraft import (third_party/solidcraft).
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/solidcraft/LICENSE-MIT"
   DESTINATION "${MITCAD_LICENSES_DIR}" RENAME SolidCraft-MIT.txt)
+# FieldCraft's volume mesher, the simulation studies' (third_party/fieldcraft, mitcad#2630).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/fieldcraft/LICENSE-MIT"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME FieldCraft-MIT.txt)
+# faer, the simulation's sparse direct solver, and the algorithms it ported (third_party/faer, mitcad#3331).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/LICENSE-MIT"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME faer-MIT.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.SUITE_SPARSE.AMD.BSD"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME faer-AMD-BSD-3-Clause.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.SUITE_SPARSE.COLAMD.BSD"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME faer-COLAMD-BSD-3-Clause.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.LAPACK.BSD"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME faer-LAPACK-BSD-3-Clause.txt)
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/faer/COPYING.EIGEN.MPL2"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME faer-SVD-MPL-2.0.txt)
+# CADCraft's drafting store, adapted for the drawings' 2D drafting (third_party/cadcraft, mitcad#4734).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/cadcraft/LICENSE-MIT"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME CADCraft-MIT.txt)
+# The trained section model of the aerodynamics studies, compiled in as numbers (third_party/airfoil-model, mitcad#6077).
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/airfoil-model/LICENSE"
+  DESTINATION "${MITCAD_LICENSES_DIR}" RENAME AirfoilModel-MIT.txt)
 # QtKeychain, linked statically (cmake/Keychain.cmake).
 install(FILES "${MITCAD_QTKEYCHAIN_LICENSE}"
   DESTINATION "${MITCAD_LICENSES_DIR}" RENAME QtKeychain-BSD-3-Clause.txt)
@@ -333,9 +362,24 @@ QtKeychain ${MITCAD_QTKEYCHAIN_VERSION} (https://github.com/frankosterfeld/qtkey
   credentials in the macOS Keychain: BSD-3-Clause, Copyright (C) 2011-2015 Frank
   Osterfeld and its contributors, linked statically into the mitcad executable
   (QtKeychain-BSD-3-Clause.txt).
+SDL 3 (https://www.libsdl.org/), which reads the gamepads of Test Flight (libSDL3.0.dylib
+  in Contents/Frameworks): zlib licence, Copyright (C) 1997-2026 Sam Lantinga; its code
+  also holds parts under the MIT, BSD-3-Clause and Apache-2.0 licences
+  (sdl3-copyright.txt). Built by vcpkg's port sdl3, loaded at run time.
 SolidCraft (https://github.com/tangency-labs/solidcraft), the design file format's upgrade
   steps adapted for the .solidcraft import: MIT or Apache-2.0, used under MIT, Copyright
   (c) 2026 SolidCraft contributors (SolidCraft-MIT.txt).
+FieldCraft (https://github.com/tangency-labs/fieldcraft), the volume mesher of simulation
+  studies (its crates fieldcraft-mesh, fieldcraft-model and fieldcraft-parallel): MIT or
+  Apache-2.0, used under MIT, Copyright (c) 2026 FieldCraft contributors (FieldCraft-MIT.txt).
+faer (https://codeberg.org/sarah-quinones/faer), the simulation's sparse direct solver: MIT,
+  Copyright (c) 2026 sarah quinones el kazdadi (faer-MIT.txt); with its port of SuiteSparse's
+  AMD ordering (BSD-3-Clause, faer-AMD-BSD-3-Clause.txt) and the licences of the other
+  algorithms it ported, which MitCad does not call (faer-COLAMD-BSD-3-Clause.txt,
+  faer-LAPACK-BSD-3-Clause.txt, faer-SVD-MPL-2.0.txt).
+CADCraft (https://github.com/storytold/cadcraft), its drafting store adapted for the drawings'
+  2D drafting: MIT or Apache-2.0, used under MIT, Copyright (c) 2026 ArtCraft Team and the
+  CADCraft contributors (CADCraft-MIT.txt).
 ${MITCAD_RENDER_THIRD_PARTY_NOTES}The vcpkg ports that make the libraries above (licence text per port):
 ${MITCAD_THIRD_PARTY_NOTES}
 The Rust crates in MitCad's core are under MIT, Apache-2.0 and similar licences
@@ -343,7 +387,15 @@ The Rust crates in MitCad's core are under MIT, Apache-2.0 and similar licences
 TLS of live updates (connections to an MQTT broker): rustls (Apache-2.0, ISC or
 MIT), rustls-webpki and untrusted (ISC, Copyright 2015 Brian Smith), and ring (ISC,
 Copyright 2015-2025 Brian Smith, with code from BoringSSL under the Apache License
-2.0 and the ISC licence, and from fiat-crypto under the MIT licence).
+2.0 and the ISC licence, and from fiat-crypto under the MIT licence). The
+simulation's GPU backend (mitcad#3282): wgpu, wgpu-core, wgpu-hal, wgpu-types, naga
+and their helper crates (MIT or Apache-2.0, Copyright the gfx-rs developers), with
+the objc2 crates (Metal: objc2, objc2-encode, objc2-foundation and block2 under MIT,
+objc2-metal, objc2-quartz-core, objc2-core-foundation, objc2-core-graphics,
+objc2-io-surface and dispatch2 under Zlib, Apache-2.0 or MIT), raw-window-metal,
+raw-window-handle, profiling, bit-set, bit-vec, rustc-hash, static_assertions,
+document-features and litrs (MIT or Apache-2.0), spirv (Apache-2.0), ordered-float
+and cfg_aliases (MIT).
 ")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt"
   DESTINATION "${MITCAD_LICENSES_DIR}")

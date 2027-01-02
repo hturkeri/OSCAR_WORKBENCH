@@ -28,7 +28,7 @@ link elements (under a thousand objects).
 Entry points: `mitcad-cli import-fcstd <file.FCStd> [--save out.mitcad]
 [--report report.json] [--bodies-only] [--reference dump.json] [--set
 name=expression]... [--json]`; the `import_fcstd` command, run with OCCT by
-`core/ffi/src/fcstd_import.rs`. The application runs it in the import
+`core/ffi-imports/src/fcstd_import.rs`. The application runs it in the import
 process, like the `.f3d` import.
 
 ## Stage 1: structure and stored bodies
@@ -130,7 +130,7 @@ checks.
   features of its Body changed that element before the sketch (a face a
   pocket split, mitcad#998), the projection reads the body as the
   object's last MitCad feature left it (`"after"` in its record, see
-  [commands.md](../../model-api/src/commands.md), `sketch` definition's
+  [reference/sketch-geometry.md](../../model-api/src/reference/sketch-geometry.md), `sketch` definition's
   `projections`), not as the body is at the sketch.
 - A body's element of a result of several solids is looked for in each of
   their bodies. Geometry of another component (a Body with a component of
@@ -239,7 +239,11 @@ feature of their own, `elements.rs` references.
   scale counted over all the copies (`scale_copies`), and the model
   scales each copy relative to the inner copy it is made of. Several
   Scaled transformations: their scales on the patterns before each
-  (`scales` where one scales already), the factors multiplying.
+  (`scales` where one scales already), the factors multiplying. The
+  import writes no `scale_about` (mitcad#5630): the model's default, the
+  first original's centre of mass, is the centre FreeCAD scales about;
+  `scale_about` contact (the start of a hole or cut on its face) is for
+  scaled patterns made in MitCad.
 - What FreeCAD 1.0 and 1.1 store (mitcad#542, measured on
   `pd_scaled_general`, `pd_scaled_inner` and `pd_scaled_several`): once a
   Scaled transformation follows others, every copy but the original whose
@@ -658,7 +662,7 @@ cells.
   OCCT's exact union got wrong on MitCad's body (its faces merged by the
   earlier booleans, where FreeCAD's history keeps them split): such a
   join loses volume and is tried again with a fuzzy value
-  (commands.md, "Joins that lose volume").
+  (reference/solid-features.md, "Joins that lose volume").
 
 ## Clones, a hole at a face, binders of features, joints (mitcad#1557)
 
@@ -766,6 +770,12 @@ A reported assembly's last fallbacks and partial sketches.
   joint's) are left out with that reason.
 
 ## Not translated (fallback)
+
+With `preserve_history` (*Preserve parametric history*, mitcad#7372,
+`core/import-fcstd/src/preserve.rs`) none of these come in as their stored
+shapes: a definition that fails or differs stays (`failed` or `partial` in
+the report), and an object without one is a placeholder with the reason.
+What follows is *Preserve geometry*, the default.
 
 Part sweeps (mitcad#548) through several sections of which one is an
 open wire or a wire in no plane (MitCad's loft of curve sections takes no
@@ -1042,9 +1052,11 @@ another), and the lines come in the documents' order. The ctest
 checks single documents found by their content ids under those folders
 and the folders beside them (reported documents): no fallback (a document
 that falls back is in the lab queue by its content id; the count an entry
-could allow, mitcad#1557, went with mitcad#2739), and the
-Body's volume within the bounds it gives (FreeCAD's within 1e-6
-relative). A full run for
+could allow, mitcad#1557, went with mitcad#2739), the Body's volume within
+the bounds it gives (FreeCAD's within 1e-6 relative), and the outcomes of
+the objects listed for it. Its documents are checked several at once too,
+the longest first, so the test takes as long as its longest document
+(mitcad#7641). A full run for
 numbers before and after a change:
 `MITCAD_CORPUS_JOBS=8 ctest --test-dir build/dev -R freecad.corpus -V`,
 or with a release build's CLI

@@ -6,11 +6,9 @@
 # check-all sources: tools/ui-scripts/sketch-pattern-extent.mitcad-ui tools/ui-scripts/sketch-pattern-guide.json
 # The sketch Rectangular Pattern's Distance Type (mitcad#3957, GitHub
 # mitcad/Mitcad#1360) in the Floating and the Docked layout, the shared
-# input script tools/ui-scripts/sketch-pattern-extent.mitcad-ui (also run
-# by tools/ui-windows-sketch-pattern-extent-test.ps1 and
-# tools/ui-macos-sketch-pattern-extent-test.sh): a circle's copies spread
-# over an Extent, then as many as Fit to Extent holds with a Minimum Gap,
-# the preview and Edit Pattern agreeing with the pattern made.
+# input script tools/ui-scripts/sketch-pattern-extent.mitcad-ui: a circle's
+# copies spread over an Extent, then as many as Fit to Extent holds with a
+# Minimum Gap, the preview and Edit Pattern agreeing with the pattern made.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-sketch-pattern-extent-test.sh
@@ -20,10 +18,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sketch-pattern-extent.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sketch-pattern-extent.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$WORK/workflow.mitcad-ui
 sed "s/^ENTER_SKETCH$/dblclick-logged '^Timeline Sketch1 at '/" \
   "$here/ui-scripts/sketch-pattern-extent.mitcad-ui" > "$MITCAD_TEST_INPUT"
@@ -49,5 +46,7 @@ layout() {
 }
 
 layout "Floating" floating
-layout "Docked" docked
+if ui_layout_part docked; then
+  layout "Docked" docked
+fi
 ui_finish "UI sketch Rectangular Pattern's Distance Type"

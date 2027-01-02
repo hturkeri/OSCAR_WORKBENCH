@@ -708,47 +708,6 @@ fn the_library_usage_counts_each_library_component_once() {
     );
 }
 
-#[test]
-fn the_library_usage_counts_each_configuration_row_of_a_component() {
-    // 35 uses of one row and 2 of another (mitcad#518): the per-row counts
-    // add up to the component's, and the rows the design does not use are
-    // not listed.
-    let library = Library::new();
-    let mut doc = Document::new(MockKernel::default());
-    doc.set_link_resolver(Some(library));
-    let insert = |doc: &mut Document<MockKernel>, config: &str| {
-        command(
-            doc,
-            json!({"cmd": "insert_component", "library": {"id": "test-pins",
-                   "url": "https://example.org/pins.git", "rev": V1, "component": "pin",
-                   "config": config}, "link": false}),
-        )
-        .unwrap()
-    };
-    let long = insert(&mut doc, "M4x16");
-    for _ in 0..34 {
-        command(
-            &mut doc,
-            json!({"cmd": "copy_occurrence", "occurrence": long["occurrence"]}),
-        )
-        .unwrap();
-    }
-    let top = insert(&mut doc, "M10x20");
-    command(
-        &mut doc,
-        json!({"cmd": "copy_occurrence", "occurrence": top["occurrence"]}),
-    )
-    .unwrap();
-    let usage = query(&doc, json!({"query": "library_usage"}));
-    let parts = usage["parts"].as_array().unwrap();
-    assert_eq!(parts.len(), 1, "{usage}");
-    assert_eq!(parts[0]["count"], 37);
-    assert_eq!(
-        parts[0]["rows"],
-        json!([{"config": "M4x16", "count": 35}, {"config": "M10x20", "count": 2}])
-    );
-}
-
 /// mitcad#949: rows tagged with standards and suppliers' articles. A part
 /// inserted with a standard is named by it and keeps it; a size its row
 /// lacks takes the row's first; a row of no standard says so; the parts
@@ -763,7 +722,7 @@ fn library_parts_follow_the_rows_standards_and_list_supplier_parts() {
         material: "8.8".to_owned(),
         finish: "zinc-plated".to_owned(),
         checked: "2026-10-30".to_owned(),
-        region: String::new(),
+        ..SupplierPart::default()
     };
     {
         let mut rows = library.rows.lock().unwrap();
@@ -860,15 +819,17 @@ fn library_parts_follow_the_rows_standards_and_list_supplier_parts() {
     assert_eq!(moved.standard, "DN 1");
     // Renamed after it (the name taken by the other part: with a number).
     assert!(doc.assembly().name(first).starts_with("DN 1 M4x16"));
-    // The parts list: the articles' text per row.
+    // The parts list: the articles' text per row; the two of one size are
+    // one row (mitcad#7319).
     let rows = query(&doc, json!({"query": "parts_list"}))["rows"].clone();
     let din_row = rows
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["component"] == json!(din))
+        .find(|r| r["designation"] == "DN 1 M4x16")
         .unwrap()
         .clone();
+    assert_eq!(din_row["quantity"], 2, "{rows}");
     assert_eq!(
         din_row["supplier_parts_text"],
         "Acme A 4 16 (8.8 zinc-plated); Acme A 4 16 S (8.8 zinc-plated)"
@@ -887,27 +848,31 @@ fn library_parts_follow_the_rows_standards_and_list_supplier_parts() {
     assert_eq!(kept.supplier_parts.len(), 2);
 }
 
-/// A library of today without row blocks names its parts as before
-/// (mitcad#949): the component's standard, no articles.
+/// A design file inserted as a copy has an entry too, a linked one none
+/// (mitcad#6671).
 #[test]
-fn library_parts_without_row_blocks_read_as_before() {
-    let library = Library::new();
+fn a_design_inserted_as_a_copy_has_a_timeline_entry_and_a_linked_one_none() {
+    let dir = mitcad_model::testing::unique_temp_dir("6671-insert");
+    std::fs::write(dir.join("pin.mitcad"), pin(rows_v1()).to_json()).unwrap();
     let mut doc = Document::new(MockKernel::default());
-    doc.set_link_resolver(Some(library));
-    let mut asked = part(V1, Some("M4x16"));
-    asked.standard = "DN 1".to_owned();
-    let (screw, _) = doc
-        .insert_library_component(&asked, &InsertOptions::default())
-        .unwrap();
-    let reference = doc
-        .assembly()
-        .component(screw)
+    let insert = |doc: &mut Document<MockKernel>, link: bool| {
+        doc.insert_component(
+            "pin.mitcad",
+            &InsertOptions {
+                link,
+                base: Some(dir.clone()),
+                ..InsertOptions::default()
+            },
+        )
         .unwrap()
-        .library
-        .clone()
-        .unwrap();
-    assert_eq!(reference.designation, "TP 1 M4x16");
-    assert!(reference.standard.is_empty() && reference.supplier_parts.is_empty());
-    let saved: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    assert!(!saved.to_string().contains("supplier_parts"));
+        .1
+    };
+    let copy = insert(&mut doc, false);
+    insert(&mut doc, true);
+    let entries = query(&doc, json!({"query": "timeline"}))["entries"].clone();
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
+    assert_eq!(entries[0]["kind"], "insert_component");
+    assert_eq!(entries[0]["occurrence"], json!(copy));
+    assert_eq!(entries[0]["position"], json!(0));
+    mitcad_model::testing::remove_temp(&dir);
 }

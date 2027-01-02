@@ -18,8 +18,12 @@
 #include <QToolTip>
 #include <QtLogging>
 
+#include "../mcp/LogNames.hpp"
+#include "CommandLayout.hpp"
 #include "CommandRegistry.hpp"
+#include "Diagnostics.hpp"
 #include "Dialogs.hpp"
+#include "MenuSort.hpp"
 #include "TestSync.hpp"
 #include "Theme.hpp"
 #include "UiSizes.hpp"
@@ -237,7 +241,7 @@ void QuickAccessGroup::updatePresence() {
       qDebug().noquote() << QStringLiteral("Quick access %1 shown").arg(id);
     } else {
       m_hidden.insert(id, reason);
-      qDebug().noquote() << QStringLiteral("Quick access %1 hidden: %2").arg(id, reason);
+      qDebug().noquote() << QStringLiteral("Quick access %1 hidden: %2").arg(id, logname::text(reason));
     }
   }
   if (!changed) {
@@ -438,7 +442,7 @@ QStringList QuickAccessGroup::availableIds() const {
 QStringList QuickAccessGroup::availableIds(const CommandRegistry& registry, const QList<QMenu*>& menus) {
   QStringList ids;
   const auto collect = [&ids](const auto& self, const QMenu* menu) -> void {
-    for (const QAction* action : menu->actions()) {
+    for (const QAction* action : configuredMenuActions(menu)) { // not as Sort menus shows it
       if (action->isSeparator() || !action->isVisible()) {
         continue;
       }
@@ -482,7 +486,7 @@ void QuickAccessGroup::rebuild() {
     }
     m_shown = quickAccessItems(m_settings.chosen, available, m_rowCommands.keys());
   } else {
-    m_shown = quickAccessShown(m_settings.chosen, availableIds());
+    m_shown = quickAccessItems(m_settings.chosen, availableIds(), {});
   }
   for (const QPointer<QToolButton>& button : std::as_const(m_buttons)) {
     if (button != nullptr) {
@@ -670,7 +674,7 @@ QString QuickAccessGroup::tooltipOf(const CommandRegistry& registry, const QStri
     }
   }
   const QList<QKeySequence> keys = registry.effectiveShortcuts(id);
-  return quickAccessTooltip(action->text().isEmpty() ? def->name : action->text(), keys.value(0), reason);
+  return quickAccessTooltip(registry.shownName(*def), keys.value(0), reason);
 }
 
 void QuickAccessGroup::logState(const QString& id, bool always) {
@@ -690,13 +694,13 @@ void QuickAccessGroup::logState(const QString& id, bool always) {
     if (reason.isEmpty()) {
       reason = tr("not available now");
     }
-    qDebug().noquote() << QStringLiteral("Quick access %1 disabled: %2").arg(id, reason);
+    qDebug().noquote() << QStringLiteral("Quick access %1 disabled: %2").arg(id, logname::text(reason));
   }
 }
 
 bool QuickAccessGroup::mirrorMenu(QMenu* mirror, const QMenu* source, const QString& path, QStringList& lines) {
   QStringList entries;
-  for (QAction* action : source->actions()) {
+  for (QAction* action : configuredMenuActions(source)) { // not as Sort menus shows it
     if (action->isSeparator() || !action->isVisible()) {
       continue;
     }
@@ -798,7 +802,7 @@ void QuickAccessGroup::openMenu(const QPoint& global) {
     if (action == nullptr || def == nullptr) {
       continue;
     }
-    const QString label = quickAccessLabel(action->text().isEmpty() ? def->name : action->text());
+    const QString label = quickAccessLabel(m_registry.shownName(*def));
     QAction* check = menu.addAction(label);
     check->setCheckable(true);
     check->setChecked(true);
@@ -849,13 +853,40 @@ void QuickAccessGroup::choose(const QString& id, bool on) {
   QuickAccessSettings::choose(id, on);
 }
 
+QStringList QuickAccessGroup::inSightIds() const {
+  QStringList ids;
+  for (const QString& id : m_buttonIds) {
+    if (isPresent(id) && !m_foldedIds.contains(id)) {
+      ids.append(id);
+    }
+  }
+  return ids;
+}
+
 void QuickAccessGroup::openItemMenu(const QString& id, const QPoint& global) {
   QMenu menu(this);
   menu.setObjectName(QStringLiteral("quickAccessItemMenu"));
+  QStringList entries;
+  // The item's place among the items in sight (mitcad#6694), as a toolbar
+  // button's Move Button Left and Right (Ribbon::addButtonMoves).
+  const QStringList inSight = inSightIds();
+  const auto addMove = [this, &menu, &entries, &inSight, &id](const QString& text, int step) {
+    if (LayoutUserLayer::movedButton(m_settings.chosen, inSight, id, step).isEmpty()) {
+      return; // the first item has no Move Button Left, the last no Right
+    }
+    QAction* move = menu.addAction(text);
+    // Saved and logged; every window's group made again, after the menu's
+    // own handling of the click (commandsChanged, queued).
+    connect(move, &QAction::triggered, this, [id, inSight, step] { QuickAccessSettings::move(id, inSight, step); });
+    entries.append(quickAccessLabel(move->text()));
+  };
+  addMove(tr("Move Button Left"), -1);
+  addMove(tr("Move Button Right"), 1);
   QAction* remove = menu.addAction(tr("Remove from Quick Access"));
   connect(remove, &QAction::triggered, this, [this, id] { choose(id, false); });
+  entries.append(quickAccessLabel(remove->text()));
   qDebug().noquote() << QStringLiteral("Quick access item menu: %1").arg(id);
-  qDebug().noquote() << QStringLiteral("Context menu: %1").arg(quickAccessLabel(remove->text()));
+  qDebug().noquote() << QStringLiteral("Context menu: %1").arg(entries.join(QStringLiteral(" | ")));
   execMenu(&menu, global);
 }
 
@@ -887,9 +918,9 @@ bool QuickAccessGroup::eventFilter(QObject* watched, QEvent* event) {
 
 void QuickAccessGroup::contextMenuEvent(QContextMenuEvent* event) {
   if (m_topBar) {
-    // An item's right-click: Remove from Quick Access (mitcad#2129). ☰,
-    // Home, the hairlines and the ⋮ give the group's menu, which removes
-    // neither ☰ nor Home.
+    // An item's right-click: its moves (mitcad#6694) and Remove from Quick
+    // Access (mitcad#2129). ☰, Home, the hairlines and the ⋮ give the
+    // group's menu, which moves or removes neither ☰ nor Home.
     QWidget* child = childAt(event->pos());
     while (child != nullptr && child->parentWidget() != this) {
       child = child->parentWidget();
@@ -924,6 +955,9 @@ void QuickAccessGroup::resizeEvent(QResizeEvent* event) {
 void QuickAccessGroup::schedulePlaces() { m_placesTimer->start(); }
 
 void QuickAccessGroup::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) {
     return;
   }

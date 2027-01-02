@@ -28,7 +28,7 @@
 //! application gets typed, checked values.
 //!
 //! The JSON commands without a project are [`run`] (bridge:
-//! `projects_command`; `core/model-api/src/commands.md`, "Projects").
+//! `projects_command`; `core/model-api/src/reference/documents.md`, "Projects").
 
 mod check;
 mod create;
@@ -47,7 +47,12 @@ mod operations;
 pub use listing::FOLDER_PLACEHOLDER;
 // Other files of a project (mitcad#2204).
 mod files;
+// The designs that do not match a project's design policy (mitcad#4973).
+mod design_policy;
 pub use files::LARGE_FILE;
+// What a project's earlier reads found that still holds (mitcad#6128).
+pub(crate) mod reads;
+pub use reads::{ProjectReads, keep_reads_in};
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -319,7 +324,7 @@ fn create_options(command: &Value) -> Result<CreateOptions, VcsError> {
     })
 }
 
-/// Runs a command without a project (`core/model-api/src/commands.md`,
+/// Runs a command without a project (`core/model-api/src/reference/documents.md`,
 /// "Projects"): its name, its answer and the failure the answer reports.
 /// Every answer has `error` (null, or `class`, `message` and `detail`) and
 /// `log` (the programs run, credentials hidden); other failures (a command
@@ -832,6 +837,12 @@ pub(crate) fn describe_project(name: &str, answer: &Value) -> Option<String> {
             Some(false) => writeln!(out, "Web viewer: on, updated by Update Web Viewer only"),
             None => Ok(()),
         };
+        // The design policy (mitcad#4973), when the project has one.
+        if let Ok((settings, _)) = SharedSettings::from_json(shared, false)
+            && let Some(policy) = settings.design_policy
+        {
+            let _ = writeln!(out, "Design policy: {}", policy.summary());
+        }
         let _ = match local["live"]["mode"].as_str() {
             Some("off") => writeln!(out, "Live updates on this computer: off"),
             Some("broker") => writeln!(
@@ -926,34 +937,33 @@ pub(crate) fn describe_project(name: &str, answer: &Value) -> Option<String> {
                 answer["path"].as_str().unwrap_or("")
             );
         }
+        // The designs that do not match the design policy (mitcad#4973).
+        "design_policy_report" => {
+            let _ = match answer["policy"]["summary"].as_str() {
+                Some(summary) => writeln!(out, "Design policy: {summary}"),
+                None => writeln!(out, "Design policy: none"),
+            };
+            let _ = writeln!(
+                out,
+                "{} of {} designs do not match it",
+                answer["not_matching"].as_u64().unwrap_or(0),
+                answer["designs"].as_u64().unwrap_or(0)
+            );
+            for design in answer["designs_not_matching"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let _ = writeln!(
+                    out,
+                    "  {} ({})",
+                    design["path"].as_str().unwrap_or(""),
+                    design["preset_label"].as_str().unwrap_or("other settings")
+                );
+            }
+        }
         // A project's folders and designs (mitcad#144).
         _ => return operations::describe(name, answer),
     }
     Some(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_are_rfc3339_in_utc() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(rfc3339(1_791_460_496), "2026-10-08T11:54:56Z");
-        assert_eq!(rfc3339(-1), "1969-12-31T23:59:59Z");
-    }
-
-    #[test]
-    fn text_from_elsewhere_is_cleaned() {
-        assert_eq!(clean_text("  Ada \n\t Lovelace ", 100), "Ada Lovelace");
-        assert_eq!(
-            clean_text("evil\u{202E}txt.exe\u{200B}\u{1b}[31m", 100),
-            "eviltxt.exe[31m"
-        );
-        assert_eq!(clean_text("<img src=x>", 100), "<img src=x>");
-        assert_eq!(clean_text("abcdef", 3), "abc");
-        assert_eq!(clean_text("ab cd", 3), "ab");
-        assert_eq!(clean_text("\u{feff}", 10), "");
-    }
 }

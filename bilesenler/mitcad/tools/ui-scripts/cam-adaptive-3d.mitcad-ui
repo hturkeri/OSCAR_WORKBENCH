@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: MIT
+# 3D Adaptive Clearing (app/COMMANDS.md "3D Adaptive Clearing"), the input
+# script of tools/ui-cam-adaptive-3d-test.sh, on the plate and the
+# operations of tools/ui-cam-adaptive-ramp-test.sh:
+#
+#   1. the button: Adaptive Clearing, Stock Contours and Fine Stepdown
+#      saved ticked, no fine step written, deepest first and wide where
+#      shallow;
+#   2. opened again, a fine step typed: kept;
+#   3. a new 3D Roughing: none of the settings until Adaptive Clearing is
+#      ticked, the Stepover until then;
+#   4. Rest Machining: off, then ticked and saved with the previous
+#      operations;
+#   5. generated: every operation up to date; Setup 2's, of an area too
+#      large for its load to be measured, says so, and the measured one
+#      does not (mitcad#7840).
+wait-idle
+command view.fit
+wait-idle
+
+mark
+workspace MAKE
+click-logged '^Ribbon tab MAKE_CNC at '
+wait-log '^Ribbon tab shown: MAKE_CNC$'
+
+# 1. The button.
+mark
+command make.cam_adaptive_3d
+wait-log '^Command 3D Adaptive Clearing started'
+qt-choice input_setup 'Setup 1'
+wait-log '^Panel 3D Adaptive Clearing input stock_contours at [0-9]+,[0-9]+$' 10
+wait-log '^Panel 3D Adaptive Clearing input fine_step_down at [0-9]+,[0-9]+$' 10
+wait-log '^Panel 3D Adaptive Clearing input optimal_load at [0-9]+,[0-9]+$' 10
+expect-no-log '^Panel 3D Adaptive Clearing input stepover at [0-9]+,[0-9]+$'
+wait-idle
+key Return
+wait-log '^CAM operation added: 3D Adaptive Clearing [0-9]+ to Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.type' '^roughing_3d$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.adaptive' '^true$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.fine_steps' '^true$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.fine_step_down' '^null$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.deep_first' '^true$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.wide_where_shallow' '^true$'
+# (What it starts with, from its tool; the ones after check what is kept.)
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.optimal_load' '^2.4( mm)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.min_cutting_radius' '^0.6( mm)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.lift_height' '^0.3( mm)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.stock_to_leave' '^0.5( mm)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.entry.kind' '^helix$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.entry.diameter' '^5.7( mm)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.entry.angle' '^2( deg)?$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.stock_contours' '^true$'
+
+# 2. Opened again, a fine step typed.
+mark
+dblclick-logged '^Browser Root/CAM/Setup 1/3D Adaptive Clearing [0-9]+ at '
+wait-log '^Editing CAM operation 3D Adaptive Clearing [0-9]+ with 3D Roughing$'
+wait-log '^Panel 3D Roughing input fine_step_down at [0-9]+,[0-9]+$' 10
+focus-widget input_fine_step_down
+key Ctrl+a
+type '2 mm'
+wait-idle
+key Return
+wait-log '^CAM operation edited: 3D Adaptive Clearing [0-9]+ in Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.fine_step_down' '^2'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.stock_contours' '^true$'
+
+# 2b. Fine Stepdown off and on again: it stays a 3D Adaptive Clearing.
+mark
+dblclick-logged '^Browser Root/CAM/Setup 1/3D Adaptive Clearing [0-9]+ at '
+wait-log '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$' 10
+click-logged '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$'
+wait-idle
+key Return
+wait-log '^CAM operation edited: 3D Adaptive Clearing [0-9]+ in Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.fine_steps' '^null$'
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.deep_first' '^true$'
+mark
+dblclick-logged '^Browser Root/CAM/Setup 1/3D Adaptive Clearing [0-9]+ at '
+wait-log '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$' 10
+click-logged '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$'
+wait-idle
+key Return
+wait-log '^CAM operation edited: 3D Adaptive Clearing [0-9]+ in Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.fine_steps' '^true$'
+
+# 2c. A Maximum Engagement typed takes the place of the Optimal Load it
+# starts with: the model refuses both. (Canceled: nothing is added.)
+mark
+command make.cam_adaptive_3d
+wait-log '^Command 3D Adaptive Clearing started'
+qt-choice input_setup 'Setup 1'
+wait-log '^Panel 3D Adaptive Clearing input max_engagement at [0-9]+,[0-9]+$' 10
+wait-idle
+expect-widget-property input_optimal_load text '2.4 mm'
+focus-widget input_max_engagement
+key Ctrl+a
+type '40 deg'
+wait-idle
+expect-widget-property input_optimal_load text ''
+key Escape
+wait-idle
+
+# 3. 3D Roughing: the settings with its tick only.
+mark
+command make.cam_roughing_3d
+wait-log '^Command 3D Roughing started'
+wait-log '^Panel 3D Roughing input stepover at [0-9]+,[0-9]+$' 10
+expect-no-log '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$'
+expect-no-log '^Panel 3D Roughing input stock_contours at [0-9]+,[0-9]+$'
+expect-no-log '^Panel 3D Roughing input rest_machining at [0-9]+,[0-9]+$'
+mark
+click-logged '^Panel 3D Roughing input adaptive at [0-9]+,[0-9]+$'
+wait-log '^Panel 3D Roughing input fine_steps at [0-9]+,[0-9]+$' 10
+wait-log '^Panel 3D Roughing input optimal_load at [0-9]+,[0-9]+$' 10
+key Escape
+wait-idle
+
+# 4. Rest Machining.
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.rest' '^null$'
+mark
+dblclick-logged '^Browser Root/CAM/Setup 1/3D Adaptive Clearing [0-9]+ at '
+wait-log '^Editing CAM operation 3D Adaptive Clearing [0-9]+ with 3D Roughing$'
+wait-log '^Panel 3D Roughing input rest_machining at [0-9]+,[0-9]+$' 10
+expect-no-log '^Panel 3D Roughing input rest_source at [0-9]+,[0-9]+$'
+click-logged '^Panel 3D Roughing input rest_machining at [0-9]+,[0-9]+$'
+wait-log '^Panel 3D Roughing input rest_source at [0-9]+,[0-9]+$' 10
+wait-idle
+key Return
+wait-log '^CAM operation edited: 3D Adaptive Clearing [0-9]+ in Setup 1$' 30
+expect-model-text '{"query":"cam_operations","setup":"Setup 1"}' 'operations.3.kind.rest.kind' '^previous_operations$'
+
+# 5. Generated.
+mark
+command make.cam_generate
+wait-log '^CAM generate Setup 1: .*3D Adaptive Clearing [0-9]+ up_to_date, ' 120
+wait-log '^CAM note Skin: An area is too large .* Use 3D Adaptive Clearing' 120
+wait-log '^CAM generate Setup 2: Skin up_to_date, ' 120
+expect-no-log '^CAM note 3D Adaptive Clearing [0-9]+: An area is too large '
+expect-never 'TestDriver: FAIL|CAM operation refused|CAM generate Setup 1: .*failed'

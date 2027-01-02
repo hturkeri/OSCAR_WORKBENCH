@@ -10,6 +10,7 @@
 #include <QWidget>
 #include <QtLogging>
 
+#include "KeyPosition.hpp"
 #include "PreviewHold.hpp"
 
 namespace mitcad {
@@ -37,6 +38,24 @@ bool available(const QAction* action) {
          action->shortcutContext() != Qt::WidgetWithChildrenShortcut;
 }
 
+// The keys of those of `actions` that are available.
+QList<QKeySequence> availableKeys(const QList<QAction*>& actions) {
+  QList<QKeySequence> keys;
+  for (const QAction* action : actions) {
+    if (available(action)) keys.append(action->shortcuts());
+  }
+  return keys;
+}
+
+// Whether `key` alone is one of `sequences` and starts one of two keys.
+bool isPairKey(const QList<QKeySequence>& sequences, QKeyCombination key) {
+  if (!sequences.contains(QKeySequence(key))) return false;
+  for (const QKeySequence& sequence : sequences) {
+    if (sequence.count() == 2 && sequence[0] == key) return true;
+  }
+  return false;
+}
+
 } // namespace
 
 ShortcutSequenceWait::ShortcutSequenceWait(Hooks hooks, QObject* parent) : QObject(parent), m_hooks(std::move(hooks)) {
@@ -62,6 +81,8 @@ void ShortcutSequenceWait::install() {
 bool ShortcutSequenceWait::eventFilter(QObject* watched, QEvent* event) { return handle(watched, event); }
 
 bool ShortcutSequenceWait::handle(QObject* watched, QEvent* event) {
+  // Its own question to the widget (keptFromShortcuts) passes by.
+  if (m_probing) return false;
   switch (event->type()) {
   case QEvent::ShortcutOverride: {
     auto* widget = qobject_cast<QWidget*>(watched);
@@ -123,6 +144,49 @@ bool ShortcutSequenceWait::startsWaitingPair(QKeyCombination key) const {
   return false;
 }
 
+bool ShortcutSequenceWait::startsOneKeyPair(QKeyCombination key) const {
+  if (!m_hooks.actions) return false;
+  // Asked at every key, and again at each parent of the widget that leaves
+  // it (Enter in a drawing's command line): most keys start no such pair,
+  // which all the commands' keys tell without asking which of them count now
+  // (mitcad#7101).
+  const QList<QKeySequence> all = availableKeys(m_hooks.actions());
+  bool possible = false;
+  for (const QKeySequence& sequence : all) {
+    if (sequence.isEmpty() || sequence[0] != key) continue;
+    for (int i = 0; i < sequence.count() && !possible; ++i) {
+      possible = isPairKey(all, sequence[static_cast<uint>(i)]);
+    }
+    if (possible) break;
+  }
+  if (!possible) return false;
+  const QList<QKeySequence> sequences = m_hooks.oneKeyActions ? availableKeys(m_hooks.oneKeyActions()) : all;
+  if (isPairKey(sequences, key)) return true;
+  // A command's whole key that starts no pair runs at once, by Qt.
+  if (sequences.contains(QKeySequence(key))) return false;
+  for (const QKeySequence& sequence : sequences) {
+    if (sequence.isEmpty() || sequence[0] != key) continue;
+    for (int i = 1; i < sequence.count(); ++i) {
+      if (isPairKey(sequences, sequence[static_cast<uint>(i)])) return true;
+    }
+  }
+  return false;
+}
+
+bool ShortcutSequenceWait::keptFromShortcuts(QWidget* widget, const QKeyEvent& key, QKeyCombination placed) {
+  // The offer of the Latin key, as the application delivers it: to the
+  // widget, its filters and its parents while none takes it.
+  QKeyEvent probe(QEvent::ShortcutOverride, placed.key(), placed.keyboardModifiers(), key.nativeScanCode(),
+                  key.nativeVirtualKey(), key.nativeModifiers(), key.text(), key.isAutoRepeat(),
+                  static_cast<quint16>(key.count()));
+  probe.setTimestamp(key.timestamp());
+  probe.ignore();
+  m_probing = true;
+  QCoreApplication::sendEvent(widget, &probe);
+  m_probing = false;
+  return probe.isAccepted();
+}
+
 bool ShortcutSequenceWait::take(QKeyEvent* key) {
   m_takenPress = key->key();
   m_takenReleases.insert(key->key());
@@ -140,7 +204,13 @@ QKeySequence ShortcutSequenceWait::pending() const { return sequenceOf(m_keys); 
 
 void ShortcutSequenceWait::run(QAction* action, const QString& how, const QKeySequence& keys) {
   qDebug().noquote() << how.arg(text(keys));
-  if (action != nullptr && action->isEnabled()) action->trigger();
+  trigger(action);
+}
+
+void ShortcutSequenceWait::trigger(QAction* action) const {
+  if (action == nullptr || !action->isEnabled()) return;
+  if (m_hooks.trigger) m_hooks.trigger(action);
+  else action->trigger();
 }
 
 bool ShortcutSequenceWait::offered(QWidget* widget, QKeyEvent* key) {
@@ -168,12 +238,67 @@ bool ShortcutSequenceWait::offered(QWidget* widget, QKeyEvent* key) {
     return false;
   }
   const QKeyCombination combination(key->modifiers() & ~Qt::KeypadModifier, static_cast<Qt::Key>(code));
+  // A key of a non-Latin layout that matches no command's key: the Latin
+  // key at its place, with the same modifiers (mitcad#5001, KeyPosition).
+  const QKeyCombination placed = combinationAtPosition(*key);
   if (m_keys.isEmpty()) {
-    if (!startsWaitingPair(combination)) return false;
-    m_keys = {combination};
-    m_receiver = widget;
-    qDebug().noquote() << QStringLiteral("Shortcut sequence so far: %1").arg(text(pending()));
-    return take(key);
+    const auto start = [this, widget, key](QKeyCombination first) {
+      m_keys = {first};
+      m_receiver = widget;
+      const Match begun = match(pending());
+      if (begun.exact != nullptr && begun.longer) {
+        // A whole one-key shortcut that starts a longer one (mitcad#6711).
+        m_pause.start();
+        qDebug().noquote() << QStringLiteral("Shortcut sequence waits for a second key: %1").arg(text(pending()));
+      } else {
+        qDebug().noquote() << QStringLiteral("Shortcut sequence so far: %1").arg(text(pending()));
+      }
+      return take(key);
+    };
+    // A key still held after its command ran starts nothing again.
+    const auto startOneKey = [this, key, &start](QKeyCombination first) {
+      return key->isAutoRepeat() ? take(key) : start(first);
+    };
+    // Left to a widget or a filter that keeps the key from the shortcuts, as
+    // Qt would leave it (a sheet's typed text while a drafting command runs,
+    // mitcad#7747).
+    if (startsWaitingPair(combination)) return !keptFromShortcuts(widget, *key, combination) && start(combination);
+    if (startsOneKeyPair(combination)) {
+      return !keptFromShortcuts(widget, *key, combination) && startOneKey(combination);
+    }
+    if (placed.toCombined() == 0) return false;
+    const Match typed = match(QKeySequence(combination));
+    if (typed.exact != nullptr || typed.longer) return false;
+    const bool pair = startsWaitingPair(placed);
+    const bool oneKeyPair = !pair && startsOneKeyPair(placed);
+    const Match found = pair || oneKeyPair ? Match() : match(QKeySequence(placed));
+    if (!pair && !oneKeyPair && found.exact == nullptr && !found.longer) return false;
+    // A widget or a filter that keeps the Latin key from the shortcuts (a
+    // drawing keeps the model's keys, a command its own key) keeps this
+    // one too: no shortcut runs, the press is the widget's.
+    if (keptFromShortcuts(widget, *key, placed)) {
+      qDebug().noquote() << QStringLiteral("Shortcut by the key's position kept by the widget: %1")
+                                .arg(text(QKeySequence(placed)));
+      key->accept();
+      return true;
+    }
+    if (pair) return start(placed);
+    if (oneKeyPair) return startOneKey(placed);
+    // As Qt's shortcut map does with the key of a Latin layout: a whole
+    // shortcut runs at once, the start of longer ones waits for the next
+    // key. Taken here, so that the platform's own mapping (if any) does not
+    // run it a second time.
+    if (found.exact != nullptr) {
+      // A held key repeats only a command that repeats (QAction::autoRepeat).
+      if (key->isAutoRepeat() && !found.exact->autoRepeat()) return take(key);
+      qDebug().noquote() << QStringLiteral("Shortcut by the key's position: %1").arg(text(QKeySequence(placed)));
+      const QPointer<QAction> action(found.exact);
+      QMetaObject::invokeMethod(
+          this, [this, action] { trigger(action); }, Qt::QueuedConnection);
+      return take(key);
+    }
+    if (found.longer) return start(placed);
+    return false;
   }
   // A held key adds nothing to a started sequence.
   if (key->isAutoRepeat()) return take(key);
@@ -183,15 +308,27 @@ bool ShortcutSequenceWait::offered(QWidget* widget, QKeyEvent* key) {
   }
   QList<QKeyCombination> keys = m_keys;
   keys.append(combination);
-  const QKeySequence typed = sequenceOf(keys);
-  const Match found = match(typed);
+  QKeySequence typed = sequenceOf(keys);
+  Match found = match(typed);
+  if (found.exact == nullptr && !found.longer && placed.toCombined() != 0) {
+    // The key of a non-Latin layout continues no shortcut: the Latin key at
+    // its place (mitcad#5001).
+    QList<QKeyCombination> atPlace = m_keys;
+    atPlace.append(placed);
+    const Match byPlace = match(sequenceOf(atPlace));
+    if (byPlace.exact != nullptr || byPlace.longer) {
+      keys = atPlace;
+      typed = sequenceOf(keys);
+      found = byPlace;
+    }
+  }
   if (found.exact != nullptr && !found.longer) {
     // A whole shortcut: it runs after this key's own events.
     reset();
     qDebug().noquote() << QStringLiteral("Shortcut sequence: %1").arg(text(typed));
     const QPointer<QAction> action(found.exact);
     QMetaObject::invokeMethod(
-        this, [action] { if (action && action->isEnabled()) action->trigger(); }, Qt::QueuedConnection);
+        this, [this, action] { trigger(action); }, Qt::QueuedConnection);
     return take(key);
   }
   if (found.longer && keys.size() < 4) {

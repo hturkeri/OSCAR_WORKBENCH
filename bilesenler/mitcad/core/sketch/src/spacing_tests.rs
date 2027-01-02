@@ -3,7 +3,7 @@
 //! takes, the order along a direction and the solve.
 
 use super::solve::{DimensionInput, solve};
-use super::spacing::{AnchorPoints, anchor_points, check, sorted_along};
+use super::spacing::{AnchorPoints, anchor_points, check};
 use super::*;
 
 fn p(n: u32) -> Ref {
@@ -135,7 +135,7 @@ fn anchors_are_points_centres_and_line_midpoints_only() {
         check(&index, what, anchors, mode, direction).unwrap_err()
     };
     assert!(err(&[p(1), c(2)], mode, None).contains("at least three"));
-    assert!(err(&[p(1), c(2), c(7)], mode, None).contains("is a ellipse"));
+    assert!(err(&[p(1), c(2), c(7)], mode, None).contains("c7 is no anchor"));
     assert!(err(&[p(1), c(2), p(1)], mode, None).contains("listed twice"));
     assert!(err(&[p(1), c(5), p(6)], mode, None).contains("c5 and p6 stand for the same point"));
     assert!(err(&[p(1), c(2), c(5)], SpacingMode::Along, None).contains("needs a direction"));
@@ -160,19 +160,6 @@ fn anchors_are_points_centres_and_line_midpoints_only() {
             Some(EntityUid(10))
         )
         .is_ok()
-    );
-}
-
-#[test]
-fn sorting_along_a_direction_names_ties() {
-    assert_eq!(
-        sorted_along(&[(p(1), 20.0), (c(2), -5.0), (c(5), 7.5)]),
-        Ok(vec![c(2), c(5), p(1)])
-    );
-    // Two at the same place: named in the order given.
-    assert_eq!(
-        sorted_along(&[(c(5), 7.5), (p(1), 20.0), (c(2), 7.5 + 1e-9)]),
-        Err((c(5), c(2)))
     );
 }
 

@@ -31,15 +31,22 @@
 
 // The base modules under the names the sketch code has always used.
 use mitcad_expr as expr;
+use mitcad_model_base::tolerance::Tolerance;
 use mitcad_model_base::{
     datum, ids, kernel, occurrence, parameters, profile, topo, transform, values,
 };
 
 // The sketch feature's definition and evaluated output (mitcad#780).
 pub mod def;
+#[cfg(test)]
+mod developed_plane_1768_tests;
 pub mod edit;
-pub mod geometry;
-pub mod intersect;
+// The plain 2D geometry lives in `mitcad-geom2d` (mitcad#4730), under the
+// paths the sketch and its callers have always used.
+pub use mitcad_geom2d::geometry;
+pub use mitcad_geom2d::intersect;
+// Regions with many holes cut into triangles (mitcad#6759).
+pub use mitcad_geom2d::region_triangles;
 pub mod legacy;
 pub mod modify;
 pub mod project;
@@ -56,8 +63,12 @@ pub mod text;
 // (mitcad#473).
 pub mod fonts;
 pub mod svg;
+#[cfg(test)]
+mod svg_read_tests;
 // QR codes (mitcad#473).
 pub mod code;
+#[cfg(test)]
+mod code_tests;
 // Equal spacing (mitcad#221).
 pub mod spacing;
 // Duplicate and overlapping projected curves (mitcad#232).
@@ -92,8 +103,10 @@ pub mod driven;
 // Project Again of a linked projection that stopped following its source,
 // its constraints and dimensions carried over (mitcad#1303).
 pub mod again;
-// Sketch Fillet at corners of arcs (mitcad#1192).
-mod fillet;
+// Sketch Fillet at corners of arcs (mitcad#1192); its geometry is in
+// `mitcad-geom2d` (mitcad#4730). A Swept Flange's path is rounded with it
+// (mitcad#6926).
+pub use mitcad_geom2d::fillet;
 // The closed loop a double-click on a curve selects (mitcad#1541).
 pub mod loops;
 // 3D sketches: points and lines in a support-relative frame, solved by the
@@ -153,8 +166,8 @@ pub mod text_explode;
 pub mod outlines;
 // Insert Points (mitcad#2232): point files into sketches, their
 // least-squares spline fit, and the cubic B-spline helpers the fit shares
-// with the mesh tools' surface fit.
-pub mod bspline;
+// with the mesh tools' surface fit (in `mitcad-geom2d`, mitcad#6408).
+pub use mitcad_geom2d::bspline;
 pub mod point_file;
 pub mod point_fit;
 // Conic curves: two ends, a shoulder point and Rho (mitcad#2236).
@@ -174,16 +187,34 @@ pub mod assembly_projection;
 pub mod projection_link;
 #[cfg(test)]
 mod projection_link_3836_tests;
+// A free edge of a surface body as a projection's source (mitcad#4138).
+pub mod free_edge_source;
+// Mirror and patterns of a 3D sketch (mitcad#4707).
+pub mod spatial_pattern;
+#[cfg(test)]
+mod spatial_pattern_4707_tests;
+// Airfoil sections: the definition and the evaluator the sketch's airfoil
+// and the wing share (mitcad#6183).
+pub mod airfoil;
+// Airfoils drawn in a sketch from their values, edited as one object
+// (mitcad#6184).
+pub mod sketch_airfoil;
+#[cfg(test)]
+mod sketch_airfoil_6184_tests;
+// Curves in space: where they meet, their pieces (mitcad#6979).
+pub mod space_curve;
+#[cfg(test)]
+mod space_curve_6979_tests;
+#[cfg(test)]
+mod spatial_cut_6979_tests;
 
-/// A refusal or note of a sketch edit that names the sketch's ids
-/// (mitcad#1612, `docs/ui-conventions.md` "What a message says"): `said`
-/// in plain words for a person, `named` with the ids (`c3`, `p7`, `k5`)
-/// for agents and the log, as one text ([`mitcad_model_base::notice::FeatureError::text`]).
-pub(crate) fn said(said: impl Into<String>, named: impl Into<String>) -> String {
-    mitcad_model_base::notice::FeatureError::new(said)
-        .with_detail(named)
-        .text()
-}
+// A refusal or note of a sketch edit that names the sketch's ids
+// (mitcad#1612, `docs/ui-conventions.md` "What a message says"): `said`
+// in plain words for a person, `named` with the ids (`c3`, `p7`, `k5`)
+// for agents and the log, as one text (`FeatureError::text` of
+// `mitcad_model_base::notice`; the same as the 2D geometry's refusals,
+// mitcad#4730).
+pub(crate) use mitcad_geom2d::said;
 
 #[cfg(test)]
 mod tests;
@@ -266,6 +297,10 @@ mod trace_fit_2674_tests;
 // a circle drawn inside the face is no hole (mitcad#2903).
 #[cfg(test)]
 mod outline_set_2903_tests;
+// A text's stored edges: several pieces of a glyph contour one profile
+// segment (mitcad#2930).
+#[cfg(test)]
+mod text_edges_2930_tests;
 // A projection of a part of its source curve (mitcad#2921).
 #[cfg(test)]
 mod curve_part_2921_tests;
@@ -303,6 +338,10 @@ mod symmetry_center_3394_tests;
 mod text_overlap;
 #[cfg(test)]
 mod text_overlap_3465_tests;
+// A letter's curves that cross again a hair beyond the corner they meet at
+// (mitcad#8065, GitHub mitcad/Mitcad#2132).
+#[cfg(test)]
+mod text_corner_crossings_8065_tests;
 // Mirror holds each point's symmetry once; Auto Fix rewrites what it wrote
 // before (mitcad#3491, GitHub mitcad/Mitcad#1180).
 pub mod mirror_holds;
@@ -312,6 +351,9 @@ mod mirror_holds_3491_tests;
 // edges there come in (mitcad#3422, GitHub mitcad/Mitcad#1155).
 #[cfg(test)]
 mod project_far_3422_tests;
+// Pieces of projections and sections joined and grouped (mitcad#389).
+#[cfg(test)]
+mod project_pieces_389_tests;
 // A text in a frame that aligns by its outlines wraps by them too: the
 // `.f3d` file's frame fitted to its letters keeps them on one line
 // (mitcad#3554).
@@ -335,15 +377,30 @@ mod offset_labels_3468_tests;
 pub mod to_curve;
 #[cfg(test)]
 mod to_curve_3633_tests;
+// Its options: mixed paths, Keep Originals, Maximum Control Points, sharp
+// corners and end conditions (mitcad#4133).
+#[cfg(test)]
+mod to_curve_4133_tests;
 // Constraints and dimensions on fit point spline handles (mitcad#3619,
 // cloud report #1259).
 pub mod spline_handles;
 #[cfg(test)]
 mod spline_handles_3619_tests;
+// A relation of two handles of one spline through a merge (mitcad#6584).
+#[cfg(test)]
+mod spline_handles_6584_tests;
+// Merge Regions, Trim and Break on a spline whose own two ends meet
+// (mitcad#6888).
+#[cfg(test)]
+mod trim_met_ends_6888_tests;
 // Trim and Break cut at the sketch points lying on a curve, as their
 // preview does (mitcad#3681, cloud report #1325).
 #[cfg(test)]
 mod trim_pieces_3681_tests;
+// Trim, Break and Split at Point of a Fit Point Spline whose tangent handles
+// are constrained or dimensioned (mitcad#6891).
+#[cfg(test)]
+mod trim_spline_handles_6891_tests;
 // A profile's exact area and centre agree with the arrangement's
 // (mitcad#3714, GitHub mitcad/Mitcad#1288).
 #[cfg(test)]
@@ -396,6 +453,219 @@ mod pattern_fit_3957_tests;
 // Sharp derived offsets of a chain with an elliptical arc (mitcad#4014).
 #[cfg(test)]
 mod offset_sharp_4014_tests;
+// A dragged ellipse rim changes the radius its held points leave free
+// (mitcad#3899, GitHub mitcad/Mitcad#1348).
+#[cfg(test)]
+mod ellipse_rim_drag_3899_tests;
+// A followed projection is solved in the steps of the sketch's size first;
+// the finer steps of a short aligned distance only where those turn it
+// round (mitcad#4248, GitHub mitcad/Mitcad#1475).
+#[cfg(test)]
+mod followed_steps_4248_tests;
+// A point a projection made for itself stays when curves joined to it go
+// (mitcad#4128).
+#[cfg(test)]
+mod remove_own_point_4128_tests;
+
+// Trim and Extend change only the clicked curve of a mirrored pair: a
+// symmetry of the whole curve keeps holding its old extent (mitcad#4239,
+// GitHub mitcad/Mitcad#1469).
+#[cfg(test)]
+mod trim_mirror_4239_tests;
+
+// A sketch text's height, place, angle and spacing as parameters
+// (mitcad#4328).
+pub mod text_numbers;
+#[cfg(test)]
+mod text_numbers_4328_tests;
+
+// A Coincident of a point with a circle, an arc or an ellipse puts the point
+// at the place on the curve nearest where it stood, the curve held still
+// (mitcad#4497, GitHub mitcad/Mitcad#1458).
+mod round_coincident;
+
+// Insert DXF joins two loose curve ends a hundredth of a micrometre apart
+// (mitcad#4514, GitHub mitcad/Mitcad#1562).
+#[cfg(test)]
+mod dxf_loose_ends_4514_tests;
+
+// Auto Constrain dimensions the free tangents of fit point splines
+// (mitcad#4567, GitHub mitcad/Mitcad#1597).
+#[cfg(test)]
+mod auto_constrain_handles_4567_tests;
+
+// Dimensions from the midpoint of a line or an arc, `c4:mid`: a slot's
+// middle and its rounded ends' tips (mitcad#4587).
+#[cfg(test)]
+mod midpoint_dimensions_4587_tests;
+
+// Project Sketch Again: a whole sketch's projection brought up to date with
+// the sketch, or with another earlier sketch in its place (mitcad#4678,
+// GitHub mitcad/Mitcad#1615).
+pub mod whole_again;
+
+// Insert DXF makes a drawing's splines in the form the geometry kernel can
+// build: a knot repeated more than the degree joined or split (mitcad#4682,
+// GitHub mitcad/Mitcad#1611).
+mod dxf_spline;
+#[cfg(test)]
+mod dxf_spline_4682_tests;
+
+// Constraints and dimensions on the control polygon segments of control
+// point splines (mitcad#4706, GitHub mitcad/Mitcad#1584).
+pub mod polygon_segments;
+#[cfg(test)]
+mod polygon_segments_4706_tests;
+// Points on segments and segments on one line (mitcad#6573, GitHub
+// mitcad/Mitcad#1920).
+#[cfg(test)]
+mod polygon_segments_6573_tests;
+
+// Splines a sketch saved in a form the geometry kernel cannot build (Insert
+// DXF before mitcad#4682) made in the form it builds when the design
+// loads, and why the kernel refuses a spline in words (mitcad#4817).
+pub mod kernel_splines;
+#[cfg(test)]
+mod kernel_splines_4817_tests;
+// Regions of dense polyline drawings: thousands of segments (mitcad#4885,
+// GitHub mitcad/Mitcad#1285).
+#[cfg(test)]
+mod regions_dense_4885_tests;
+// A 3D sketch's Mirror and patterns (mitcad#5038, after mitcad#4707): arc
+// copies ending at one point, deleted copies kept deleted.
+#[cfg(test)]
+mod spatial_pattern_5038_tests;
+// An entity looked up by its id in a dense drawing (mitcad#4966).
+#[cfg(test)]
+mod entity_lookup_4966_tests;
+// An arc slot repeats nothing: its tangents hold its end caps equal
+// (mitcad#5076).
+#[cfg(test)]
+mod arc_slot_5076_tests;
+// The 3D sketch's refusals name curves, relations and dimensions by their
+// ids, without their kinds (mitcad#5071).
+#[cfg(test)]
+mod spatial_lead_ins_5071_tests;
+// A text on a path placed across the curve at four heights: Vertical
+// Alignment Middle centers it on the curve (mitcad#5231).
+#[cfg(test)]
+mod text_path_valign_5231_tests;
+// A closed SVG path whose last piece ends a hundredth of a micrometre short
+// of its start ends there, with no line that short back (mitcad#5169).
+#[cfg(test)]
+mod svg_closing_gap_5169_tests;
+// Linked Convert to Curve and Edit Convert to Curve (mitcad#4153, GitHub
+// mitcad/Mitcad#1372).
+pub mod curve_fits;
+#[cfg(test)]
+mod curve_fits_4153_tests;
+// Auto Constrain holds every fit point spline tangent, and a handle drag
+// keeps to its handle dimensions (mitcad#4728).
+#[cfg(test)]
+mod auto_constrain_held_handles_4728_tests;
+// The pieces of a letter that dips into a circle meet the circle's arcs
+// exactly, with no sliver at a cut next to a joint (mitcad#5497).
+#[cfg(test)]
+mod text_dip_regions_5497_tests;
+// A joint separated again: Delete of its Coincident marker, Split at Point
+// at it, `sketch.separate_point` (mitcad#5551).
+pub mod separate;
+#[cfg(test)]
+mod separate_point_5551_tests;
+// Simplify Spline: a spline's points that its shape does not need removed
+// within a tolerance (mitcad#5550, GitHub mitcad/Mitcad#1373).
+pub mod simplify_spline;
+#[cfg(test)]
+mod simplify_spline_5550_tests;
+// A drawing's entities made construction geometry, center lines and
+// construction points as the caller says (mitcad#5190).
+#[cfg(test)]
+mod dxf_roles_5190_tests;
+
+// Edit Text's Line Spacing, Width Scale (%), Frame Margin and Fit to Frame,
+// and a text frame turned by an angle dimension (mitcad#5708).
+#[cfg(test)]
+mod text_layout_5708_tests;
+// Trim and Break of an offset's source circle where its helper line meets
+// it keep the cut, the helper and the offset (mitcad#5704).
+#[cfg(test)]
+mod trim_offset_helper_5704_tests;
+
+// Sketch Fillet at the corners of an arc tied to its copy by a symmetry
+// of the whole curves: the copy stays joined and can be rounded too
+// (mitcad#5730).
+#[cfg(test)]
+mod fillet_mirror_5730_tests;
+
+// An SVG drawing's box and preview lines, which Insert SVG's corner handles
+// drag (mitcad#5709, GitHub mitcad/Mitcad#1784).
+#[cfg(test)]
+mod svg_place_preview_5709_tests;
+// The open ends of the profile curves, which Show Open Ends marks
+// (mitcad#5753, GitHub mitcad/Mitcad#1810).
+#[cfg(test)]
+mod open_ends_5753_tests;
+// A triangle of 3e-9 mm² beside a half ring stays a region of a sketch on
+// a face (mitcad#5975).
+#[cfg(test)]
+mod own_area_sliver_5975_tests;
+
+// Sketch repair for imported outlines: Join Open Ends, Close with a Line,
+// Remove Duplicates, Merge Regions, Fit to Lines and Arcs, Check Sketch and
+// Clean Up (mitcad#5835).
+#[cfg(test)]
+mod merge_points_6467_tests;
+pub mod repair;
+#[cfg(test)]
+mod repair_5835_tests;
+// A Fit Point Spline's own ends with tangents of their own (mitcad#6586).
+#[cfg(test)]
+mod repair_6586_tests;
+// Those ends and their Coincident go with a spline fitted (mitcad#6870).
+#[cfg(test)]
+mod repair_6870_tests;
+pub mod repair_check;
+pub mod repair_fit;
+pub mod repair_merge;
+// A loop with one sharp corner stays joined at it when fitted
+// (mitcad#6872).
+#[cfg(test)]
+mod repair_6872_tests;
+
+// Regions picked together found again together after a change: the pieces
+// of a slot that a crossing arc cuts (mitcad#5891, GitHub
+// mitcad/Mitcad#1837).
+#[cfg(test)]
+mod regions_together_5891_tests;
+// Of two overlapping lines turned apart, the one that goes on past the
+// shared piece bounds the regions there (mitcad#6087).
+#[cfg(test)]
+mod overlapping_lines_6087_tests;
+
+// Horizontal and vertical distances with a stored direction instead of
+// signed and unsigned ones, and angles taken modulo a whole turn
+// (mitcad#5804).
+pub mod directions;
+#[cfg(test)]
+mod directions_5804_tests;
+
+// Points at trimmed inner corners of derived offsets (mitcad#5533).
+#[cfg(test)]
+mod offset_hold_5533_tests;
+
+// Sketch blocks made for and updated from the Symbol Library (mitcad#6225).
+pub mod symbol_blocks;
+
+// A spline handle's tip as a point, and handles with lines, circles and
+// arcs (mitcad#6707, GitHub mitcad/Mitcad#1931).
+#[cfg(test)]
+mod handle_tips_6707_tests;
+
+// The profile curves' ends that touch a curve without being attached to it
+// (mitcad#7657, GitHub mitcad/Mitcad#2050).
+pub mod touching_ends;
+#[cfg(test)]
+mod touching_ends_7657_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -435,8 +705,10 @@ mitcad_model_base::internal::ids::string_serde!(ConstraintUid, "a constraint id 
 /// slots of Coincident, Horizontal and Vertical of two points and Symmetry
 /// also the midpoint of a line or an arc (`c<n>:mid`, mitcad#3356): a
 /// position the curve gives, no entity of its own, which follows the curve
-/// and goes with it. Elsewhere (and in [`std::str::FromStr`]) only points
-/// and curves.
+/// and goes with it. There, and in the distances between points and from a
+/// line, also the tip of a fit point spline's tangent handle
+/// (`c<n>:p<n>:after`, mitcad#6707), a position the spline gives. Elsewhere
+/// (and in [`std::str::FromStr`]) only points and curves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Ref {
     Point(EntityUid),
@@ -444,13 +716,45 @@ pub enum Ref {
     /// The midpoint of a line or an arc (mitcad#3356): its uid is the
     /// curve's.
     Mid(EntityUid),
+    /// The tip of a tangent handle (mitcad#6707): its uid is the spline's.
+    /// [`ConstraintKind::refs`] and [`DimensionKind::refs`] never give one:
+    /// they name its spline and its fit point instead, which it goes with.
+    Tip(spline_handles::HandleRef),
 }
 
 impl Ref {
-    /// The entity it names: a midpoint's curve.
+    /// The entity it names: a midpoint's curve, a handle tip's spline.
     pub fn uid(self) -> EntityUid {
         match self {
             Self::Point(uid) | Self::Curve(uid) | Self::Mid(uid) => uid,
+            Self::Tip(h) => h.curve,
+        }
+    }
+
+    /// The tangent handle whose tip it is (mitcad#6707), if it is one.
+    pub fn tip(self) -> Option<spline_handles::HandleRef> {
+        match self {
+            Self::Tip(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// The entities it depends on: itself, or a handle tip's spline and
+    /// fit point (mitcad#6707).
+    fn entities(self) -> Vec<Self> {
+        match self {
+            Self::Tip(h) => handle_refs(h),
+            r => vec![r],
+        }
+    }
+
+    /// The same reference on copies: every id it names through `map`.
+    pub fn remapped(self, map: impl Fn(EntityUid) -> EntityUid) -> Self {
+        match self {
+            Self::Point(uid) => Self::Point(map(uid)),
+            Self::Curve(uid) => Self::Curve(map(uid)),
+            Self::Mid(uid) => Self::Mid(map(uid)),
+            Self::Tip(h) => Self::Tip(h.remapped(map)),
         }
     }
 
@@ -464,17 +768,31 @@ impl Ref {
         matches!(self, Self::Mid(_))
     }
 
-    /// A position: a point or a curve's midpoint (mitcad#3356).
+    /// Why it does not name the entity of its id, which is a curve where it
+    /// names a point or a point where it names a curve: a whole message
+    /// for each (mitcad#4840).
+    pub(crate) fn wrong_kind(self) -> String {
+        if self.is_point() {
+            format!("{self} is a curve where a point goes")
+        } else {
+            format!("{self} is a point where a curve goes")
+        }
+    }
+
+    /// A position: a point, a curve's midpoint (mitcad#3356) or a handle's
+    /// tip (mitcad#6707).
     pub fn is_position(self) -> bool {
         !matches!(self, Self::Curve(_))
     }
 
-    /// The same kind of reference to `uid` (a copy's, a renamed one's).
+    /// The same kind of reference to `uid` (a copy's, a renamed one's); a
+    /// handle's tip keeps its fit point ([`Ref::remapped`] maps both).
     pub fn with_uid(self, uid: EntityUid) -> Self {
         match self {
             Self::Point(_) => Self::Point(uid),
             Self::Curve(_) => Self::Curve(uid),
             Self::Mid(_) => Self::Mid(uid),
+            Self::Tip(h) => Self::Tip(spline_handles::HandleRef { curve: uid, ..h }),
         }
     }
 
@@ -486,11 +804,13 @@ impl Ref {
         }
     }
 
-    /// A reference that may also be a midpoint (`c4:mid`, mitcad#3356).
+    /// A reference that may also be a midpoint (`c4:mid`, mitcad#3356) or a
+    /// handle's tip (`c4:p3:after`, mitcad#6707).
     pub fn parse_with_mid(text: &str) -> Result<Self, IdError> {
         match text.strip_suffix(MID_SUFFIX).map(EntityUid::parse_curve) {
             Some(Ok(curve)) => Ok(Self::Mid(curve)),
             Some(Err(_)) => Err(IdError::new("entity", text, "c<number>:mid")),
+            None if text.contains(':') => text.parse().map(Self::Tip),
             None => text.parse(),
         }
     }
@@ -505,6 +825,7 @@ impl fmt::Display for Ref {
             Self::Point(uid) => write!(f, "p{}", uid.0),
             Self::Curve(uid) => write!(f, "c{}", uid.0),
             Self::Mid(uid) => write!(f, "c{}{MID_SUFFIX}", uid.0),
+            Self::Tip(h) => h.fmt(f),
         }
     }
 }
@@ -525,8 +846,9 @@ impl std::str::FromStr for Ref {
 
 mitcad_model_base::internal::ids::string_serde!(Ref, "an entity like \"p3\" or \"c4\"");
 
-/// A constraint's point slot (mitcad#3356): a point `"p3"` or the
-/// midpoint of a line or an arc `"c4:mid"`.
+/// A constraint's point slot (mitcad#3356): a point `"p3"`, the midpoint
+/// of a line or an arc `"c4:mid"`, or a handle's tip `"c4:p3:after"`
+/// (mitcad#6707).
 #[doc(hidden)]
 pub mod point_ref_serde {
     use super::Ref;
@@ -539,7 +861,11 @@ pub mod point_ref_serde {
     pub fn parse(text: &str) -> Result<Ref, IdError> {
         match Ref::parse_with_mid(text) {
             Ok(r) if r.is_position() => Ok(r),
-            _ => Err(IdError::new("point", text, "p<number> or c<number>:mid")),
+            _ => Err(IdError::new(
+                "point",
+                text,
+                "p<number>, c<number>:mid or a handle",
+            )),
         }
     }
 
@@ -550,7 +876,8 @@ pub mod point_ref_serde {
 }
 
 /// A constraint's slot for a point or a curve that also takes the midpoint
-/// of a line or an arc (mitcad#3356): `"p3"`, `"c4"` or `"c4:mid"`.
+/// of a line or an arc (mitcad#3356) or a handle's tip (mitcad#6707):
+/// `"p3"`, `"c4"`, `"c4:mid"` or `"c4:p3:after"`.
 #[doc(hidden)]
 pub mod entity_ref_serde {
     use super::Ref;
@@ -1013,12 +1340,14 @@ impl<'de> Deserialize<'de> for Entity {
         let kind: EntityKind =
             serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
         if id.is_point() != kind.is_point() {
-            return Err(D::Error::custom(format!(
-                "{id}: a {} has an id like \"{}{}\"",
-                kind.type_name(),
-                if kind.is_point() { "p" } else { "c" },
-                id.uid().0
-            )));
+            // A whole message for each, the entity's kind no value
+            // (mitcad#5071).
+            let n = id.uid().0;
+            return Err(D::Error::custom(if kind.is_point() {
+                format!("{id} names a point: its id is p{n}")
+            } else {
+                format!("{id} names a curve: its id is c{n}")
+            }));
         }
         Ok(Self {
             id: id.uid(),
@@ -1211,11 +1540,69 @@ pub enum ConstraintKind {
         handle: spline_handles::HandleRef,
         to: spline_handles::HandleTo,
     },
-    /// Two handles of the same length (not the two sides of one fit
-    /// point, which share its tangent).
+    /// A handle as long as another handle (not the two sides of one fit
+    /// point, which share its tangent) or as a line (mitcad#6707).
     HandleEqual {
         a: spline_handles::HandleRef,
-        b: spline_handles::HandleRef,
+        b: spline_handles::HandleTo,
+    },
+    // Control polygon segments of control point splines (mitcad#4706):
+    // each segment is the line between two consecutive control points.
+    /// A segment level.
+    SegmentHorizontal {
+        segment: polygon_segments::SegmentRef,
+    },
+    /// A segment plumb.
+    SegmentVertical {
+        segment: polygon_segments::SegmentRef,
+    },
+    /// A segment along a line (or a sketch axis) or another segment.
+    SegmentParallel {
+        segment: polygon_segments::SegmentRef,
+        to: polygon_segments::SegmentTo,
+    },
+    /// A segment at right angles to a line or another segment.
+    SegmentPerpendicular {
+        segment: polygon_segments::SegmentRef,
+        to: polygon_segments::SegmentTo,
+    },
+    /// A segment as long as a line or another segment.
+    SegmentEqual {
+        segment: polygon_segments::SegmentRef,
+        to: polygon_segments::SegmentTo,
+    },
+    /// A point on a segment (mitcad#6573), as a point on a line: on the
+    /// infinite line through its two control points. The point may be the
+    /// midpoint of a line or an arc.
+    SegmentCoincident {
+        #[serde(with = "point_ref_serde")]
+        point: Ref,
+        segment: polygon_segments::SegmentRef,
+    },
+    /// A point at the middle of a segment (mitcad#6573).
+    SegmentMidpoint {
+        #[serde(with = "point_serde")]
+        point: EntityUid,
+        segment: polygon_segments::SegmentRef,
+    },
+    /// A segment on one line with a line (or a sketch axis) or another
+    /// segment (mitcad#6573).
+    SegmentCollinear {
+        segment: polygon_segments::SegmentRef,
+        to: polygon_segments::SegmentTo,
+    },
+    // Tangent handles with other geometry (mitcad#6707).
+    /// A handle on one line with a line (or a sketch axis) or another
+    /// handle.
+    HandleCollinear {
+        handle: spline_handles::HandleRef,
+        to: spline_handles::HandleTo,
+    },
+    /// A handle's line tangent to a circle or an arc.
+    HandleTangent {
+        handle: spline_handles::HandleRef,
+        #[serde(with = "curve_serde")]
+        curve: EntityUid,
     },
 }
 
@@ -1340,8 +1727,18 @@ impl ConstraintKind {
         }
     }
 
-    /// The entities it refers to.
+    /// The entities it refers to: of a handle, or a handle's tip as a point
+    /// (mitcad#6707), its spline and its fit point.
     pub fn refs(&self) -> Vec<Ref> {
+        self.operands()
+            .into_iter()
+            .flat_map(Ref::entities)
+            .collect()
+    }
+
+    /// [`ConstraintKind::refs`] with a handle's tip in a point slot as
+    /// itself ([`Ref::Tip`], mitcad#6707).
+    pub(crate) fn operands(&self) -> Vec<Ref> {
         use ConstraintKind::*;
         let p = Ref::Point;
         let c = Ref::Curve;
@@ -1374,28 +1771,105 @@ impl ConstraintKind {
                 .collect(),
             // A handle names its spline and its fit point (mitcad#3619).
             HandleHorizontal { handle } | HandleVertical { handle } => handle_refs(*handle),
-            HandleParallel { handle, to } | HandlePerpendicular { handle, to } => {
+            HandleParallel { handle, to }
+            | HandlePerpendicular { handle, to }
+            | HandleCollinear { handle, to }
+            | HandleEqual { a: handle, b: to } => {
                 let mut refs = handle_refs(*handle);
                 refs.extend(handle_to_refs(*to));
                 refs
             }
-            HandleEqual { a, b } => {
-                let mut refs = handle_refs(*a);
-                refs.extend(handle_refs(*b));
+            HandleTangent { handle, curve } => {
+                let mut refs = handle_refs(*handle);
+                refs.push(c(*curve));
+                refs
+            }
+            // A segment names its spline and its two points (mitcad#4706).
+            SegmentHorizontal { segment } | SegmentVertical { segment } => segment_refs(*segment),
+            SegmentParallel { segment, to }
+            | SegmentPerpendicular { segment, to }
+            | SegmentEqual { segment, to }
+            | SegmentCollinear { segment, to } => {
+                let mut refs = segment_refs(*segment);
+                refs.extend(segment_to_refs(*to));
+                refs
+            }
+            // The point first (mitcad#6573).
+            SegmentCoincident { point, segment } => {
+                let mut refs = vec![*point];
+                refs.extend(segment_refs(*segment));
+                refs
+            }
+            SegmentMidpoint { point, segment } => {
+                let mut refs = vec![p(*point)];
+                refs.extend(segment_refs(*segment));
                 refs
             }
         }
     }
 
-    /// The handles it names (mitcad#3619).
+    /// Whether it names one item twice, so that it says nothing: what a
+    /// merge or a removed duplicate can leave. Two segments of one spline
+    /// both name the spline, and next to each other the control point
+    /// between them, and are still two (mitcad#6573); so are the tangent
+    /// handles of two fit points of one spline, or of two splines that
+    /// share a fit point (mitcad#6584). A handle's tip in a point slot counts
+    /// as its handle (mitcad#6707).
+    pub(crate) fn names_twice(&self) -> bool {
+        let handles = self.handles();
+        if !handles.is_empty() {
+            let coincident = matches!(self, Self::Coincident { .. });
+            return spline_handles::names_twice(&self.operands(), &handles, coincident);
+        }
+        polygon_segments::names_twice(&self.refs(), &self.segments(), &handles)
+    }
+
+    /// The control polygon segments it names (mitcad#4706).
+    pub fn segments(&self) -> Vec<polygon_segments::SegmentRef> {
+        use ConstraintKind::*;
+        match self {
+            SegmentHorizontal { segment }
+            | SegmentVertical { segment }
+            | SegmentCoincident { segment, .. }
+            | SegmentMidpoint { segment, .. } => vec![*segment],
+            SegmentParallel { segment, to }
+            | SegmentPerpendicular { segment, to }
+            | SegmentEqual { segment, to }
+            | SegmentCollinear { segment, to } => {
+                std::iter::once(*segment).chain(to.segment()).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The handles it names (mitcad#3619), also those whose tip it names as
+    /// a point (mitcad#6707).
     pub fn handles(&self) -> Vec<spline_handles::HandleRef> {
         use ConstraintKind::*;
         match self {
-            HandleHorizontal { handle } | HandleVertical { handle } => vec![*handle],
-            HandleParallel { handle, to } | HandlePerpendicular { handle, to } => {
+            HandleHorizontal { handle }
+            | HandleVertical { handle }
+            | HandleTangent { handle, .. } => vec![*handle],
+            HandleParallel { handle, to }
+            | HandlePerpendicular { handle, to }
+            | HandleCollinear { handle, to }
+            | HandleEqual { a: handle, b: to } => {
                 std::iter::once(*handle).chain(to.handle()).collect()
             }
-            HandleEqual { a, b } => vec![*a, *b],
+            _ => self.tips(),
+        }
+    }
+
+    /// The handles whose tip it names as a point (mitcad#6707).
+    pub fn tips(&self) -> Vec<spline_handles::HandleRef> {
+        self.operands().into_iter().filter_map(Ref::tip).collect()
+    }
+
+    /// The handles it takes as a line, for which the solve puts a line in
+    /// their place (mitcad#6707): Collinear and Tangent.
+    pub(crate) fn handle_lines(&self) -> Vec<spline_handles::HandleRef> {
+        match self {
+            Self::HandleCollinear { .. } | Self::HandleTangent { .. } => self.handles(),
             _ => Vec::new(),
         }
     }
@@ -1506,37 +1980,53 @@ impl<'de> Deserialize<'de> for Constraint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DimensionKind {
-    /// Distance between two points (an aligned distance).
+    /// Distance between two points (an aligned distance). Either may be
+    /// the midpoint of a line or an arc (`c4:mid`, mitcad#4587), as in the
+    /// other distances between points below.
     Distance {
-        #[serde(with = "point_serde")]
-        a: EntityUid,
-        #[serde(with = "point_serde")]
-        b: EntityUid,
+        #[serde(with = "point_ref_serde")]
+        a: Ref,
+        #[serde(with = "point_ref_serde")]
+        b: Ref,
     },
-    /// `|Δx|` between two points in sketch axes, on the side `b` is; with
-    /// `signed` (mitcad#404), `b.x - a.x` itself, which may be negative.
+    /// The offset `b.x - a.x` between two points in sketch axes, or
+    /// `a.x - b.x` when `reversed` (mitcad#5804): the side `b` is on is
+    /// stored, so that a value (an expression such as `r * cos(a)`) that
+    /// turns negative puts `b` on the other side of `a`, and none is
+    /// refused for its sign. `signed` says the direction is stored: every
+    /// dimension the model makes or settles has it, and files write it.
+    /// Without it (designs saved before mitcad#5804, imports, a command
+    /// that does not give it) the side is read once from the stored
+    /// positions ([`SketchDef::settle_directions`]); until then the solver
+    /// holds the size on the side `b` is (the unsigned dimension of
+    /// earlier versions).
     HorizontalDistance {
-        #[serde(with = "point_serde")]
-        a: EntityUid,
-        #[serde(with = "point_serde")]
-        b: EntityUid,
+        #[serde(with = "point_ref_serde")]
+        a: Ref,
+        #[serde(with = "point_ref_serde")]
+        b: Ref,
         #[serde(default, skip_serializing_if = "is_false")]
         signed: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reversed: bool,
     },
-    /// `|Δy|` between two points in sketch axes; with `signed`,
-    /// `b.y - a.y`.
+    /// The offset `b.y - a.y` (`a.y - b.y` when `reversed`), as
+    /// [`DimensionKind::HorizontalDistance`].
     VerticalDistance {
-        #[serde(with = "point_serde")]
-        a: EntityUid,
-        #[serde(with = "point_serde")]
-        b: EntityUid,
+        #[serde(with = "point_ref_serde")]
+        a: Ref,
+        #[serde(with = "point_ref_serde")]
+        b: Ref,
         #[serde(default, skip_serializing_if = "is_false")]
         signed: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reversed: bool,
     },
-    /// Distance of a point from a line (its infinite extension).
+    /// Distance of a point (or the midpoint of a line or an arc,
+    /// mitcad#4587) from a line (its infinite extension).
     PointLineDistance {
-        #[serde(with = "point_serde")]
-        point: EntityUid,
+        #[serde(with = "point_ref_serde")]
+        point: Ref,
         #[serde(with = "curve_serde")]
         line: EntityUid,
     },
@@ -1680,11 +2170,38 @@ pub enum DimensionKind {
         #[serde(default, skip_serializing_if = "is_false")]
         reverse: bool,
     },
+    // Control polygon segments of control point splines (mitcad#4706).
+    /// A segment's length between its two control points.
+    SegmentLength {
+        segment: polygon_segments::SegmentRef,
+    },
+    /// The angle from a segment (its first control point to its second) to
+    /// a line's direction (start to end, reversed with `reverse`; a sketch
+    /// axis is a line) or to another segment's, 0 to 180 degrees.
+    SegmentAngle {
+        segment: polygon_segments::SegmentRef,
+        to: polygon_segments::SegmentTo,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
+    },
 }
 
 /// The spline and the fit point a handle names (mitcad#3619).
 fn handle_refs(h: spline_handles::HandleRef) -> Vec<Ref> {
     vec![Ref::Curve(h.curve), Ref::Point(h.point)]
+}
+
+/// The spline and the two control points a segment names (mitcad#4706).
+fn segment_refs(s: polygon_segments::SegmentRef) -> Vec<Ref> {
+    vec![Ref::Curve(s.curve), Ref::Point(s.a), Ref::Point(s.b)]
+}
+
+/// What a segment relation refers to, as references (mitcad#4706).
+fn segment_to_refs(to: polygon_segments::SegmentTo) -> Vec<Ref> {
+    match to {
+        polygon_segments::SegmentTo::Curve(line) => vec![Ref::Curve(line)],
+        polygon_segments::SegmentTo::Segment(s) => segment_refs(s),
+    }
 }
 
 /// What a handle relation refers to, as references (mitcad#3619).
@@ -1783,15 +2300,25 @@ pub enum ValueRange {
 }
 
 impl DimensionKind {
+    /// The entities it refers to, as [`ConstraintKind::refs`].
     pub fn refs(&self) -> Vec<Ref> {
+        self.operands()
+            .into_iter()
+            .flat_map(Ref::entities)
+            .collect()
+    }
+
+    /// [`DimensionKind::refs`] with a handle's tip in a point slot as
+    /// itself ([`Ref::Tip`], mitcad#6707).
+    pub(crate) fn operands(&self) -> Vec<Ref> {
         use DimensionKind::*;
         let p = Ref::Point;
         let c = Ref::Curve;
         match self {
             Distance { a, b } | HorizontalDistance { a, b, .. } | VerticalDistance { a, b, .. } => {
-                vec![p(*a), p(*b)]
+                vec![*a, *b]
             }
-            PointLineDistance { point, line } => vec![p(*point), c(*line)],
+            PointLineDistance { point, line } => vec![*point, c(*line)],
             LineDistance { a, b } | Angle { a, b, .. } | ConcentricDistance { a, b } => {
                 vec![c(*a), c(*b)]
             }
@@ -1812,18 +2339,76 @@ impl DimensionKind {
                 refs.extend(handle_to_refs(*to));
                 refs
             }
+            // Control polygon segments (mitcad#4706).
+            SegmentLength { segment } => segment_refs(*segment),
+            SegmentAngle { segment, to, .. } => {
+                let mut refs = segment_refs(*segment);
+                refs.extend(segment_to_refs(*to));
+                refs
+            }
         }
     }
 
-    /// The handles it names (mitcad#3619).
+    /// Its point slots that may name the midpoint of a line or an arc
+    /// (mitcad#4587): the ends of the distances between points and the
+    /// point of a point to line distance.
+    pub fn positions_mut(&mut self) -> Vec<&mut Ref> {
+        use DimensionKind::*;
+        match self {
+            Distance { a, b } | HorizontalDistance { a, b, .. } | VerticalDistance { a, b, .. } => {
+                vec![a, b]
+            }
+            PointLineDistance { point, .. } => vec![point],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether it measures from the midpoint of a curve (mitcad#4587).
+    pub fn names_mid(&self) -> bool {
+        self.refs().iter().any(|r| r.is_mid())
+    }
+
+    /// Whether it measures from the middle of `curve` (mitcad#4587): a
+    /// change of the curve's extent moves that middle.
+    pub fn holds_middle_of(&self, curve: EntityUid) -> bool {
+        self.refs().contains(&Ref::Mid(curve))
+    }
+
+    /// The handles it names (mitcad#3619), also those whose tip it measures
+    /// from (mitcad#6707).
     pub fn handles(&self) -> Vec<spline_handles::HandleRef> {
         match self {
             Self::HandleLength { handle } => vec![*handle],
             Self::HandleAngle { handle, to, .. } => {
                 std::iter::once(*handle).chain(to.handle()).collect()
             }
+            _ => self.tips(),
+        }
+    }
+
+    /// The handles whose tip it measures from (mitcad#6707).
+    pub fn tips(&self) -> Vec<spline_handles::HandleRef> {
+        self.operands().into_iter().filter_map(Ref::tip).collect()
+    }
+
+    /// The control polygon segments it names (mitcad#4706).
+    pub fn segments(&self) -> Vec<polygon_segments::SegmentRef> {
+        match self {
+            Self::SegmentLength { segment } => vec![*segment],
+            Self::SegmentAngle { segment, to, .. } => {
+                std::iter::once(*segment).chain(to.segment()).collect()
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether it names one item twice, as [`ConstraintKind::names_twice`].
+    pub(crate) fn names_twice(&self) -> bool {
+        let handles = self.handles();
+        if !handles.is_empty() {
+            return spline_handles::names_twice(&self.operands(), &handles, false);
+        }
+        polygon_segments::names_twice(&self.refs(), &self.segments(), &handles)
     }
 
     /// The type name, also the last part of the dimension's value slot
@@ -1852,6 +2437,8 @@ impl DimensionKind {
             ArcAngle { .. } => "arc_angle",
             HandleLength { .. } => "handle_length",
             HandleAngle { .. } => "handle_angle",
+            SegmentLength { .. } => "segment_length",
+            SegmentAngle { .. } => "segment_angle",
         }
     }
 
@@ -1860,7 +2447,10 @@ impl DimensionKind {
     pub fn is_angular(&self) -> bool {
         matches!(
             self,
-            Self::Angle { .. } | Self::ArcAngle { .. } | Self::HandleAngle { .. }
+            Self::Angle { .. }
+                | Self::ArcAngle { .. }
+                | Self::HandleAngle { .. }
+                | Self::SegmentAngle { .. }
         )
     }
 
@@ -1884,18 +2474,16 @@ impl DimensionKind {
     pub fn range(&self) -> ValueRange {
         use DimensionKind::*;
         match self {
-            HorizontalDistance { signed: true, .. } | VerticalDistance { signed: true, .. } => {
-                ValueRange::Signed
-            }
-            HorizontalDistance { .. }
-            | VerticalDistance { .. }
-            | PointLineDistance { .. }
+            // Any finite value (mitcad#5804): a negative one puts the
+            // point on the other side.
+            HorizontalDistance { .. } | VerticalDistance { .. } => ValueRange::Signed,
+            PointLineDistance { .. }
             | LineDistance { .. }
             | TangentDistance { .. }
             | ConcentricDistance { .. }
             | TangentCircleDistance { .. }
             | TangentPointDistance { .. } => ValueRange::NotNegative,
-            Angle { .. } | HandleAngle { .. } => ValueRange::Angle,
+            Angle { .. } | HandleAngle { .. } | SegmentAngle { .. } => ValueRange::Angle,
             ArcAngle { .. } => ValueRange::Sweep,
             _ => ValueRange::Positive,
         }
@@ -1927,6 +2515,10 @@ pub struct Dimension<P> {
     /// that factor off again instead of adding another. A new value set
     /// for the dimension clears it.
     pub switched: bool,
+    /// Its own tolerance (mitcad#8219), millimetres or degrees, as an
+    /// annotation's: shown with its value and in the drawing views that
+    /// retrieve it. The solver never reads it.
+    pub tolerance: Option<Tolerance>,
 }
 
 impl<P> Dimension<P> {
@@ -1941,6 +2533,7 @@ impl<P> Dimension<P> {
             active: true,
             inactive_reason: None,
             switched: false,
+            tolerance: None,
         }
     }
 
@@ -1951,6 +2544,14 @@ impl<P> Dimension<P> {
     /// The slot of its value: `dimensions[k3].diameter`.
     pub fn slot(&self) -> String {
         format!("dimensions[{}].{}", self.id, self.kind.type_name())
+    }
+
+    /// Gives `f` the value and the reference with their slot, in the order
+    /// of [`Dimension::map_value`], without copying the dimension.
+    pub fn visit_value(&self, f: &mut dyn FnMut(&str, &P)) {
+        for value in self.value.iter().chain(&self.reference) {
+            f(&self.slot(), value);
+        }
     }
 
     pub fn map_value<Q, E>(
@@ -1972,6 +2573,7 @@ impl<P> Dimension<P> {
             active: self.active,
             inactive_reason: self.inactive_reason.clone(),
             switched: self.switched,
+            tolerance: self.tolerance.clone(),
         })
     }
 }
@@ -1995,6 +2597,8 @@ struct DimensionOut<'a, P> {
     inactive_reason: Option<&'a str>,
     #[serde(skip_serializing_if = "is_false")]
     switched: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance: Option<&'a Tolerance>,
 }
 
 impl<P: Serialize> Serialize for Dimension<P> {
@@ -2009,6 +2613,7 @@ impl<P: Serialize> Serialize for Dimension<P> {
             active: self.active,
             inactive_reason: inactive_reason(self.active, &self.inactive_reason),
             switched: self.switched && self.value.is_some(),
+            tolerance: self.tolerance.as_ref(),
         }
         .serialize(serializer)
     }
@@ -2030,7 +2635,16 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for Dimension<P> {
             .transpose()?;
         let (active, inactive_reason) = take_active(&mut map)?;
         let switched = take_flag(&mut map, "switched")?;
-        let kind = serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+        let tolerance = take_field(&mut map, "tolerance")
+            .map(|v| serde_json::from_value::<Tolerance>(v).map_err(D::Error::custom))
+            .transpose()?;
+        let kind: DimensionKind =
+            serde_json::from_value(Value::Object(map)).map_err(D::Error::custom)?;
+        if let Some(tolerance) = &tolerance {
+            tolerance
+                .check(!kind.is_angular())
+                .map_err(|e| D::Error::custom(format!("{id}: {e}")))?;
+        }
         match (driven, &value) {
             (true, Some(_)) => Err(D::Error::custom(format!(
                 "{id}: a driven dimension has no \"value\""
@@ -2050,6 +2664,7 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for Dimension<P> {
                 active,
                 inactive_reason,
                 switched: switched && !driven,
+                tolerance,
             }),
         }
     }
@@ -2178,21 +2793,37 @@ pub enum ProjectionSource {
     /// point ([`datum_project::datum_curves`]); in text `F5/datum` or
     /// `xy/datum`.
     Datum(datum_project::DatumSource),
+    /// A free edge of a surface body (mitcad#4138), which has no name: by
+    /// its opening and a point on it, `{"free_edges": {"opening", "at"}}`
+    /// with the projection's `body` ([`free_edge_source`]).
+    FreeEdge(Box<free_edge_source::FreeEdgeSource>),
+    /// The whole body the projection names in its `body` (mitcad#8213), as
+    /// the outline of all it covers seen along the sketch's normal
+    /// ([`mitcad_model_base::Kernel::body_outline`]); written
+    /// `{"whole_body": true}`, in text `the whole body`.
+    Body,
 }
+
+/// [`ProjectionSource::Body`] in text, as messages say it.
+const WHOLE_BODY: &str = "the whole body";
 
 impl ProjectionSource {
     /// The model geometry's name; None for a sketch's entity.
     pub fn topo(&self) -> Option<&TopoName> {
         match self {
             Self::Topo(name) => Some(name),
-            Self::Sketch(_) | Self::Curve(_) | Self::Datum(_) => None,
+            Self::Sketch(_) | Self::Curve(_) | Self::Datum(_) | Self::FreeEdge(_) | Self::Body => {
+                None
+            }
         }
     }
 
     /// The sketch's entity; None for model geometry.
     pub fn sketch(&self) -> Option<&SketchEntityRef> {
         match self {
-            Self::Topo(_) | Self::Curve(_) | Self::Datum(_) => None,
+            Self::Topo(_) | Self::Curve(_) | Self::Datum(_) | Self::FreeEdge(_) | Self::Body => {
+                None
+            }
             Self::Sketch(entity) => Some(entity),
         }
     }
@@ -2202,7 +2833,9 @@ impl ProjectionSource {
     pub fn curve(&self) -> Option<crate::ids::FeatureUid> {
         match self {
             Self::Curve(feature) => Some(*feature),
-            Self::Topo(_) | Self::Sketch(_) | Self::Datum(_) => None,
+            Self::Topo(_) | Self::Sketch(_) | Self::Datum(_) | Self::FreeEdge(_) | Self::Body => {
+                None
+            }
         }
     }
 
@@ -2211,7 +2844,18 @@ impl ProjectionSource {
     pub fn datum(&self) -> Option<datum_project::DatumSource> {
         match self {
             Self::Datum(datum) => Some(*datum),
-            Self::Topo(_) | Self::Sketch(_) | Self::Curve(_) => None,
+            Self::Topo(_) | Self::Sketch(_) | Self::Curve(_) | Self::FreeEdge(_) | Self::Body => {
+                None
+            }
+        }
+    }
+
+    /// The free edge of a surface body (mitcad#4138); None for other
+    /// sources.
+    pub fn free_edge(&self) -> Option<&free_edge_source::FreeEdgeSource> {
+        match self {
+            Self::FreeEdge(free) => Some(free),
+            Self::Topo(_) | Self::Sketch(_) | Self::Curve(_) | Self::Datum(_) | Self::Body => None,
         }
     }
 }
@@ -2241,6 +2885,8 @@ impl fmt::Display for ProjectionSource {
             Self::Sketch(entity) => entity.fmt(f),
             Self::Curve(feature) => write!(f, "{feature}/curve"),
             Self::Datum(datum) => write!(f, "{datum}/datum"),
+            Self::FreeEdge(free) => free.fmt(f),
+            Self::Body => f.write_str(WHOLE_BODY),
         }
     }
 }
@@ -2252,6 +2898,9 @@ impl std::str::FromStr for ProjectionSource {
     /// (mitcad#1405), `F5/datum` or `xy/datum` a construction plane, axis or
     /// point (mitcad#3238), anything else a topological name.
     fn from_str(text: &str) -> Result<Self, String> {
+        if text == WHOLE_BODY {
+            return Ok(Self::Body);
+        }
         if let Some(feature) = text.strip_suffix("/curve")
             && let Ok(feature) = feature.parse::<crate::ids::FeatureUid>()
         {
@@ -2287,6 +2936,18 @@ impl Serialize for ProjectionSource {
                 map.insert("datum".to_owned(), Value::String(datum.to_string()));
                 Value::Object(map).serialize(s)
             }
+            // A free edge of a surface body (mitcad#4138).
+            Self::FreeEdge(free) => {
+                let mut map = Map::new();
+                map.insert("free_edges".to_owned(), free.to_value());
+                Value::Object(map).serialize(s)
+            }
+            // The whole of the projection's body (mitcad#8213).
+            Self::Body => {
+                let mut map = Map::new();
+                map.insert("whole_body".to_owned(), Value::Bool(true));
+                Value::Object(map).serialize(s)
+            }
         }
     }
 }
@@ -2316,6 +2977,21 @@ impl<'de> Deserialize<'de> for ProjectionSource {
                          datum like \"xy\"",
                     )
                 }),
+            // A free edge of a surface body (mitcad#4138).
+            Value::Object(mut map) if map.len() == 1 && map.contains_key("free_edges") => {
+                let free = map.remove("free_edges").unwrap_or_default();
+                free_edge_source::FreeEdgeSource::from_value(free)
+                    .map(|free| Self::FreeEdge(Box::new(free)))
+                    .map_err(D::Error::custom)
+            }
+            // The whole of the projection's body (mitcad#8213).
+            Value::Object(map) if map.len() == 1 && map.contains_key("whole_body") => {
+                if map["whole_body"] == Value::Bool(true) {
+                    Ok(Self::Body)
+                } else {
+                    Err(D::Error::custom("\"whole_body\" is true or left out"))
+                }
+            }
             other => SketchEntityRef::from_json(&other)
                 .map(Self::Sketch)
                 .map_err(D::Error::custom),
@@ -2486,6 +3162,21 @@ impl<P> ConicRho<P> {
     }
 }
 
+/// A mirrored conic and its original (mitcad#6468): `{"curve": "c8", "of":
+/// "c5"}` in a sketch's `conic_links`. The copy takes its Rho from the
+/// original, as an ellipse's copy keeps its minor radius equal; Rho is no
+/// unknown of the solve, so no constraint can hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConicLink {
+    /// The copy.
+    #[serde(with = "curve_serde")]
+    pub curve: EntityUid,
+    /// The conic it was mirrored from.
+    #[serde(with = "curve_serde")]
+    pub of: EntityUid,
+}
+
 /// Text: the outlines of its characters' glyphs
 /// bound profiles (`text.rs`). Lines are separated by `\n`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2551,7 +3242,8 @@ pub struct SketchText {
     pub wrap: bool,
     /// The distance from one line's baseline to the next, mm; 0 for the
     /// font's (see `cap_height`). The `.ipt` import sets it from the
-    /// baselines the file keeps (mitcad#414).
+    /// baselines the file keeps (mitcad#414), Edit Text's Line Spacing
+    /// otherwise (mitcad#5708).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub line_spacing: f64,
     /// Lines align by their pens (from the first character's pen position
@@ -2585,6 +3277,34 @@ pub struct SketchText {
     /// of the modules, turned by `angle`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<SketchCode>,
+    /// The characters' width, percent of the font's (mitcad#5708): each
+    /// glyph and its advance scaled along the baseline, so the wrap, the
+    /// alignment, Fit on Path and the character spacing take the scaled
+    /// widths. 100 (left out of the file): the font's.
+    #[serde(
+        default = "hundred_percent",
+        skip_serializing_if = "is_hundred_percent"
+    )]
+    pub width_scale: f64,
+    /// A text in a frame: the space kept free inside each of the frame's
+    /// four sides, mm (mitcad#5708); its lines wrap and align in the frame
+    /// less it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub frame_margin: f64,
+    /// A text in a frame that would not fit it (less `frame_margin`) is
+    /// laid out smaller until it does (mitcad#5708): its height and line
+    /// spacing in proportion, never larger than `height`. Taller than the
+    /// frame, or a line wider than it, counts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fit_frame: bool,
+}
+
+fn hundred_percent() -> f64 {
+    100.0
+}
+
+fn is_hundred_percent(value: &f64) -> bool {
+    *value == 100.0
 }
 
 /// A code a sketch text draws (mitcad#473).
@@ -2694,6 +3414,12 @@ pub struct StoredGlyphs {
     /// not installed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub own: bool,
+    /// The outlines the file drew the text with, its own widths and
+    /// spacing (mitcad#2930: an imported text whose file lays it out
+    /// otherwise than the font would): they stand for the font even where
+    /// it is installed, while they fit the text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub as_drawn: bool,
 }
 
 /// One character's stored outline (see [`StoredGlyphs`]).
@@ -2715,6 +3441,13 @@ pub struct StoredGlyph {
     /// runs that do not add up to its pieces: each piece a curve.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<Vec<u32>>,
+    /// Per contour, how many of its pieces make each edge of a profile
+    /// face, in order (mitcad#2930: an imported text whose file made a
+    /// letter's side face of several pieces): those pieces become one
+    /// curve, smooth where they meet tangentially. Empty, or a contour's
+    /// list empty: an edge per piece.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<Vec<usize>>,
 }
 
 impl StoredGlyphs {
@@ -2756,6 +3489,9 @@ impl SketchText {
             glyphs: None,
             font_file: None,
             code: None,
+            width_scale: 100.0,
+            frame_margin: 0.0,
+            fit_frame: false,
         }
     }
 }
@@ -2802,16 +3538,58 @@ impl TextVAlign {
 /// A text along a curve: on its left side (`above`, in the curve's
 /// direction) or hanging below it from its top (the capitals' top with
 /// `cap_height`, else the ascender); `fit` spreads the characters over the
-/// whole curve.
+/// whole curve. `valign` (mitcad#5231), when given, says instead which
+/// height of the text is on the curve ([`TextPath::on_curve`]); `above` is
+/// then not written.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "TextPathFields")]
 pub struct TextPath {
     #[serde(with = "curve_serde")]
     pub curve: EntityUid,
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
     pub above: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false")]
     pub fit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valign: Option<TextVAlign>,
+}
+
+impl TextPath {
+    /// Which height of the text is on the curve (mitcad#5231): `valign`,
+    /// else from `above` (the baseline, or hanging from the top).
+    pub fn on_curve(&self) -> TextVAlign {
+        self.valign.unwrap_or(if self.above {
+            TextVAlign::Baseline
+        } else {
+            TextVAlign::Top
+        })
+    }
+}
+
+/// A [`TextPath`] as written: with `valign` given, `above` is dropped
+/// (kept at its default), so that it is not written again (mitcad#5231).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextPathFields {
+    #[serde(with = "curve_serde")]
+    curve: EntityUid,
+    #[serde(default = "yes")]
+    above: bool,
+    #[serde(default)]
+    fit: bool,
+    #[serde(default)]
+    valign: Option<TextVAlign>,
+}
+
+impl From<TextPathFields> for TextPath {
+    fn from(f: TextPathFields) -> Self {
+        Self {
+            curve: f.curve,
+            above: f.above || f.valign.is_some(),
+            fit: f.fit,
+            valign: f.valign,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -2839,6 +3617,33 @@ pub(crate) mod text_serde {
             .map_err(serde::de::Error::custom)
     }
 }
+
+// Move/Copy of a 3D sketch's geometry by a rigid map (mitcad#6144).
+pub mod spatial_move;
+#[cfg(test)]
+mod spatial_move_6144_tests;
+
+// Whether a feature takes the same from two evaluations of a sketch
+// (mitcad#5920).
+pub mod gives_same;
+
+// A solve kept with what it was made from, so that adding a constraint or a
+// dimension solves the sketch twice, not five times (mitcad#6627).
+pub mod known_solve;
+#[cfg(test)]
+mod known_solve_6627_tests;
+// A linked projection of a square turned about its corner keeps its four
+// corners (mitcad#7154).
+#[cfg(test)]
+mod project_turned_7154_tests;
+// Which of the sketch's parameters its dimensions only use, by name
+// (mitcad#7410).
+pub mod parameter_links;
+
+// A projection of edges stored as splines that run on circles
+// (mitcad#7442).
+#[cfg(test)]
+mod project_recognised_7442_tests;
 
 /// Point ids that denote the same source join when ordering an offset.
 pub type OffsetPointAliases = BTreeMap<EntityUid, EntityUid>;

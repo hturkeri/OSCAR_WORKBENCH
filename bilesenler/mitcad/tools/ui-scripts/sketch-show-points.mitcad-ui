@@ -29,7 +29,11 @@
 #   5. Unchecked there, then Preferences › Sketch › Show sketch points
 #      turned on while the sketch is open: saved, the palette's Show points
 #      checked again by it and every marker drawn at once.
-# Left on, which the next start reads (sketch-show-points-restart.mitcad-ui).
+#   6. Preferences › Sketch › Show center points turned off (mitcad#4705,
+#      settings sketch/showCenterPoints, on by default) while Show points
+#      is on: saved, and every point is still drawn, the centre included.
+# Left on, and Show center points off, which the next start reads
+# (sketch-show-points-restart.mitcad-ui).
 # The counts are read from the view's own log line ("Sketch point markers:
 # <n> drawn, <m> hidden (centres <c>, crosses <k>)", every shown sketch's
 # points: a sketch edited rolls the timeline back to it, so the sketches
@@ -40,9 +44,7 @@
 # The pointer stays within x -30..30 mm, y -25..25 mm in Sketch1: the free
 # part of the view after the fit also in session 0's 1024x768 window on
 # Windows. 3DSketch1's points are found where the view logs them.
-# Run by tools/ui-sketch-show-points-test.sh (Linux),
-# tools/ui-windows-sketch-show-points-test.ps1 (Windows) and
-# tools/ui-macos-sketch-show-points-test.sh (macOS).
+# Run by tools/ui-sketch-show-points-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -124,8 +126,11 @@ wait-idle
 expect-no-log '^Sketch point markers: [1-9]'
 screenshot '${MITCAD_TEST_WORK}/sketch-show-points-selected.png'
 mark
-# Off the axes, which a click selects (mitcad#899).
-sketch-click 25 5
+# Off the axes, which a click selects (mitcad#899), and away from the
+# circle: the symbol of its centre's Fix constraint stands a fixed number of
+# pixels above it, at (25, 5) in the Windows desktop's small view, and took
+# the click there (mitcad#7652).
+sketch-click 10 7
 wait-log '^Selected: nothing'
 wait-idle
 mark
@@ -152,7 +157,7 @@ expect-log '^Sketch Sketch2 opens with Show points off$'
 wait-idle
 expect-widget-property palettePoints checked false
 mark
-button '^Show points$' palettePoints
+button '^Points$' palettePoints
 wait-log '^Show points on$'
 wait-log '^Sketch point markers: [1-9][0-9]* drawn, 0 hidden \(centres 1, crosses 0\)$'
 wait-idle
@@ -177,7 +182,7 @@ expect-widget-property palettePoints checked true
 # 5. Unchecked again, then the preference turned on with the sketch open:
 #    saved, and the palette's Show points follows it at once.
 mark
-button '^Show points$' palettePoints
+button '^Points$' palettePoints
 wait-log '^Show points off$'
 wait-log '^Sketch point markers: 0 drawn, 4 hidden \(centres 1, crosses 3\)$'
 wait-idle
@@ -209,4 +214,26 @@ expect-sketch-point-markers F1 drawn
 expect-sketch-point-markers F2 drawn
 expect-sketch-point-markers F3 drawn
 expect-setting sketch/showSketchPoints true
+
+# 6. Preferences › Sketch › Show center points turned off (mitcad#4705)
+#    while Show points is on: saved, and every point is still drawn, the
+#    circle's centre included (Show points on draws them all).
+mark
+command tools.preferences.sketch
+focus-dialog '^(Preferences|Settings)$'
+wait-idle
+focus-widget showCenterPoints
+expect-widget-property showCenterPoints checked true
+key space
+expect-widget-property showCenterPoints checked false
+focus-widget preferencesSearch
+key Return
+focus-main
+wait-log '^Preferences: show center points off$'
+expect-setting sketch/showCenterPoints false
+wait-idle
+expect-sketch-point-markers F1 drawn
+expect-sketch-point-markers F2 drawn
+expect-sketch-point-markers F3 drawn
+expect-no-log '^Sketch point markers: [0-9]+ drawn, [1-9][0-9]* hidden'
 expect-never 'Recompute failed|TestDriver: FAIL|OCCT view event failed'

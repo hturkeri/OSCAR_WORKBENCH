@@ -4,11 +4,14 @@
 // FormCommands.cpp), opened for a Form feature from the timeline, the
 // Browser or Edit Feature (editFeature), and the cage drawn and picked
 // over the view while it is open (view/FormCageOverlay.hpp): a click on the
-// cage sets the panel's hidden picks, a vertex's drag its hidden drag
+// cage, a double-click for a loop or a box (mitcad#7440) sets the panel's
+// hidden picks, a vertex's drag its hidden drag
 // (mitcad#1810), the panel's changes redraw the cage. Fill Hole and Bridge
 // (mitcad#1941) are also actions while the panel is open, in the view's
 // context menu and the command search: each chooses its edit in the panel
-// and applies it to the picks.
+// and applies it to the picks. The panel's Display Box (mitcad#5525)
+// leaves the Form's bodies out of the view and shades the cage's faces
+// until Smooth or the panel's end (setFormBoxDisplay).
 #include "MainWindow.hpp"
 
 #include <exception>
@@ -25,6 +28,7 @@
 #include "commands/FormCage.hpp"
 #include "framework/Command.hpp"
 #include "framework/CommandRegistry.hpp"
+#include "mcp/LogNames.hpp"
 #include "view/FormCageOverlay.hpp"
 
 namespace mitcad {
@@ -36,15 +40,22 @@ void MainWindow::registerFormCommands() {
   // the refresh and the volume log of runModelCommand.
   hooks.preview = [this](const QJsonObject& command) { return modelCommand(command); };
   hooks.placement = [this] { return formPlacement(); };
-  hooks.show = [this](const QJsonObject& cage, const QString& picked, const QString& kind, bool picking) {
+  hooks.show = [this](const QJsonObject& cage, const QString& picked, const QString& kind, bool picking,
+                      bool oneEdge) {
     if (!m_formOverlay) {
       return;
     }
     const std::optional<gp_Trsf> placement = formPlacement();
     m_formOverlay->setCage(forms::cageOf(cage), placement ? *placement : gp_Trsf());
-    m_formOverlay->setPicked(forms::pickedOf(picked), forms::kindOf(kind), picking);
+    m_formOverlay->setPicked(forms::pickedOf(picked), forms::kindOf(kind), picking, oneEdge);
   };
   hooks.ended = [this] { endFormEdit(); };
+  hooks.display = [this](bool box) { setFormBoxDisplay(box); };
+  hooks.inspectAgain = [this] {
+    if (formEditOpen()) {
+      m_session->previewAgain();
+    }
+  };
   registerFormEditCommand(*m_registry, *this, *this, std::move(hooks));
 
   const auto edit = [this](const char* id, const QString& name, const QString& tooltip, const QString& action,
@@ -117,6 +128,10 @@ void MainWindow::editForm(const QString& uid) {
       qDebug().noquote() << QStringLiteral("Form cage pick not taken: Edit Form is not open");
     }
   });
+  // A box over the cage that caught several edges for an edit that takes one
+  // (mitcad#7440): the picks stay.
+  connect(m_formOverlay, &FormCageOverlay::oneEdgeWanted, this,
+          [this] { showStatus(tr("This edit takes one edge of the cage: click it."), NoticeLevel::Hint); });
   // A vertex dragged in the view (mitcad#1810): the panel puts it there as
   // one undo step (its hidden input `drag`).
   connect(m_formOverlay, &FormCageOverlay::dragRequested, this, [this](const QString& drag) {
@@ -132,9 +147,33 @@ void MainWindow::editForm(const QString& uid) {
   }
 }
 
+void MainWindow::setFormBoxDisplay(bool box) {
+  if (m_formOverlay) {
+    m_formOverlay->setBoxLook(box);
+  }
+  const QString leftOut = box ? m_formEditUid : QString();
+  if (leftOut == m_formBodiesLeftOut) {
+    return;
+  }
+  const QString form = box ? leftOut : m_formBodiesLeftOut;
+  m_formBodiesLeftOut = leftOut;
+  qDebug().noquote() << (box ? QStringLiteral("Form edit display Box: the bodies of %1 not drawn")
+                             : QStringLiteral("Form edit display Smooth: the bodies of %1 drawn"))
+                                .arg(featureName(form));
+  if (modelBusy()) {
+    // Drawn once the job ends, as the design is then.
+    whenIdle(this, [this] { showBodies(); });
+    return;
+  }
+  showBodies();
+}
+
 void MainWindow::endFormEdit() {
+  // The body drawn smooth again, its light bulb as it was (mitcad#5525).
+  setFormBoxDisplay(false);
   m_formEditUid.clear();
   if (m_formOverlay) {
+    m_viewer->clearPlaneDrag(m_formOverlay); // its box over the cage
     m_formOverlay->hide();
     m_formOverlay->deleteLater();
   }
@@ -142,7 +181,7 @@ void MainWindow::endFormEdit() {
 }
 
 // A body of a base feature carries the cage its faces were made from
-// (commands.md, "Control cages of imported Form bodies"): its entry in the
+// (reference/sweeps-surfaces.md, "Control cages of imported Form bodies"): its entry in the
 // feature's `bodies`, by the body's index (F4.b0: the first).
 bool MainWindow::hasKeptCage(const QString& body) const {
   const QString feature = body.section(QLatin1Char('.'), 0, 0);
@@ -184,7 +223,7 @@ void MainWindow::openKeptCage(const QString& body) {
   // A cage that does not map is refused in words, shown as the model's
   // error; nothing changes then.
   if (!runModelCommand(command, &result)) {
-    qInfo().noquote() << QStringLiteral("Open Cage as Form of %1 refused: %2").arg(body, lastError());
+    qInfo().noquote() << QStringLiteral("Open Cage as Form of %1 refused: %2").arg(body, logname::text(lastError()));
     return;
   }
   const QString uid = result.value(QStringLiteral("uid")).toString();

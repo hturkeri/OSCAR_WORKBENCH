@@ -4,7 +4,7 @@
 //! `mitcad_model::surface_inspection_values` on what the kernel measures
 //! (`Kernel::highlight_lines`, `Kernel::section_curvature`,
 //! `Kernel::surface_deviation`), and the `surface_deviation` query, which
-//! takes a deviation's settings field by field. See `commands.md`,
+//! takes a deviation's settings field by field. See `mihad-additions.md`,
 //! "Highlight lines, section curvature and surface deviation".
 //!
 //! The bodies are where Print Analysis places them. The lights and the

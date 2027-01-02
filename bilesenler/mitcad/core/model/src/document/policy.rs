@@ -11,6 +11,7 @@ use crate::features::FeatureDef;
 use crate::ids::{ComponentUid, FeatureUid};
 use crate::kernel::Kernel;
 use crate::policy::{self, DesignPreset, Policy, PolicyObject, Setting, Violation};
+use crate::project_policy::StartPreset;
 use crate::transform::Transform;
 
 /// The component a new design starts with, active: named as any other new
@@ -41,6 +42,10 @@ pub struct PolicyReport {
     pub policy: Policy,
     /// Each setting in [`Setting::ALL`] order with its offending objects.
     pub settings: Vec<(Setting, Vec<PolicyItem>)>,
+    /// The Moves of components and Captured Positions that move a
+    /// component placed in it while its `movement` is not free
+    /// (mitcad#5279): listed and counted as violations, never removed.
+    pub movement: Vec<PolicyItem>,
 }
 
 impl DocState {
@@ -56,7 +61,9 @@ impl DocState {
     /// Assembly the root alone, active, with the Assembly policy; Component
     /// the root alone, active, with the Component policy (mitcad#3547: the
     /// first sketches, features and bodies are the root's own, and the
-    /// root takes no components).
+    /// root takes no components); Drawing Only the root alone, active,
+    /// with the Drawing Only policy (mitcad#5815: drawings, 2D drafting
+    /// and purchased items, no model geometry).
     fn new_design_with_preset(preset: DesignPreset) -> Self {
         let mut state = Self::default();
         match preset {
@@ -66,6 +73,10 @@ impl DocState {
             }
             DesignPreset::Component => {
                 state.assembly.root_policy = Policy::PART;
+                return state;
+            }
+            DesignPreset::DrawingOnly => {
+                state.assembly.root_policy = Policy::DRAWING_ONLY;
                 return state;
             }
             DesignPreset::Hybrid => {}
@@ -86,6 +97,73 @@ impl DocState {
         Self::new_design_from_preset(length, DesignPreset::Hybrid)
     }
 
+    /// A new design's state for a built-in preset or an own preset's
+    /// settings (mitcad#4973): an own preset starts with the root alone,
+    /// active, with its settings, as Assembly and Component do.
+    /// `display`, when given, is its sketch display (mitcad#3618).
+    pub(crate) fn new_design_for(
+        length: LengthUnit,
+        start: StartPreset,
+        display: Option<&crate::SketchDisplay>,
+    ) -> Self {
+        let preset = match start {
+            StartPreset::BuiltIn(preset) => preset,
+            StartPreset::Own(_) => DesignPreset::Component,
+        };
+        let mut state = match display {
+            Some(display) => Self::new_design_with(length, preset, display),
+            None => Self::new_design_from_preset(length, preset),
+        };
+        if let StartPreset::Own(policy) = start {
+            state.assembly.root_policy = policy;
+        }
+        state
+    }
+
+    /// [`DocState::new_design_for`] with its first component grounded when
+    /// `ground_first` (mitcad#6033, Preferences › Design › Ground first
+    /// component): a Hybrid design's Component1:1; the other presets start
+    /// with the root alone and have nothing to ground.
+    pub(crate) fn new_design_start(
+        length: LengthUnit,
+        start: StartPreset,
+        display: Option<&crate::SketchDisplay>,
+        ground_first: bool,
+    ) -> Self {
+        let mut state = Self::new_design_for(length, start, display);
+        if ground_first
+            && let Some(first) = state
+                .assembly
+                .occurrences
+                .iter_mut()
+                .find(|o| o.parent == ComponentUid::ROOT)
+        {
+            first.grounded = true;
+        }
+        state
+    }
+
+    /// Grounds the first occurrence an edit placed in the root when the
+    /// root held no occurrence `before` it (mitcad#6033): New Component,
+    /// a feature's New Component operation, Insert Component and Insert
+    /// from Library into an empty root. An occurrence the edit only moved
+    /// into the root, and every later one, stays as it is.
+    pub(crate) fn ground_first_placed(&mut self, before: &DocState) {
+        let in_root = |o: &crate::assembly::Occurrence| o.parent == ComponentUid::ROOT;
+        if before.assembly.occurrences.iter().any(in_root) {
+            return;
+        }
+        if let Some(first) = self
+            .assembly
+            .occurrences
+            .iter_mut()
+            .filter(|o| in_root(o) && before.assembly.occurrence(o.uid).is_none())
+            .min_by_key(|o| o.uid)
+        {
+            first.grounded = true;
+        }
+    }
+
     pub(crate) fn new_design_from_preset(length: LengthUnit, preset: DesignPreset) -> Self {
         let mut state = Self::new_design_with_preset(preset);
         let mut context = state.parameters.context();
@@ -97,29 +175,30 @@ impl DocState {
         state
     }
 
-    /// Places the component `feature` made, when it made one that `before`
-    /// was not, in `beside` instead of the feature's own component
+    /// Places the components `feature` made, those that `before` does not
+    /// have, in `beside` instead of the feature's own component
     /// ([`Document::component_parent_beside`], mitcad#292).
-    pub(crate) fn place_made_beside(
+    #[doc(hidden)]
+    pub fn place_made_beside(
         &mut self,
         feature: FeatureUid,
-        before: Option<ComponentUid>,
+        before: &[ComponentUid],
         beside: Option<(ComponentUid, Transform)>,
     ) {
         let Some((parent, transform)) = beside else {
             return;
         };
-        let Some(made) = self
+        let made: Vec<ComponentUid> = self
             .assembly
-            .created_by(feature)
-            .filter(|m| Some(*m) != before)
-        else {
-            return;
-        };
-        let occurrence = self.assembly.occurrences_of(made).next().map(|o| o.uid);
-        if let Some(o) = occurrence.and_then(|uid| self.assembly.occurrence_mut(uid)) {
-            o.parent = parent;
-            o.transform = transform;
+            .all_created_by(feature)
+            .filter(|m| !before.contains(m))
+            .collect();
+        for made in made {
+            let occurrence = self.assembly.occurrences_of(made).next().map(|o| o.uid);
+            if let Some(o) = occurrence.and_then(|uid| self.assembly.occurrence_mut(uid)) {
+                o.parent = parent;
+                o.transform = transform;
+            }
         }
     }
 
@@ -133,7 +212,8 @@ impl DocState {
     }
 
     /// Why a new violation is refused, in words.
-    fn refusal(&self, v: &Violation) -> String {
+    #[doc(hidden)]
+    pub fn refusal(&self, v: &Violation) -> String {
         let a = &self.assembly;
         let owner = a.name(v.owner);
         let object = self.object_name(v.object);
@@ -146,9 +226,10 @@ impl DocState {
             ""
         };
         match v.setting {
-            Setting::Sketches | Setting::Features | Setting::Components => {
-                format!("{object}: {}", creation_refusal(&owner, v.setting))
-            }
+            Setting::Sketches | Setting::Features | Setting::Components => format!(
+                "{object}: {}",
+                creation_refusal(&owner, v.setting, a.policy(v.owner).drawing_only)
+            ),
             Setting::AttachToOthers | Setting::FirstSketchAttaches => format!(
                 "{object} in {owner} cannot be attached to a face or plane of {other}: {}",
                 attachment_reason(&owner, v.setting)
@@ -190,8 +271,16 @@ fn attachment_reason(owner: &str, setting: Setting) -> String {
     }
 }
 
-/// Why `owner` refuses what a containment setting governs.
-fn creation_refusal(owner: &str, setting: Setting) -> String {
+/// Why `owner` refuses what a containment setting governs; a Drawing Only
+/// owner (`drawing_only`, mitcad#5815) holds no model geometry at all.
+fn creation_refusal(owner: &str, setting: Setting, drawing_only: bool) -> String {
+    if drawing_only {
+        return format!(
+            "{owner} holds drawings only (its policy): it takes no sketches, features, \
+             construction geometry or components. Add model geometry in the design the drawings \
+             are for, or change {owner}'s policy."
+        );
+    }
     let what = match setting {
         Setting::Sketches => "sketches",
         Setting::Features => "modeling features",
@@ -226,6 +315,71 @@ impl<K: Kernel> Document<K> {
             Self::from_state(kernel, DocState::new_design_from_preset(length, preset));
         document.mark_saved();
         document
+    }
+
+    /// A new design that starts with a built-in preset or an own preset's
+    /// settings (mitcad#4973, [`DocState::new_design_for`]) and `display`
+    /// as its sketch display; it is not modified.
+    pub fn new_design_for(
+        kernel: K,
+        length: LengthUnit,
+        start: StartPreset,
+        display: &crate::SketchDisplay,
+    ) -> Self {
+        let state = DocState::new_design_for(length, start, Some(display));
+        let mut document = Self::from_state(kernel, state);
+        document.mark_saved();
+        document
+    }
+
+    /// [`Document::new_design_for`] with the new design's first component
+    /// grounded when `ground_first` (mitcad#6033, Preferences › Design ›
+    /// Ground first component, [`DocState::new_design_start`]): its
+    /// initial state, no undo step, and it is not modified.
+    pub fn new_design_start(
+        kernel: K,
+        length: LengthUnit,
+        start: StartPreset,
+        display: &crate::SketchDisplay,
+        ground_first: bool,
+    ) -> Self {
+        let state = DocState::new_design_start(length, start, Some(display), ground_first);
+        let mut document = Self::from_state(kernel, state);
+        document.mark_saved();
+        document
+    }
+
+    /// Whether a component placed in the root while the root holds no
+    /// other occurrence starts grounded (mitcad#6033,
+    /// [`Document::set_ground_first_component`]).
+    pub fn ground_first_component(&self) -> bool {
+        self.ground_first_component
+    }
+
+    /// Preferences › Design › Ground first component (mitcad#6033): when
+    /// on, the first occurrence a command places in the root while the
+    /// root holds no other one is grounded in that command's undo step
+    /// (New Component, a feature's New Component operation, Insert
+    /// Component, Insert from Library), but not by the Build tab's
+    /// commands ([`Document::with_own_grounding`]). It changes what
+    /// commands do from then on only: nothing in the design changes now,
+    /// and it is neither saved nor undone. A design opened or imported is
+    /// not changed by it.
+    pub fn set_ground_first_component(&mut self, on: bool) {
+        self.ground_first_component = on;
+    }
+
+    /// Runs `command`, which grounds what it places by a rule of its own
+    /// (the Build tab's commands, mitcad#6108): what it places first in an
+    /// empty root is not grounded for being the first, so that a part held
+    /// by its joint still follows what it is joined to. The preference
+    /// ([`Document::set_ground_first_component`]) is as before afterwards,
+    /// also when the command is refused.
+    pub fn with_own_grounding<T>(&mut self, command: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.ground_first_component, false);
+        let result = command(self);
+        self.ground_first_component = before;
+        result
     }
 
     /// Whether the assembly is still a new design's
@@ -347,10 +501,16 @@ impl<K: Kernel> Document<K> {
                 (setting, items)
             })
             .collect();
+        let movement =
+            policy::movement_violations(a, &self.state.features, component, policy.movement)
+                .into_iter()
+                .map(|uid| self.policy_item(PolicyObject::Feature(uid), Vec::new()))
+                .collect();
         Ok(PolicyReport {
             component,
             policy,
             settings,
+            movement,
         })
     }
 
@@ -385,8 +545,14 @@ impl<K: Kernel> Document<K> {
     /// Why `component` refuses new objects of a containment setting
     /// (sketches, features, components), or None when it allows them.
     pub fn creation_refusal(&self, component: ComponentUid, setting: Setting) -> Option<String> {
-        (!self.policy(component).allows(setting))
-            .then(|| creation_refusal(&self.state.assembly.name(component), setting))
+        let policy = self.policy(component);
+        (!policy.allows(setting)).then(|| {
+            creation_refusal(
+                &self.state.assembly.name(component),
+                setting,
+                policy.drawing_only,
+            )
+        })
     }
 
     /// The owners whose faces and planes the next sketch of `component`
@@ -426,18 +592,20 @@ impl<K: Kernel> Document<K> {
     /// path from the root) that takes them, with the placement of `owner`
     /// in it, so that nothing moves. None when `owner` takes components,
     /// and when no owner above it does (the command is then refused).
-    pub(crate) fn component_parent_beside(
+    #[doc(hidden)]
+    pub fn component_parent_beside(
         &self,
         owner: ComponentUid,
     ) -> Option<(ComponentUid, Transform)> {
         let a = &self.state.assembly;
-        if !self.policy_checks || a.policy(owner).components {
+        if !self.policy_checks || a.policy(owner).allows(Setting::Components) {
             return None;
         }
         let path = crate::links::first_path(a, owner, None).ok()?;
         (0..path.len()).rev().find_map(|i| {
             let parent = a.occurrence(path[i])?.parent;
-            let takes = a.policy(parent).components && self.state.editable(parent).is_ok();
+            let takes =
+                a.policy(parent).allows(Setting::Components) && self.state.editable(parent).is_ok();
             takes.then(|| {
                 let placement = path[i..].iter().fold(Transform::IDENTITY, |t, o| {
                     t.after(&self.placement(*o).unwrap_or(Transform::IDENTITY))
@@ -447,14 +615,15 @@ impl<K: Kernel> Document<K> {
         })
     }
 
-    /// For an edit of `feature`: the component it made before, and where a
-    /// component the edit makes goes instead of its own component
+    /// For an edit of `feature`: the components it made before, and where
+    /// one the edit makes goes instead of its own component
     /// ([`Document::component_parent_beside`]).
-    pub(crate) fn made_and_beside(
+    #[doc(hidden)]
+    pub fn made_and_beside(
         &self,
         feature: FeatureUid,
-    ) -> (Option<ComponentUid>, Option<(ComponentUid, Transform)>) {
-        let made = self.state.assembly.created_by(feature);
+    ) -> (Vec<ComponentUid>, Option<(ComponentUid, Transform)>) {
+        let made = self.state.assembly.all_created_by(feature).collect();
         let beside = self
             .state
             .entry(feature)
@@ -471,8 +640,27 @@ impl<K: Kernel> Document<K> {
     /// checks are on ([`Document::with_policy_checks`]). Every change goes
     /// through here before it is computed or committed (`apply_with`,
     /// `apply_move`, previews), so a move or reparenting is refused before
-    /// anything changes.
+    /// anything changes. The project's enforced design policy
+    /// ([`Document::project_refusal`], mitcad#4973) is checked on every
+    /// route, also while the design policy's own checks are off (a paste),
+    /// except for an importer replaying a file; so is a Drawing Only
+    /// owner's (mitcad#5815, [`Document::drawing_only_refusal`]): it gains
+    /// no model geometry on any route.
     pub(crate) fn check_policy(&self, next: &DocState) -> Result<(), ModelError> {
+        if !self.policy_suspended
+            && let Some(message) = self.project_refusal(next)
+        {
+            return Err(invalid(message));
+        }
+        if !self.policy_suspended
+            && !self.policy_checks
+            && let Some(message) = self.drawing_only_refusal(next)
+        {
+            return Err(invalid(message));
+        }
+        // A Move of components or a Captured Position beyond the window's
+        // movement level or the holder's policy (mitcad#5279).
+        self.check_movement_of(next)?;
         if !self.policy_checks {
             return Ok(());
         }
@@ -480,6 +668,74 @@ impl<K: Kernel> Document<K> {
             None => Ok(()),
             Some(message) => Err(invalid(message)),
         }
+    }
+
+    /// Sets the design policy of the project the design is in, or None
+    /// outside a project (mitcad#4973). Runtime context: not saved, not an
+    /// undo step, and nothing in the design changes; a design whose root
+    /// does not match an enforced policy stays as it is.
+    ///
+    /// The root's policy now is what undo and redo may take the design back
+    /// to (mitcad#5176, [`Document::project_history_refusal`]); the same
+    /// policy given again (the application follows its project) keeps the
+    /// one it had.
+    pub fn set_project_policy(&mut self, policy: Option<crate::project_policy::ProjectPolicy>) {
+        if policy.is_none() {
+            self.project_origin = None;
+        } else if policy != self.project_policy || self.project_origin.is_none() {
+            self.project_origin = Some(self.state.assembly.root_policy);
+        }
+        self.project_policy = policy;
+    }
+
+    /// Why the project's enforced design policy refuses an undo (`back`) or
+    /// redo step that brings back `next` (mitcad#5176): a step that would
+    /// loosen the root beyond every allowed preset, or take a design that
+    /// does not match yet further from them, unless it takes the root back
+    /// to how it was when the design came under the policy. None for a step
+    /// that does not change the root's policy, without a policy, when it is
+    /// soft, and for an importer replaying a file.
+    pub(crate) fn project_history_refusal(&self, next: &DocState, back: bool) -> Option<String> {
+        if self.policy_suspended {
+            return None;
+        }
+        self.project_policy.as_ref()?.history_refusal(
+            &self.state.assembly.root_policy,
+            &next.assembly.root_policy,
+            self.project_origin.as_ref(),
+            back,
+        )
+    }
+
+    /// The design policy of the project the design is in, if it has one.
+    pub fn project_policy(&self) -> Option<&crate::project_policy::ProjectPolicy> {
+        self.project_policy.as_ref()
+    }
+
+    /// Whether the root keeps to the project's design policy: true without
+    /// one and when it is soft ([`crate::project_policy::ProjectPolicy::fits`]).
+    pub fn fits_project_policy(&self) -> bool {
+        self.project_policy
+            .as_ref()
+            .is_none_or(|p| p.fits(&self.state.assembly.root_policy))
+    }
+
+    /// Why the project's enforced design policy refuses `next`'s root
+    /// policy (mitcad#4973): a change that loosens the root beyond every
+    /// allowed preset, or that takes a design that does not match yet
+    /// further from them. None when the root does not change, without a
+    /// policy and when it is soft.
+    pub fn project_refusal(&self, next: &DocState) -> Option<String> {
+        let rule = self.project_policy.as_ref()?;
+        rule.refusal(&self.state.assembly.root_policy, &next.assembly.root_policy)
+    }
+
+    /// [`Document::project_refusal`] of setting the root's policy to
+    /// `policy`: what the Design Policy dialog shows before OK.
+    pub fn project_refusal_of_root(&self, policy: &Policy) -> Option<String> {
+        self.project_policy
+            .as_ref()?
+            .refusal(&self.state.assembly.root_policy, policy)
     }
 
     /// Why the design policy refuses `next` (see [`Document::check_policy`]),

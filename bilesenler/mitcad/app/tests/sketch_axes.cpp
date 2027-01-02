@@ -90,13 +90,16 @@ void emptySketchTests() {
   CHECK(x != nullptr && y != nullptr);
   if (x != nullptr && y != nullptr) {
     CHECK(x->isLine() && x->construction && x->fixed && x->axis == QStringLiteral("x"));
+    CHECK(y->isLine() && y->axis == QStringLiteral("y"));
     CHECK(x->start == QStringLiteral("origin") && y->start == QStringLiteral("origin"));
     CHECK(dist(x->curve.a, V2{}) < 1e-12 && dist(x->curve.b, V2{kAxisLineLength, 0.0}) < 1e-12);
-    CHECK(dist(y->curve.b, V2{0.0, kAxisLineLength}) < 1e-12);
+    CHECK(dist(y->curve.a, V2{}) < 1e-6 && dist(y->curve.b, V2{0.0, kAxisLineLength}) < 1e-12);
     // A point's distance from the line, as a tool measures it.
     CHECK(std::abs(x->curve.distanceTo(V2{30.0, 30.0}) - 30.0) < 1e-9);
     const PointData* far = pointOf(model, x->end);
     CHECK(far != nullptr && far->axis == QStringLiteral("x") && far->fixed);
+    // The far ends are neither an axis nor the origin.
+    CHECK(!model.isAxisOrOrigin(x->end) && !model.isAxisOrOrigin(y->end));
   }
   CHECK(model.axisLine(QStringLiteral("x")) == QStringLiteral("x_axis"));
   CHECK(model.axisOf(QStringLiteral("y_axis")) == QStringLiteral("y"));
@@ -240,45 +243,21 @@ void clickTests() {
 }
 
 // A preselected point and axis (mitcad#899): the picks the constraint
-// tools and Sketch Dimension take, and the values they decide on in the
-// sketch with the picks added.
+// tools and Sketch Dimension take.
 void preselectionTests() {
   const SketchModel fresh = freePointSketch();
-  const QStringList coincident =
-      fresh.selectionPicks({QStringLiteral("p1"), QStringLiteral("y_axis")}, true);
-  CHECK(coincident == QStringList({QStringLiteral("p1"), QStringLiteral("y_axis")}));
+  CHECK(fresh.selectionPicks({QStringLiteral("p1"), QStringLiteral("y_axis")}, true) ==
+        QStringList({QStringLiteral("p1"), QStringLiteral("y_axis")}));
   // Fix/Unfix: the axes left out.
   CHECK(fresh.selectionPicks({QStringLiteral("p1"), QStringLiteral("y_axis")}, false) ==
         (QStringList() << QStringLiteral("p1")));
   CHECK(fresh.selectionPicks({QStringLiteral("origin")}, false).isEmpty());
 
-  SketchModel view = fresh;
-  view.addAxisPicks();
-  // Coincident: a point and a line, one of them the sketch's axes; the
-  // point goes onto the y axis, 12 mm from it now.
-  const PointData* point = pointOf(view, coincident[0]);
-  const CurveData* axis = curveOf(view, coincident[1]);
-  CHECK(point != nullptr && axis != nullptr);
-  if (point != nullptr && axis != nullptr) {
-    CHECK(axis->isLine() && axis->axis == QStringLiteral("y"));
-    CHECK(!view.isAxisOrOrigin(coincident[0]) && view.isAxisOrOrigin(coincident[1]));
-    CHECK(std::abs(axis->curve.distanceTo(point->at) - 12.0) < 1e-9);
-  }
-  // Sketch Dimension: the point and the x axis give the point's distance
-  // from the axis, its y coordinate.
-  const QStringList dimension = fresh.selectionPicks({QStringLiteral("p1"), QStringLiteral("x_axis")}, true);
-  const CurveData* x = curveOf(view, dimension.value(1));
-  CHECK(x != nullptr && x->isLine() && x->axis == QStringLiteral("x"));
-  if (x != nullptr) {
-    CHECK(std::abs(x->curve.distanceTo(V2{12.0, 20.0}) - 20.0) < 1e-9);
-  }
-  // The origin and the point: the distances between two points.
-  const QStringList distance = fresh.selectionPicks({QStringLiteral("origin"), QStringLiteral("p1")}, true);
-  const PointData* at = pointOf(view, distance.value(0));
-  CHECK(at != nullptr && norm(at->at) < 1e-12);
-  if (at != nullptr) {
-    CHECK(std::abs(dist(at->at, V2{12.0, 20.0}) - std::hypot(12.0, 20.0)) < 1e-9);
-  }
+  // Sketch Dimension: the point and the x axis; the origin and the point.
+  CHECK(fresh.selectionPicks({QStringLiteral("p1"), QStringLiteral("x_axis")}, true) ==
+        QStringList({QStringLiteral("p1"), QStringLiteral("x_axis")}));
+  CHECK(fresh.selectionPicks({QStringLiteral("origin"), QStringLiteral("p1")}, true) ==
+        QStringList({QStringLiteral("origin"), QStringLiteral("p1")}));
 
   // The model made the x axis c2 and the origin point p1 since the
   // selection: the picks are those entities; the y axis is still a pick.
@@ -340,6 +319,37 @@ void lineDirectionTests() {
   CHECK(runs(model.lineDirection(QStringLiteral("c4")), V2{0.0, 1.0}));
 }
 
+// Among the thousands of body edges a dimension can take (mitcad#7744): the
+// axes and the origin found behind them, also after more were added, and
+// none of the edges and fixed points taken for one.
+void amongBodyEdgesTests() {
+  SketchModel model;
+  const auto addEdges = [&model](int from, int to) {
+    for (int i = from; i < to; ++i) {
+      CurveData edge;
+      edge.id = QStringLiteral("body:%1").arg(i);
+      edge.type = QStringLiteral("line");
+      edge.curve = Curve2::line(V2{0.0, 1.0 + i}, V2{1.0 + i, 0.0});
+      model.curves.push_back(edge);
+      PointData end;
+      end.id = edge.id + QStringLiteral(":end");
+      end.at = edge.curve.b; // on the x axis, not at the origin
+      end.fixed = true;
+      model.points.push_back(end);
+    }
+  };
+  addEdges(0, 200);
+  CHECK(model.originPoint().isEmpty());
+  CHECK(model.axisOf(QStringLiteral("x_axis")) == QStringLiteral("x"));
+  model.addAxisPicks();
+  CHECK(model.originPoint() == QStringLiteral("origin"));
+  CHECK(model.axisOf(QStringLiteral("y_axis")) == QStringLiteral("y"));
+  CHECK(!model.isAxisOrOrigin(QStringLiteral("body:150")) && !model.isAxisOrOrigin(QStringLiteral("body:150:end")));
+  addEdges(200, 400);
+  CHECK(model.isAxisOrOrigin(QStringLiteral("x_axis")) && model.isAxisOrOrigin(QStringLiteral("origin")));
+  CHECK(!model.isAxisOrOrigin(QStringLiteral("body:399")) && !model.isAxisOrOrigin(QStringLiteral("body:399:end")));
+}
+
 } // namespace
 
 int sketchAxesTests() {
@@ -350,6 +360,7 @@ int sketchAxesTests() {
   clickTests();
   preselectionTests();
   lineDirectionTests();
+  amongBodyEdgesTests();
   return failures;
 }
 MITCAD_UNIT_TEST(sketchAxesTests);

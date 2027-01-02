@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The milling tool kinds no operation cuts with yet (taps, face mills,
+//! The milling tool kinds a drilling does not cut with (face mills,
 //! slot mills, probes...) sit in a machine's library and are put with
 //! `cam_tool_put`, but an operation given one is refused in words; a spot
 //! drill drills. On the mock kernel's box (40 x 30 x 10).
@@ -97,9 +97,11 @@ fn drill_with(doc: &mut Document<MockKernel>, tool: u32) -> Option<String> {
 fn a_spot_drill_drills_and_the_others_are_refused_in_words() {
     let mut doc = part();
     assert_eq!(drill_with(&mut doc, 2), None);
-    let tap = drill_with(&mut doc, 3).expect("a tap is refused");
+    // A drilling taps with a tap (H2b), here refused as the hole is not
+    // drilled for it (H3): the spot drill's 2 mm deep point only.
+    let tap = drill_with(&mut doc, 3).expect("an undrilled tapping is refused");
     assert!(
-        tap.contains("Tool 3 is a tap: no milling operation uses taps yet."),
+        tap.contains("Tool 3 would cut into undrilled material"),
         "{tap}"
     );
     let face = drill_with(&mut doc, 4).expect("a face mill is refused");
@@ -109,22 +111,4 @@ fn a_spot_drill_drills_and_the_others_are_refused_in_words() {
         probe.contains("Tool 5 is a probe, which never cuts."),
         "{probe}"
     );
-}
-
-#[test]
-fn the_new_kinds_are_kept_in_the_library() {
-    let mut doc = part();
-    command(
-        &mut doc,
-        json!({"cmd": "cam_tool_put", "machine": "router", "tool": {
-            "number": 6, "shape": {"kind": "slot_mill", "corner_radius": 0.2},
-            "diameter": "20 mm", "flute_length": 6, "length": 45,
-            "neck": {"diameter": 8, "length": 15}, "tool_material": "carbide",
-            "catalog": {"vendor": "Shop", "part_number": "TS-20x6"}}}),
-    );
-    let machines = query(&doc, json!({"query": "cam_machines"}));
-    let text = machines.to_string();
-    assert!(text.contains("\"slot_mill\""), "{text}");
-    assert!(text.contains("TS-20x6"), "{text}");
-    assert!(text.contains("\"neck\""), "{text}");
 }

@@ -7,8 +7,8 @@
 # check-all sources: tools/ui-scripts/last-design-close-tab.mitcad-ui tools/ui-scripts/panel-message-top.json tools/cli
 # Closing the last design (mitcad#2142) through the real UI, the shared
 # input scripts tools/ui-scripts/last-design-close*.mitcad-ui (also run by
-# tools/ui-windows-last-design-close-test.ps1 and, all but the tab's ×,
-# tools/ui-macos-last-design-close-test.sh) on a cube that mitcad-cli makes:
+# tools/ui-macos-last-design-close-test.sh, all but the tab\'s ×) on a cube
+# that mitcad-cli makes:
 #   1. last-design-close (Floating): with Preferences › General › Quit
 #      MitCad when the last design is closed off (the default), File › Close
 #      of the only design shows the Start page with no design open and the
@@ -30,10 +30,10 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-last-design-close.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-last-design-close.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 "$cli" run "$here/ui-scripts/panel-message-top.json" --save "$work/part.mitcad" || exit 1
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 unset MITCAD_SESSION_LOG MITCAD_DEBUG_LOG
 ui_start_display
 
@@ -61,8 +61,12 @@ run_script() {
     echo "ok   MitCad ran on with no design open ($1, $2)"
   else
     grep -q 'TestDriver: done' "$UI_LOG" && ui_fail "the driver reached its end: MitCad did not quit ($1, $2)"
-    ui_expect_log 'Last design closed: quitting' "the last design closed with the preference on ($1, $2)"
-    ui_expect_log 'Document windows closed: empty process registry' "MitCad quit ($1, $2)"
+    grep -q '^Last design closed: quitting$' "$UI_LOG" ||
+      ui_fail "MitCad did not log that it quits with the last design ($1, $2)"
+    echo "ok   the last design closed with the preference on ($1, $2)"
+    grep -q '^Document windows closed: empty process registry$' "$UI_LOG" ||
+      ui_fail "MitCad did not log the end of its last window ($1, $2)"
+    echo "ok   MitCad quit ($1, $2)"
     session=$(ls "$MITCAD_DEBUG_LOG_DIR"/session-*.log 2> /dev/null | head -1)
     [ -n "$session" ] || ui_fail "no session log in $MITCAD_DEBUG_LOG_DIR ($1, $2)"
     [ -n "$session" ] && { tail -1 "$session" | grep -q '^--- The session ended: ' ||

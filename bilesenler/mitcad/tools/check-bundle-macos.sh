@@ -16,7 +16,11 @@
 # texts, signed OIDN CPU/Metal modules (including the embedded Metal kernels),
 # Cycles' complete Metal runtime source tree against its manifest,
 # the built-in texture images once (in Resources/textures, no copy built
-# into a program, mitcad#2323), and that no symbolic link leaves the bundle.
+# into a program, mitcad#2323), that no symbolic link leaves the bundle,
+# that OCCT cannot bind its coalesced functions to the executables, and
+# that the bundle's program reads the chat's WebP and PDF references
+# (`--chat-references`, mitcad#5480) and gamepads (`--gamepads`, the SDL 3
+# in Contents/Frameworks, mitcad#7318).
 #
 # Runs on macOS only (otool, lipo, plutil). Bash 3.2 compatible.
 # Usage: tools/check-bundle-macos.sh <path to Mitcad.app>
@@ -243,6 +247,12 @@ fi
 if [ ! -s "$contents/Resources/translations/qtbase_et.qm" ]; then
   fail "$contents/Resources/translations/qtbase_et.qm" "The Estonian Qt dialog catalogue is missing"
 fi
+if [ ! -s "$contents/Resources/translations/qtbase_tr.qm" ]; then
+  fail "$contents/Resources/translations/qtbase_tr.qm" "Qt's Turkish catalogue is missing"
+fi
+if [ ! -s "$contents/Resources/translations/qtbase_vi.qm" ]; then
+  fail "$contents/Resources/translations/qtbase_vi.qm" "The Vietnamese Qt dialog catalogue is missing"
+fi
 if [ -e "$contents/Resources/translations/mitcad_xx.qm" ]; then
   fail "$contents/Resources/translations/mitcad_xx.qm" "the tests' pseudo-language is in the bundle"
 fi
@@ -297,6 +307,14 @@ fi
 # QtKeychain is linked statically (cmake/Keychain.cmake): its licence text.
 if [ ! -f "$contents/Resources/licenses/QtKeychain-BSD-3-Clause.txt" ]; then
   fail "$contents/Resources/licenses/QtKeychain-BSD-3-Clause.txt" "QtKeychain's licence text is missing"
+fi
+# SDL 3 for Test Flight's gamepads (mitcad#7318, cmake/Gamepad.cmake): the
+# program loads it at run time, so no reference to it is seen below.
+if [ ! -s "$contents/Frameworks/libSDL3.0.dylib" ]; then
+  fail "$contents/Frameworks/libSDL3.0.dylib" "SDL 3, which reads gamepads, is missing"
+fi
+if [ ! -s "$contents/Resources/licenses/sdl3-copyright.txt" ]; then
+  fail "$contents/Resources/licenses/sdl3-copyright.txt" "SDL 3's licence text is missing"
 fi
 
 # Every bundle includes the render worker, its dynamically opened denoiser
@@ -537,6 +555,36 @@ done < <(find "$bundle" -type f -print0)
 
 if [ "$macho_count" -eq 0 ]; then
   fail "$bundle" "no Mach-O files found"
+fi
+
+# The chat's WebP and PDF references (mitcad#5480): the bundle's program
+# reads both (Qt's WebP plugin and QtPdf.framework deployed in it), whatever
+# the build was configured with. It runs without a window or a display.
+if [ -n "$exe" ]; then
+  references=$("$exe" --chat-references 2>&1 || true)
+  case "$references" in
+    *"Chat references: WebP readable, PDF readable;"*)
+      echo "ok   $references"
+      gamepads=$("$exe" --gamepads 2>&1 || true)
+      case "$gamepads" in
+        *"Gamepads: readable"*) echo "ok   $gamepads" ;;
+        *) fail "$exe" "the bundle cannot read gamepads: $gamepads" ;;
+      esac
+      ;;
+    *"Chat references:"*) fail "$exe" "the bundle does not read both WebP and PDF files: $references" ;;
+    *)
+      if [ "$bundle_arch" != "$(uname -m)" ] && ! arch -"$bundle_arch" /usr/bin/true 2>/dev/null; then
+        echo "note the $bundle_arch program cannot run on this $(uname -m) Mac: its chat references are not checked"
+      else
+        fail "$exe" "--chat-references did not say what the bundle reads: $references"
+      fi
+      ;;
+  esac
+fi
+
+if [ -n "$exe" ] && ! bash "$SCRIPT_DIR/occt-own-functions-macos.sh" \
+  "$contents/Frameworks" "$exe" "$contents/MacOS/mitcad-cli"; then
+  fail "$bundle" "OCCT function bindings could not be verified"
 fi
 
 echo "$(basename "$bundle") ($bundle_arch): $macho_count Mach-O files, $dep_count library references checked, $failures problem(s)"

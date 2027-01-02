@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "../mcp/LogNames.hpp"
+
 namespace mitcad {
 namespace visible_text {
 namespace {
@@ -238,7 +240,8 @@ const QVector<visible_text::AllowEntry>& allowList() {
     QStringList errors;
     QVector<visible_text::AllowEntry> read = visible_text::parseAllowList(QString::fromUtf8(file.readAll()), &errors);
     for (const QString& error : errors) {
-      qDebug().noquote() << QStringLiteral("Identifier in visible text: the allow-list %1: %2").arg(path, error);
+      qDebug().noquote() << QStringLiteral("Identifier in visible text: the allow-list %1: %2")
+                                .arg(path, logname::text(error));
     }
     return read;
   }();
@@ -274,17 +277,32 @@ bool inFileDialog(const QWidget* widget) {
   return false;
 }
 
+// The texts read before that hold no identifier (mitcad#6577): each sync
+// reads the same widgets and rows again (the command search alone lists every
+// command with its place), and what a text holds depends on the text only.
+// At most this many, and none longer than this.
+constexpr qsizetype kCleanTexts = 50000;
+constexpr qsizetype kCleanTextLength = 1000;
+
+QSet<QString>& cleanTexts() {
+  static QSet<QString> clean;
+  return clean;
+}
+
 class Reader {
 public:
   int found = 0;
 
   void look(const QWidget* widget, const QString& raw) {
-    if (raw.isEmpty()) {
+    if (raw.isEmpty() || cleanTexts().contains(raw)) {
       return;
     }
     const QString text = visible_text::plainText(raw);
     const QStringList tokens = visible_text::identifiersIn(text);
     if (tokens.isEmpty()) {
+      if (raw.size() <= kCleanTextLength && cleanTexts().size() < kCleanTexts) {
+        cleanTexts().insert(raw);
+      }
       return;
     }
     QString shown = text.simplified();

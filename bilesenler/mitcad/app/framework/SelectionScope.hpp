@@ -98,12 +98,12 @@ public:
   // Dimensions and constraints are separate rows (GitHub #388), so that a
   // window can take only the one or the other.
   static SelectionScope sketch();
-  // Project's source rows: visible edges cross, occluded edges empty, faces
-  // and vertices square, other sketches' curves and points cross
+  // Project's source rows: visible edges cross, occluded edges empty, faces,
+  // vertices and bodies (a body's outline, mitcad#8213) square, other sketches' curves and points cross
   // (mitcad#904).
   static SelectionScope project();
-  // Intersect's (mitcad#1031): as Project's without vertices, with bodies
-  // square (a body is cut whole), other sketches' curves and points cross.
+  // Intersect's (mitcad#1031): as Project's without vertices (a body is
+  // cut whole), other sketches' curves and points cross.
   static SelectionScope intersect();
 
   const QString& name() const { return m_name; }
@@ -161,7 +161,8 @@ bool scopeAccepts(const SelectionScope& scope, const SelectionItem& item, const 
 // The selection filter context a command's selections pick through in
 // sketch mode, by its id: Project's ("sketch.project", and Project with
 // Options…'s "sketch.project_with_options", mitcad#3836) and Intersect's
-// ("sketch.intersect"); none for others,
+// ("sketch.intersect", and Intersect with Options…'s
+// "sketch.intersect_with_options", mitcad#4128); none for others,
 // whose inputs' own filters decide.
 std::optional<SelectionScope> commandSelectionScope(const QString& commandId);
 

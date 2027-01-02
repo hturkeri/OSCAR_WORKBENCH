@@ -8,6 +8,8 @@
 #include <QString>
 #include <QWidget>
 
+#include "EditSight.hpp"
+
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -20,6 +22,7 @@ class QTableWidgetItem;
 namespace mitcad {
 
 class ColumnHeader;
+class DecimalAlignDelegate;
 class DocumentHost;
 
 // The Tables tab of Change Parameters (mitcad#667, docs/table-lookups.md):
@@ -30,14 +33,19 @@ class DocumentHost;
 // buttons that add, remove and move rows and columns, and the parameters
 // that use it. Each change is one model command and one undo step (the
 // model's `set_table`, `rename_table`, `rename_table_column`,
-// `delete_table`, `import_table_csv`; commands.md); what the model refuses
+// `delete_table`, `import_table_csv`; reference/parameters.md); what the model refuses
 // stays in its cell in red with the reason, as in the Parameters tab.
 // Logged for UI tests (app/COMMANDS.md, "Tables").
 class TablesPage : public QWidget {
   Q_OBJECT
 
 public:
-  explicit TablesPage(DocumentHost& host, QWidget* parent = nullptr);
+  // `sight`: the Parameters window's, which goes before the page's widgets
+  // do: that window calls detach() first.
+  TablesPage(DocumentHost& host, const EditSight& sight, QWidget* parent = nullptr);
+  // The fields' and the grid's edits no longer reach the page, as the
+  // Parameters window goes before it: a field left then still commits.
+  void detach();
 
   // Shows the tables as the model has them now.
   void refresh();
@@ -45,6 +53,13 @@ public:
   void logLayout();
   // The keys to the grid (the list while there is no table).
   void takeFocus();
+  // The Parameters window's Search (mitcad#4492): the tables as the model
+  // has them (the `tables` query's answer), and a hit shown: `table`
+  // selected in the list and, for a column (`row` -1) or a cell, the
+  // grid's cell made current and scrolled to. The keyboard stays where it
+  // is.
+  const QJsonArray& tables() const { return m_tables; }
+  void reveal(const QString& table, int row, int column);
 
 signals:
   // A command changed the design: the parameters' values may follow.
@@ -64,14 +79,15 @@ private:
 
   // A model command: in a sketch or a panel as the parameters' commands
   // run there (DocumentHost::runParameterCommand); false with `problem`.
-  bool run(const QJsonObject& command, QJsonObject* result, QString* problem);
+  // `show` is from the edit when that was before; else from now.
+  bool run(const QJsonObject& command, QJsonObject* result, QString* problem, ShowDesign show = {});
   // `set_table` of the selected table with these columns and rows, after
   // the grid's own handling (a cell's editor is still closing); `key` is
   // the refused cell's or header's key, `what` the log's words, `shown` the
   // message's (when they differ), `done` what the status bar says after it.
   void submitTable(const QJsonArray& columns, const QJsonArray& rows, const QString& comment, const QString& key,
                    const QString& typed, const QString& what, const QString& shown = QString(),
-                   const QString& done = QString());
+                   const QString& done = QString(), ShowDesign show = {});
 
   void newTable();
   void renameTable();
@@ -80,8 +96,8 @@ private:
   void exportCsv();
   void cellEdited(QTableWidgetItem* item);
   void commentEdited();
-  void renameColumn(int column, const QString& name);
-  void changeUnit(int column, const QString& unit);
+  void renameColumn(int column, const QString& name, const ShowDesign& show);
+  void changeUnit(int column, const QString& unit, const ShowDesign& show);
   void addRow();
   void removeRow();
   void moveRow(int by);
@@ -90,6 +106,7 @@ private:
   void moveColumn(int by);
 
   DocumentHost& m_host;
+  const EditSight& m_sight;
   QListWidget* m_list = nullptr;
   QPushButton* m_new = nullptr;
   QPushButton* m_rename = nullptr;
@@ -109,6 +126,7 @@ private:
   QPushButton* m_columnRight = nullptr;
   QTableWidget* m_grid = nullptr;
   ColumnHeader* m_header = nullptr;
+  DecimalAlignDelegate* m_align = nullptr; // the numeric columns on their decimal axis (mitcad#4540)
   QLabel* m_usedBy = nullptr;
   QLabel* m_problems = nullptr;
   QLabel* m_message = nullptr;

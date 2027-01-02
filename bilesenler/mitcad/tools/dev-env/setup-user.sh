@@ -6,7 +6,8 @@
 # Run as the developer, not as root, after install-packages.sh.
 #
 # Optional: MITCAD_GPU_ADAPTER=NVIDIA selects the GPU Mesa uses under WSLg;
-# MITCAD_RENDER_CUDA=0 builds the renderer without its CUDA device.
+# MITCAD_RENDER_CUDA=0 builds the renderer without its GPU devices
+# (MITCAD_RENDER_HIP, MITCAD_RENDER_ONEAPI: below).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -125,7 +126,7 @@ fi
 # The interface languages (mitcad#1460) need Qt's Linguist tools (lrelease,
 # lupdate) and Qt's translations (qtbase_<code>.qm), which aqt's base
 # install has (qttools, qttranslations).
-for file in bin/lrelease bin/lupdate translations/qtbase_fi.qm translations/qtbase_it.qm translations/qtbase_ja.qm translations/qtbase_zh_CN.qm translations/qtbase_uk.qm translations/qtbase_pt_BR.qm translations/qtbase_es.qm translations/qtbase_de.qm translations/qtbase_fr.qm translations/qtbase_pl.qm translations/qtbase_hu.qm translations/qtbase_cs.qm translations/qtbase_ko.qm translations/qtbase_bg.qm translations/qtbase_hr.qm translations/qtbase_nl.qm translations/qtbase_lv.qm translations/qt_lt.qm translations/qtbase_sv.qm translations/qtbase_sk.qm translations/qt_sl.qm translations/qtbase_da.qm; do
+for file in bin/lrelease bin/lupdate translations/qtbase_fi.qm translations/qtbase_it.qm translations/qtbase_ja.qm translations/qtbase_zh_CN.qm translations/qtbase_uk.qm translations/qtbase_pt_BR.qm translations/qtbase_es.qm translations/qtbase_de.qm translations/qtbase_fr.qm translations/qtbase_pl.qm translations/qtbase_hu.qm translations/qtbase_cs.qm translations/qtbase_ko.qm translations/qtbase_bg.qm translations/qtbase_hr.qm translations/qtbase_nl.qm translations/qtbase_lv.qm translations/qt_lt.qm translations/qtbase_sv.qm translations/qtbase_sk.qm translations/qt_sl.qm translations/qtbase_da.qm translations/qtbase_tr.qm; do
   [ -e "$HOME/Qt/$QT_VERSION/$QT_DIR/$file" ] || { echo "Qt $QT_VERSION has no $file" >&2; exit 1; }
 done
 # The Chromium Embedded Framework of the web browser component (Insert >
@@ -140,13 +141,18 @@ echo "export MITCAD_CEF_ROOT=\"$CEF_ROOT\"" >> "$HOME/.profile"
 
 # Every build has the render worker (docs/rendering.md "Building"): Cycles
 # and Open Image Denoise, built once outside the build folders; re-running
-# skips what is done. With Cycles' CUDA device and its kernels (mitcad#202),
-# which the releases need; MITCAD_RENDER_CUDA=0 leaves them out on a
-# development machine that does not want the kernels' build (about 10
-# minutes).
-# No CUDA on aarch64 (build-cycles.sh: the CPU device only there).
+# skips what is done. With Cycles' CUDA, HIP and oneAPI devices and their
+# kernels (mitcad#202, mitcad#7165), which the releases need.
+# MITCAD_RENDER_CUDA=0 leaves all of them out on a development machine that
+# does not want the kernels' build; MITCAD_RENDER_HIP and MITCAD_RENDER_ONEAPI
+# (0 or 1) decide for AMD's and Intel's alone.
+# No GPU devices on aarch64 (build-cycles.sh: the CPU device only there).
 CYCLES_ARGS=()
-[ "${MITCAD_RENDER_CUDA:-1}" = 0 ] || [ "$SCCACHE_ARCH" = aarch64 ] || CYCLES_ARGS+=(--cuda)
+if [ "$SCCACHE_ARCH" != aarch64 ]; then
+  [ "${MITCAD_RENDER_CUDA:-1}" = 0 ] || CYCLES_ARGS+=(--cuda)
+  [ "${MITCAD_RENDER_HIP:-${MITCAD_RENDER_CUDA:-1}}" = 0 ] || CYCLES_ARGS+=(--hip)
+  [ "${MITCAD_RENDER_ONEAPI:-${MITCAD_RENDER_CUDA:-1}}" = 0 ] || CYCLES_ARGS+=(--oneapi)
+fi
 echo "== The render worker's libraries (build-cycles.sh ${CYCLES_ARGS[*]})"
 "$SCRIPT_DIR/build-cycles.sh" "${CYCLES_ARGS[@]}"
 

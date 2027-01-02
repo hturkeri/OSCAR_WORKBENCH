@@ -10,31 +10,49 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use super::bodies::faces_named;
-use super::copy::CopySource;
+use super::component_options::file_stem;
+use super::copy::{CopySource, DrawnOn};
+use super::delete_plan::Protection;
+use super::design_digest::design_digest;
 use super::link_updates::LinksUpdated;
+use super::linked_component_names::DesignName;
 use super::linked_looks::SourceLook;
+use super::mount_size::SizeChoice;
+use super::timeline_entries::TimelineEntryKind;
 use super::{Added, BodyAttributes, ComponentCopy, DocState, Document, ModelError, invalid};
-use crate::assembly::{ExternalLink, Occurrence, is_rigid};
+use crate::assembly::{ExternalLink, Occurrence, is_rigid, rigid_placement};
 use crate::exchange::ImportBody;
+use crate::features::cut_walls::{FaceFinder, OwnNames};
 use crate::features::{
     BaseBody, BaseDef, CapturePositionDef, ComponentFromBodiesDef, FeatureDef, Position, ValueInput,
 };
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
-use crate::recompute::{Cache, recompute};
+use crate::properties::PropertyOwner;
+use crate::recompute::CopySources;
 use crate::topo::{FaceName, RoleKey};
 use crate::transform::Transform;
 
 /// Attributes paired with a snapshot body. Face indices are in the
 /// snapshot's B-rep order, across all bodies of its future base feature.
 struct SnapshotAttributes {
+    /// The body it stands for.
+    source: BodyUid,
     body: BodyAttributes,
     faces: BTreeMap<u32, String>,
     /// The print bed face's index (mitcad#731).
     bed: Option<u32>,
+    /// The faces' filament materials by face index (mitcad#5758).
+    materials: BTreeMap<u32, String>,
+    /// The expressions faces' appearances follow, by face index
+    /// (mitcad#6473).
+    exprs: BTreeMap<u32, String>,
+    /// The print appearance, and the number of the body's first face
+    /// (mitcad#6169).
+    print: Option<(u32, super::PlacedPrintAppearance)>,
 }
 
-struct ComponentSnapshot {
+pub(super) struct ComponentSnapshot {
     bodies: Vec<BaseBody>,
     attributes: Vec<SnapshotAttributes>,
 }
@@ -96,6 +114,15 @@ pub struct InsertOptions {
     /// the display's `origins` folder of the component). None: hidden for
     /// a library component, shown for a design file's, as before.
     pub show_origins: Option<bool>,
+    /// The `parameters` are a component's own values, which were checked
+    /// when they were given (an occurrence moved to other options): they
+    /// are taken as they are. False: values that no row of the design's
+    /// table has together are refused (mitcad#6281).
+    pub own_values: bool,
+    /// A library component's threads built modeled (mitcad#6716, Modeled
+    /// Threads): linked, its own choice, which can be changed; a copy's
+    /// thread features set so. False: thread data only.
+    pub modeled_threads: bool,
 }
 
 impl Default for InsertOptions {
@@ -110,6 +137,8 @@ impl Default for InsertOptions {
             config: None,
             parts: None,
             show_origins: None,
+            own_values: false,
+            modeled_threads: false,
         }
     }
 }
@@ -122,35 +151,23 @@ impl DocState {
         if !a.exists(component) {
             return Err(invalid(format!("component {component} does not exist")));
         }
-        // The assembly around a design edited in place (mitcad#2321).
-        if a.component(component).is_some_and(|c| c.in_place) {
-            return Err(invalid(format!(
-                "{} is the assembly around the design edited in place; it is shown for picks \
-                 and measures only and changes only in its own design",
-                a.name(component)
-            )));
+        // The rule itself is `protection`'s, which the plan of a Delete
+        // asks too (mitcad#7409).
+        let name = a.name(component);
+        match self.protection(component) {
+            None => Ok(()),
+            Some(Protection::InPlace) => Err(invalid(format!(
+                "{name} is the assembly around the design edited in place; it is shown for picks \
+                 and measures only and changes only in its own design"
+            ))),
+            Some(Protection::Linked { link }) => Err(invalid(format!(
+                "{name} is linked from {link}; it changes only with that file"
+            ))),
+            Some(Protection::PartOf { owner, link }) => Err(invalid(format!(
+                "{name} is part of {}, which is linked from {link}; it changes only with that file",
+                a.name(owner)
+            ))),
         }
-        if let Some(link) = a.component(component).and_then(|c| c.link.as_ref()) {
-            return Err(invalid(format!(
-                "{} is linked from {}; it changes only with that file",
-                a.name(component),
-                link.path
-            )));
-        }
-        // A component of a design linked with its components (mitcad#2209).
-        if let Some(linked) = a.linked_in(component) {
-            let path = a
-                .component(linked)
-                .and_then(|c| c.link.as_ref())
-                .map(|l| l.path.clone())
-                .unwrap_or_default();
-            return Err(invalid(format!(
-                "{} is part of {}, which is linked from {path}; it changes only with that file",
-                a.name(component),
-                a.name(linked)
-            )));
-        }
-        Ok(())
     }
 
     fn require_component(&self, uid: ComponentUid) -> Result<(), ModelError> {
@@ -161,7 +178,8 @@ impl DocState {
         }
     }
 
-    pub(crate) fn require_occurrence(&self, uid: OccurrenceUid) -> Result<Occurrence, ModelError> {
+    #[doc(hidden)]
+    pub fn require_occurrence(&self, uid: OccurrenceUid) -> Result<Occurrence, ModelError> {
         self.assembly
             .occurrence(uid)
             .cloned()
@@ -202,10 +220,21 @@ impl DocState {
     }
 
     /// The timeline features before the marker that place an occurrence.
-    pub(crate) fn positioning_features(&self, uid: OccurrenceUid) -> Vec<String> {
+    #[doc(hidden)]
+    pub fn positioning_features(&self, uid: OccurrenceUid) -> Vec<String> {
+        self.positioned_by(uid, None)
+    }
+
+    /// [`DocState::positioning_features`] but the feature `except`
+    /// (mitcad#6688: the Move being kept as a placement).
+    pub(super) fn positioned_by(
+        &self,
+        uid: OccurrenceUid,
+        except: Option<FeatureUid>,
+    ) -> Vec<String> {
         self.features[..self.marker]
             .iter()
-            .filter(|f| !f.suppressed)
+            .filter(|f| !f.suppressed && Some(f.uid) != except)
             .filter(|f| match &f.def {
                 FeatureDef::MoveOccurrence(m) => m.occurrences.contains(&uid),
                 FeatureDef::CapturePosition(c) => c.positions.iter().any(|p| p.occurrence == uid),
@@ -222,6 +251,88 @@ impl DocState {
             })
             .map(|f| f.name.clone())
             .collect()
+    }
+
+    /// What placing the occurrence `uid` at `transform` in its parent
+    /// writes ([`Document::set_occurrence_transform`] without a capture):
+    /// its placement and those of the other members of the rigid groups
+    /// that hold it where they were made (mitcad#2946), moved by the same
+    /// motion; with its name. Refused for an occurrence that is grounded,
+    /// is part of a linked design, is placed by a timeline feature before
+    /// the marker or is held with a grounded one.
+    pub(crate) fn occurrence_move(
+        &self,
+        uid: OccurrenceUid,
+        transform: Transform,
+    ) -> Result<(String, Vec<(OccurrenceUid, Transform)>), ModelError> {
+        check_transform(&transform)?;
+        let occurrence = self.require_occurrence(uid)?;
+        // Not a part of a linked design (mitcad#2209).
+        self.editable(occurrence.parent)?;
+        let name = self.assembly.occurrence_name(uid);
+        if occurrence.grounded {
+            return Err(invalid(format!("{name} is grounded")));
+        }
+        let by = self.positioning_features(uid);
+        if !by.is_empty() {
+            return Err(invalid(format!(
+                "{name} is placed by {} in the timeline; capture the position instead, or edit \
+                 that feature",
+                by.join(", ")
+            )));
+        }
+        let motion = transform.after(&crate::assembly::inverse(&occurrence.transform));
+        let mut placements = vec![(uid, transform)];
+        for mate in self.held_group_mates(uid) {
+            // A patterned one is where its pattern puts it.
+            let Some(o) = self
+                .assembly
+                .occurrence(mate)
+                .filter(|o| o.pattern.is_none())
+            else {
+                continue;
+            };
+            if o.grounded {
+                return Err(invalid(format!(
+                    "{name} is in a rigid group with {}, which is grounded",
+                    self.assembly.occurrence_name(mate)
+                )));
+            }
+            placements.push((mate, motion.after(&o.transform)));
+        }
+        Ok((name, placements))
+    }
+
+    /// `placements` as a step of their own would store them (mitcad#1664,
+    /// `Assembly::straighten_placements`): one a little off made a rotation
+    /// and a translation; refused when one is far off.
+    fn straight_placements(
+        &self,
+        placements: Vec<(OccurrenceUid, Transform)>,
+    ) -> Result<Vec<(OccurrenceUid, Transform)>, ModelError> {
+        placements
+            .into_iter()
+            .map(|(uid, transform)| {
+                rigid_placement(&transform)
+                    .map(|straight| (uid, straight))
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "{} would be placed by a transform that is not a rotation and a \
+                             translation",
+                            self.assembly.occurrence_name(uid)
+                        ))
+                    })
+            })
+            .collect()
+    }
+
+    /// Writes occurrences' placements in their parents ([`DocState::occurrence_move`]).
+    fn set_placements(&mut self, placements: &[(OccurrenceUid, Transform)]) {
+        for (uid, transform) in placements {
+            if let Some(o) = self.assembly.occurrence_mut(*uid) {
+                o.transform = *transform;
+            }
+        }
     }
 
     /// A component name not in use: `name`, else `name (1)`, `name (2)`, ...
@@ -261,10 +372,20 @@ impl DocState {
     /// and what depends on those, and the components only they contained.
     /// Returns the deleted features in timeline order.
     pub fn delete_components(&mut self, components: BTreeSet<ComponentUid>) -> Vec<FeatureUid> {
+        let masses = self.masses_given();
         let mut gone = components;
         let mut makers = BTreeSet::new();
+        // The features outside that name the bodies of an area taken out of
+        // the feature that makes a component of each (mitcad#7513).
+        let mut users = BTreeSet::new();
         loop {
             for c in &gone {
+                // One of several: the others stay, with their feature.
+                if let Some((maker, area)) = self.assembly.made_with_others(*c)
+                    && self.take_area_out(maker, area)
+                {
+                    users.extend(self.users_of_area(maker, area));
+                }
                 if let Some(f) = self.assembly.component(*c).and_then(|d| d.created_by) {
                     makers.insert(f);
                 }
@@ -292,8 +413,10 @@ impl DocState {
             .map(|f| f.uid)
             .collect();
         removed.extend(makers);
+        removed.extend(users);
         removed.extend(self.dependents(&removed));
         let order = self.remove_features(&removed);
+        self.keep_masses_given(masses);
         // Cut scopes no longer leave them alone (mitcad#1236).
         self.drop_gone_exclusions();
         order
@@ -322,25 +445,75 @@ impl DocState {
         }
         put
     }
-}
 
-/// The occurrences a joint moves, in its own component: the first of
-/// each of its paths (mitcad#1811). None for other features.
-pub(crate) fn joint_sides(def: &FeatureDef) -> Vec<OccurrenceUid> {
-    let mut sides = Vec::new();
-    for path in joint_paths(def) {
-        if let Some(first) = path.first()
-            && !sides.contains(first)
-        {
-            sides.push(*first);
+    /// The bodies of `snapshot` as a base feature of `made`, with what they
+    /// had: their properties, materials, appearances and print settings.
+    /// `of`: the component copied, for the feature's source label. Returns
+    /// each body with its copy; nothing is added for no bodies.
+    pub(super) fn add_snapshot(
+        &mut self,
+        snapshot: ComponentSnapshot,
+        of: &str,
+        made: ComponentUid,
+    ) -> Result<Vec<(BodyUid, BodyUid)>, ModelError> {
+        let mut copies = Vec::new();
+        if snapshot.bodies.is_empty() {
+            return Ok(copies);
         }
+        let base = BaseDef {
+            source: Some(format!("copy of {of}")),
+            ..BaseDef::new(snapshot.bodies)
+        };
+        let added = self.add_feature_in(&FeatureDef::Base(base), None, made)?;
+        let named = |index: u32| FaceName::new(added.uid, "import", Some(RoleKey::Index(index)));
+        for (i, attributes) in snapshot.attributes.into_iter().enumerate() {
+            let index = u32::try_from(i).map_err(|_| invalid("too many snapshot bodies"))?;
+            let copy = BodyUid::new(added.uid, index);
+            self.repeat_properties(
+                PropertyOwner::Body(attributes.source),
+                PropertyOwner::Body(copy),
+            );
+            copies.push((attributes.source, copy));
+            let mut body = attributes.body;
+            body.face_appearances = attributes
+                .faces
+                .into_iter()
+                .map(|(index, appearance)| (named(index).to_string(), appearance))
+                .collect();
+            // The faces' filament materials (mitcad#5758).
+            body.face_materials = attributes
+                .materials
+                .into_iter()
+                .map(|(index, material)| (named(index).to_string(), material))
+                .collect();
+            // The expressions the faces follow (mitcad#6473).
+            body.face_appearance_exprs = attributes
+                .exprs
+                .into_iter()
+                .map(|(index, expression)| (named(index).to_string(), expression))
+                .collect();
+            // The print bed face by its new name (mitcad#731).
+            body.print_bed_face = attributes.bed.map(|index| named(index).to_string());
+            // The print appearance (mitcad#6169).
+            body.print_appearance = attributes.print.map(|(first, print)| {
+                print.named(|face| {
+                    Some(super::linked_looks::linked_face(
+                        added.uid,
+                        first.checked_add(face)?,
+                    ))
+                })
+            });
+            if !body.is_default() {
+                self.body_attributes.insert(copy, body);
+            }
+        }
+        Ok(copies)
     }
-    sides
 }
 
-/// A joint's paths from its own component, side a's first (mitcad#2017:
-/// the free parts of flexible occurrences they reach). None for other
-/// features.
+/// A joint's paths from its own component, side a's first: it moves the
+/// first occurrence of each (mitcad#1811) or a free part of a flexible
+/// occurrence that they reach (mitcad#2017). None for other features.
 pub(crate) fn joint_paths(def: &FeatureDef) -> Vec<&[OccurrenceUid]> {
     match def {
         FeatureDef::Joint(j) => vec![j.a.occurrence.0.as_slice(), j.b.occurrence.0.as_slice()],
@@ -362,8 +535,20 @@ impl<K: Kernel> Document<K> {
         self.state.assembly.active
     }
 
-    /// An occurrence's placement in its parent at the timeline marker.
+    /// An occurrence's placement in its parent as the design shows it: at
+    /// the timeline marker, or, while a sketch edit holds the placements
+    /// from before it rolled the timeline back, there (mitcad#6125,
+    /// [`Document::set_marker_holding_placements`]). None for an occurrence
+    /// the timeline has not made at the marker.
     pub fn placement(&self, uid: OccurrenceUid) -> Option<Transform> {
+        let evaluated = self.evaluated_placement(uid)?;
+        Some(self.held_placement(uid).unwrap_or(evaluated))
+    }
+
+    /// An occurrence's placement in its parent at the timeline marker, as
+    /// the features there read it, whatever a sketch edit holds
+    /// ([`Document::placement`]).
+    pub(crate) fn evaluated_placement(&self, uid: OccurrenceUid) -> Option<Transform> {
         self.result.placements.get(&uid).copied().or_else(|| {
             self.state
                 .assembly
@@ -384,12 +569,25 @@ impl<K: Kernel> Document<K> {
         t
     }
 
+    /// The transform of the last component of `path` into the coordinates
+    /// of the component that the occurrences `above` place, seen through
+    /// them: inside a flexible occurrence among `above` where its joints
+    /// have it for that one (mitcad#7891).
+    pub fn path_transform_in(&self, above: &[OccurrenceUid], path: &[OccurrenceUid]) -> Transform {
+        let whole: Vec<OccurrenceUid> = above.iter().chain(path).copied().collect();
+        let mut t = Transform::IDENTITY;
+        for (k, o) in path.iter().enumerate() {
+            t = t.after(&self.occurrence_step(&whole[..above.len() + k], *o));
+        }
+        t
+    }
+
     /// The placement of occurrence `o` in its parent component where the
     /// occurrences `above` place that parent: as a flexed joint moves it
     /// there, else its own (each step of [`Document::path_transform`];
     /// the STEP export's instances, mitcad#1915).
     pub(crate) fn occurrence_step(&self, above: &[OccurrenceUid], o: OccurrenceUid) -> Transform {
-        crate::joints::flexed_step(&self.result.joints.flexed, above, o)
+        crate::joints::flexed_step(self.shown_flexed(), above, o)
             .or_else(|| self.placement(o))
             .unwrap_or(Transform::IDENTITY)
     }
@@ -403,7 +601,28 @@ impl<K: Kernel> Document<K> {
     /// Every body as placed in the design: the root's bodies, then those
     /// of each occurrence, depth first.
     pub fn instances(&self) -> Vec<InstanceView> {
-        let a = self.state.assembly.at_placements(&self.result.placements);
+        self.instances_with(
+            &self.state.assembly,
+            &self.state.body_attributes,
+            &self.state.display,
+        )
+    }
+
+    /// [`Document::instances`] with the occurrences' and the bodies' light
+    /// bulbs and the display given, not the document's: those a Display
+    /// State puts (mitcad#5538, [`Document::display_state_instances`]),
+    /// the document unchanged.
+    pub(crate) fn instances_with(
+        &self,
+        assembly: &crate::assembly::Assembly,
+        body_attributes: &BTreeMap<BodyUid, BodyAttributes>,
+        display: &super::DisplayState,
+    ) -> Vec<InstanceView> {
+        let a = assembly
+            .at_placements(&self.result.placements)
+            // Not those a Remove Component step ended (mitcad#8216),
+            // whatever is shown or hidden.
+            .without(self.state.ended_placements());
         let placement = |o: OccurrenceUid| self.placement(o).unwrap_or(Transform::IDENTITY);
         // A machined occurrence shows its pieces in place of the bodies
         // they stand for (mitcad#2131).
@@ -414,13 +633,25 @@ impl<K: Kernel> Document<K> {
         // The bodies' names at once: a name per instance would be
         // quadratic in the bodies (mitcad#413: an imported building).
         let names = super::display_names(&self.state, &self.result);
-        a.instances_at(&placement, &self.result.joints.flexed, &bodies)
+        // View › Show's Surface Bodies and Mesh Bodies (mitcad#5530): the
+        // kernel tells a body's kind only while one of them is hidden.
+        let by_kind = display.hides_body_kinds();
+        a.instances_at(&placement, self.shown_flexed(), &bodies)
             .into_iter()
             .map(|i| {
                 // A piece goes by the body it stands for: its name, look
                 // and visibility (mitcad#2131).
                 let source = machined.replaced_by(i.body).unwrap_or(i.body);
-                let attributes = self.state.body_attributes.get(&source);
+                let attributes = body_attributes.get(&source);
+                let kind_shown = !by_kind || {
+                    let hidden = display.hidden_at(&i.path);
+                    !hidden.hides_bodies()
+                        || !hidden.hides_body(
+                            self.body_shape(i.body)
+                                .or_else(|| self.body_shape(source))
+                                .and_then(|shape| self.kernel.body_kind(shape).ok()),
+                        )
+                };
                 InstanceView {
                     path_name: a.path_name(&i.path),
                     name: names
@@ -433,10 +664,8 @@ impl<K: Kernel> Document<K> {
                     // (mitcad#1771).
                     visible: i.visible
                         && attributes.is_none_or(|b| b.visible)
-                        && self
-                            .state
-                            .display
-                            .folder_shown(i.component, super::display::Folder::Bodies),
+                        && display.bodies_shown(i.component)
+                        && kind_shown,
                     // A component's transparency applies to its contents,
                     // its sub-components included (mitcad#1093).
                     transparent: attributes.is_some_and(|b| b.transparent)
@@ -501,6 +730,8 @@ impl<K: Kernel> Document<K> {
             let made = state.assembly.create(name, None);
             state.assembly.set_policy(made, policy);
             let occurrence = state.assembly.place(made, parent, transform);
+            // No feature says when it was made (mitcad#6671).
+            state.record_timeline_entry(state.marker, TimelineEntryKind::NewComponent, occurrence);
             if activate {
                 state.assembly.active = made;
             }
@@ -596,14 +827,15 @@ impl<K: Kernel> Document<K> {
     }
 
     /// Whether a feature's last evaluation read the assembly's structure
-    /// (`Read::Assembly`: an Envelope, a body transfer, an extrusion's cut
-    /// scope), which a placed occurrence changes.
-    fn reads_assembly(&self) -> bool {
+    /// (`Read::Structure`: an Envelope, a body transfer; `Read::Assembly`: an
+    /// extrusion's cut scope), which a placed occurrence changes.
+    pub(crate) fn reads_assembly(&self) -> bool {
         self.result.results.iter().any(|r| {
             r.output.as_ref().is_some_and(|o| {
-                o.reads
-                    .iter()
-                    .any(|read| matches!(read, crate::recompute::Read::Assembly(_)))
+                o.reads.iter().any(|read| {
+                    use crate::recompute::Read;
+                    matches!(read, Read::Assembly(_) | Read::Structure(_))
+                })
             })
         })
     }
@@ -708,14 +940,32 @@ impl<K: Kernel> Document<K> {
     /// without changing the other occurrences of the component (an
     /// importer's: occurrences of a component inside a copy of another
     /// document that the design arranges differently, mitcad#196). The
-    /// occurrence keeps its uid and placement. Joints and other features
-    /// of outer components whose occurrence paths lead through it name the
-    /// copy's occurrences and geometry after it from then on (mitcad#2705).
+    /// occurrence keeps its uid and placement. Joints, links to geometry,
+    /// patterns and mirrors of outer components that lead through it name
+    /// the copy's occurrences and geometry after it from then on
+    /// (mitcad#2705, mitcad#6485), and so do the looks of faces that came
+    /// from it. What the original component's own features see through it
+    /// they see through another of its placements (mitcad#6502).
     /// Returns the new component and what was copied, each occurrence and
     /// feature of the original with its copy.
     pub fn make_unique(
         &mut self,
         uid: OccurrenceUid,
+    ) -> Result<(ComponentUid, ComponentCopy), ModelError> {
+        self.make_unique_with(uid, &BTreeSet::new(), CopySources::new())
+    }
+
+    /// [`Document::make_unique`] that leaves the components of `shared`
+    /// (placed below the occurrence's component) uncopied: the copy places
+    /// them as they are (mitcad#4905, [`Document::make_unique_sharing`]).
+    /// The copy takes the results of `results` that stand for its own
+    /// (mitcad#5920, `recompute/copied.rs`); without any it evaluates its
+    /// features.
+    pub(super) fn make_unique_with(
+        &mut self,
+        uid: OccurrenceUid,
+        shared: &BTreeSet<ComponentUid>,
+        results: CopySources<K::Shape>,
     ) -> Result<(ComponentUid, ComponentCopy), ModelError> {
         let source = self.state.require_occurrence(uid)?;
         self.state.editable(source.parent)?;
@@ -741,11 +991,15 @@ impl<K: Kernel> Document<K> {
                 def.name
             )));
         }
-        let source_state = self.state.clone();
+        // (The copies of linked parts in it have no link: their masses.)
+        let own = self.unlinked().owned();
+        let source_state: &DocState = &own.state;
         let mut source_path = crate::links::first_path(&source_state.assembly, source.parent, None)
             .map_err(invalid)?;
         source_path.push(uid);
-        self.apply(|state| {
+        let taking = !results.is_empty();
+        let standing = self.standing();
+        let (made, mut copy) = self.apply_taking(results, |state, maps| {
             let name = state.free_component_name(&def.name);
             let made = state.assembly.create(Some(&name), None);
             let o = state
@@ -754,31 +1008,38 @@ impl<K: Kernel> Document<K> {
                 .expect("the occurrence exists");
             o.component = made;
             o.number = 1;
-            // The copy's features go before the first feature of an outer
-            // component that reaches into the occurrence, else at the
-            // marker: such a feature names them from now on (mitcad#2705),
-            // and a feature names earlier ones only.
-            let marker = state.marker;
-            let at = state.features[..marker]
-                .iter()
-                .position(|f| crate::joints::leads_through(&f.def, uid))
-                .unwrap_or(marker);
-            let count = state.features.len();
-            state.marker = at;
-            let (_, copy) = state.copy_component_mapped(
-                &source_state,
+            // The features of outer components that reach into the
+            // occurrence name the copy's from now on (mitcad#2705,
+            // mitcad#6485), and a feature names earlier ones only: what is
+            // copied from before such a feature goes before it, the rest
+            // at the marker.
+            let reach = source_state.reach_into(uid);
+            let (_, copy) = state.copy_component_sharing(
+                source_state,
                 &source_path,
                 made,
                 None,
                 CopySource::SameDocument,
+                &std::collections::HashMap::new(),
+                shared,
+                &reach.places,
+                // They follow the occurrence (mitcad#6505).
+                DrawnOn::Followed,
             )?;
-            state.marker = marker + (state.features.len() - count);
-            // Joints of outer components that reach into the occurrence
-            // name what is inside the copy now (mitcad#2705).
-            state.follow_unique_copy(uid, &copy);
+            if taking {
+                state.note_copied_within(source_state, &source_path, made, shared, &copy, maps);
+            }
+            // What reaches into the occurrence from outside names what is
+            // inside the copy now; the component's other placements keep
+            // its patterns and links (mitcad#6459, mitcad#6502). What is kept
+            // beside the timeline follows the copy too (mitcad#6505).
+            state.follow_unique_copy(source_state, &reach, &copy, &standing)?;
             let label = format!("Make {name} unique");
             Ok((label, (made, copy)))
-        })
+        })?;
+        let left_out = own.left_out_of(source.component, &copy, &self.state.assembly);
+        copy.kept.left_out = copy.kept.left_out.and(left_out);
+        Ok((made, copy))
     }
 
     /// Create Components from Bodies: a component for each body,
@@ -864,9 +1125,11 @@ impl<K: Kernel> Document<K> {
                 state.assembly.name(component)
             );
             state.move_drawings(made, component);
+            let area = state.assembly.component(made).and_then(|c| c.created_for);
             state.assembly.remove(made);
             if let Some(c) = state.assembly.component_mut(component) {
                 c.created_by = Some(feature);
+                c.created_for = area;
             }
             Ok((label, ()))
         })
@@ -878,6 +1141,13 @@ impl<K: Kernel> Document<K> {
         self.state.editable(uid)?;
         if self.state.assembly.active == uid {
             return Ok(());
+        }
+        if self.state.is_removed(uid) {
+            return Err(invalid(format!(
+                "{} is removed at this point of the timeline; move the marker to before the \
+                 Remove Component step to work in it",
+                self.state.assembly.name(uid)
+            )));
         }
         self.apply_with(|state| {
             state.assembly.active = uid;
@@ -903,8 +1173,9 @@ impl<K: Kernel> Document<K> {
     }
 
     /// Renames a component. A component (not the root) whose only body
-    /// still has a default name (`Body<n>`) gives the body its new name too,
-    /// unless another body has that name (mitcad#291): one undo step.
+    /// still has a default name (`Body<n>`), or the component's name
+    /// (mitcad#5791), gives the body its new name too, unless another body
+    /// has that name (mitcad#291): one undo step.
     /// Returns the body renamed with it.
     pub fn rename_component(
         &mut self,
@@ -913,9 +1184,11 @@ impl<K: Kernel> Document<K> {
     ) -> Result<Option<BodyUid>, ModelError> {
         self.state.require_component(uid)?;
         // The same name typed over a formula's keeps it literal from then on
-        // (mitcad#3861).
+        // (mitcad#3861), and over a linked design's keeps it whatever that
+        // is called (mitcad#7917).
         if self.state.assembly.name(uid) == name
             && !self.state.name_formulas.components.contains_key(&uid)
+            && !self.state.follows_source_name(uid)
         {
             return Ok(None);
         }
@@ -930,6 +1203,7 @@ impl<K: Kernel> Document<K> {
             }
             // A literal name takes a formula's place (mitcad#3861).
             state.name_formulas.components.remove(&uid);
+            state.keep_own_name(uid);
             if let Some(body) = body {
                 state.body_names.insert(body, name.to_owned());
                 state.name_formulas.bodies.remove(&body);
@@ -981,7 +1255,9 @@ impl<K: Kernel> Document<K> {
     }
 
     /// The body that a component's rename to `name` renames too: its only
-    /// body, while that has a default name and no other body is `name`.
+    /// body, while that has a default name or the component's current name
+    /// (mitcad#5791: not one a formula names, nor in a linked component)
+    /// and no other body is `name`.
     fn body_renamed_with(&self, uid: ComponentUid, name: &str) -> Option<BodyUid> {
         if uid.is_root() || name.trim().is_empty() {
             return None;
@@ -991,9 +1267,11 @@ impl<K: Kernel> Document<K> {
             return None;
         };
         let names = super::display_names(&self.state, &self.result);
-        let default = names.get(&body).is_some_and(|n| is_default_body_name(n));
+        let follows = names.get(&body).is_some_and(|n| {
+            is_default_body_name(n) || self.body_follows_component_name(uid, body, n)
+        });
         let taken = names.iter().any(|(other, n)| *other != body && n == name);
-        (default && !taken).then_some(body)
+        (follows && !taken).then_some(body)
     }
 
     /// Grounds an occurrence (fixes it in place) or frees it.
@@ -1081,61 +1359,87 @@ impl<K: Kernel> Document<K> {
         transform: Transform,
         capture: bool,
     ) -> Result<Option<Added>, ModelError> {
-        check_transform(&transform)?;
-        let occurrence = self.state.require_occurrence(uid)?;
-        // Not a part of a linked design (mitcad#2209).
-        self.state.editable(occurrence.parent)?;
-        let name = self.state.assembly.occurrence_name(uid);
-        if occurrence.grounded {
-            return Err(invalid(format!("{name} is grounded")));
-        }
         if capture {
+            check_transform(&transform)?;
+            let occurrence = self.state.require_occurrence(uid)?;
+            // Not a part of a linked design (mitcad#2209).
+            self.state.editable(occurrence.parent)?;
+            if occurrence.grounded {
+                let name = self.state.assembly.occurrence_name(uid);
+                return Err(invalid(format!("{name} is grounded")));
+            }
             return self.capture_positions(&[(uid, transform)]).map(Some);
         }
-        let by = self.state.positioning_features(uid);
-        if !by.is_empty() {
-            return Err(invalid(format!(
-                "{name} is placed by {} in the timeline; capture the position instead, or edit \
-                 that feature",
-                by.join(", ")
-            )));
-        }
-        // The other members of a rigid group that holds them where it was
-        // made (mitcad#2946) move with it by the same motion.
-        let motion = transform.after(&crate::assembly::inverse(&occurrence.transform));
-        let mut carried: Vec<(OccurrenceUid, Transform)> = Vec::new();
-        for mate in self.state.held_group_mates(uid) {
-            // A patterned one is where its pattern puts it.
-            let Some(o) = self
-                .state
-                .assembly
-                .occurrence(mate)
-                .filter(|o| o.pattern.is_none())
-            else {
-                continue;
-            };
-            if o.grounded {
-                return Err(invalid(format!(
-                    "{name} is in a rigid group with {}, which is grounded",
-                    self.state.assembly.occurrence_name(mate)
-                )));
-            }
-            carried.push((mate, motion.after(&o.transform)));
-        }
+        // A kept free move of a component placed before (mitcad#5279).
+        self.check_free_move(uid)?;
+        let (name, placements) = self.state.occurrence_move(uid, transform)?;
         self.apply(|state| {
-            state
-                .assembly
-                .occurrence_mut(uid)
-                .expect("exists")
-                .transform = transform;
-            for (mate, placed) in &carried {
-                if let Some(o) = state.assembly.occurrence_mut(*mate) {
-                    o.transform = *placed;
-                }
-            }
+            state.set_placements(&placements);
             Ok((format!("Move {name}"), ()))
         })?;
         Ok(None)
+    }
+
+    /// Places occurrences in their parents' coordinates, each as
+    /// [`Document::set_occurrence_transform`] without `capture` places it
+    /// and in the order given (a later one sees the earlier ones placed),
+    /// all in one step with one recompute (mitcad#4857: the `.f3d` import
+    /// placed some 300 occurrences inside the copies of other documents one
+    /// at a time, each move a step of its own that checked and recomputed
+    /// the whole design). Each move's placements are made rotations and
+    /// translations as its own step would store them (mitcad#5920): a rigid
+    /// group's members carry each other along, and what the file's
+    /// placements are off by doubled with every member, until a group of
+    /// some thirty refused the step. Returns those that are not placed, each
+    /// with why; the others are placed. When the step as a whole is refused
+    /// (or none of them is placed), each is placed on its own, as one at a
+    /// time would.
+    pub fn set_occurrence_transforms(
+        &mut self,
+        moves: &[(OccurrenceUid, Transform)],
+    ) -> Vec<(OccurrenceUid, ModelError)> {
+        let one_at_a_time = |document: &mut Self| {
+            moves
+                .iter()
+                .filter_map(|(uid, transform)| {
+                    document
+                        .set_occurrence_transform(*uid, *transform, false)
+                        .err()
+                        .map(|e| (*uid, e))
+                })
+                .collect()
+        };
+        // A move the movement level or a policy refuses (mitcad#5279): each
+        // on its own, which says why.
+        if moves.len() < 2
+            || moves
+                .iter()
+                .any(|(uid, _)| self.check_free_move(*uid).is_err())
+        {
+            return one_at_a_time(self);
+        }
+        let placed = self.apply(|state| {
+            let mut refused = Vec::new();
+            for (uid, transform) in moves {
+                let placements = state
+                    .occurrence_move(*uid, *transform)
+                    .and_then(|(_, placements)| state.straight_placements(placements));
+                match placements {
+                    Ok(placements) => state.set_placements(&placements),
+                    Err(e) => refused.push((*uid, e)),
+                }
+            }
+            // (None placed: no step; one at a time says why for each.)
+            if refused.len() == moves.len() {
+                return Err(refused.swap_remove(0).1);
+            }
+            let count = moves.len() - refused.len();
+            Ok((format!("Move {count} occurrences"), refused))
+        });
+        match placed {
+            Ok(refused) => refused,
+            Err(_) => one_at_a_time(self),
+        }
     }
 
     /// Adds a `capture_position` feature at the marker that puts the
@@ -1207,6 +1511,7 @@ impl<K: Kernel> Document<K> {
                 .occurrence_mut(copy)
                 .expect("placed")
                 .flexible = source.flexible.clone();
+            state.record_timeline_entry(state.marker, TimelineEntryKind::Paste, copy);
             let label = format!("Paste {}", state.assembly.occurrence_name(copy));
             Ok((label, copy))
         })
@@ -1216,11 +1521,32 @@ impl<K: Kernel> Document<K> {
     /// component, with its features and the components placed in it,
     /// placed in the active component. A component whose bodies come from
     /// outside its own features (Component from Bodies, a linked file) is
-    /// copied as its bodies. Returns the component and its occurrence.
+    /// copied as its bodies, with its stored properties and theirs.
+    /// Returns the component and its occurrence.
     pub fn paste_new(
         &mut self,
         uid: OccurrenceUid,
         transform: Option<Transform>,
+    ) -> Result<(ComponentUid, OccurrenceUid), ModelError> {
+        self.paste_new_as(uid, transform, true)
+    }
+
+    /// [`Document::paste_new`] as a step of a command the timeline shows
+    /// already (a BUILD mount of a copy): without an entry of its own there
+    /// (mitcad#6671).
+    pub fn paste_new_within(
+        &mut self,
+        uid: OccurrenceUid,
+        transform: Option<Transform>,
+    ) -> Result<(ComponentUid, OccurrenceUid), ModelError> {
+        self.paste_new_as(uid, transform, false)
+    }
+
+    fn paste_new_as(
+        &mut self,
+        uid: OccurrenceUid,
+        transform: Option<Transform>,
+        recorded: bool,
     ) -> Result<(ComponentUid, OccurrenceUid), ModelError> {
         let source = self.state.require_occurrence(uid)?;
         let transform =
@@ -1247,56 +1573,40 @@ impl<K: Kernel> Document<K> {
         } else {
             None
         };
-        let source_state = self.state.clone();
+        // (The copy has no link that gives it the masses.)
+        let own = self.unlinked().owned();
+        let source_state: &DocState = &own.state;
         let mut source_path = crate::links::first_path(&source_state.assembly, source.parent, None)
             .map_err(invalid)?;
         source_path.push(uid);
-        self.apply(|state| {
+        let (made, left_out) = self.apply(|state| {
+            // Where its features go: its entry is right before them.
+            let position = state.marker;
             let name = state.free_component_name(&def.name);
-            let (made, occurrence) = match (snapshot, made_by) {
+            let (made, occurrence, left_out) = match (snapshot, made_by) {
                 (Some(snapshot), _) => {
                     let made = state.assembly.create(Some(&name), None);
                     // The copy keeps the policy (mitcad#220).
                     state.assembly.set_policy(made, def.policy);
-                    if !snapshot.bodies.is_empty() {
-                        let base = BaseDef {
-                            source: Some(format!("copy of {}", def.name)),
-                            ..BaseDef::new(snapshot.bodies)
-                        };
-                        let added = state.add_feature_in(&FeatureDef::Base(base), None, made)?;
-                        for (i, attributes) in snapshot.attributes.into_iter().enumerate() {
-                            let index = u32::try_from(i)
-                                .map_err(|_| invalid("too many snapshot bodies"))?;
-                            let mut body = attributes.body;
-                            body.face_appearances = attributes
-                                .faces
-                                .into_iter()
-                                .map(|(index, appearance)| {
-                                    let face = FaceName::new(
-                                        added.uid,
-                                        "import",
-                                        Some(RoleKey::Index(index)),
-                                    );
-                                    (face.to_string(), appearance)
-                                })
-                                .collect();
-                            // The print bed face by its new name (mitcad#731).
-                            body.print_bed_face = attributes.bed.map(|index| {
-                                FaceName::new(added.uid, "import", Some(RoleKey::Index(index)))
-                                    .to_string()
-                            });
-                            if !body.is_default() {
-                                state
-                                    .body_attributes
-                                    .insert(BodyUid::new(added.uid, index), body);
-                            }
-                        }
+                    // And the stored properties, its bodies' on the bodies
+                    // that stand for them (mitcad#6739).
+                    state.repeat_properties(
+                        PropertyOwner::Component(component),
+                        PropertyOwner::Component(made),
+                    );
+                    let copies = state.add_snapshot(snapshot, &def.name, made)?;
+                    // The copy of a part converted to features keeps its
+                    // cut list row and stock (mitcad#6743).
+                    if let Some(copy) = state.assembly.component_mut(made) {
+                        copy.listed = def.listed.clone();
                     }
                     // The components placed in it are shared.
+                    let mut inside = BTreeMap::new();
                     let children: Vec<Occurrence> =
                         source_state.assembly.children(component).cloned().collect();
                     for child in children {
                         let copy = state.assembly.place(child.component, made, child.transform);
+                        inside.insert(child.uid, copy);
                         let o = state.assembly.occurrence_mut(copy).expect("placed");
                         o.grounded = child.grounded;
                         o.visible = child.visible;
@@ -1304,9 +1614,26 @@ impl<K: Kernel> Document<K> {
                         // Of the same component: its own joint values as
                         // they are (mitcad#1805).
                         o.flexible = child.flexible.clone();
+                        // And its own property values (mitcad#6739).
+                        state.repeat_properties(
+                            PropertyOwner::Occurrence(child.uid),
+                            PropertyOwner::Occurrence(copy),
+                        );
                     }
                     let occurrence = state.assembly.place(made, parent, transform);
-                    (made, occurrence)
+                    state.keep_component_choices(component, made);
+                    // Its bodies' names and the masses set (mitcad#6935).
+                    let path =
+                        crate::links::first_path(&state.assembly, made, None).map_err(invalid)?;
+                    state.keep_body_choices(
+                        source_state,
+                        &copies,
+                        (component, made),
+                        &source_path,
+                        &path,
+                        &inside,
+                    );
+                    (made, occurrence, own.left_out(|c| c == component))
                 }
                 (None, maker) => {
                     // The feature that made it is copied too, in its own
@@ -1314,7 +1641,7 @@ impl<K: Kernel> Document<K> {
                     let made = state.assembly.create(Some(&name), None);
                     let occurrence = state.assembly.place(made, parent, transform);
                     let (_, copied) = state.copy_component_mapped(
-                        &source_state,
+                        source_state,
                         &source_path,
                         made,
                         maker.map(|(feature, _)| feature),
@@ -1333,26 +1660,39 @@ impl<K: Kernel> Document<K> {
                             }),
                         );
                     }
-                    (made, occurrence)
+                    let left_out = own.left_out_of(component, &copied, &state.assembly);
+                    (made, occurrence, left_out)
                 }
             };
+            if recorded {
+                state.record_timeline_entry(position, TimelineEntryKind::PasteNew, occurrence);
+            }
             let label = format!("Paste New {}", state.assembly.name(made));
-            Ok((label, (made, occurrence)))
-        })
+            Ok((label, ((made, occurrence), left_out)))
+        })?;
+        self.link_messages.extend(left_out.lines());
+        Ok(made)
     }
 
     /// A component's bodies at the marker with their attributes. The base
     /// feature gives faces new import names, so resolve current overrides
     /// to the B-rep's face order before their old names are lost.
-    fn component_snapshot(&self, component: ComponentUid) -> Result<ComponentSnapshot, ModelError> {
+    pub(super) fn component_snapshot(
+        &self,
+        component: ComponentUid,
+    ) -> Result<ComponentSnapshot, ModelError> {
         let source = self.component_bodies(component);
         let map_faces = source.iter().any(|uid| {
             let attributes = self.body_attributes(*uid);
-            !attributes.face_appearances.is_empty() || attributes.print_bed_face.is_some()
+            !attributes.face_appearances.is_empty()
+                || !attributes.face_appearance_exprs.is_empty()
+                || attributes.print_bed_face.is_some()
+                || self.print_appearance(*uid).is_some()
         });
         let mut bodies = Vec::with_capacity(source.len());
         let mut attributes = Vec::with_capacity(source.len());
         let mut first_face = 0u32;
+        let walls = OwnNames::of(self.cut_walls());
         for uid in source {
             let Some(shape) = self.body_shape(uid) else {
                 continue;
@@ -1360,7 +1700,12 @@ impl<K: Kernel> Document<K> {
             // A copy's material and look from its source stay (mitcad#3103).
             let mut body = self.body_attributes_made_own(uid);
             let mut mapped = BTreeMap::new();
+            let mut materials = BTreeMap::new();
+            let mut exprs = BTreeMap::new();
             let mut bed = None;
+            let print = self
+                .placed_print_appearance(uid)
+                .map(|print| (first_face, print));
             if map_faces {
                 let faces = self.kernel().faces(shape).map_err(|e| {
                     invalid(format!(
@@ -1377,21 +1722,32 @@ impl<K: Kernel> Document<K> {
                             .collect()
                     })
                     .collect();
-                for (reference, appearance) in &body.face_appearances {
-                    let reference =
-                        FaceName::from_str(reference).map_err(|e| invalid(e.to_string()))?;
-                    let resolved: BTreeSet<String> =
-                        faces_named(&names, &reference).into_iter().collect();
-                    for (i, names) in names.iter().enumerate() {
-                        if names
-                            .iter()
-                            .any(|name| resolved.contains(&name.to_string()))
-                        {
-                            let index = u32::try_from(i)
-                                .ok()
-                                .and_then(|i| first_face.checked_add(i))
-                                .ok_or_else(|| invalid("too many snapshot faces"))?;
-                            mapped.insert(index, appearance.clone());
+                let here = walls.on(uid);
+                let finder = FaceFinder::new(&names, &here);
+                // The faces' appearances, their filament materials
+                // (mitcad#5758) and the expressions they follow
+                // (mitcad#6473), by face index.
+                for (assigned, into) in [
+                    (&body.face_appearances, &mut mapped),
+                    (&body.face_materials, &mut materials),
+                    (&body.face_appearance_exprs, &mut exprs),
+                ] {
+                    for (reference, value) in assigned {
+                        let reference =
+                            FaceName::from_str(reference).map_err(|e| invalid(e.to_string()))?;
+                        let resolved: BTreeSet<String> =
+                            faces_named(&finder, &reference).into_iter().collect();
+                        for (i, names) in names.iter().enumerate() {
+                            if names
+                                .iter()
+                                .any(|name| resolved.contains(&name.to_string()))
+                            {
+                                let index = u32::try_from(i)
+                                    .ok()
+                                    .and_then(|i| first_face.checked_add(i))
+                                    .ok_or_else(|| invalid("too many snapshot faces"))?;
+                                into.insert(index, value.clone());
+                            }
                         }
                     }
                 }
@@ -1402,7 +1758,7 @@ impl<K: Kernel> Document<K> {
                     .and_then(|face| FaceName::from_str(face).ok())
                 {
                     let resolved: BTreeSet<String> =
-                        faces_named(&names, &reference).into_iter().collect();
+                        faces_named(&finder, &reference).into_iter().collect();
                     bed = names
                         .iter()
                         .position(|names| {
@@ -1419,11 +1775,18 @@ impl<K: Kernel> Document<K> {
                     .ok_or_else(|| invalid("too many snapshot faces"))?;
             }
             body.face_appearances.clear();
+            body.face_materials.clear();
+            body.face_appearance_exprs.clear();
             body.print_bed_face = None;
+            body.print_appearance = None;
             attributes.push(SnapshotAttributes {
+                source: uid,
                 body,
                 faces: mapped,
                 bed,
+                materials,
+                exprs,
+                print,
             });
             bodies.push(ImportBody {
                 name: Some(self.body_name(uid)),
@@ -1433,10 +1796,10 @@ impl<K: Kernel> Document<K> {
                 face_names: Vec::new(),
             });
         }
-        Ok(ComponentSnapshot {
-            bodies: self.base_bodies(&bodies)?,
-            attributes,
-        })
+        let mut bodies = self.base_bodies(&bodies)?;
+        self.keep_references(&mut bodies, attributes.iter().map(|a| a.source));
+        super::wing_structures::leave_lone_wings(&mut bodies);
+        Ok(ComponentSnapshot { bodies, attributes })
     }
 
     /// Deletes an occurrence. The last occurrence of a component takes the
@@ -1444,68 +1807,17 @@ impl<K: Kernel> Document<K> {
     /// depends on them and the components only it contained. What the
     /// joints that go with it placed stays where it is (mitcad#1811; a free
     /// part of a flexible occurrence as that occurrence's own placement of
-    /// it, mitcad#2017). Returns the deleted features.
+    /// it, mitcad#2017), with what other joints and rigid groups join to it
+    /// (mitcad#7950). The copy of a Mirror of components that is an
+    /// occurrence of its mirrored component (mitcad#5521) deletes that
+    /// component instead, for good (mitcad#5590): the copy stays, an
+    /// occurrence of the source again. Returns the deleted features.
     pub fn delete_occurrence(&mut self, uid: OccurrenceUid) -> Result<Vec<FeatureUid>, ModelError> {
-        let occurrence = self.state.require_occurrence(uid)?;
-        if occurrence.pattern.is_some() {
-            return Err(invalid(
-                "edit or delete the Pattern at Points feature to remove its copies",
-            ));
-        }
-        self.state.editable(occurrence.parent)?;
         // What a joint placed on it stays where it is when the joint goes
-        // with it (mitcad#1811): the sides of every joint, where they are
-        // now.
-        let sides: BTreeMap<FeatureUid, Vec<OccurrenceUid>> = self
-            .state
-            .features
-            .iter()
-            .map(|f| (f.uid, joint_sides(&f.def)))
-            .filter(|(_, s)| !s.is_empty())
-            .collect();
-        let held = self.held_placements(sides.values().flatten().copied());
-        // And the free parts of flexible occurrences they placed
-        // (mitcad#2017).
-        let held_free: BTreeMap<FeatureUid, Vec<super::HeldFreePart>> = self
-            .state
-            .features
-            .iter()
-            .map(|f| (f.uid, self.held_free_parts(joint_paths(&f.def))))
-            .filter(|(_, h)| !h.is_empty())
-            .collect();
-        self.apply(|state| {
-            let name = state.assembly.occurrence_name(uid);
-            state.assembly.occurrences.retain(|o| o.uid != uid);
-            let last = state
-                .assembly
-                .occurrences_of(occurrence.component)
-                .next()
-                .is_none();
-            let mut deleted = if last {
-                state.delete_components(BTreeSet::from([occurrence.component]))
-            } else {
-                Vec::new()
-            };
-            // Joints and rigid groups of the occurrences that went go too
-            // (mitcad#55), with what depends on them.
-            let mut orphans = crate::joints::orphaned(state);
-            if !orphans.is_empty() {
-                orphans.extend(state.dependents(&orphans));
-                deleted.extend(state.remove_features(&orphans));
-            }
-            let freed = deleted
-                .iter()
-                .filter_map(|f| sides.get(f))
-                .flatten()
-                .copied();
-            state.hold_placements(freed, &held);
-            for f in &deleted {
-                if let Some(free) = held_free.get(f) {
-                    state.hold_free_parts(free);
-                }
-            }
-            // Cut scopes no longer leave the occurrence alone (mitcad#1236).
-            state.drop_gone_exclusions();
+        // with it (mitcad#1811). The edit itself: `delete_set.rs`.
+        let held = self.held_sides();
+        self.apply_deletion(|state| {
+            let (name, deleted) = state.delete_occurrence_in(uid, &held)?;
             Ok((format!("Delete {name}"), deleted))
         })
     }
@@ -1611,13 +1923,66 @@ impl<K: Kernel> Document<K> {
     }
 
     /// [`Document::insert_component`], with the mount frames the new
-    /// component has and the joint a mount placement made (mitcad#525).
+    /// component has and the joint a mount placement made (mitcad#525); in
+    /// the size its hole's diameter chooses when the placement asks for it
+    /// (mitcad#6398).
     pub fn insert_file(
         &mut self,
         path: &str,
         options: &InsertOptions,
     ) -> Result<super::mounts::Inserted, ModelError> {
-        let inserted = self.insert_file_reusing(path, options, true)?;
+        // A ring or a key on its groove follows its size (mitcad#6397).
+        let source = super::mounts::MountSource::File {
+            path,
+            base: options.base.as_deref(),
+        };
+        let bound = self.bound_to_groove(source, options)?;
+        let options = bound.as_ref().unwrap_or(options);
+        let (SizeChoice { size, problem }, taken) = match &options.mount {
+            Some(mount) => {
+                let none = BTreeMap::new();
+                let given = super::mounts::MountOptions {
+                    parameters: options.parameters.as_ref().unwrap_or(&none),
+                    config: options.config.as_deref(),
+                };
+                // Its frame that fits, when asked for (mitcad#7310).
+                let taken = self.choose_frame(source, Some(given), mount)?;
+                (
+                    self.size_of_taken(source, Some(given), &taken)?,
+                    Some(taken),
+                )
+            }
+            None => (SizeChoice::default(), None),
+        };
+        let (mount, chosen) = taken.map_or((None, None), |t| (Some(t.mount), t.chosen));
+        let options = &InsertOptions {
+            mount,
+            ..options.clone()
+        };
+        let mut inserted = match size {
+            Some(size) => {
+                // Without a row or options asked for, the design is linked
+                // as it is when that is the size.
+                let plain = size.config.is_none()
+                    && options.parameters.is_none()
+                    && size.parameters.as_ref().is_none_or(BTreeMap::is_empty);
+                let sized = InsertOptions {
+                    parameters: if plain { None } else { size.parameters.clone() },
+                    config: size.config.clone(),
+                    ..options.clone()
+                };
+                let mut inserted = self.insert_file_reusing(path, &sized, true)?;
+                if let Some(plan) = &mut inserted.plan {
+                    plan.size = Some(size);
+                }
+                inserted
+            }
+            None => self.insert_file_reusing(path, options, true)?,
+        };
+        if let Some(plan) = &mut inserted.plan {
+            plan.size_problem = problem;
+            plan.chosen = chosen;
+        }
         // Its origins hidden when asked (mitcad#3997), in the insert's step.
         if options.show_origins == Some(false) {
             self.set_inserted_origins(&inserted.made(), false);
@@ -1628,8 +1993,21 @@ impl<K: Kernel> Document<K> {
     /// [`Document::insert_file`]; with options, `reuse` places another
     /// occurrence of a component of the same file in the same option
     /// values when the design has one (mitcad#2691, `component_reuse.rs`)
-    /// instead of making a new one. Replace Component makes its own.
+    /// instead of making a new one. Replace Component makes its own. An
+    /// insert that fails after its first step (a copy of chosen parts) is
+    /// taken back as a whole (mitcad#6778).
     pub(super) fn insert_file_reusing(
+        &mut self,
+        path: &str,
+        options: &InsertOptions,
+        reuse: bool,
+    ) -> Result<super::mounts::Inserted, ModelError> {
+        self.taken_back_if_failed(|doc| doc.insert_file_steps(path, options, reuse))
+    }
+
+    /// The steps of [`Document::insert_file_reusing`], which takes back
+    /// what a failure leaves.
+    fn insert_file_steps(
         &mut self,
         path: &str,
         options: &InsertOptions,
@@ -1664,18 +2042,26 @@ impl<K: Kernel> Document<K> {
             .map_err(|e| invalid(format!("cannot read {path}: {e}")))?;
         let (source, _) = crate::file::load_state_at(&text, &resolved)
             .map_err(|e| invalid(format!("{path}: {e}")))?;
-        let stem = Path::new(path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Inserted")
-            .to_owned();
-        let wanted = options.name.clone().unwrap_or(stem);
-        if options.parts.is_some() && !options.link {
-            return Err(invalid(
-                "only a linked design takes chosen parts; a copy takes the whole design",
-            ));
-        }
+        // Linked, named after the design (mitcad#7917); a copy after its
+        // file.
+        let named = DesignName::of(&source, path);
+        let wanted = options.name.clone().unwrap_or_else(|| {
+            if options.link {
+                named.base.clone()
+            } else {
+                file_stem(path)
+            }
+        });
+        // A copy of chosen parts only (mitcad#4094, `copy_parts.rs`): what
+        // to take out of the whole copy, worked out before anything
+        // changes.
+        let parts_copy = match (&options.parts, options.link) {
+            (Some(input), false) => Some(super::copy_parts::plan(&source, input)?),
+            _ => None,
+        };
+        let depth = self.undo_depth();
+        let start = parts_copy.is_some().then(|| self.command_start());
+        let mut copied_map: Option<ComponentCopy> = None;
         // A design whose root holds nothing of its own and one component
         // (a new design's shape) comes in as that component, copied or
         // linked whole (mitcad#2429, GitHub mitcad/Mitcad#618).
@@ -1696,6 +2082,13 @@ impl<K: Kernel> Document<K> {
         let mut references = if options.link && options.parts.is_none() {
             match self.bodyless_read(&source, path, single.as_ref())? {
                 Some(read) => Some(read),
+                // A Drawing Only design (mitcad#5815): linked as one
+                // without bodies with nothing to show, for its drawings and
+                // purchased items; an ordinary empty design is refused as
+                // before.
+                None if super::drawing_only::drawing_only_source(&source) => {
+                    Some(Default::default())
+                }
                 None => {
                     let origin = CopySource::Document(resolved.parent());
                     self.mixed_read(&source, path, single.as_ref(), &origin)?
@@ -1730,7 +2123,9 @@ impl<K: Kernel> Document<K> {
             let mut read = self.design_tree(&source, path, &origin, None, None, single.as_ref())?;
             let bodies = std::mem::take(&mut read.root);
             let looks = std::mem::take(&mut read.root_looks);
-            let mounts = std::mem::take(&mut read.mounts);
+            // Kept in the read too: the frames of its parts ride on the
+            // components built for them (mitcad#4955).
+            let mounts = read.mounts.clone();
             tree = Some(read);
             (Some((bodies, looks)), mounts)
         } else if options.link {
@@ -1740,7 +2135,7 @@ impl<K: Kernel> Document<K> {
             let (bodies, mounts, looks) = self.design_parts_looked(&source, path, &origin)?;
             (Some((bodies, looks)), mounts)
         } else if options.mount.is_some() {
-            let mounts = self.design_mounts(&source)?;
+            let mounts = self.design_mounts(&source, path)?;
             // In the coordinates of the one component copied (mitcad#2429).
             let mounts = match &single {
                 Some(top) => super::link_tree::mounts_in_top(top, mounts),
@@ -1749,6 +2144,12 @@ impl<K: Kernel> Document<K> {
             (None, mounts)
         } else {
             (None, Vec::new())
+        };
+        // What failed in it (mitcad#7200, mitcad#7658).
+        let failures = if options.link {
+            self.take_link_failures(chosen.as_deref())
+        } else {
+            None
         };
         let listed = super::mounts::listed_mounts(&source);
         let plan = match &options.mount {
@@ -1768,12 +2169,45 @@ impl<K: Kernel> Document<K> {
         // root's (and its one component's, mitcad#2429), its components
         // keeping theirs (`copy_component_mapped`). Linked with its
         // components, `build_link_tree` gives them; chosen parts list none.
-        let purchased = if !options.link {
-            Some(source.inserted_purchased_rows(single.map_or(ComponentUid::ROOT, |t| t.component)))
+        // The design's flow data go the same way (mitcad#7193).
+        let given = if !options.link {
+            Some(source.inserted_facts(single.map_or(ComponentUid::ROOT, |t| t.component)))
         } else if tree.is_none() && chosen.is_none() {
-            Some(source.all_purchased_rows())
+            Some(source.whole_facts())
         } else {
             None
+        };
+        // Linked, the stored properties of its root, or of its one
+        // component (mitcad#4504); chosen parts take none.
+        let linked_properties = (options.link && options.parts.is_none()).then(|| {
+            super::linked_properties::design_properties(
+                &source,
+                single.as_ref().map_or(ComponentUid::ROOT, |t| t.component),
+            )
+        });
+        // Linked as a skeleton, its user parameters (mitcad#6566).
+        let mut linked_parameters = references
+            .is_some()
+            .then(|| super::linked_parameters::design_parameters(&source, &text));
+        let mut parameter_lines = Vec::new();
+        // The overlaps it accepts (mitcad#7242).
+        let overlaps = if options.link {
+            source.overlaps_for_links()
+        } else {
+            Vec::new()
+        };
+        // And its mass overrides (mitcad#8185).
+        let masses = if options.link {
+            self.masses_to_link(&source, path, tree.is_none())?
+        } else {
+            Vec::new()
+        };
+        // A copy has them as its own: what it links is copied without the
+        // link.
+        let own = if options.link {
+            None
+        } else {
+            Some(self.unlinked_source(&source, path)?)
         };
         let label = format!("Insert {}", file_label(path));
         // Read again from where it was read while the design has no folder
@@ -1782,7 +2216,11 @@ impl<K: Kernel> Document<K> {
             let recorded = recorded_link_path(path, &resolved, options.base.as_deref());
             self.remember_link_folder(&recorded, options.base.as_deref());
         }
-        self.apply(|state| {
+        let step = label.clone();
+        let drawings_before = self.state.drawings.len();
+        let folder = options.base.clone().or_else(|| self.source_directory());
+        let inserted = self.apply(|state| {
+            let position = state.marker;
             let name = match &options.name {
                 Some(name) => {
                     state.check_component_name(name, ComponentUid(u32::MAX))?;
@@ -1819,44 +2257,68 @@ impl<K: Kernel> Document<K> {
                         Some(read) => Some(state.add_link_references(made, read)?),
                         None => None,
                     };
-                    let frames = super::mounts::add_linked_mounts(state, made, &mounts)?;
+                    let mut frames = super::mounts::add_linked_mounts(state, made, &mounts)?;
                     let tree = match &tree {
                         Some(read) => Some(state.build_link_tree(made, read, &file_label(path))?),
                         None => None,
                     };
+                    // Frames of the design's parts ride on them (mitcad#4955).
+                    super::mounts::frame_paths(state, made, &mut frames);
                     state.assembly.component_mut(made).expect("made").link = Some(ExternalLink {
                         path: recorded_link_path(path, &resolved, options.base.as_deref()),
-                        digest: digest(&text),
+                        digest: design_digest(&text),
                         feature: added.uid,
                         envelope: None,
                         frames: Vec::new(),
                         // Its bodies took what the design gives them
                         // (mitcad#1921).
                         looks: true,
+                        grain: true,
                         given: Vec::new(),
                         parts: chosen,
                         unlinked: Vec::new(),
                         tree,
                         board: None,
                         references,
+                        policy: true,
+                        overlaps,
+                        masses,
+                        failures: failures.unwrap_or_default(),
+                        naming: Some(named.naming(options.name.is_some(), &wanted)),
                     });
+                    if let Some(given) = linked_parameters.take() {
+                        parameter_lines = state.take_linked_parameters(vec![(made, given)])?;
+                    }
                     frames
                 }
                 None => {
                     // The design's root, or its one component (mitcad#2429).
                     let from: Vec<OccurrenceUid> = single.iter().map(|t| t.occurrence).collect();
                     let (_, copy) = state.copy_component_mapped(
-                        &source,
+                        own.as_ref().map_or(&source, |own| &*own.state),
                         &from,
                         made,
                         None,
                         CopySource::Document(resolved.parent()),
                     )?;
-                    super::mounts::copied_mounts(state, made, &listed, &copy)
+                    state.record_linked_views(drawings_before, folder.as_deref());
+                    let frames = super::mounts::copied_mounts(state, made, &listed, &copy);
+                    // Chosen parts of the copy are kept from it next
+                    // (mitcad#4094), and what it leaves out is said.
+                    copied_map = Some(copy);
+                    frames
                 }
             };
-            if let Some(rows) = &purchased {
-                state.assembly.component_mut(made).expect("made").purchased = rows.clone();
+            if let Some(given) = &given {
+                let component = state.assembly.component_mut(made).expect("made");
+                if options.link {
+                    component.take_given(given.clone());
+                } else {
+                    component.take_given_copy(given.clone());
+                }
+            }
+            if let Some(groups) = &linked_properties {
+                state.follow_source_properties(made, groups, crate::properties::Source::Linked);
             }
             // Linked with a mechanism that can move: Flexible (mitcad#3608).
             if options.link {
@@ -1868,6 +2330,14 @@ impl<K: Kernel> Document<K> {
                 )?),
                 None => None,
             };
+            // A mount shows as its joint (mitcad#6671).
+            if joint.is_none() {
+                state.record_inserted_copy(
+                    position,
+                    TimelineEntryKind::InsertComponent,
+                    occurrence,
+                );
+            }
             let inserted = super::mounts::Inserted {
                 component: made,
                 occurrence,
@@ -1879,8 +2349,37 @@ impl<K: Kernel> Document<K> {
                 reused: false,
                 others: Vec::new(),
             };
-            Ok((label, inserted))
-        })
+            Ok((step, inserted))
+        })?;
+        // The files of the copied linked views too are read from where they
+        // were recorded while the design has no folder (mitcad#6487).
+        let sources: Vec<String> = self.state.drawings[drawings_before..]
+            .iter()
+            .flat_map(|d| d.sheets.iter())
+            .flat_map(|s| s.linked.iter())
+            .map(|l| l.source.clone())
+            .collect();
+        for source in &sources {
+            self.remember_link_folder(source, options.base.as_deref());
+        }
+        // Only the chosen parts of a copy stay (mitcad#4094), in the
+        // insert's undo step.
+        if let Some(copy) = &copied_map {
+            let mut left_out = copy.kept.left_out;
+            if let (Some(plan), Some(start)) = (&parts_copy, start) {
+                let more = self.keep_copied_parts(plan, &inserted, copy, depth, &label, start)?;
+                left_out = left_out.and(more);
+            }
+            if let Some(own) = &own {
+                let from = single.map_or(ComponentUid::ROOT, |top| top.component);
+                left_out = left_out.and(own.left_out_of(from, copy, &self.state.assembly));
+            }
+            self.link_messages.extend(left_out.lines());
+        }
+        // The parameters named otherwise here (mitcad#6566).
+        self.link_messages.extend(parameter_lines);
+        self.say_failures(inserted.component);
+        Ok(inserted)
     }
 
     /// Copies another document's design (its root component with its
@@ -1913,7 +2412,10 @@ impl<K: Kernel> Document<K> {
         check_transform(&transform)?;
         self.state.editable(parent)?;
         let directory = source.source_directory();
-        let source = &source.state;
+        let own = source.unlinked();
+        let source: &DocState = &own.state;
+        let drawings_before = self.state.drawings.len();
+        let folder = self.source_directory();
         self.apply(|state| {
             let name = name
                 .filter(|n| !n.trim().is_empty())
@@ -1927,6 +2429,7 @@ impl<K: Kernel> Document<K> {
                 None,
                 CopySource::Document(directory.as_deref()),
             )?;
+            state.record_linked_views(drawings_before, folder.as_deref());
             let label = format!("Copy into {}", state.assembly.name(made));
             Ok((label, (made, occurrence, copy)))
         })
@@ -1940,6 +2443,11 @@ impl<K: Kernel> Document<K> {
     /// it `name` (made unique). Returns the copied occurrences and
     /// features, each of the source's with its copy (a body of the source
     /// `F5.b0` is the copy's `F<copy of 5>.b0`). The active component stays.
+    ///
+    /// A feature whose inputs are the source's takes the source's result
+    /// under its own names instead of being evaluated again (mitcad#6081,
+    /// `recompute/copied.rs`), while the source has it (a design kept for
+    /// its copies does, [`Document::keep_for_copies`]).
     pub fn fill_component_copy(
         &mut self,
         source: &Document<K>,
@@ -1959,8 +2467,12 @@ impl<K: Kernel> Document<K> {
             )));
         }
         let directory = source.source_directory();
-        let source = &source.state;
-        self.apply(|state| {
+        let results = source.results_for_copies();
+        let own = source.unlinked();
+        let source: &DocState = &own.state;
+        let drawings_before = self.state.drawings.len();
+        let folder = self.source_directory();
+        self.apply_taking(results, |state, maps| {
             if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
                 let name = state.free_component_name(name);
                 if let Some(c) = state.assembly.component_mut(into) {
@@ -1974,9 +2486,12 @@ impl<K: Kernel> Document<K> {
                 None,
                 CopySource::Document(directory.as_deref()),
             )?;
+            state.record_linked_views(drawings_before, folder.as_deref());
+            state.note_copied(source, into, &copy, maps);
             let label = format!("Copy into {}", state.assembly.name(into));
-            Ok((label, copy))
+            Ok((label, ((), copy)))
         })
+        .map(|((), copy)| copy)
     }
 
     /// The visible bodies of another design, placed in its coordinates,
@@ -1993,8 +2508,13 @@ impl<K: Kernel> Document<K> {
         ),
         ModelError,
     > {
-        let (bodies, mounts) = self.design_shapes(source, path)?;
-        Ok((self.base_bodies(&bodies)?, mounts))
+        let shapes = self.design_shapes_chosen(source, path, None, None)?;
+        if shapes.bodies.is_empty() {
+            return Err(invalid(format!("{path} has no bodies to show")));
+        }
+        let mut bodies = self.base_bodies(&shapes.bodies)?;
+        super::wing_structures::mark_wings(&mut bodies, shapes.wings);
+        Ok((bodies, shapes.mounts))
     }
 
     /// [`Document::design_parts`] with what the design gives each body
@@ -2006,19 +2526,34 @@ impl<K: Kernel> Document<K> {
         path: &str,
         origin: &CopySource<'_>,
     ) -> Result<LookedParts, ModelError> {
-        let shapes = self.design_shapes_chosen(source, path, Some(origin), None)?;
-        if shapes.bodies.is_empty() {
+        let parts = self.design_parts_if_any(source, path, origin)?;
+        if parts.0.is_empty() {
             return Err(invalid(format!("{path} has no bodies to show")));
         }
+        Ok(parts)
+    }
+
+    /// [`Document::design_parts_looked`] of a design that may show no body
+    /// (mitcad#6191: a link that holds none yet, read again); no bodies is
+    /// not an error here.
+    pub(super) fn design_parts_if_any(
+        &self,
+        source: &DocState,
+        path: &str,
+        origin: &CopySource<'_>,
+    ) -> Result<LookedParts, ModelError> {
+        let shapes = self.design_shapes_chosen(source, path, Some(origin), None)?;
         let mut bodies = self.base_bodies(&shapes.bodies)?;
         // Each records where its faces come from (mitcad#3643).
         super::linked_faces::give_sources(&mut bodies, shapes.sources);
+        super::wing_structures::mark_wings(&mut bodies, shapes.wings);
         Ok((bodies, shapes.mounts, shapes.looks))
     }
 
     /// The visible bodies of another design as shapes placed in its
     /// coordinates, and its mount frames (mitcad#525).
-    pub(super) fn design_shapes(
+    #[doc(hidden)]
+    pub fn design_shapes(
         &self,
         source: &DocState,
         path: &str,
@@ -2055,18 +2590,20 @@ impl<K: Kernel> Document<K> {
     ) -> Result<super::link_parts::ChosenShapes<K::Shape>, ModelError> {
         let kernel = &self.kernel;
         // A cancel (P7) stops this too.
-        let monitor = self.monitor.as_ref();
-        let result = recompute(kernel, source, &mut Cache::default(), monitor)?;
+        let result = self.recompute_linked(source, path)?;
         let mut mounts = super::mounts::evaluated_mounts(source, &result);
         super::mounts::measure_feet(kernel, source, &result, &mut mounts);
         let names = super::display_names(source, &result);
+        // With the materials its Wing Structures give (mitcad#7196).
+        let with_materials = super::wing_structures::with_materials(source, &result);
+        let source: &DocState = &with_materials;
         // What its copies were made from, for their looks (mitcad#3623).
         let made = if origin.is_some() {
             super::made_from::made_from_map(&result)
         } else {
             std::collections::BTreeMap::new()
         };
-        let a = source.assembly.at_placements(&result.placements);
+        let a = source.placed_assembly(&result.placements);
         let placement = |o: OccurrenceUid| {
             result
                 .placements
@@ -2074,25 +2611,47 @@ impl<K: Kernel> Document<K> {
                 .copied()
                 .unwrap_or(Transform::IDENTITY)
         };
-        let owned = |c: ComponentUid| {
-            result
-                .owners
-                .iter()
-                .filter(|(_, owner)| **owner == c)
-                .map(|(b, _)| *b)
-                .collect::<Vec<_>>()
-        };
+        let owned = |c: ComponentUid| result.bodies_of(c);
         let mut bodies = Vec::new();
         let mut looks = Vec::new();
         let mut part_of = Vec::new();
         // Where each body comes from, its faces by their names there
         // (mitcad#3643), for a link read with what the design gives it.
         let mut sources = Vec::new();
+        // And its cosmetic threads (mitcad#6575).
+        let threads = if origin.is_some() {
+            self.design_threads(source, &result)
+        } else {
+            super::BodyThreads::default()
+        };
+        // And how the bodies with an accepted overlap lie (mitcad#7242).
+        let accepted = source.overlap_bodies();
         let root_bodies = owned(ComponentUid::ROOT);
+        // The root's bodies whose features failed (mitcad#7200): the design
+        // has them still. One it hides brings nothing, as any hidden body.
+        let unbuilt = if chosen.is_some() {
+            super::unbuilt_bodies::unbuilt_root_bodies(source, &result)
+        } else {
+            BTreeMap::new()
+        };
+        let unbuilt_of = |p: &crate::assembly::LinkPart| {
+            p.body
+                .filter(|_| p.occurrence.is_empty())
+                .and_then(|body| unbuilt.get(&body))
+        };
         let found: Vec<bool> = chosen.map_or_else(Vec::new, |parts| {
             parts
                 .iter()
-                .map(|p| super::link_parts::part_in(&source.assembly, &root_bodies, p))
+                .map(|p| {
+                    super::link_parts::part_in(&source.assembly, &root_bodies, p)
+                        || unbuilt_of(p).is_some_and(|root| !root.shown)
+                })
+                .collect()
+        });
+        let failed: Vec<bool> = chosen.map_or_else(Vec::new, |parts| {
+            parts
+                .iter()
+                .map(|p| unbuilt_of(p).is_some_and(|root| root.shown))
                 .collect()
         });
         let part_names: Vec<String> = chosen.map_or_else(Vec::new, |parts| {
@@ -2100,14 +2659,22 @@ impl<K: Kernel> Document<K> {
                 .iter()
                 .zip(&found)
                 .map(|(p, found)| match (found, p.body, p.occurrence.last()) {
-                    (false, _, _) => p.name.clone(),
-                    (true, Some(body), _) => names.get(&body).cloned().unwrap_or_default(),
+                    (false, _, _) => {
+                        unbuilt_of(p).map_or_else(|| p.name.clone(), |root| root.name.clone())
+                    }
+                    (true, Some(body), _) => names
+                        .get(&body)
+                        .or_else(|| unbuilt_of(p).map(|root| &root.name))
+                        .cloned()
+                        .unwrap_or_default(),
                     (true, None, Some(o)) => source.assembly.occurrence_name(*o),
                     (true, None, None) => p.name.clone(),
                 })
                 .collect()
         });
         let mut whole_index = Vec::new();
+        let mut wings = Vec::new();
+        let mut at = Vec::new();
         let mut next_index = 0u32;
         for instance in a.instances(&placement, &owned) {
             let shown = source
@@ -2133,31 +2700,32 @@ impl<K: Kernel> Document<K> {
                 },
             };
             if let Some(origin) = origin {
-                let mut look = super::linked_looks::source_look(source, &made, &instance, origin);
-                // Its painted faces (mitcad#2926), in the order a move
-                // keeps.
-                super::linked_looks::add_face_looks(
+                let made_at =
+                    source.overlap_made_at(&result, &accepted, instance.body, &instance.transform);
+                let mut look = super::linked_looks::whole_look(
                     kernel,
                     source,
-                    instance.body,
+                    &result,
+                    &made,
+                    &instance,
                     &shape.value,
                     origin,
-                    &mut look,
                 );
-                // Its print orientation there (mitcad#2910), by the body as
-                // the source made it.
-                look.print_down =
-                    super::linked_looks::source_print_down(kernel, source, &instance, &shape.value);
+                look.made_at = made_at;
                 looks.push(look);
                 // Its faces' names there (mitcad#3643), the placement it
                 // comes through telling two of one body apart.
-                let mut from: Vec<String> = instance.path.iter().map(ToString::to_string).collect();
-                from.push(instance.body.to_string());
-                sources.push(super::linked_faces::linked_source(
+                let mut linked = super::linked_faces::linked_source(
                     kernel,
-                    from.join("/"),
+                    instance.source_key(),
                     &shape.value,
-                ));
+                    // Its threads where it is placed (mitcad#6575).
+                    &|names| threads.recorded(instance.body, &instance.transform, names),
+                );
+                if let Some(linked) = &mut linked {
+                    linked.made_at = made_at;
+                }
+                sources.push(linked);
             }
             let shape = if instance.transform.is_identity() {
                 shape.value.clone()
@@ -2175,7 +2743,20 @@ impl<K: Kernel> Document<K> {
             });
             part_of.push(part);
             whole_index.push(index);
+            wings.push(super::wing_structures::wing_mark(
+                source,
+                &result,
+                instance.body,
+                &instance.path,
+            ));
+            at.push((instance.path.clone(), instance.body));
         }
+        // The root's bodies with their names (mitcad#4336: which chosen
+        // parts a row still has, read once for any ticks).
+        let root_bodies = root_bodies
+            .iter()
+            .map(|b| (*b, names.get(b).cloned().unwrap_or_default()))
+            .collect();
         Ok(super::link_parts::ChosenShapes {
             bodies,
             mounts,
@@ -2183,8 +2764,12 @@ impl<K: Kernel> Document<K> {
             part_of,
             whole_index,
             found,
+            failed,
             names: part_names,
             sources,
+            wings,
+            at,
+            root_bodies,
         })
     }
 
@@ -2216,13 +2801,9 @@ impl<K: Kernel> Document<K> {
             .map_err(|e| invalid(format!("cannot read {path}: {e}")))?;
         let (source, _) = crate::file::load_state_at(&text, &resolved)
             .map_err(|e| invalid(format!("{path}: {e}")))?;
-        let stem = Path::new(path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Inserted")
-            .to_owned();
-        Ok((source, stem))
+        // As an insert links it (mitcad#7917).
+        let name = DesignName::of(&source, path).base;
+        Ok((source, name))
     }
 
     /// Reads linked components' files again and takes their bodies when a
@@ -2237,29 +2818,68 @@ impl<K: Kernel> Document<K> {
 
     /// [`Document::update_links`] with all it did (the `update_links`
     /// command's answer): the components that took their files again, the
-    /// lines, and the linked boards taken without a copper or silkscreen
-    /// layer that could not be built (mitcad#3161).
+    /// lines, the linked boards taken without a copper or silkscreen
+    /// layer that could not be built (mitcad#3161), and what evaluating the
+    /// linked designs took (mitcad#6131, `linked_results.rs`).
     pub fn update_links_done(&mut self, base: Option<&Path>) -> Result<LinksUpdated, ModelError> {
+        // (What earlier reads did is not this one's.)
+        self.take_linked_work();
+        // The names a file without a record of them has (mitcad#7823).
+        let unrecorded = self.state.unrecorded_names();
         let mut messages = Vec::new();
+        // The linked files not read (mitcad#7827).
+        let mut unread_files = Vec::new();
         let mut layers_left_out = Vec::new();
         // Those kept with their components (mitcad#2209), library parts
         // too (mitcad#2911).
         let mut trees = Vec::new();
         // Links saved before their components kept the purchased items of
         // their designs take them from their unchanged files (mitcad#2950).
-        let mut rows = Vec::new();
-        let mut updates = self.library_link_updates(&mut messages, &mut trees, &mut rows)?;
-        let mut sources = self.options_file_updates(base, &|_| true, &mut messages)?;
+        let mut facts = Vec::new();
+        // The design policies linked components take (mitcad#6600).
+        let mut policies = super::linked_policy::LinkedPolicies::new();
+        // The names of relationships linked before they recorded them
+        // (mitcad#7367).
+        let mut names = self.options_library_feature_names(&mut messages);
+        let mut updates = self.library_link_updates(
+            &mut messages,
+            &mut trees,
+            &mut facts,
+            &mut policies,
+            &mut names,
+        )?;
+        // What the linked designs link in turn comes with them (mitcad#8206).
+        let walk = super::link_rebuilds::LinkWalk::default();
+        let mut sources = self.options_file_updates(
+            base,
+            &|_| true,
+            Some(&walk),
+            &mut messages,
+            &mut unread_files,
+            &mut policies,
+        )?;
         // Library parts with options linked before their materials came
-        // with them take them once (mitcad#1923).
+        // with them take them once (mitcad#1923), and those linked before
+        // they took their designs' policies theirs (mitcad#6600).
         sources.extend(self.options_library_look_updates(&mut messages)?);
+        policies.extend(self.options_library_policies(&mut messages)?);
+        // The properties of linked designs that changed (mitcad#4504).
+        let mut linked = Vec::new();
+        // The user parameters skeleton designs give (mitcad#6566).
+        let mut linked_parameters = Vec::new();
         updates.extend(self.file_link_updates(
             base,
             &|_| true,
+            Some(&walk),
             &mut messages,
+            &mut unread_files,
             &mut trees,
-            &mut rows,
+            &mut facts,
             &mut layers_left_out,
+            &mut linked,
+            &mut policies,
+            &mut linked_parameters,
+            &mut names,
         )?);
         let mut updated: Vec<ComponentUid> = Vec::new();
         let taken = sources
@@ -2272,42 +2892,110 @@ impl<K: Kernel> Document<K> {
                 updated.push(c);
             }
         }
-        // Purchased items alone change no geometry: nothing is computed
-        // for them.
-        if !rows.is_empty() {
-            self.state.take_purchased_rows(rows);
+        // Those whose sketches were read. A link that takes only its
+        // design's user parameters, from an unchanged file (mitcad#6566),
+        // is updated too, but its sketches' dimensions are still to be read
+        // below.
+        let sketches_read = updated.clone();
+        for (c, _) in &linked_parameters {
+            if !updated.contains(c) {
+                updated.push(*c);
+            }
+        }
+        // Those whose relationships are called otherwise now (mitcad#7367).
+        let renamed = self.state.feature_names_changing(&names);
+        for c in &renamed {
+            if !updated.contains(c) {
+                updated.push(*c);
+            }
+        }
+        // Names that are as the designs have them are only recorded, which
+        // leaves the design as saved.
+        if renamed.is_empty() {
+            self.state
+                .take_linked_feature_names(std::mem::take(&mut names));
+        }
+        // Purchased items and flow data alone change no geometry: nothing
+        // is computed for them.
+        if !facts.is_empty() {
+            self.state.take_facts(facts);
             self.state_changed();
         }
         // Part of opening the file: no undo step, but a new revision. The
         // new state is computed before it is taken.
-        if !updates.is_empty() || !sources.is_empty() || !trees.is_empty() {
-            let mut state = self.state.clone();
-            super::component_options::apply_file_updates(&mut state, sources)?;
+        // Other names are computed too: what evaluation says has them.
+        if !updates.is_empty()
+            || !sources.is_empty()
+            || !trees.is_empty()
+            || !linked.is_empty()
+            || !renamed.is_empty()
+        {
+            let mut state = self.state_to_edit();
+            state.take_linked_feature_names(names);
+            let known = super::linked_looks::part_sources(&self.result);
+            super::component_options::apply_file_updates(&mut state, sources, &known)?;
             super::link_updates::apply_link_updates(&mut state, updates)?;
             messages.extend(super::link_tree::apply_tree_updates(&mut state, trees)?);
+            walk.record(&mut state);
+            state.take_linked_properties(linked);
+            state.take_linked_policies(policies);
             // A file read again leaves its old source unused (mitcad#801).
             state.prune_library_sources(&self.state);
             // The references to the linked bodies' faces stay on their
-            // faces (mitcad#3087).
-            messages.extend(self.follow_linked_faces(&self.state, &mut state)?);
-            let result = self.compute(&state)?;
+            // faces (mitcad#3087), and what the joints on those that are gone
+            // placed stays where it is (mitcad#7945).
+            messages.extend(self.follow_linked_faces_holding(&mut state)?.messages);
+            let mut result = self.compute(&state)?;
+            // A design linked with options that was replaced by another
+            // (mitcad#6305), as in an edit.
+            if self.renumber_replaced_parts(&mut state, &result) {
+                result = self.compute(&state)?;
+            }
+            // And what uses its faces stays on them (mitcad#7934).
+            let followed = self.follow_opened_part_faces(&mut state, &result)?;
+            if followed.renamed {
+                result = self.compute(&state)?;
+            }
+            messages.extend(followed.messages);
+            // Those linked with options by the names there now (mitcad#6286).
+            state.follow_part_names(&mut result);
             self.state = state;
             self.state_changed();
             self.set_result(result);
             self.name_new_bodies();
+        } else if !policies.is_empty() {
+            // Policies alone change nothing evaluation reads (mitcad#6600).
+            // Links that only record that they have their design's leave the
+            // design as saved.
+            let changes = !self.state.policies_changing(&policies).is_empty();
+            self.state.take_linked_policies(policies);
+            if changes {
+                self.state_changed();
+            }
         }
-        self.warnings.extend(messages.iter().cloned());
-        Ok(LinksUpdated {
+        // The skeletons' user parameters, and what uses them here
+        // (mitcad#6566), after their geometry.
+        messages.extend(self.take_linked_parameters_quietly(linked_parameters)?);
+        // The parameters' names of the linked sketches' dimensions from the
+        // files not read again (mitcad#5756): display data, no new revision.
+        self.read_link_source_dimensions(base, &sketches_read);
+        let mut done = LinksUpdated {
             updated,
             messages,
             layers_left_out,
+            unread_files,
+            work: self.take_linked_work(),
+            names_replaced: self.state.names_replaced(&unrecorded),
             ..LinksUpdated::default()
-        })
+        };
+        walk.tell(&mut done);
+        self.warnings.extend(done.messages.iter().cloned());
+        Ok(done)
     }
 }
 
 /// Occurrences are placed by rotations and translations only.
-pub(super) fn check_transform(transform: &Transform) -> Result<(), ModelError> {
+pub(crate) fn check_transform(transform: &Transform) -> Result<(), ModelError> {
     if transform.is_finite() && is_rigid(transform) {
         Ok(())
     } else {
@@ -2317,7 +3005,8 @@ pub(super) fn check_transform(transform: &Transform) -> Result<(), ModelError> {
     }
 }
 
-pub(super) fn resolve_path(path: &str, base: Option<&Path>) -> PathBuf {
+#[doc(hidden)]
+pub fn resolve_path(path: &str, base: Option<&Path>) -> PathBuf {
     let p = Path::new(path);
     match base {
         Some(base) if p.is_relative() => base.join(p),
@@ -2327,7 +3016,8 @@ pub(super) fn resolve_path(path: &str, base: Option<&Path>) -> PathBuf {
 
 /// What a linked component's file must be in (mitcad#929): the project of
 /// the design in `base`, its folder when it is in no project.
-pub(super) fn link_root(base: &Path) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn link_root(base: &Path) -> Option<PathBuf> {
     let base = normalized(&std::path::absolute(base).ok()?);
     // `find` looks from a file's folder upwards: a name in `base`.
     Some(match crate::Project::find(&base.join("design")) {
@@ -2343,23 +3033,46 @@ pub(super) fn link_root(base: &Path) -> Option<PathBuf> {
 /// followed, and nothing is read from it: the design file does not choose
 /// which files outside its project the application opens. Without a
 /// folder (a design not saved) no link is followed.
-pub(super) fn followed_link(path: &str, base: Option<&Path>) -> Result<PathBuf, NotFollowed> {
+#[doc(hidden)]
+pub fn followed_link(path: &str, base: Option<&Path>) -> Result<PathBuf, NotFollowed> {
     let base = base.ok_or(NotFollowed::NoFolder)?;
     let root = link_root(base).ok_or(NotFollowed::Outside)?;
+    followed_within(path, base, &root)
+}
+
+/// [`followed_link`] with the [`link_root`] of `base` found already, for
+/// many links of one design.
+pub(super) fn followed_within(
+    path: &str,
+    base: &Path,
+    root: &Path,
+) -> Result<PathBuf, NotFollowed> {
     let joined = std::path::absolute(base.join(path)).map_err(|_| NotFollowed::Outside)?;
     let target = normalized(&joined);
-    if target != root && target.starts_with(&root) {
+    if target != root && target.starts_with(root) {
         Ok(target)
     } else {
         Err(NotFollowed::Outside)
     }
 }
 
+/// The absolute path of the file a link names, followed or not (mitcad#7827:
+/// shown to the user, never read); None for a relative path without the
+/// design's folder.
+pub(super) fn named_file(path: &str, base: Option<&Path>) -> Option<PathBuf> {
+    if base.is_none() && Path::new(path).is_relative() {
+        return None;
+    }
+    let file = std::path::absolute(resolve_path(path, base)).ok()?;
+    Some(normalized(&file))
+}
+
 /// Why a link is not followed (mitcad#929), said in words with the way out
 /// (mitcad#1719): no path, no id, only the component's name
 /// (`docs/ui-conventions.md`, "What a message says").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NotFollowed {
+#[doc(hidden)]
+pub enum NotFollowed {
     /// The file is outside the design's project (or, for a design in no
     /// project, outside its folder).
     Outside,
@@ -2369,7 +3082,8 @@ pub(super) enum NotFollowed {
 
 impl NotFollowed {
     /// The `links` query's `problem`.
-    pub(super) fn problem(self) -> String {
+    #[doc(hidden)]
+    pub fn problem(self) -> String {
         match self {
             Self::Outside => "the file is outside the project, so the link is not followed; to \
                               follow it, move the file into the project, or make the folder \
@@ -2421,7 +3135,8 @@ impl NotFollowed {
 /// folder when the file is in the design's project, so that the link is
 /// followed when the design opens again (also on another computer, or
 /// with the project moved); otherwise the path as given.
-pub(super) fn recorded_link_path(path: &str, resolved: &Path, base: Option<&Path>) -> String {
+#[doc(hidden)]
+pub fn recorded_link_path(path: &str, resolved: &Path, base: Option<&Path>) -> String {
     let Some(base) = base else {
         return path.to_owned();
     };
@@ -2437,7 +3152,8 @@ pub(super) fn recorded_link_path(path: &str, resolved: &Path, base: Option<&Path
 
 /// `target` relative to the folder `from`, with `/` between the names;
 /// None when they share no root.
-pub(super) fn relative_path(target: &Path, from: &Path) -> Option<String> {
+#[doc(hidden)]
+pub fn relative_path(target: &Path, from: &Path) -> Option<String> {
     use std::path::Component;
     let target: Vec<Component> = target.components().collect();
     let from: Vec<Component> = from.components().collect();
@@ -2457,7 +3173,8 @@ pub(super) fn relative_path(target: &Path, from: &Path) -> Option<String> {
 
 /// A path without `.` and `..` (taken away lexically, without reading the
 /// file system; `..` at the root stays at the root).
-pub(super) fn normalized(path: &Path) -> PathBuf {
+#[doc(hidden)]
+pub fn normalized(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -2485,11 +3202,8 @@ pub(super) fn file_label(path: &str) -> String {
         .to_owned()
 }
 
-/// FNV-1a of the text, to tell whether a linked file changed.
-pub(super) fn design_digest(text: &str) -> String {
-    digest(text)
-}
-
+/// FNV-1a of the text, to tell whether a linked file changed; a design
+/// file's: [`design_digest`].
 pub(super) fn digest(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
@@ -2500,14 +3214,16 @@ pub(super) fn digest(text: &str) -> String {
 }
 
 /// Whether a body name is a generated one, `Body<n>` (mitcad#291).
-pub(super) fn is_default_body_name(name: &str) -> bool {
+#[doc(hidden)]
+pub fn is_default_body_name(name: &str) -> bool {
     name.strip_prefix("Body")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The visible bodies of another design as shapes in its coordinates, and its
 /// mount frames (`design_shapes`, mitcad#525).
-type DesignShapes<S> = (Vec<ImportBody<S>>, Vec<super::mounts::SourceMount>);
+#[doc(hidden)]
+pub type DesignShapes<S> = (Vec<ImportBody<S>>, Vec<super::mounts::SourceMount>);
 
 /// A linked design's bodies as base-feature bodies, its mount frames and
 /// what it gives each body (`design_parts_looked`, mitcad#1921).

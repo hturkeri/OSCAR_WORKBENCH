@@ -13,11 +13,47 @@
 //! (`update_library_parts`) changes it. A part whose library is not on
 //! this computer keeps the bodies saved with the design.
 
+pub use mitcad_model_leaves::supplier_part::SupplierPart;
 use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::file::MemoryStore;
+
+/// The licence of MitCad's libraries for Pro and Enterprise subscribers
+/// and of its free ones under the same licence (mitcad#6093): a user has
+/// full rights to a component in a design of theirs, and it asks nothing of
+/// that design (mitcad#6936); the library, and its components on their own,
+/// are not passed on. A design records it as any part's licence
+/// ([`LibraryRef::license`]), which updates and the library check read.
+pub const PART_LIBRARY_LICENSE: &str = "LicenseRef-MitCad-Part-Library-1.0";
+/// The licence's name for people.
+pub const PART_LIBRARY_LICENSE_NAME: &str = "MitCad Part Library Licence 1.0";
+/// Where its text is.
+pub const PART_LIBRARY_LICENSE_URL: &str = "https://cloud.mitcad.org/legal/part-library-licence";
+
+/// Whether `license` is the subscriber libraries' ([`PART_LIBRARY_LICENSE`];
+/// compared without case, as licence ids are).
+pub fn is_part_library_license(license: &str) -> bool {
+    license.trim().eq_ignore_ascii_case(PART_LIBRARY_LICENSE)
+}
+
+/// A licence as the lists name it for people: the Part Library Licence by
+/// its name (mitcad#6093), any other by its SPDX id.
+pub fn license_name(license: &str) -> &str {
+    if is_part_library_license(license) {
+        PART_LIBRARY_LICENSE_NAME
+    } else {
+        license
+    }
+}
+
+/// The licence a bill of materials names for a part of the design: none
+/// for one under the Part Library Licence, which asks nothing of a design
+/// its components are in (mitcad#6936); any other as it is.
+pub fn listed_license(license: &str) -> Option<&str> {
+    (!is_part_library_license(license)).then_some(license)
+}
 
 /// Where a component came from when it came from a library: the
 /// component's `library` in the design file.
@@ -85,6 +121,13 @@ pub struct LibraryRef {
     /// made of the whole design.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<PartRef>,
+    /// The part is linked as its bodies in its row and its design has
+    /// options (mitcad#5555: a configuration option or a published
+    /// parameter): it has options to change all the same, and a change
+    /// makes it a component with options of the library design
+    /// (`set_component_parameters`). Set when it is linked or updated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options: bool,
 }
 
 /// A part of a library design of several parts (mitcad#2909, a
@@ -151,53 +194,6 @@ pub fn part_name(whole: &str, part: &str) -> String {
 /// The standard tag of a row made to no standard (mitcad#949): a
 /// supplier's length outside every standard's table.
 pub const NON_STANDARD: &str = "non-standard";
-
-/// A supplier's article of a configuration row (mitcad#949, the manifest's
-/// `supplier_parts`): the supplier's id in the library's `suppliers`, its
-/// part number in the supplier's own form, the material and finish, and
-/// the date it was checked (`2026-10-30`). No price and no address.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SupplierPart {
-    pub supplier: String,
-    /// The supplier's name for people (`Würth`): from the library's
-    /// `suppliers`, filled in where the part is read (not in a manifest).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub supplier_name: String,
-    #[serde(default)]
-    pub part_number: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub material: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub finish: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub checked: String,
-    /// The one region the article is sold under this part number in
-    /// (mitcad#950: an ISO 3166-1 alpha-2 code, `FI`), only where the
-    /// supplier's part numbers differ by country; empty: every region.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub region: String,
-}
-
-impl SupplierPart {
-    /// `Würth 0084 6 8 (8.8 zinc-plated)`: the supplier's name (else its
-    /// id), the part number, the material and finish in brackets.
-    pub fn text(&self) -> String {
-        let who = if self.supplier_name.trim().is_empty() {
-            self.supplier.trim()
-        } else {
-            self.supplier_name.trim()
-        };
-        let mut text = format!("{who} {}", self.part_number.trim());
-        let what: Vec<&str> = [self.material.trim(), self.finish.trim()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
-        if !what.is_empty() {
-            text.push_str(&format!(" ({})", what.join(" ")));
-        }
-        text.trim().to_owned()
-    }
-}
 
 /// The suppliers' articles as one text: each [`SupplierPart::text`],
 /// separated by `; ` (the parts list's column).
@@ -363,10 +359,29 @@ impl LibrarySource {
     }
 }
 
+/// A way of joining two profiles as a library lists it (mitcad#7472): the
+/// library, the commit it was read at and the manifest's entry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibraryConnection {
+    pub library: String,
+    pub url: String,
+    pub rev: String,
+    pub definition: serde_json::Value,
+}
+
 /// Reads library components for the model (the application and
 /// `mitcad-cli` install one that reads git repositories, `mitcad-vcs`).
 pub trait LinkResolver: Send + Sync {
     fn library_source(&self, request: &LibraryRequest) -> Result<LibrarySource, String>;
+
+    /// A connection of a library (mitcad#7472), `request.component` its
+    /// id; resolvers of libraries without them have none.
+    fn library_connection(&self, request: &LibraryRequest) -> Result<LibraryConnection, String> {
+        Err(format!(
+            "the library {} lists no connection {}",
+            request.library, request.component
+        ))
+    }
 
     /// Reads a texture relative to the component's design at the exact
     /// commit returned by `library_source`. Editable copies embed these
@@ -398,6 +413,16 @@ pub trait LinkResolver: Send + Sync {
         self.library_source(request).is_ok()
     }
 
+    /// The subscription that getting versions of the library of `request`
+    /// needs (`pro` or `enterprise`, mitcad#6093), as the newest version on
+    /// this computer was got with; None for an open library and for one
+    /// that is not here. It is told, never asked for: a version on this
+    /// computer is read whatever it says.
+    fn library_subscription(&self, request: &LibraryRequest) -> Option<String> {
+        let _ = request;
+        None
+    }
+
     /// The component libraries on this computer, each at its newest
     /// version, with their components (mitcad#2691: what an external
     /// client may insert), read without fetching anything. Resolvers that
@@ -405,6 +430,68 @@ pub trait LinkResolver: Send + Sync {
     fn installed_libraries(&self) -> Result<Vec<InstalledLibrary>, String> {
         Ok(Vec::new())
     }
+
+    /// The Build parts of `role` in the component libraries on this
+    /// computer, each library at its newest version and read without
+    /// fetching anything, that are made for the slot `system` (all of that
+    /// role when it is None), best first, each with its configuration
+    /// rows (mitcad#4374: Mount Component's slot nut, chosen as the pickers
+    /// choose: `library_build_candidates`). Resolvers that cannot list
+    /// theirs have none.
+    fn build_parts(
+        &self,
+        role: &str,
+        system: Option<&crate::build::System>,
+    ) -> Result<Vec<LibraryBuildPart>, String> {
+        let _ = (role, system);
+        Ok(Vec::new())
+    }
+
+    /// The piping components of the libraries on this computer, each library
+    /// at its newest version with its components' ends in every size, read
+    /// without fetching anything (mitcad#7161). Shared, as they are many and
+    /// asked for with every change of the Piping panel. Resolvers that
+    /// cannot list theirs have none.
+    fn piping_parts(&self) -> Result<Vec<Arc<Vec<crate::piping_parts::PipingPart>>>, String> {
+        Ok(Vec::new())
+    }
+
+    /// The manifest's `piping` block of the component of `request`
+    /// (mitcad#7161), which a design keeps with the part; None for one that
+    /// is no piping component.
+    fn library_piping(&self, request: &LibraryRequest) -> Option<serde_json::Value> {
+        let _ = request;
+        None
+    }
+
+    /// The sizes that designations name in the component libraries on this
+    /// computer, each library at its newest version and read without
+    /// fetching anything, and the libraries' suppliers (mitcad#6168: what
+    /// an import into My Part Numbers matches). Resolvers that cannot list
+    /// their libraries find none.
+    fn library_sizes(
+        &self,
+        designations: &[String],
+    ) -> Result<crate::part_numbers::LibrarySizes, String> {
+        Ok(crate::part_numbers::LibrarySizes {
+            sizes: vec![None; designations.len()],
+            suppliers: Vec::new(),
+        })
+    }
+}
+
+/// A Build part of an installed library ([`LinkResolver::build_parts`],
+/// mitcad#4374): where to read it (its library, url and version), its id
+/// and name, its `build` block and its configuration rows' names.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibraryBuildPart {
+    pub library: String,
+    pub url: String,
+    pub rev: String,
+    pub component: String,
+    pub name: String,
+    pub build: Option<serde_json::Value>,
+    pub rows: Vec<String>,
 }
 
 /// A component library on this computer at its newest version
@@ -418,7 +505,30 @@ pub struct InstalledLibrary {
     /// The newest version's commit and its tag (empty for none).
     pub rev: String,
     pub label: String,
+    /// The library's licence (an SPDX expression; empty for none).
+    pub license: String,
+    /// Who gets the version from MitCad Cloud (mitcad#6093): `everyone`,
+    /// `pro` or `enterprise`; empty when it is not known. The version is on
+    /// this computer, so it is used whatever this says.
+    pub access: String,
+    /// What the version needs when it is for a newer MitCad and no older
+    /// version works here: its components are listed, but not inserted
+    /// (mitcad#7272).
+    pub needs_mitcad: Option<LibraryNeedsMitcad>,
+    /// What a newer version than this one needs, which waits for a newer
+    /// MitCad.
+    pub newer_needs_mitcad: Option<LibraryNeedsMitcad>,
     pub components: Vec<InstalledComponent>,
+}
+
+/// The MitCad that a library's version needs, newer than the running one
+/// (mitcad#7272).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryNeedsMitcad {
+    /// The library's name for people.
+    pub library: String,
+    /// The oldest MitCad that can use the version (`0.97.0`).
+    pub mitcad: String,
 }
 
 /// A component of an [`InstalledLibrary`]: its id and name, its first
@@ -434,6 +544,12 @@ pub struct InstalledComponent {
     pub rows: Vec<String>,
     pub default_row: Option<String>,
     pub published: Vec<String>,
+    /// Whether its design has a thread (mitcad#6716); None when that was
+    /// not read.
+    pub threads: Option<bool>,
+    /// What it is as a bolt, a nut or a washer, by its standard
+    /// (mitcad#7429); None for any other component.
+    pub fastener: Option<crate::fasteners::Fastener>,
 }
 
 static RESOLVER: RwLock<Option<Arc<dyn LinkResolver>>> = RwLock::new(None);
@@ -659,7 +775,7 @@ mod tests {
                 material: "8.8".to_owned(),
                 finish: "zinc-plated".to_owned(),
                 checked: "2026-10-30".to_owned(),
-                region: String::new(),
+                ..SupplierPart::default()
             }],
         };
         pattern

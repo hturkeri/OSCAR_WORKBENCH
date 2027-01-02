@@ -18,6 +18,8 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/Theme.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "CloudCommunity.hpp"
 
@@ -74,7 +76,7 @@ CommunityPicker::CommunityPicker(CloudCommunity* cloud, QWidget* parent) : QWidg
   m_status = new QLabel;
   m_status->setObjectName(QStringLiteral("communityStatus"));
   m_status->setWordWrap(true);
-  m_status->setEnabled(false); // dim
+  setRoleStyleSheet(m_status, ColorRole::TextSecondary); // quiet, not greyed (mitcad#6415)
   below->addWidget(m_status, 1);
   m_more = new QPushButton(tr("Show &More"));
   m_more->setObjectName(QStringLiteral("communityMore"));
@@ -120,7 +122,7 @@ CommunityPicker::CommunityPicker(CloudCommunity* cloud, QWidget* parent) : QWidg
   m_line = new QLabel;
   m_line->setObjectName(QStringLiteral("communityLine"));
   m_line->setWordWrap(true);
-  m_line->setEnabled(false); // dim
+  setRoleStyleSheet(m_line, ColorRole::TextSecondary); // quiet, not greyed (mitcad#6415)
   side->addWidget(m_line);
   split->addWidget(right);
   split->setStretchFactor(0, 2);
@@ -475,7 +477,7 @@ void CommunityPicker::signIn() {
 void CommunityPicker::setStatus(const QString& text, bool failure) {
   m_status->setText(text);
   if (failure) {
-    qInfo().noquote() << QStringLiteral("Insert from Community failed: %1").arg(text);
+    qInfo().noquote() << QStringLiteral("Insert from Community failed: %1").arg(logname::text(text));
   }
 }
 

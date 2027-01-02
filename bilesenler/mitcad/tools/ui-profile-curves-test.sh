@@ -29,10 +29,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-profile-curves.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-profile-curves.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=${MITCAD_UI_LOG_DIR:-$WORK}
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/profile-curves.mitcad-ui
 ui_start_display
 
@@ -61,6 +60,11 @@ profiles() {
   ui_expect_log 'TestDriver: done' "$name: the picks, the solids, the edits and the portions ran"
 }
 
-profiles "Floating" --chrome=floating
-profiles "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  profiles "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  profiles "Docked" --chrome=docked
+fi
 ui_finish 'UI profiles of curves of several sketches and Portions to Keep'

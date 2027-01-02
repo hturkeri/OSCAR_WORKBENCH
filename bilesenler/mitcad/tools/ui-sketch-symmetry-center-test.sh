@@ -23,10 +23,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-sketch-symmetry-center.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-sketch-symmetry-center.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=${MITCAD_UI_LOG_DIR:-$WORK}
-export MITCAD_TEST_STEP_MS=100
 # The script waits for its zoom out's glide to end (mitcad#3926): smooth
 # zoom on, whatever the machine's reduced-motion setting says.
 export MITCAD_REDUCED_MOTION=0
@@ -59,6 +58,11 @@ symmetry() {
   ui_expect_log 'TestDriver: done' "$name: the picks, the model checks, undo and redo ran"
 }
 
-symmetry "Floating" --chrome=floating
-symmetry "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  symmetry "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  symmetry "Docked" --chrome=docked
+fi
 ui_finish 'UI sketch Symmetry about a center point'

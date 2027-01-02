@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/browser/BrowserPanel.cpp app/browser/BrowserPanel.hpp app/cam/MainWindowCam.cpp
-# check-all sources: core/model/src/document/cam.rs core/model/src/document/cam
+# check-all sources: core/model-cam/src/document/cam.rs core/model-cam/src/document/cam
 # check-all sources: tools/ui-scripts/cam-generate-failures-reported.mitcad-ui
 # Failed CAM operations in the Browser and the message band on the reported
 # design of GitHub mitcad/Mitcad#893 (mitcad#2891, after mitcad#2841;
 # app/COMMANDS.md "Failed CAM operations in the Browser"), when the private
 # test files have it (MITCAD_MITCAD_REPORTED, github-893/, the reporter's
 # archive filed there by mitcad#3219; never committed; its archive and
-# design found by their content ids, the test skipped without the folder
-# and failed when the folder has neither): two mill setups, each with an
+# design found by their content ids, the test skipped (exit 77) without the
+# folder and failed when the folder has neither): two mill setups, each with an
 # operation on a tool the
 # machine's library does not have. The input script
 # tools/ui-scripts/cam-generate-failures-reported.mitcad-ui: Generate marks
@@ -26,7 +26,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-generate-failures-reported.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-generate-failures-reported.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 
 # content_id file: the first 8 hex digits of its SHA-256.
@@ -55,15 +55,13 @@ if [ -z "$design" ] && [ -n "$(find "$reported" -maxdepth 1 -type f \( -name '*.
   ui_fail "the test files' folder of the report holds neither the archive 4a22c8eb nor the design 376d5430"
 fi
 if [ -z "$design" ]; then
-  echo "skip the reported design of the private test files (MITCAD_MITCAD_REPORTED/github-893)"
-  echo "PASS: failed CAM operations in the Browser on the reported design (skipped)"
-  exit 0
+  echo "skipped: the reported design of the private test files (MITCAD_MITCAD_REPORTED/github-893) is not here"
+  exit 77
 fi
 # A copy to open: the test files stay as they are.
 cp "$design" "$WORK/cam-generate-failures.mitcad"
 
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-generate-failures-reported.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 ui_start_display

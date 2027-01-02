@@ -39,11 +39,13 @@
 //!   receipt and is removed by whoever's poll sees it
 //!   (`ProjectRepo::tidy_requests`).
 //!
-//! The JSON commands are in `commands.rs` (`core/model-api/src/commands.md`,
+//! The JSON commands are in `commands.rs` (`core/model-api/src/reference/documents.md`,
 //! "Edit locks").
 
 pub(crate) mod commands;
 mod format;
+// The command line's design writes respect the edit locks (mitcad#5703).
+mod write_check;
 
 pub use format::{
     Answer, AnswerKind, FORMAT_VERSION, LOCAL_PREFIX, LOCK_FILE, LOCK_FORMAT, LOCKS_PREFIX, Lock,

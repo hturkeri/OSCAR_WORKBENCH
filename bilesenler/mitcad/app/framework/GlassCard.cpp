@@ -10,7 +10,6 @@
 #include <QDockWidget>
 #include <QEvent>
 #include <QKeyEvent>
-#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -20,12 +19,15 @@
 #include <QPixmap>
 #include <QPropertyAnimation>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSpacerItem>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include "../platform/MacChrome.hpp"
+#include "IconSizeStyle.hpp"
+#include "Icons.hpp"
 #include "Theme.hpp"
 #include "MacToolButtonStyle.hpp"
 #include "UiSizes.hpp"
@@ -99,6 +101,20 @@ void setFlatCardButton(QToolButton* button) {
       "QToolButton:disabled { background: transparent; }")
                                 .arg(kControlRadius));
 #endif
+}
+
+QToolButton* cardHeaderButton(const QString& name, const QString& icon, int iconSize, const QString& tip) {
+  auto* button = new QToolButton;
+  button->setObjectName(name);
+  setFlatCardButton(button);
+  button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  button->setIcon(themeIcon(icon));
+  button->setIconSize(uiIconSize(iconSize, iconSize));
+  button->setFixedSize(uiRoomSize(24), uiRoomSize(24));
+  button->setToolTip(tip);
+  button->setAccessibleName(tip);
+  button->setFocusPolicy(Qt::NoFocus);
+  return button;
 }
 
 CapsuleButton::CapsuleButton(const QString& text, bool prominent, QWidget* parent)
@@ -184,7 +200,6 @@ protected:
     }
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setOpacity(m_card->opacityLevel());
     const QRectF cardRect(margin(), margin(), m_card->width(), m_card->height());
     m_card->paintShadow(painter, cardRect, m_card->cornerRadius());
   }
@@ -259,6 +274,9 @@ GlassCard::GlassCard(QWidget* parent) : QWidget(parent) {
   // Painted entirely by the card; what is under it (the 3D view) shows
   // through the translucent fill.
   setAttribute(Qt::WA_NoSystemBackground);
+  // Its scroll bars paint no track: the material shows through them
+  // (mitcad#5571, IconSizeStyle).
+  setProperty(kCardMaterialProperty, true);
   m_layout = new QVBoxLayout(this);
   m_layout->setContentsMargins(0, 0, 0, 0);
   m_layout->setSpacing(0);
@@ -378,6 +396,12 @@ void GlassCard::setBare(bool bare) {
     return;
   }
   m_bare = bare;
+  // Bare, no material behind the content: its scroll bars get a box of the
+  // material of their own (mitcad#5571, IconSizeStyle).
+  setProperty(kCardMaterialProperty, !bare);
+  for (QScrollBar* bar : findChildren<QScrollBar*>()) {
+    bar->update();
+  }
   // Bare, the header's widgets follow the title, and its box ends after
   // them; a card's header spans the card with the widgets at its right.
   m_headerLayout->setStretchFactor(m_titleLabel, bare ? 0 : 1);
@@ -597,30 +621,6 @@ void GlassCard::setVisible(bool visible) {
 
 void GlassCard::syncNativeWindow() {
   mac::attachGlassWindow(this, parentWidget()->window(), cornerRadius());
-}
-
-void GlassCard::setOpacityLevel(qreal opacity) {
-  m_opacity = std::clamp(opacity, 0.0, 1.0);
-  if (m_windowed) {
-    setWindowOpacity(m_opacity); // the window's alpha: the glass fades too
-    return;
-  }
-  if (m_opacity >= 1.0) {
-    // No effect at full opacity: it would render the card to a pixmap.
-    if (m_effect != nullptr) {
-      setGraphicsEffect(nullptr); // deletes it
-      m_effect = nullptr;
-    }
-  } else {
-    if (m_effect == nullptr) {
-      m_effect = new QGraphicsOpacityEffect(this);
-      setGraphicsEffect(m_effect);
-    }
-    m_effect->setOpacity(m_opacity);
-  }
-  if (m_shadow) {
-    m_shadow->update();
-  }
 }
 
 void GlassCard::setWidthAdjustable(int minimum, Qt::Edge edge) {

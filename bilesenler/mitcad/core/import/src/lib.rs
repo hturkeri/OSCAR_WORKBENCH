@@ -121,9 +121,22 @@ pub fn import_design_with<K: ImportKernel>(
     options: &Options,
     sources: Option<&HashMap<String, references::Referenced<'_, K>>>,
 ) -> DesignReport {
+    import_design_kept(doc, dump, geometry, options, sources, None)
+}
+
+/// [`import_design_with`] with who keeps the design once its timeline is
+/// replayed and its last bodies are in ([`KeepDesign`], mitcad#6827).
+pub fn import_design_kept<K: ImportKernel>(
+    doc: &mut Document<K>,
+    dump: &Dump,
+    geometry: &mut dyn StoredGeometry<K::Shape>,
+    options: &Options,
+    sources: Option<&HashMap<String, references::Referenced<'_, K>>>,
+    keep: Option<&dyn KeepDesign<K>>,
+) -> DesignReport {
     #[cfg(test)]
     let options = &with_api_commands::<K>(options);
-    replay_design(doc, dump, geometry, options, sources, &ReplayFamilies)
+    replay_design(doc, dump, geometry, options, sources, &ReplayFamilies, keep)
 }
 
 /// The options with the api's commands where they give none for the
@@ -156,3 +169,13 @@ fn api_command<K: mitcad_model::Kernel>(
 
 #[cfg(test)]
 mod tests;
+
+// The bridges' import logic with unit tests, below them where the tests
+// run (mitcad#4444): which replays of a .sldprt part's history are kept,
+// and the .iam import's report as text with its parts' light bulbs.
+pub mod iam_report;
+pub mod sldprt_replay;
+
+// The components an .iam assembly places absurdly far from the rest
+// (mitcad#7093).
+pub mod iam_far;

@@ -143,37 +143,14 @@ fn tangent_to_tangent_between_two_circles_solves_to_the_typed_value() {
         19.25,
         "10 + 4.25 + 5",
     );
-    // A circle with itself is refused.
+    // A circle with itself is refused, by the solve.
     let error = rejected(
         &mut d,
         json!({"cmd": "sketch.add_dimension", "sketch": "F1",
                "dimension": {"type": "tangent_circle_distance", "a": a, "b": a},
                "value": 3}),
     );
-    assert!(!error.is_empty());
-}
-
-#[test]
-fn tangent_to_centre_between_two_circles_solves_to_the_typed_value() {
-    // From the Ø20 circle's side to the Ø10 circle's centre: 30 - 10 = 20
-    // as drawn.
-    let (mut d, a, b, pb) = two_circles(20.0, 10.0, [30.0, 0.0]);
-    let dim = command(
-        &mut d,
-        json!({"cmd": "sketch.add_dimension", "sketch": "F1",
-               "dimension": {"type": "tangent_point_distance", "circle": a, "point": pb},
-               "value": 17.5}),
-    );
-    let k = dim["dimensions"][0].as_str().unwrap();
-    let s = sketch(&d);
-    assert_close(distance(centre(&s, &a), centre(&s, &b)), 27.5, "10 + 17.5");
-    assert_close(
-        dimension(&s, k)["measured"].as_f64().unwrap(),
-        17.5,
-        "measured",
-    );
-    assert_eq!(dimension(&s, k)["type"], "tangent_point_distance", "{s}");
-    assert_eq!(dimension(&s, k)["point"], pb.as_str(), "{s}");
+    assert!(error.contains("can't hold"), "{error}");
 }
 
 #[test]

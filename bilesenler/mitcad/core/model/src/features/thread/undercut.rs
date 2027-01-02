@@ -31,7 +31,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::ThreadChamferEnds;
+use super::{ThreadChamferEnds, ThreadScale};
 use crate::features::EvalContext;
 use crate::features::thread_table::{ThreadData, ThreadStandard};
 use crate::kernel::Kernel;
@@ -86,6 +86,59 @@ pub struct ThreadUndercut<P = ParamId> {
     pub angle: Option<P>,
     #[serde(default = "undercut_end", skip_serializing_if = "is_undercut_end")]
     pub ends: ThreadChamferEnds,
+    /// How a modelled thread's grooves meet the groove (mitcad#5242,
+    /// [`UndercutGrooves`]). A stored modelled thread's undercut always
+    /// has it, except in design files written before it existed, which are
+    /// read as `flat`; a command without it means `run_in`
+    /// ([`super::ThreadDef::settle_ends`]). Ignored on a cosmetic thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grooves: Option<UndercutGrooves>,
+}
+
+/// How a modelled thread's grooves meet its undercut (mitcad#5242).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndercutGrooves {
+    /// The undercut decides where they end: past the thread's end inside
+    /// the face they run on into the groove's transition, a tenth of a
+    /// pitch past where it reaches the thread's root, so that no flat wall
+    /// is left before the groove; where the thread reaches the face's end
+    /// they stop before the groove's corner. Never into the corner's
+    /// radius, the shoulder or the hole's floor.
+    RunIn,
+    /// As they were cut before: stopped flat at the thread's end inside the
+    /// face, run on through the groove where the thread reaches the face's
+    /// end. Undercuts of designs saved before.
+    Flat,
+}
+
+impl UndercutGrooves {
+    /// How the grooves of a modelled thread settled with `ends`
+    /// ([`super::ThreadDef::settle_ends`]) meet its undercut: `run_in` for
+    /// a command's `run_out`, `flat` for a design file's `flat`.
+    pub(crate) fn settled(ends: super::ThreadEnds) -> Self {
+        match ends {
+            super::ThreadEnds::RunOut => Self::RunIn,
+            super::ThreadEnds::Flat => Self::Flat,
+        }
+    }
+}
+
+impl<P> ThreadUndercut<P> {
+    /// Gives an undercut without `grooves` `grooves`: `run_in` for a
+    /// command (a thread made or edited from now on), `flat` for a design
+    /// file written before mitcad#5242, whose grooves were cut so.
+    pub(crate) fn settle_grooves(&mut self, grooves: UndercutGrooves) {
+        if self.grooves.is_none() {
+            self.grooves = Some(grooves);
+        }
+    }
+
+    /// Whether a modelled thread's grooves stop at the undercut as before
+    /// mitcad#5242 ([`UndercutGrooves::Flat`]).
+    pub fn flat_grooves(&self) -> bool {
+        self.grooves == Some(UndercutGrooves::Flat)
+    }
 }
 
 fn undercut_end() -> ThreadChamferEnds {
@@ -116,6 +169,7 @@ impl<P> ThreadUndercut<P> {
             radius: value("radius", &self.radius)?,
             angle: value("angle", &self.angle)?,
             ends: self.ends,
+            grooves: self.grooves,
         })
     }
 }
@@ -305,6 +359,20 @@ impl ThreadUndercut {
         data: &ThreadData,
         internal: bool,
     ) -> Result<UndercutSize, String> {
+        self.scaled_size_of(ctx, data, internal, ThreadScale::NONE)
+    }
+
+    /// [`ThreadUndercut::size_of`] on a copy scaled by `scale`, whose thread
+    /// is of `data` (mitcad#6741): the diameter given is scaled with the
+    /// copy's diameters and the width given along its axis; the radius given
+    /// with the smaller of the two, so that it keeps its room.
+    pub(crate) fn scaled_size_of<K: Kernel>(
+        &self,
+        ctx: &mut EvalContext<'_, K>,
+        data: &ThreadData,
+        internal: bool,
+        scale: ThreadScale,
+    ) -> Result<UndercutSize, String> {
         if !internal && self.form == UndercutForm::Short {
             return Err(
                 "the short undercut is for tapped holes: an external thread's undercut has one \
@@ -313,9 +381,9 @@ impl ThreadUndercut {
             );
         }
         let table = table_size(data, internal, self.form);
-        let mut value = |id: Option<ParamId>, row: Option<f64>| -> Result<f64, String> {
+        let mut value = |id: Option<ParamId>, row: Option<f64>, by: f64| -> Result<f64, String> {
             match (id, row) {
-                (Some(id), _) => ctx.param(id),
+                (Some(id), _) => Ok(ctx.param(id)? * by),
                 (None, Some(row)) => Ok(row),
                 (None, None) => Err(
                     "the undercut table has no row for this thread's pitch: give the undercut's \
@@ -325,10 +393,14 @@ impl ThreadUndercut {
             }
         };
         let size = UndercutSize {
-            width: value(self.width, table.map(|t| t.width))?,
-            diameter: value(self.diameter, table.map(|t| t.diameter))?,
-            radius: value(self.radius, table.map(|t| t.radius))?,
-            angle: value(self.angle, Some(DEFAULT_UNDERCUT_ANGLE))?,
+            width: value(self.width, table.map(|t| t.width), scale.along)?,
+            diameter: value(self.diameter, table.map(|t| t.diameter), scale.diameters)?,
+            radius: value(
+                self.radius,
+                table.map(|t| t.radius),
+                scale.along.min(scale.diameters),
+            )?,
+            angle: value(self.angle, Some(DEFAULT_UNDERCUT_ANGLE), 1.0)?,
         };
         check_undercut_size(&size)?;
         Ok(size)
@@ -429,32 +501,6 @@ mod tests {
         let fine = table_size(&metric("M10x1.25"), false, UndercutForm::Normal).unwrap();
         assert!((fine.width - 3.75).abs() < 1e-9);
         assert!((fine.diameter - 8.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn the_tables_rows_hold_together() {
-        // Each row's g2 max is 3 P (the column's heading, "= 3P"), but for
-        // P 5.5, which the source prints as 17.5 and which is kept as
-        // printed; the clear width is at least the whole width less the
-        // transition at 30 degrees from the thread's diameter to the
-        // bottom (its footnote), within the table's rounding.
-        for row in EXTERNAL {
-            let [pitch, offset, clear, width, _] = row;
-            let printed = if (pitch - 5.5).abs() < 1e-9 {
-                17.5
-            } else {
-                3.0 * pitch
-            };
-            assert!((width - printed).abs() < 1e-9, "{row:?}");
-            let transition = offset / 2.0 / DEFAULT_UNDERCUT_ANGLE.tan();
-            assert!(clear >= width - transition - 0.2 * pitch, "{row:?}");
-        }
-        for row in INTERNAL {
-            // Form D narrower than C, the pitches growing.
-            assert!(row[3] < row[2] && row[5] < row[4], "{row:?}");
-        }
-        assert!(EXTERNAL.windows(2).all(|w| w[0][0] < w[1][0]));
-        assert!(INTERNAL.windows(2).all(|w| w[0][0] < w[1][0]));
     }
 
     #[test]

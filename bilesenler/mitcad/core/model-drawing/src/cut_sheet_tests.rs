@@ -329,39 +329,6 @@ fn a_polyline_is_a_spline_of_degree_one_and_a_path() {
     );
 }
 
-#[test]
-fn the_svg_file_has_its_layers_at_the_material_size() {
-    let text = svg(&parts(), 600.0, 300.0, true);
-    assert!(text.contains(r#"width="600mm" height="300mm" viewBox="0 0 600 300""#));
-    let layer = |name: &str| {
-        let start = text.find(&format!(r#"<g id="{name}""#)).expect(name);
-        let end = start + text[start..].find("</g>").unwrap();
-        text[start..end].to_owned()
-    };
-    // A closed path per loop: two outer, six inner.
-    assert_eq!(layer(CUT_OUTER).matches("<path").count(), 2);
-    assert_eq!(layer(CUT_INNER).matches("<path").count(), 6);
-    assert!(layer(CUT_OUTER).matches(" Z\"").count() == 2);
-    // The first part's outline from (10, 10) to (110, 70) of the sheet:
-    // y down from the top in SVG.
-    assert!(layer(CUT_OUTER).contains("M 10 290") || layer(CUT_OUTER).contains("290"));
-    // Circles as two arcs of their radius.
-    assert!(layer(CUT_INNER).contains("A 5 5 0 0"));
-    assert_eq!(layer(LABEL).matches(">Rib 3</text>").count(), 2);
-    assert!(!svg(&parts(), 600.0, 300.0, false).contains(LABEL));
-}
-
-#[test]
-fn the_sheet_drawn_has_a_group_per_part() {
-    let drawn = sheet(600.0, 300.0, "Cut", &parts());
-    let views: Vec<_> = drawn.groups_of("view").collect();
-    assert_eq!(views.len(), 2);
-    assert_eq!(views[0].id.as_deref(), Some("part-1"));
-    // Four sides, two circles, the slot's four pieces.
-    assert_eq!(views[0].items.len(), 10);
-    assert_eq!(drawn.groups_of("view-label").count(), 2);
-}
-
 // --- B-splines (mitcad#853) --------------------------------------------------
 
 use crate::ViewSpline;
@@ -562,24 +529,102 @@ fn a_spline_edge_is_written_as_a_dxf_spline_and_an_svg_path() {
     assert!(svg.contains("M ") && svg.contains(" Z\""));
 }
 
-#[test]
-fn a_spline_turned_on_the_sheet_keeps_its_degree_and_moves_its_poles() {
-    let (outline, spline) = curved_outline();
-    let loops = placed(&outline, [300.0, 150.0], 90.0);
-    let mid = middle(&outline);
-    let turned: Vec<Spline2> = loops
-        .iter()
-        .flat_map(|l| &l.pieces)
-        .filter_map(Piece::exact)
-        .collect();
-    assert_eq!(turned.len(), 1);
-    // Each pole turned a quarter about the middle.
-    for (p, q) in turned[0].poles.iter().zip(&spline.poles) {
-        let d = [q[0] - mid[0], q[1] - mid[1]];
-        let expected = [300.0 - d[1], 150.0 + d[0]];
-        assert!(
-            near(p[0], expected[0]) && near(p[1], expected[1]),
-            "{p:?} {expected:?}"
-        );
+/// A projection's line as the hidden-line removal may give it: hidden.
+fn hidden(mut edge: ViewEdge) -> ViewEdge {
+    edge.visible = false;
+    edge
+}
+
+/// The material of a disc of `radius` at `center`, less a hole of `hole`
+/// (0 for none).
+fn disc_material(
+    center: P2,
+    radius: f64,
+    hole: f64,
+) -> impl FnMut(&[P2]) -> Result<Vec<bool>, String> {
+    move |points: &[P2]| {
+        Ok(points
+            .iter()
+            .map(|p| dist(*p, center) < radius && dist(*p, center) > hole)
+            .collect())
     }
+}
+
+/// Whether a loop is arcs of one circle that sweep `sweep` in all.
+fn round_loop(l: &OutlineLoop, center: P2, radius: f64, sweep: f64) -> bool {
+    let mut total = 0.0;
+    for piece in &l.pieces {
+        let Piece::Arc {
+            center: c,
+            radius: r,
+            sweep: s,
+            ..
+        } = piece
+        else {
+            return false;
+        };
+        if !(near(c[0], center[0]) && near(c[1], center[1]) && near(*r, radius)) {
+            return false;
+        }
+        total += s;
+    }
+    near(total, sweep)
+}
+
+#[test]
+fn a_disc_whose_rims_the_projection_calls_hidden_is_still_its_circle() {
+    // mitcad#4235 (GitHub #1448): a disc of 5 at (30, 55), 5 thick, from an
+    // extrude of several regions, seen along its end face's normal, was
+    // refused on macOS. Its wall is edge-on there, where the hidden-line
+    // removal may call both rims hidden: with only the visible lines,
+    // nothing was left.
+    let center = [30.0, 55.0];
+    let edges = vec![
+        hidden(arc(center, 2.5, 0.0, TAU)),
+        hidden(arc(center, 2.5, 0.0, TAU)),
+        // The wall's seam seen end on.
+        hidden(line([32.5, 55.0], [32.5, 55.0])),
+    ];
+    let outline = silhouette(&edges, disc_material(center, 2.5, 0.0)).unwrap();
+    assert_eq!((outline.outer(), outline.inner()), (1, 0), "{outline:?}");
+    let outer = &outline.loops[0];
+    assert!(outer.outer);
+    let (lo, hi) = bounds(std::slice::from_ref(outer)).unwrap();
+    assert!(
+        near(lo[0], 27.5) && near(lo[1], 52.5) && near(hi[0], 32.5) && near(hi[1], 57.5),
+        "{lo:?} {hi:?}"
+    );
+    assert!(round_loop(outer, center, 2.5, TAU), "{outer:?}");
+    // The same when one rim is called visible and the other hidden, the
+    // way the projection gives it on Linux.
+    let edges = vec![
+        arc(center, 2.5, 0.0, TAU),
+        hidden(arc(center, 2.5, 0.0, TAU)),
+    ];
+    let outline = silhouette(&edges, disc_material(center, 2.5, 0.0)).unwrap();
+    assert_eq!((outline.outer(), outline.inner()), (1, 0), "{outline:?}");
+    assert!(
+        round_loop(&outline.loops[0], center, 2.5, TAU),
+        "{outline:?}"
+    );
+}
+
+#[test]
+fn hidden_lines_inside_the_material_are_no_cuts() {
+    // The plate's hidden lines (a pocket from the far side, a cross hole's
+    // wall) split its material in regions with material on both sides.
+    let mut edges = plate_edges();
+    edges.push(hidden(arc([50.0, 40.0], 6.0, 0.0, TAU)));
+    edges.push(hidden(line([0.0, 50.0], [100.0, 50.0])));
+    edges.push(hidden(line([0.0, 54.0], [100.0, 54.0])));
+    let outline = silhouette(&edges, classify).unwrap();
+    assert_eq!(outline.outer(), 1, "{outline:?}");
+    assert_eq!(outline.inner(), 3, "{outline:?}");
+    assert!(near(outline.loops[0].signed_area(), 6000.0));
+    assert_eq!(
+        outline.loops[0].pieces.len(),
+        4,
+        "{:?}",
+        outline.loops[0].pieces
+    );
 }

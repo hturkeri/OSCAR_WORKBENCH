@@ -274,8 +274,10 @@ void usedSketchesTests() {
   CHECK(rows.contains(QStringLiteral("Root/Sketches/Sketch2")));
   CHECK(!rows.contains(QStringLiteral("Root/Sketches/Sketch1")));
   CHECK(!rows.contains(QStringLiteral("Root/Sketches/Sketch3")));
-  // No feature rows under the sketches while on.
-  CHECK(!rows.contains(QStringLiteral("Root/Sketches/Sketch2/Extrude1")));
+  // No feature rows under a used sketch while on.
+  for (auto it = rows.cbegin(); it != rows.cend(); ++it) {
+    CHECK(!it.key().startsWith(QStringLiteral("Root/Features/Extrude1/Sketch1/")));
+  }
 
   // Off again: as before.
   panel.setConsumeSketches(false);
@@ -750,12 +752,69 @@ void foldersTests() {
   {
     BrowserPanel panel;
     panel.rebuild(snapshot, false);
+    bool found = false;
     for (const BrowserPanel::PresentationRow& row : panel.presentationRows()) {
       if (row.node.path == QStringLiteral("Root/Frame")) {
+        found = true;
         CHECK(row.eyeOn && row.tone.isEmpty());
       }
     }
+    CHECK(found);
   }
+}
+
+// Folders of the Sketches and Construction folders (mitcad#7754): Airfoil
+// (F2) and Tip (F4) in the sketches' folder Wing, Outline (F1) in none, the
+// plane Rib (F3) in the construction folder Wing; Tip in the construction
+// set Guides, whose row lists it alone. A folder's eye is off and its row
+// greyed while nothing it lists is shown.
+void featureFoldersTests() {
+  DocumentSnapshot snapshot;
+  snapshot.components.append(component(QStringLiteral("C0"), QStringLiteral("Root"), QString()));
+  snapshot.components.first().bodies.clear();
+  snapshot.activeComponent = QStringLiteral("C0");
+  const char* const features[][4] = {{"F1", "Outline", "sketch", ""},
+                                     {"F2", "Airfoil", "sketch", "Wing"},
+                                     {"F3", "Rib", "construction_plane", "Wing"},
+                                     {"F4", "Tip", "sketch", "Wing"}};
+  for (const auto& entry : features) {
+    DocumentSnapshot::Feature made;
+    made.uid = QString::fromLatin1(entry[0]);
+    made.name = QString::fromLatin1(entry[1]);
+    made.type = QString::fromLatin1(entry[2]);
+    made.folder = QString::fromLatin1(entry[3]);
+    made.component = QStringLiteral("C0");
+    made.status = QStringLiteral("ok");
+    made.index = static_cast<int>(snapshot.features.size());
+    snapshot.featureShown.insert(made.uid, made.uid != QStringLiteral("F2"));
+    snapshot.featureIndex.insert(made.uid, snapshot.features.size());
+    snapshot.features.append(made);
+  }
+  snapshot.constructionSets = QJsonArray{QJsonObject{
+      {QStringLiteral("name"), QStringLiteral("Guides")},
+      {QStringLiteral("component"), QStringLiteral("C0")},
+      {QStringLiteral("active"), false},
+      {QStringLiteral("members"), QJsonArray{QJsonObject{{QStringLiteral("feature"), QStringLiteral("F4")},
+                                                         {QStringLiteral("name"), QStringLiteral("Tip")}}}}}};
+  BrowserPanel panel;
+  panel.rebuild(snapshot, false);
+  QStringList paths;
+  QHash<QString, BrowserPanel::PresentationRow> rows;
+  for (const BrowserPanel::PresentationRow& row : panel.presentationRows()) {
+    rows.insert(row.node.path, row);
+    if (row.node.type == BrowserNode::Type::Sketch || row.node.type == BrowserNode::Type::Datum ||
+        row.node.type == BrowserNode::Type::SketchFolder || row.node.type == BrowserNode::Type::ConstructionFolder) {
+      paths << row.node.path;
+    }
+  }
+  CHECK(paths == QStringList({QStringLiteral("Root/Guides/Tip"), QStringLiteral("Root/Sketches/Wing"),
+                              QStringLiteral("Root/Sketches/Wing/Airfoil"), QStringLiteral("Root/Sketches/Outline"),
+                              QStringLiteral("Root/Construction/Wing"), QStringLiteral("Root/Construction/Wing/Rib")}));
+  // Airfoil is hidden, and Tip, shown, is not listed in the folder.
+  const BrowserPanel::PresentationRow sketches = rows.value(QStringLiteral("Root/Sketches/Wing"));
+  CHECK(!sketches.eyeOn && sketches.tone == QStringLiteral("dimmed") && !sketches.expanded);
+  const BrowserPanel::PresentationRow planes = rows.value(QStringLiteral("Root/Construction/Wing"));
+  CHECK(planes.eyeOn && planes.tone.isEmpty());
 }
 
 // The rows in the model's order of the occurrences (mitcad#2104): after a
@@ -775,6 +834,102 @@ void reorderedRowsTests() {
   CHECK(components == QStringList({QStringLiteral("Root"), QStringLiteral("Root/Frame"),
                                    QStringLiteral("Root/Frame/Panel:1"), QStringLiteral("Root/Frame/Rail:1"),
                                    QStringLiteral("Root/Post:1")}));
+
+  // The folders in the order given to them (mitcad#8211), of every list;
+  // what is in them as it was.
+  snapshot = foldersDesign();
+  snapshot.occurrences[1].folder = QStringLiteral("Posts");
+  snapshot.bodies[QStringLiteral("F2.b0")].folder = QStringLiteral("Bases");
+  snapshot.components.first().folderOrder = {
+      {QStringLiteral("components"), {QStringLiteral("Posts"), QStringLiteral("Frame")}},
+      {QStringLiteral("bodies"), {QStringLiteral("Bases")}},
+      {QStringLiteral("sketches"), {QStringLiteral("Tail")}},
+      {QStringLiteral("construction"), {QStringLiteral("Ribs"), QStringLiteral("Wing")}}};
+  const char* const features[][3] = {{"F4", "sketch", "Wing"},
+                                     {"F5", "sketch", "Tail"},
+                                     {"F6", "construction_plane", "Wing"},
+                                     {"F7", "construction_plane", "Ribs"}};
+  for (const auto& entry : features) {
+    DocumentSnapshot::Feature made;
+    made.uid = QString::fromLatin1(entry[0]);
+    made.name = made.uid;
+    made.type = QString::fromLatin1(entry[1]);
+    made.folder = QString::fromLatin1(entry[2]);
+    made.component = QStringLiteral("C0");
+    made.status = QStringLiteral("ok");
+    made.index = static_cast<int>(snapshot.features.size());
+    snapshot.featureShown.insert(made.uid, true);
+    snapshot.featureIndex.insert(made.uid, snapshot.features.size());
+    snapshot.features.append(made);
+  }
+  BrowserPanel ordered;
+  ordered.rebuild(snapshot, false);
+  QStringList folders;
+  for (const BrowserPanel::PresentationRow& row : ordered.presentationRows()) {
+    if (!BrowserPanel::folderList(row.node).isEmpty()) {
+      folders << row.node.path;
+      if (row.node.uid == QStringLiteral("Frame")) {
+        CHECK(ordered.foldersBeside(row.node) == QStringList({QStringLiteral("Posts"), QStringLiteral("Frame")}));
+      }
+    }
+  }
+  CHECK(folders == QStringList({QStringLiteral("Root/Bodies/Bases"), QStringLiteral("Root/Bodies/Glass"),
+                                QStringLiteral("Root/Sketches/Tail"), QStringLiteral("Root/Sketches/Wing"),
+                                QStringLiteral("Root/Construction/Ribs"), QStringLiteral("Root/Construction/Wing"),
+                                QStringLiteral("Root/Posts"), QStringLiteral("Root/Frame")}));
+}
+
+// The CNC rows' reasons (mitcad#6495): a failed operation's and a lathe
+// setup's lengths in the design's length unit, each joined to it with a
+// nonbreaking space (mitcad#6662), without the tail a refusal carries its
+// place in.
+void camReasonTests() {
+  DocumentSnapshot snapshot = design();
+  const QString refusal =
+      QStringLiteral("The helix into this area cannot be made: the Minimum Ramp Diameter is 12.7 mm, and at most "
+                     "6.35 mm fits here. Use a smaller tool or a smaller Minimum Ramp Diameter.\n"
+                     "[placed: {\"detail\":\"At work X 10.000\",\"places\":[{\"kind\":"
+                     "\"point\",\"at\":[10,0,0]}]}]");
+  const QJsonObject adaptive{{QStringLiteral("id"), 1},
+                             {QStringLiteral("name"), QStringLiteral("Adaptive 1")},
+                             {QStringLiteral("state"), QStringLiteral("failed")},
+                             {QStringLiteral("error"), refusal}};
+  // A drill larger than its holes (mitcad#7220): under the state.
+  const QJsonObject drill{
+      {QStringLiteral("id"), 2},
+      {QStringLiteral("name"), QStringLiteral("Drill 1")},
+      {QStringLiteral("state"), QStringLiteral("up_to_date")},
+      {QStringLiteral("warning"), QStringLiteral("Drill 1: the Ø19.5 drill is over the tap drill Ø17.473 of its 1/2-14 "
+                                                 "NPT holes: the thread would be shallow.")}};
+  snapshot.camSetups.append(QJsonObject{{QStringLiteral("id"), 1},
+                                        {QStringLiteral("name"), QStringLiteral("Mill")},
+                                        {QStringLiteral("operations"), QJsonArray{adaptive, drill}}});
+  snapshot.camSetups.append(
+      QJsonObject{{QStringLiteral("id"), 2},
+                  {QStringLiteral("name"), QStringLiteral("Turn")},
+                  {QStringLiteral("error"), QStringLiteral("The bar (38.1 mm) is thinner than the part (40 mm).")},
+                  {QStringLiteral("operations"), QJsonArray()}});
+  const auto tip = [&snapshot](const char* unit, const char* row) {
+    snapshot.lengthUnit = QString::fromLatin1(unit);
+    BrowserPanel panel;
+    panel.rebuild(snapshot, false);
+    const auto* tree = panel.findChild<QTreeWidget*>();
+    return tree != nullptr ? rowNamed(tree, QString::fromLatin1(row)).data(Qt::ToolTipRole).toString() : QString();
+  };
+  CHECK(tip("in", "Adaptive 1")
+            .endsWith(QStringLiteral("the Minimum Ramp Diameter is 0.5\u00a0in, and at most 0.25\u00a0in fits here. "
+                                 "Use a smaller tool or a smaller Minimum Ramp Diameter.")));
+  CHECK(tip("mm", "Adaptive 1")
+            .endsWith(QStringLiteral("the Minimum Ramp Diameter is 12.7\u00a0mm, and at most 6.35\u00a0mm fits here. "
+                                 "Use a smaller tool or a smaller Minimum Ramp Diameter.")));
+  CHECK(tip("mm", "Drill 1") ==
+        QStringLiteral("Drill 1: toolpath up to date\nDrill 1: the Ø19.5 drill is over the tap drill Ø17.473 of its "
+                       "1/2-14 NPT holes: the thread would be shallow."));
+  CHECK(tip("in", "Drill 1")
+            .endsWith(QStringLiteral("the Ø0.7677 drill is over the tap drill Ø0.6879 of its 1/2-14 NPT holes: the "
+                                     "thread would be shallow.")));
+  CHECK(tip("in", "Turn") == QStringLiteral("Turn: The bar (1.5\u00a0in) is thinner than the part (1.5748\u00a0in)."));
+  CHECK(tip("mm", "Turn") == QStringLiteral("Turn: The bar (38.1\u00a0mm) is thinner than the part (40\u00a0mm)."));
 }
 
 } // namespace
@@ -804,7 +959,7 @@ void originsFolderEyeTests() {
     if (tree == nullptr) {
       return;
     }
-    const QModelIndex row = rowNamed(tree, QStringLiteral("mount:LeftEdge"));
+    const QModelIndex row = rowNamed(tree, QStringLiteral("LeftEdge")); // in words (mitcad#7050)
     CHECK(row.isValid());
     if (row.isValid()) {
       CHECK(look(tree, row).bulb == (hidden ? QStringLiteral("eye-off") : QStringLiteral("eye")));
@@ -820,7 +975,9 @@ int browserRolesTests() {
   annotationsFolderEyeTests();
   originsFolderEyeTests();
   foldersTests();
+  featureFoldersTests();
   reorderedRowsTests();
+  camReasonTests();
   return failures;
 }
 MITCAD_UNIT_TEST(browserRolesTests);

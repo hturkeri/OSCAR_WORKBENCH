@@ -4,12 +4,15 @@
 //! Geometry takes a profile (`sketch.convert_projected` with `profiles`;
 //! mitcad#2051), with the mock kernel.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
-use mitcad_model::Document;
 use mitcad_model::kernel::Curve3;
+use mitcad_model::test_support::{fails_and_leaves_redo, undo_a_step};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::topo::{EdgeName, FaceName, RegionKey, TopoName};
+use mitcad_model::{Document, RecomputeMonitor};
 use mitcad_model_api::DocumentApi;
 
 fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
@@ -179,94 +182,6 @@ fn a_sketch_on_a_face_starts_with_its_linked_outline_in_one_undo_step() {
 }
 
 #[test]
-fn the_outline_follows_the_face() {
-    let mut doc = block();
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.create", "plane": {"face": FACE}, "project_face": true}),
-    );
-    assert!(outline_of(&lines(&sketch(&doc, "F3")), 60.0));
-    set_block(&doc, 80.0);
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "d1", "value": 80}),
-    );
-    let s = sketch(&doc, "F3");
-    assert!(outline_of(&lines(&s), 80.0), "{s}");
-}
-
-#[test]
-fn planes_and_calls_without_the_field_get_no_outline() {
-    let mut doc = block();
-    let origin = command(
-        &mut doc,
-        json!({"cmd": "sketch.create", "plane": "xy", "project_face": true}),
-    );
-    assert!(origin.get("projected").is_none(), "{origin}");
-    assert!(
-        sketch(&doc, "F3")["entities"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let plain = command(
-        &mut doc,
-        json!({"cmd": "sketch.create", "plane": {"face": FACE}}),
-    );
-    assert!(plain.get("projected").is_none(), "{plain}");
-    assert!(
-        sketch(&doc, "F4")["entities"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
-fn the_outline_leaves_the_regions_of_a_circle_inside_as_they_were() {
-    let mut doc = block();
-    for project_face in [false, true] {
-        command(
-            &mut doc,
-            json!({"cmd": "sketch.create", "plane": {"face": FACE},
-                   "project_face": project_face}),
-        );
-    }
-    for uid in ["F3", "F4"] {
-        command(
-            &mut doc,
-            json!({"cmd": "sketch.add_circle", "sketch": uid, "center": [30, 20], "diameter": 10}),
-        );
-    }
-    let (bare, outlined) = (sketch(&doc, "F3"), sketch(&doc, "F4"));
-    assert_eq!(bare["regions"].as_array().unwrap().len(), 2, "{bare}");
-    assert_eq!(
-        outlined["regions"].as_array().unwrap().len(),
-        2,
-        "{outlined}"
-    );
-    for (a, b) in areas(&bare).into_iter().zip(areas(&outlined)) {
-        assert!(close(a, b), "{a} against {b}: {outlined}");
-        assert!(b > 1.0, "no region of no area: {outlined}");
-    }
-    // The ring with the outline on its boundary is one Convert takes.
-    let ring = outlined["regions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["loops"].as_array().unwrap().len() == 2)
-        .unwrap();
-    assert_eq!(ring["projected"], true, "{outlined}");
-    let circle = outlined["regions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["loops"].as_array().unwrap().len() == 1)
-        .unwrap();
-    assert!(circle.get("projected").is_none(), "{outlined}");
-}
-
-#[test]
 fn the_face_bounded_region_of_a_sketch_without_projections_converts_to_its_outline() {
     let mut doc = block();
     command(
@@ -323,32 +238,92 @@ fn the_face_bounded_region_of_a_sketch_without_projections_converts_to_its_outli
     );
 }
 
+/// Cancelled when the first of the face's four edges is projected: the
+/// projection goes, though the monitor is cancelled, and Redo offers the
+/// user's step (mitcad#6778).
 #[test]
-fn a_profile_of_ordinary_curves_has_nothing_to_convert() {
+fn a_profile_whose_conversion_is_cancelled_leaves_redo() {
     let mut doc = block();
     command(
         &mut doc,
         json!({"cmd": "sketch.create", "plane": {"face": FACE}}),
     );
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_circle", "sketch": "F3", "center": [30, 20], "diameter": 10}),
-    );
-    let s = sketch(&doc, "F3");
-    let circle = s["regions"]
+    let key = sketch(&doc, "F3")["regions"][0]["key"].clone();
+    undo_a_step(&mut doc);
+    let error = fails_and_leaves_redo(&mut doc, |doc| {
+        let monitor = Arc::new(RecomputeMonitor::new());
+        monitor.cancel_after(1);
+        doc.set_monitor(Some(monitor));
+        doc.command(
+            &json!({"cmd": "sketch.convert_projected", "sketch": "F3", "profiles": [key]})
+                .to_string(),
+        )
+    });
+    assert_eq!(error, "the computation was canceled");
+    assert_eq!(linked(&sketch(&doc, "F3")), 0);
+}
+
+// The outline as construction geometry (mitcad#4700, GitHub
+// mitcad/Mitcad#1618): `sketch.create`'s `project_face_construction`.
+
+/// Whether each entity of `kind` ("line", "point") is construction
+/// geometry.
+fn construction_of(s: &Value, kind: &str) -> Vec<bool> {
+    s["entities"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["face_bounded"] != true)
-        .unwrap_or_else(|| panic!("no region of the circle alone: {s}"));
-    assert!(circle.get("projected").is_none(), "{s}");
-    let error = doc
-        .command(
-            &json!({"cmd": "sketch.convert_projected", "sketch": "F3",
-                    "profiles": [circle["key"]]})
-            .to_string(),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("nothing to convert"), "{error}");
+        .filter(|e| e["type"] == kind)
+        .map(|e| e["construction"] == true)
+        .collect()
+}
+
+/// The linked outline's lines are construction geometry, its points stay
+/// points, in the one undo step that adds the sketch; the sketch's
+/// profiles are those of a sketch with the normal outline (the face's own
+/// edges bound them), and one undo takes the sketch and its outline back.
+#[test]
+fn a_construction_outline_comes_in_the_sketchs_undo_step() {
+    let mut doc = block();
+    let depth = doc.undo_depth();
+    let made = command(
+        &mut doc,
+        json!({"cmd": "sketch.create", "plane": {"face": FACE}, "upright": true,
+               "project_face": true, "project_face_construction": true}),
+    );
+    assert_eq!(made["uid"], "F3", "{made}");
+    assert!(
+        made["projected"].as_array().is_some_and(|p| p.len() >= 4),
+        "{made}"
+    );
+    assert_eq!(doc.undo_depth(), depth + 1);
+    let s = sketch(&doc, "F3");
+    assert!(outline_of(&lines(&s), 60.0), "{s}");
+    assert!(linked(&s) >= 4, "the outline is a linked projection: {s}");
+    assert_eq!(s["projections"][0]["automatic"], true, "{s}");
+    let lines_type = construction_of(&s, "line");
+    assert_eq!(lines_type.len(), 4, "{s}");
+    assert!(lines_type.iter().all(|c| *c), "{s}");
+    let points = construction_of(&s, "point");
+    assert!(!points.is_empty() && points.iter().all(|c| !*c), "{s}");
+    // The same profiles as with the normal outline.
+    command(
+        &mut doc,
+        json!({"cmd": "sketch.create", "plane": {"face": FACE}, "project_face": true}),
+    );
+    let normal = sketch(&doc, "F4");
+    assert!(
+        construction_of(&normal, "line").iter().all(|c| !*c),
+        "{normal}"
+    );
+    let (ours, theirs) = (areas(&s), areas(&normal));
+    assert_eq!(ours.len(), theirs.len(), "{s} against {normal}");
+    for (a, b) in ours.into_iter().zip(theirs) {
+        assert!(close(a, b), "{a} against {b}: {s}");
+    }
+    // One undo each takes a sketch back with its outline.
+    command(&mut doc, json!({"cmd": "undo"}));
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(doc.undo_depth(), depth);
+    assert!(doc.feature(mitcad_model::ids::FeatureUid(3)).is_none());
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Forms (mitcad#1757; commands.md "Form: subdivision surfaces from a
+// Forms (mitcad#1757; reference/sweeps-surfaces.md "Form: subdivision surfaces from a
 // control cage", app/COMMANDS.md "Form"):
 //
 // - Form (the SOLID tab's CREATE menu, a section of its own): a new Form
@@ -14,15 +14,25 @@
 //   there, and one edit at a time chosen in the panel, previewed as the
 //   edited cage and its limit surface's outline (`form.*` with `preview`,
 //   the lines over the view) and applied by Apply (Enter) as one undo step
-//   (CommandDef::apply, repeats): Move, Rotate and Scale with their
-//   handles, Extrude Faces, Insert Edge Loop, Delete Edge Loop, Crease
+//   (CommandDef::apply, repeats): Transform (the default, mitcad#5529:
+//   Free Move's arrows and rings and plane squares at once, and a square
+//   scale knob on each axis, mitcad#8224; scaled, turned and moved as one
+//   edit, `form.transform`, applied when a handle is let go), Move, Rotate and Scale with their
+//   handles, Extrude Faces, Slide Edge (mitcad#7440: an edge or a loop
+//   along the cage's edges beside it, `form.slide`), Insert Edge Loop,
+//   Delete Edge Loop, Crease
 //   (sharp or semi-sharp), Uncrease, Delete Faces, Symmetry (about X, Y,
 //   Z or a picked plane), Fill Hole and Bridge (mitcad#1941; also the
 //   view's context menu and the command search while the panel is open:
 //   MainWindowForm.cpp); a vertex dragged in the view is put there at
 //   once, one undo step too (mitcad#1810). Close keeps the edits; Undo Last
-//   Edit and Undo All Edits take this panel's edits back.
+//   Edit and Undo All Edits take this panel's edits back. Display Box
+//   (mitcad#5525) leaves the Form's body out and shades the cage's faces,
+//   the preview the cage alone; Smooth draws as before. Tab over the view
+//   steps it (mitcad#7440).
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <exception>
 #include <functional>
 #include <initializer_list>
@@ -37,21 +47,28 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeySequence>
 #include <QObject>
+#include <QSettings>
 #include <QString>
+#include <QVector>
 #include <QtLogging>
 
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
+#include <gp_XYZ.hxx>
 
 #include "../browser/DocumentHost.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/KeyNames.hpp"
+#include "../mcp/LogNames.hpp"
 #include "CommandFactories.hpp"
 #include "CommandSupport.hpp"
 #include "Commands.hpp"
 #include "FormCage.hpp"
+#include "MoveDragMotion.hpp"
 
 namespace mitcad {
 namespace cmd {
@@ -139,6 +156,7 @@ CommandDef formCommand(const CommandContext& context) {
   // form.create applied for the preview and taken back; OK keeps it.
   def.sketchCommand = true;
   def.previewAsNew = true;
+  def.makesFeature = QStringLiteral("form"); // named in the panel (mitcad#6699)
   const auto boxOrPlane = [](const CommandState& state) { return startsFrom(state, {"box", "plane"}); };
   const auto rounded = [](const CommandState& state) { return startsFrom(state, {"cylinder", "sphere"}); };
   const auto tall = [](const CommandState& state) { return startsFrom(state, {"box", "cylinder"}); };
@@ -163,15 +181,19 @@ CommandDef formCommand(const CommandContext& context) {
           .withTooltip(QObject::tr("0 makes a surface on the face; more makes a solid standing on it")),
       valueInput(QStringLiteral("length"), QObject::tr("Length"), ValueKind::Length, QStringLiteral("40 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The cage's size along X"))
           .withVisible(boxOrPlane),
       valueInput(QStringLiteral("width"), QObject::tr("Width"), ValueKind::Length, QStringLiteral("40 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The cage's size along Y"))
           .withVisible(boxOrPlane),
       valueInput(QStringLiteral("height"), QObject::tr("Height"), ValueKind::Length, QStringLiteral("40 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The cage's size along Z, a cylinder's axis"))
           .withVisible(tall),
       valueInput(QStringLiteral("diameter"), QObject::tr("Diameter"), ValueKind::Length, QStringLiteral("40 mm"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("The cylinder's or sphere's diameter"))
           .withVisible(rounded),
       valueInput(QStringLiteral("divisions"), QObject::tr("Divisions"), ValueKind::Unitless, QStringLiteral("2"))
           .withStepMinimum(1.0)
@@ -182,10 +204,13 @@ CommandDef formCommand(const CommandContext& context) {
           .withVisible([](const CommandState& state) { return startsFrom(state, {"cylinder"}); })
           .withTooltip(QObject::tr("How many cage faces round the cylinder")),
       valueInput(QStringLiteral("center_x"), QObject::tr("Center X"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("Where the cage's center is along X from the origin"))
           .withVisible(placed),
       valueInput(QStringLiteral("center_y"), QObject::tr("Center Y"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("Where the cage's center is along Y from the origin"))
           .withVisible(placed),
       valueInput(QStringLiteral("center_z"), QObject::tr("Center Z"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("Where the cage's center is along Z from the origin"))
           .withVisible(placed),
       choiceInput(QStringLiteral("symmetry"), QObject::tr("Symmetry"),
                   {{QStringLiteral("none"), QStringLiteral("None")},
@@ -311,9 +336,29 @@ const QString kMirrorPlane = QStringLiteral("mirror_plane"); // it resolved (sta
 const QString kQuads = QStringLiteral("quads");             // Fill Hole: a grid of quads (mitcad#1941)
 const QString kLoops = QStringLiteral("loops");             // Bridge: whole openings
 const QString kSegments = QStringLiteral("segments");       // Bridge: rows across
+const QString kDisplay = QStringLiteral("display");         // Box or Smooth (mitcad#5525)
+const QString kBox = QStringLiteral("box");
+const QString kSmooth = QStringLiteral("smooth");
+// Where the Display chosen last is kept for the next Edit Form: a view
+// setting of the user's, not of the design.
+const QString kDisplayKey = QStringLiteral("formEdit/display");
+
+bool boxDisplay(const CommandState& state) { return state.choice(kDisplay) == kBox; }
+
+QString savedDisplay() {
+  const QString saved = QSettings().value(kDisplayKey, kSmooth).toString();
+  return saved == kBox ? kBox : kSmooth;
+}
+
+// The view told the Display (the body left out or drawn, the cage's look).
+void showDisplay(const FormEditHooks& hooks, const CommandState& state) {
+  if (hooks.display) {
+    hooks.display(boxDisplay(state));
+  }
+}
 
 forms::Action actionIn(const CommandState& state) {
-  return forms::actionOf(state.choice(kAction)).value_or(forms::Action::Move);
+  return forms::actionOf(state.choice(kAction)).value_or(forms::Action::Transform);
 }
 
 // The kind a click picks now: the edit's only one, else the Select choice's.
@@ -344,12 +389,23 @@ forms::Edit editIn(const CommandState& state) {
   edit.action = actionIn(state);
   edit.move = {valueOr(state, QStringLiteral("move_x"), 0.0), valueOr(state, QStringLiteral("move_y"), 0.0),
                valueOr(state, QStringLiteral("move_z"), 0.0)};
+  if (edit.action == forms::Action::Transform) {
+    // Its own distances and angles (mitcad#5529), named as Free Move's:
+    // a value that is no number yet sends nothing (editCommand).
+    edit.move = {state.value(QStringLiteral("tx")), state.value(QStringLiteral("ty")),
+                 state.value(QStringLiteral("tz"))};
+    edit.turn = {state.value(QStringLiteral("rx")), state.value(QStringLiteral("ry")),
+                 state.value(QStringLiteral("rz"))};
+    edit.scale = {state.value(QStringLiteral("sx")), state.value(QStringLiteral("sy")),
+                  state.value(QStringLiteral("sz"))};
+  }
   const QString axis = state.choice(kAxis);
   edit.axis = axis == QStringLiteral("x") ? 0 : axis == QStringLiteral("y") ? 1 : 2;
   edit.angle = valueOr(state, QStringLiteral("angle"), 0.0);
   edit.factor = valueOr(state, QStringLiteral("factor"), 1.0);
   edit.distance = valueOr(state, QStringLiteral("distance"), 0.0);
   edit.at = valueOr(state, QStringLiteral("at"), 0.5);
+  edit.slide = valueOr(state, QStringLiteral("slide"), 0.0);
   if (edit.action == forms::Action::Crease && state.choice(kCreaseType) == QStringLiteral("semi")) {
     edit.sharpness = state.value(kSharpness); // NaN: refused in words
   }
@@ -394,7 +450,7 @@ QJsonObject mirrorPlaneOf(const CommandState& state, const CommandContext& conte
     answer = context.queryObject(request);
   } catch (const std::exception& failure) {
     qDebug().noquote() << QStringLiteral("Form edit mirror plane %1 not found: %2")
-                              .arg(item.logDescription(), QString::fromUtf8(failure.what()));
+                              .arg(item.logDescription(), logname::text(QString::fromUtf8(failure.what())));
     return {};
   }
   const QJsonArray o = answer.value(QStringLiteral("origin")).toArray();
@@ -428,7 +484,13 @@ void resetValues(CommandState& state) {
   const std::vector<std::pair<QString, QString>> starts{
       {QStringLiteral("move_x"), QStringLiteral("0 mm")}, {QStringLiteral("move_y"), QStringLiteral("0 mm")},
       {QStringLiteral("move_z"), QStringLiteral("0 mm")}, {QStringLiteral("angle"), QStringLiteral("0 deg")},
-      {QStringLiteral("factor"), QStringLiteral("1")}};
+      {QStringLiteral("factor"), QStringLiteral("1")}, {QStringLiteral("slide"), QStringLiteral("0")},
+      // Transform's (mitcad#5529).
+      {QStringLiteral("tx"), QStringLiteral("0 mm")}, {QStringLiteral("ty"), QStringLiteral("0 mm")},
+      {QStringLiteral("tz"), QStringLiteral("0 mm")}, {QStringLiteral("rx"), QStringLiteral("0 deg")},
+      {QStringLiteral("ry"), QStringLiteral("0 deg")}, {QStringLiteral("rz"), QStringLiteral("0 deg")},
+      {QStringLiteral("sx"), QStringLiteral("1")}, {QStringLiteral("sy"), QStringLiteral("1")},
+      {QStringLiteral("sz"), QStringLiteral("1")}};
   for (const auto& [key, text] : starts) {
     state.setText(key, text);
     state.setExpression(key, text);
@@ -442,8 +504,65 @@ struct Shared {
   int edits = 0;
   QByteArray previewKey;
   std::vector<std::vector<gp_Pnt>> previewLines;
-  QString previewError;
+  QString previewError; // why the model refused it; empty when it did not
 };
+
+// The preview of the panel's edit asked of the model, on the UI thread
+// alone: its lines or its refusal in `shared`. False without an edit to
+// preview.
+bool askPreview(Shared& shared, const FormEditHooks& hooks, const CommandState& state) {
+  const QJsonObject command = forms::editCommand(state.text(kForm), editIn(state), pickedIn(state), true);
+  if (command.isEmpty() || !hooks.preview) {
+    return false;
+  }
+  // Asked again with every handle update: the model only when the edit,
+  // the cage or the Display changed. Display Box (mitcad#5525): the
+  // edited cage alone, without the new surface's outline.
+  const bool box = boxDisplay(state);
+  const QByteArray key = QJsonDocument(command).toJson(QJsonDocument::Compact) +
+                         QJsonDocument(state.object(kCage)).toJson(QJsonDocument::Compact) +
+                         (box ? QByteArrayLiteral(" box") : QByteArrayLiteral(" smooth"));
+  if (key == shared.previewKey) {
+    return true;
+  }
+  shared.previewKey = key;
+  shared.previewLines.clear();
+  try {
+    const QJsonObject answer = hooks.preview(command);
+    forms::Lines lines = forms::cageLines(forms::cageOf(answer.value(QStringLiteral("cage")).toObject()));
+    if (!box) {
+      const forms::Lines outline = forms::limitOutline(answer.value(QStringLiteral("limit")).toObject());
+      lines.insert(lines.end(), outline.begin(), outline.end());
+    }
+    for (const std::vector<forms::Point>& line : lines) {
+      std::vector<gp_Pnt> points;
+      for (const forms::Point& p : line) {
+        points.push_back(pnt(p));
+      }
+      shared.previewLines.push_back(std::move(points));
+    }
+    shared.previewError.clear();
+    qDebug().noquote() << QStringLiteral("Form edit preview: %1 lines%2")
+                              .arg(shared.previewLines.size())
+                              .arg(box ? QStringLiteral(" (cage only)") : QString());
+  } catch (const std::exception& failure) {
+    const QString error = errorText(failure);
+    if (error != shared.previewError) {
+      shared.previewError = error;
+      qDebug().noquote() << QStringLiteral("Form edit preview refused: %1").arg(logname::text(error));
+    }
+  }
+  return true;
+}
+
+// The edit has its picks, but a value is out of range (Slide Edge's, or a
+// scale of Transform's, mitcad#8224): an error, where a pick still missing is
+// a hint (mitcad#7574).
+bool valueRefused(const forms::Edit& edit, const forms::Picked& picked) {
+  const bool given = edit.action == forms::Action::Slide ? !picked.edges.isEmpty()
+                                                         : edit.action == forms::Action::Transform && !picked.isEmpty();
+  return given && !forms::editRefusal(edit, picked).isEmpty();
+}
 
 // The cage, the picks and what a click picks to the view.
 void publish(const FormEditHooks& hooks, const CommandState& state) {
@@ -452,7 +571,7 @@ void publish(const FormEditHooks& hooks, const CommandState& state) {
   }
   const forms::Action action = actionIn(state);
   hooks.show(state.object(kCage), state.text(kPicked), forms::kindKey(kindIn(state)),
-             action != forms::Action::Symmetry);
+             action != forms::Action::Symmetry, forms::takesOneEdge(action));
 }
 
 // The cage read again (after an edit, an undo): the picks it no longer has
@@ -464,7 +583,7 @@ void readCage(CommandState& state, const CommandContext& context) {
     cage = context.queryObject({{QStringLiteral("query"), QStringLiteral("form_cage")}, {QStringLiteral("uid"), form}});
   } catch (const std::exception& failure) {
     qWarning().noquote() << QStringLiteral("Form edit: the cage of %1 was not read: %2")
-                                .arg(form, QString::fromUtf8(failure.what()));
+                                .arg(form, logname::text(QString::fromUtf8(failure.what())));
   }
   state.setObject(kCage, cage);
   const forms::Cage read = forms::cageOf(cage);
@@ -476,6 +595,34 @@ void readCage(CommandState& state, const CommandContext& context) {
                             .arg(read.faces.size())
                             .arg(read.closed ? QStringLiteral(", closed") : QStringLiteral(", open"))
                             .arg(read.symmetric ? QStringLiteral(", symmetric") : QString());
+  // For agents and UI tests (mitcad#5529): where the picked vertices are
+  // now, their middle and the size of their box along X, Y and Z.
+  const QVector<qint64> moved = forms::movedVertices(read, pickedIn(state));
+  if (!moved.isEmpty()) {
+    forms::Point low{};
+    forms::Point high{};
+    bool first = true;
+    for (const qint64 id : moved) {
+      const forms::Vertex* vertex = read.vertex(id);
+      if (vertex == nullptr) {
+        continue;
+      }
+      for (std::size_t k = 0; k < 3; ++k) {
+        low[k] = first ? vertex->at[k] : std::min(low[k], vertex->at[k]);
+        high[k] = first ? vertex->at[k] : std::max(high[k], vertex->at[k]);
+      }
+      first = false;
+    }
+    const std::optional<forms::Point> middle = forms::centerOf(read, pickedIn(state));
+    if (!first && middle) {
+      const auto number = [](double value) {
+        return QString::number(std::abs(value) < 5e-4 ? 0.0 : value, 'f', 3); // no "-0.000"
+      };
+      qDebug().noquote() << QStringLiteral("Form edit %1: picked vertices about %2, %3, %4, box %5 x %6 x %7 mm")
+                                .arg(read.name, number((*middle)[0]), number((*middle)[1]), number((*middle)[2]),
+                                     number(high[0] - low[0]), number(high[1] - low[1]), number(high[2] - low[2]));
+    }
+  }
 }
 
 // For agents and UI tests: the Form's body after an edit, whether it is a
@@ -551,7 +698,156 @@ std::function<std::optional<Manipulator>(const CommandState&, const CommandConte
   };
 }
 
-CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
+// --- Transform (mitcad#5529): Free Move's handles on the picks
+//
+// Three arrows, three rings and three plane squares, all at the picks'
+// middle moved by the X, Y and Z Distances, in the axes of the Form's
+// component (handlesSeenAt places them), as Free Move's (MoveCommands.cpp,
+// freeHandle): the axis colors, large, each arrow starting from that
+// middle without its own distance so that it and the squares go along
+// with what moves, the rings about the moved middle (their drags read
+// into the three angles, freeRingDragged). The values' keys are Free
+// Move's (tx, ty, tz, rx, ry, rz), so that MoveDragMotion's helpers read
+// them alike.
+
+ColorRole axisColor(int axis) {
+  return axis == 0 ? ColorRole::AxisX : axis == 1 ? ColorRole::AxisY : ColorRole::AxisZ;
+}
+
+// The picks' middle before the edit; none without picks.
+std::optional<gp_Pnt> pickMiddle(const CommandState& state) {
+  const std::optional<forms::Point> middle = forms::centerOf(cageIn(state), pickedIn(state));
+  if (!middle) {
+    return std::nullopt;
+  }
+  return pnt(*middle);
+}
+
+std::function<std::optional<Manipulator>(const CommandState&, const CommandContext&)> transformHandle(int axis,
+                                                                                                    bool turn) {
+  return [axis, turn](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
+    const std::optional<gp_Pnt> middle = pickMiddle(state);
+    if (!middle) {
+      return std::nullopt;
+    }
+    const std::optional<gp_Pnt> at = turn ? freeMovedMiddle(state, *middle) : freeArrowOrigin(state, *middle, axis);
+    if (!at) {
+      return std::nullopt; // a distance that is no number yet
+    }
+    const gp_Dir direction = moveAxisOf(gp_Trsf(), axis);
+    Manipulator handle = turn ? ring(*at, direction) : arrow(*at, direction);
+    handle.color = axisColor(axis);
+    handle.large = true;
+    if (!turn) {
+      handle.scale = forms::sizeOf(cageIn(state), pickedIn(state));
+    }
+    return handle;
+  };
+}
+
+// The square between the axis `axis` and the next one (XY on X Distance,
+// YZ on Y Distance, ZX on Z Distance), in the color of the third axis,
+// square to its plane: a drag moves the picks in the plane, its own
+// distance and the next one's at once (Manipulator::Kind::Plane).
+std::function<std::vector<Manipulator>(const CommandState&, const CommandContext&)> transformPlane(int axis) {
+  return [axis](const CommandState& state, const CommandContext&) -> std::vector<Manipulator> {
+    static const char* const keys[] = {"tx", "ty", "tz"};
+    const int next = (axis + 1) % 3;
+    const std::optional<gp_Pnt> middle = pickMiddle(state);
+    if (!middle) {
+      return {};
+    }
+    gp_XYZ moved(state.value(QStringLiteral("tx")), state.value(QStringLiteral("ty")),
+                 state.value(QStringLiteral("tz")));
+    if (!std::isfinite(moved.X()) || !std::isfinite(moved.Y()) || !std::isfinite(moved.Z())) {
+      return {};
+    }
+    // Its own two distances left out exactly: the start stays where it is
+    // while they are dragged (ManipulatorOverlay::setHandles).
+    moved.SetCoord(axis + 1, 0.0);
+    moved.SetCoord(next + 1, 0.0);
+    Manipulator handle;
+    handle.kind = Manipulator::Kind::Plane;
+    handle.origin = gp_Pnt(middle->XYZ() + moved);
+    handle.direction = moveAxisOf(gp_Trsf(), axis);
+    handle.reference = moveAxisOf(gp_Trsf(), next);
+    handle.partner = QLatin1String(keys[next]);
+    handle.partnerValue = state.value(handle.partner);
+    handle.color = axisColor(3 - axis - next);
+    handle.large = true;
+    handle.scale = forms::sizeOf(cageIn(state), pickedIn(state));
+    return {handle};
+  };
+}
+
+// The square knob of X, Y or Z Scale (mitcad#8224): on its axis' negative
+// side, clear of the move arrow, a size of the picks out from their moved
+// middle at a factor of 1, further while that is too near the middle on the
+// screen (Manipulator::clearOfOrigin). None along an axis on which the picks
+// have no extent (a flat face across it, one vertex): scaling moves nothing
+// there, and a handle is drawn only where a drag does something.
+std::function<std::optional<Manipulator>(const CommandState&, const CommandContext&)> transformScale(int axis) {
+  return [axis](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
+    const std::optional<gp_Pnt> middle = pickMiddle(state);
+    const std::optional<gp_Pnt> at = middle ? freeMovedMiddle(state, *middle) : std::nullopt;
+    if (!at) {
+      return std::nullopt; // no picks, or a distance that is no number yet
+    }
+    const forms::Cage cage = cageIn(state);
+    const forms::Picked picked = pickedIn(state);
+    if (forms::extentOf(cage, picked)[static_cast<std::size_t>(axis)] < 1e-6) {
+      return std::nullopt;
+    }
+    Manipulator handle = arrow(*at, moveAxisOf(gp_Trsf(), axis).Reversed());
+    handle.color = axisColor(axis);
+    handle.large = true;
+    handle.square = true;
+    handle.clearOfOrigin = true;
+    handle.factor = forms::sizeOf(cage, picked);
+    handle.minimum = 0.05;
+    return handle;
+  };
+}
+
+// The edit `command` run on the Form as one undo step of the panel's, the
+// cage read again and the values set back; false when the model refused it.
+bool applyEdit(DocumentHost& host, const FormEditHooks& hooks, Shared& shared, CommandState& state,
+               const CommandContext& context, const QJsonObject& command) {
+  const QString step = forms::stepName(actionIn(state));
+  const QString name = cageIn(state).name;
+  if (!host.runModelCommand(command)) {
+    qDebug().noquote() << QStringLiteral("Form edit %1 in %2: refused").arg(step, name);
+    return false;
+  }
+  ++shared.edits;
+  qDebug().noquote() << QStringLiteral("Form edit %1 in %2: done: %3")
+                            .arg(step, name,
+                                 QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact)));
+  readCage(state, context);
+  logBody(state, context);
+  resetValues(state);
+  publish(hooks, state);
+  return true;
+}
+
+// A handle of Transform let go (mitcad#8224): the edit with all its values
+// is applied at once, as a vertex drag is. Nothing when they are back where
+// they started; refused, the values stay for another drag or Apply.
+void transformReleased(DocumentHost& host, const FormEditHooks& hooks, Shared& shared, CommandState& state,
+                       const CommandContext& context) {
+  const forms::Edit edit = editIn(state);
+  const forms::Picked picked = pickedIn(state);
+  if (const QString refusal = forms::editRefusal(edit, picked); !refusal.isEmpty()) {
+    host.showStatus(refusal, valueRefused(edit, picked) ? NoticeLevel::Error : NoticeLevel::Hint);
+    return;
+  }
+  const QJsonObject command = forms::editCommand(state.text(kForm), edit, picked, false);
+  if (!command.isEmpty()) {
+    applyEdit(host, hooks, shared, state, context, command);
+  }
+}
+
+CommandDef formEditCommand(const CommandContext& window, DocumentHost& host, const FormEditHooks& hooks) {
   CommandDef def;
   def.id = QString::fromLatin1(kFormEditCommand);
   def.name = QObject::tr("Edit Form");
@@ -564,6 +860,10 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
   const auto shared = std::make_shared<Shared>();
   const auto is = [](forms::Action action) {
     return [action](const CommandState& state) { return actionIn(state) == action; };
+  };
+  // Transform's handles apply the edit when they are let go (mitcad#8224).
+  const auto released = [&host, hooks, shared](CommandState& state, const CommandContext& context) {
+    transformReleased(host, hooks, *shared, state, context);
   };
   def.inputs = {
       textInput(kForm, QObject::tr("Form")).withVisible([](const CommandState&) { return false; }),
@@ -597,10 +897,12 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             publish(hooks, state);
           }),
       choiceInput(kAction, QObject::tr("Edit"),
-                  {{QStringLiteral("move"), QStringLiteral("Move")},
+                  {{QStringLiteral("transform"), QStringLiteral("Transform")},
+                   {QStringLiteral("move"), QStringLiteral("Move")},
                    {QStringLiteral("rotate"), QStringLiteral("Rotate")},
                    {QStringLiteral("scale"), QStringLiteral("Scale")},
                    {QStringLiteral("extrude"), QStringLiteral("Extrude Faces")},
+                   {QStringLiteral("slide"), QStringLiteral("Slide Edge")},
                    {QStringLiteral("insert_loop"), QStringLiteral("Insert Edge Loop")},
                    {QStringLiteral("delete_loop"), QStringLiteral("Delete Edge Loop")},
                    {QStringLiteral("crease"), QStringLiteral("Crease")},
@@ -609,7 +911,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
                    {QStringLiteral("symmetry"), QStringLiteral("Symmetry")},
                    {QStringLiteral("fill_hole"), QStringLiteral("Fill Hole")},
                    {QStringLiteral("bridge"), QStringLiteral("Bridge")}},
-                  QStringLiteral("move"))
+                  QStringLiteral("transform"))
           .withTooltip(QObject::tr("What Apply does to the picks"))
           .withOnChange([hooks](CommandState& state, const CommandContext&) {
             // The picks of a kind the edit does not take go.
@@ -651,7 +953,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             const forms::Action action = actionIn(state);
             return !forms::onlyKind(action) && action != forms::Action::Symmetry;
           })
-          .withTooltip(QObject::tr("What a click on the cage picks"))
+          .withTooltip(QObject::tr("What a click on the cage or a box dragged over it picks; double-click an edge for its loop"))
           .withOnChange([hooks](CommandState& state, const CommandContext&) {
             state.setText(kPicked, forms::pickedText(forms::Picked()));
             publish(hooks, state);
@@ -667,7 +969,9 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             if (picked.isEmpty()) {
               note.text = forms::editRefusal(editIn(state), picked);
               if (note.text.isEmpty()) {
-                note.text = QObject::tr("Click the cage in the view to pick; Ctrl+click adds.");
+                //: %1 a modifier's name: "Ctrl+click adds."
+                note.text = QObject::tr("Click the cage in the view to pick; %1+click adds.")
+                                .arg(nativeModifierText(Qt::ControlModifier));
               }
             } else {
               note.text = QObject::tr("Picked: %1").arg(forms::pickedWords(picked));
@@ -678,13 +982,82 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
           [&host](int, const CommandState&, const CommandContext&) {
             host.chooseInCommand(QString::fromLatin1(kFormEditCommand), kPicked, forms::pickedText(forms::Picked()));
           }),
+      // Transform (mitcad#5529): scaled about the picks' middle (below,
+      // mitcad#8224), turned about it, X then Y then Z, then moved, with Free
+      // Move's arrows, rings and the plane squares between the arrows, as
+      // one edit.
+      valueInput(QStringLiteral("tx"), QObject::tr("X Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along X"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(0, false))
+          .withManipulators(transformPlane(0))
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("ty"), QObject::tr("Y Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along Y"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(1, false))
+          .withManipulators(transformPlane(1))
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("tz"), QObject::tr("Z Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along Z"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(2, false))
+          .withManipulators(transformPlane(2))
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("rx"), QObject::tr("X Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("How far the picks turn about X through their middle, before the Y and Z turns"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(0, true))
+          .withHandleDrag([](int, const CommandState& atStart, CommandState& state, const CommandContext&) {
+            freeRingDragged(0, atStart, state);
+          })
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("ry"), QObject::tr("Y Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("How far the picks turn about Y through their middle, after the X turn"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(1, true))
+          .withHandleDrag([](int, const CommandState& atStart, CommandState& state, const CommandContext&) {
+            freeRingDragged(1, atStart, state);
+          })
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("rz"), QObject::tr("Z Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("How far the picks turn about Z through their middle, after the X and Y turns"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformHandle(2, true))
+          .withHandleDrag([](int, const CommandState& atStart, CommandState& state, const CommandContext&) {
+            freeRingDragged(2, atStart, state);
+          })
+          .withHandleReleased(released),
+      // Its scales (mitcad#8224), named as the solid Scale's Non Uniform
+      // ones: along the axes about the picks' middle, before the turn.
+      valueInput(QStringLiteral("sx"), QObject::tr("X Scale"), ValueKind::Unitless, QStringLiteral("1"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How much the picks grow along X about their middle, before the turns; 1: no change"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformScale(0))
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("sy"), QObject::tr("Y Scale"), ValueKind::Unitless, QStringLiteral("1"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How much the picks grow along Y about their middle, before the turns; 1: no change"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformScale(1))
+          .withHandleReleased(released),
+      valueInput(QStringLiteral("sz"), QObject::tr("Z Scale"), ValueKind::Unitless, QStringLiteral("1"))
+          .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How much the picks grow along Z about their middle, before the turns; 1: no change"))
+          .withVisible(is(forms::Action::Transform))
+          .withManipulator(transformScale(2))
+          .withHandleReleased(released),
       valueInput(QStringLiteral("move_x"), QObject::tr("X Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along X"))
           .withVisible(is(forms::Action::Move))
           .withManipulator(moveHandle(0)),
       valueInput(QStringLiteral("move_y"), QObject::tr("Y Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along Y"))
           .withVisible(is(forms::Action::Move))
           .withManipulator(moveHandle(1)),
       valueInput(QStringLiteral("move_z"), QObject::tr("Z Distance"), ValueKind::Length, QStringLiteral("0 mm"))
+          .withTooltip(QObject::tr("How far the picks move along Z"))
           .withVisible(is(forms::Action::Move))
           .withManipulator(moveHandle(2)),
       choiceInput(kAxis, QObject::tr("Axis"),
@@ -695,6 +1068,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
           .withVisible(is(forms::Action::Rotate))
           .withTooltip(QObject::tr("The axis through the picks' middle they turn about")),
       valueInput(QStringLiteral("angle"), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(QObject::tr("How far the picks turn about the axis"))
           .withVisible(is(forms::Action::Rotate))
           .withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
             const forms::Cage cage = cageIn(state);
@@ -712,6 +1086,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
           }),
       valueInput(QStringLiteral("factor"), QObject::tr("Scale Factor"), ValueKind::Unitless, QStringLiteral("1"))
           .withStepMinimum(0.0, true)
+          .withTooltip(QObject::tr("How much the picks grow about their middle; 1: no change"))
           .withVisible(is(forms::Action::Scale))
           .withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
             std::optional<Manipulator> handle = pickArrow(state, gp_Dir(1, 0, 0));
@@ -724,7 +1099,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             }
             return handle;
           }),
-      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("5 mm"))
+      valueInput(QStringLiteral("distance"), QObject::tr("Distance"), ValueKind::Length, QStringLiteral("0 mm"))
           .withVisible(is(forms::Action::Extrude))
           .withTooltip(QObject::tr("Along the faces' normals; negative goes inwards"))
           .withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
@@ -733,6 +1108,25 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
               return std::nullopt;
             }
             return pickArrow(state, gp_Dir((*normal)[0], (*normal)[1], (*normal)[2]));
+          }),
+      // Slide Edge (mitcad#7440): the arrow at the first picked edge, as long
+      // as the way to the next one at 1.
+      valueInput(QStringLiteral("slide"), QObject::tr("Slide"), ValueKind::Unitless, QStringLiteral("0"))
+          .withVisible(is(forms::Action::Slide))
+          .withTooltip(QObject::tr("How far of the way to the next edge the picks go: up to 0.99, negative to the other side"))
+          .withManipulator([](const CommandState& state, const CommandContext&) -> std::optional<Manipulator> {
+            const std::optional<forms::SlideWay> way = forms::slideWay(cageIn(state), pickedIn(state));
+            if (!way) {
+              return std::nullopt;
+            }
+            Manipulator handle =
+                arrow(pnt(way->from), gp_Dir(way->direction[0], way->direction[1], way->direction[2]));
+            handle.factor = way->length;
+            handle.minimum = -forms::kSlideMost;
+            handle.maximum = forms::kSlideMost;
+            handle.valueBox = true;
+            handle.boxAtZero = false;
+            return handle;
           }),
       valueInput(QStringLiteral("at"), QObject::tr("Position"), ValueKind::Unitless, QStringLiteral("0.5"))
           .withVisible(is(forms::Action::InsertLoop))
@@ -808,6 +1202,23 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             state.setObject(kMirrorPlane,
                             mirrorPlaneOf(state, context, hooks.placement ? hooks.placement() : std::nullopt));
           }),
+      // How the Form is drawn while the panel is open (mitcad#5525): Box,
+      // the cage's faces shaded without the body under them and the
+      // preview's cage alone; Smooth, the body with the cage's lines and
+      // the preview's outline of the new surface. A view setting: it
+      // changes nothing in the design, adds no undo step and is kept for
+      // the next Edit Form (kDisplayKey, not the panel's Make Default).
+      choiceInput(kDisplay, QObject::tr("Display"),
+                  {{kBox, QStringLiteral("Box")}, {kSmooth, QStringLiteral("Smooth")}}, kSmooth)
+          .withoutMakeDefault()
+          //: %1 a key's name: "… shows the body (Tab)".
+          .withTooltip(QObject::tr("Box shows the cage's faces without the smooth body; Smooth shows the body (%1)")
+                           .arg(QKeySequence(Qt::Key_Tab).toString(QKeySequence::NativeText)))
+          .withTabCycleInView({kBox, kSmooth})
+          .withOnChange([hooks](CommandState& state, const CommandContext&) {
+            QSettings().setValue(kDisplayKey, boxDisplay(state) ? kBox : kSmooth);
+            showDisplay(hooks, state);
+          }),
       noteInput(
           QStringLiteral("edits"),
           [shared](const CommandState&) {
@@ -818,7 +1229,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
             }
             return note;
           },
-          [shared, &host](int action, const CommandState&, const CommandContext&) {
+          [shared, hooks, &host](int action, const CommandState&, const CommandContext&) {
             const int count = action == 0 ? 1 : shared->edits;
             for (int i = 0; i < count && shared->edits > 0; ++i) {
               if (!host.runModelCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
@@ -827,6 +1238,11 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
               --shared->edits;
             }
             qDebug().noquote() << QStringLiteral("Form edit undone: %1 edit(s) left").arg(shared->edits);
+            // The cage changed under the inputs: a slide refused before may
+            // do now, and the other way round (mitcad#7574).
+            if (hooks.inspectAgain) {
+              hooks.inspectAgain();
+            }
           }),
   };
 
@@ -834,8 +1250,11 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
     *shared = Shared();
     state.setText(kForm, hooks.form ? hooks.form() : QString());
     state.setText(kPicked, forms::pickedText(forms::Picked()));
+    // The Display chosen in the last Edit Form (mitcad#5525).
+    state.setChoice(kDisplay, savedDisplay());
     readCage(state, context);
     publish(hooks, state);
+    showDisplay(hooks, state);
   };
   // An undo or another change of the model while the panel is open.
   def.modelChanged = [hooks](CommandState& state, const CommandContext& context) {
@@ -846,19 +1265,29 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
     return hooks.placement ? hooks.placement() : std::nullopt;
   };
 
-  // What Apply would do, from the inputs alone (it may run on the model's
-  // worker): the panel's line and the hint over the view.
-  def.inspect = [](const CommandState& state, const CommandContext&) {
+  // What Apply would do: the panel's line and the hint over the view, or the
+  // error that keeps Apply off (mitcad#7574: a slide or a scale out of its
+  // range, or a slide the model refuses for its picks). From the inputs alone, as it may
+  // run on the model's worker; the model's preview is asked only where the
+  // window itself inspects, on the UI thread.
+  def.inspect = [&window, hooks, shared](const CommandState& state, const CommandContext& asking) {
     Inspection result;
     const forms::Edit edit = editIn(state);
     const forms::Picked picked = pickedIn(state);
     const QString refusal = forms::editRefusal(edit, picked);
     const QJsonObject command = forms::editCommand(state.text(kForm), edit, picked, false);
-    if (!refusal.isEmpty()) {
+    if (valueRefused(edit, picked)) {
+      result.error = refusal;
+    } else if (!refusal.isEmpty()) {
       result.text = refusal;
       result.viewHint = refusal;
+    } else if (edit.action == forms::Action::Slide && &asking == &window && askPreview(*shared, hooks, state) &&
+               !shared->previewError.isEmpty()) {
+      result.error = shared->previewError;
     } else if (command.isEmpty()) {
-      result.text = QObject::tr("Drag a handle or type a value, then Apply.");
+      result.text = edit.action == forms::Action::Transform
+                        ? QObject::tr("Drag a handle: letting go makes the edit. Or type a value, then Apply.")
+                        : QObject::tr("Drag a handle or type a value, then Apply.");
     } else {
       result.text = QObject::tr("Apply makes this edit; Close keeps the edits made.");
     }
@@ -870,39 +1299,8 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
   // model (`preview`: nothing changes), as lines over the view.
   def.viewLines = [hooks, shared](const CommandState& state,
                                   const CommandContext&) -> std::vector<std::vector<gp_Pnt>> {
-    const QJsonObject command = forms::editCommand(state.text(kForm), editIn(state), pickedIn(state), true);
-    if (command.isEmpty() || !hooks.preview) {
+    if (!askPreview(*shared, hooks, state)) {
       return {};
-    }
-    // Asked again with every handle update: the model only when the edit
-    // or the cage changed.
-    const QByteArray key = QJsonDocument(command).toJson(QJsonDocument::Compact) +
-                           QJsonDocument(state.object(kCage)).toJson(QJsonDocument::Compact);
-    if (key == shared->previewKey) {
-      return shared->previewLines;
-    }
-    shared->previewKey = key;
-    shared->previewLines.clear();
-    try {
-      const QJsonObject answer = hooks.preview(command);
-      forms::Lines lines = forms::cageLines(forms::cageOf(answer.value(QStringLiteral("cage")).toObject()));
-      const forms::Lines outline = forms::limitOutline(answer.value(QStringLiteral("limit")).toObject());
-      lines.insert(lines.end(), outline.begin(), outline.end());
-      for (const std::vector<forms::Point>& line : lines) {
-        std::vector<gp_Pnt> points;
-        for (const forms::Point& p : line) {
-          points.push_back(pnt(p));
-        }
-        shared->previewLines.push_back(std::move(points));
-      }
-      shared->previewError.clear();
-      qDebug().noquote() << QStringLiteral("Form edit preview: %1 lines").arg(shared->previewLines.size());
-    } catch (const std::exception& failure) {
-      const QString error = QString::fromUtf8(failure.what());
-      if (error != shared->previewError) {
-        shared->previewError = error;
-        qDebug().noquote() << QStringLiteral("Form edit preview refused: %1").arg(error);
-      }
     }
     return shared->previewLines;
   };
@@ -911,7 +1309,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
     const forms::Picked picked = pickedIn(state);
     const QString refusal = forms::editRefusal(edit, picked);
     if (!refusal.isEmpty()) {
-      host.showStatus(refusal, NoticeLevel::Hint);
+      host.showStatus(refusal, valueRefused(edit, picked) ? NoticeLevel::Error : NoticeLevel::Hint);
       return false;
     }
     const QJsonObject command = forms::editCommand(state.text(kForm), edit, picked, false);
@@ -919,20 +1317,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
       host.showStatus(QObject::tr("Nothing to apply: drag a handle or type a value first."), NoticeLevel::Hint);
       return false;
     }
-    const QString name = cageIn(state).name;
-    if (!host.runModelCommand(command)) {
-      qDebug().noquote() << QStringLiteral("Form edit %1 in %2: refused").arg(forms::stepName(edit.action), name);
-      return false;
-    }
-    ++shared->edits;
-    qDebug().noquote() << QStringLiteral("Form edit %1 in %2: done: %3")
-                              .arg(forms::stepName(edit.action), name,
-                                   QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact)));
-    readCage(state, context);
-    logBody(state, context);
-    resetValues(state);
-    publish(hooks, state);
-    return true;
+    return applyEdit(host, hooks, *shared, state, context, command);
   };
   def.ended = [hooks](bool) {
     if (hooks.ended) {
@@ -950,8 +1335,7 @@ CommandDef formEditCommand(DocumentHost& host, const FormEditHooks& hooks) {
 
 void registerFormEditCommand(CommandRegistry& registry, const CommandContext& context, DocumentHost& host,
                              FormEditHooks hooks) {
-  Q_UNUSED(context);
-  registry.add(cmd::formEditCommand(host, hooks));
+  registry.add(cmd::formEditCommand(context, host, hooks));
 }
 
 } // namespace mitcad

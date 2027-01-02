@@ -45,6 +45,24 @@ double normal_angle(const TopoDS_Edge& edge, const TopoDS_Face& a, const TopoDS_
 // True when two different faces meet tangentially along the whole edge.
 bool is_smooth(const TopoDS_Edge& edge, const TopoDS_Face& a, const TopoDS_Face& b);
 
+// The face's outward normal where the edge on it is at relative parameter
+// t, as normal_on_edge gives it; where the face has no normal there (its
+// surface degenerates at that point of the edge: a surface of revolution
+// on its axis, a rounding that narrows to a point, a patch whose
+// derivatives are parallel at a corner), the limit the normal tends to
+// along the edge, from the normals at two points a little inside the edge
+// towards its middle (n(s) = n0 + s n' + ...: n0 = 2 n(s) - n(2s)).
+// None where the face has no curve of the edge or no normal near the point
+// either, or where the normal turns too fast there to be extrapolated. For
+// the rules that sort edges into tangent chains (EdgeContinuations,
+// mitcad#5921); normal_on_edge stays strict for every other operation.
+std::optional<gp_Dir> normal_near_edge(const TopoDS_Face& face, const TopoDS_Edge& edge, double t);
+
+// normal_angle with the normals of normal_near_edge; none where either
+// cannot be found.
+std::optional<double> normal_angle_near(const TopoDS_Edge& edge, const TopoDS_Face& a, const TopoDS_Face& b,
+                                        double t);
+
 // The faces plus every face connected to them through smooth edges, as a
 // tangent chain selection grows.
 std::vector<int> tangent_closure(const Shape& body, std::vector<int> faces);
@@ -110,7 +128,12 @@ private:
 // from the wall's edges with the top and X took the torus's edges on,
 // round the whole wall. Where the other faces meet along a crease that
 // stays one along its length (0.73 to 0.81 rad in another design), the
-// chain stops there as before.
+// chain stops there as before; so it does where the faces of one of the
+// two edges meet at the vertex at less than a quarter of the angle the
+// other's faces meet at, either way round (the rule stays symmetric), a
+// crease nearly flat beside the edge (mitcad#4353: a block's underside at
+// 2 degrees to a bottom beside an edge at about 90 degrees, which the
+// file's chain leaves sharp).
 constexpr double kTangentChainAngle = 1.0e-2;
 int follow_tangent_chains(const Shape& body, std::vector<int>& owner, const std::vector<char>& follows);
 
@@ -129,17 +152,16 @@ public:
   // those of the edge's convexity that meet it at an angle on a face they
   // share across a crease that fades out (follow_tangent_chains).
   std::vector<int> next(int edge) const;
+  // 1 for a convex edge, 0 for a concave one, -2 for neither (a seam, a
+  // free edge, one of mixed or unknown convexity); worked out once per
+  // edge.
+  int convexity(int edge) const;
 
 private:
   // Whether the edges `e` and `o`, at the vertex, lie on one face and their
   // other faces meet there along an edge whose faces are tangent at its
   // other end.
   bool across_fading_crease(int e, int o, const TopoDS_Vertex& vertex) const;
-
-  // 1 for a convex edge, 0 for a concave one, -2 for neither (a seam, a
-  // free edge, one of mixed or unknown convexity); worked out once per
-  // edge.
-  int convexity(int edge) const;
 
   const Shape& m_body;
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
@@ -191,13 +213,27 @@ gp_Pln tool_plane(const Tool& tool, const char* what);
 // all faces of a Body tool, or the curves of a Curves tool swept both ways
 // through the box. `keys` holds the role key of each face for the names of
 // what it cuts (the tool face's name, a sketch segment, or empty).
+// `parts` holds `shape` as the operations give it to OCCT, each part as a
+// tool of its own (mitcad#4456): a Body tool's shells, faces and solids
+// apart (the parts of a compound), so that parts which cross each other
+// (open sketch curves swept chain by chain) are cut where they meet; OCCT
+// does not intersect the parts of one tool shape with one another. Other
+// tools are one part, `shape`.
 struct Cutter {
   TopoDS_Shape shape;
+  std::vector<TopoDS_Shape> parts;
   std::vector<TopoDS_Shape> faces;
   std::vector<std::string> keys;
   std::optional<gp_Dir> normal; // planar tools
 };
 
 Cutter make_cutter(const Tool& tool, const Bnd_Box& around, bool extend);
+
+// A shape's parts as separate tools of a Boolean operation: the members of
+// a compound (of nested compounds too), or the shape itself.
+std::vector<TopoDS_Shape> separate_parts(const TopoDS_Shape& shape);
+
+// The shapes as the tool list of a Boolean operation.
+NCollection_List<TopoDS_Shape> tool_list(const std::vector<TopoDS_Shape>& shapes);
 
 } // namespace mitcad::geometry::detail

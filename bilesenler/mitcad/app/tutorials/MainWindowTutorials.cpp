@@ -50,13 +50,13 @@
 #include <QMessageBox>
 #include <QPropertyAnimation>
 #include <QPushButton>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtLogging>
 
 #include "../WindowManager.hpp"
+#include "../browser/BrowserBackground.hpp"
 #include "../cloud/CloudCourses.hpp"
 #include "../files/Libraries.hpp"
 #include "../framework/CommandRegistry.hpp"
@@ -79,9 +79,22 @@
 #include "TutorialChoice.hpp"
 #include "TutorialGuide.hpp"
 #include "TutorialSources.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
+
+// The pane at the left or the right of the window.
+constexpr int kTutorialCardWidth = 360;
+
+// Floating: the pane's card at the left or the right, as tall as its column
+// lets it be, its width and the room it leaves the view as given.
+FloatingLayout::Sizing sideSizing(std::function<int(int, int)> widthFor, std::function<int()> leastBeside) {
+  FloatingLayout::Sizing sizing{kTutorialCardWidth, [] { return 4000; }, 1.0, false};
+  sizing.widthFor = std::move(widthFor);
+  sizing.leastBeside = std::move(leastBeside);
+  return sizing;
+}
 
 // What the tutorial's page asks of MitCad: the bridge's calls, the
 // component's and the profile's folders, and (watching the page widget's
@@ -137,17 +150,6 @@ bool inside(const QString& folder, const QString& path) {
   return !root.isEmpty() && !file.isEmpty() && file.startsWith(root + QLatin1Char('/'), sensitivity);
 }
 
-// Where a tutorial's starting designs are copied to be worked on: the
-// local data folder's tutorial-designs/<package> (MITCAD_TUTORIALS_WORK_DIR
-// for tests).
-QString tutorialWorkFolder(const QString& package) {
-  const QString given = qEnvironmentVariable("MITCAD_TUTORIALS_WORK_DIR");
-  const QString root = given.isEmpty() ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-                                             .filePath(QStringLiteral("tutorial-designs"))
-                                       : QDir::cleanPath(given);
-  return QDir(root).filePath(package);
-}
-
 } // namespace
 
 void MainWindow::showTutorials() {
@@ -159,9 +161,12 @@ void MainWindow::showTutorials() {
     return;
   }
   createStartPage();
+  if (!leaveDrawingForStart()) {
+    return; // the drawing's title block is edited on (mitcad#6417)
+  }
   m_startPage->showTutorials();
   if (!startPageShown()) {
-    m_ribbon->showTab(QStringLiteral("START"));
+    showStartTab();
   }
   qInfo().noquote() << QStringLiteral("Start page tutorials shown");
 }
@@ -215,8 +220,9 @@ void MainWindow::openListedTutorial(const QString& url, const QJsonObject& tutor
   // Continue (mitcad#2610): in the design the tutorial is open in, or was
   // left in, while a window still shows it, so that what the learner made
   // is there; its page goes on from what that design has.
-  if (loadTutorialProgress(id).state == TutorialProgress::State::InProgress) {
-    if (MainWindow* target = tutorialDesignWindow(id); target != nullptr) {
+  const QString key = sourceTutorialKey(url, id);
+  if (loadTutorialProgress(key).state == TutorialProgress::State::InProgress) {
+    if (MainWindow* target = tutorialDesignWindow(key); target != nullptr) {
       target->continueTutorial(folder, start, title);
       return;
     }
@@ -224,7 +230,7 @@ void MainWindow::openListedTutorial(const QString& url, const QJsonObject& tutor
   openTutorialInDesign(folder, start, title);
 }
 
-MainWindow* MainWindow::tutorialDesignWindow(const QString& id) {
+MainWindow* MainWindow::tutorialDesignWindow(const QString& key) {
   QList<MainWindow*> windows;
   if (m_windowManager != nullptr) {
     windows = m_windowManager->windows();
@@ -233,15 +239,15 @@ MainWindow* MainWindow::tutorialDesignWindow(const QString& id) {
   }
   // Open there still (the Start page shown over it, or another window).
   for (MainWindow* window : std::as_const(windows)) {
-    if (window != nullptr && window->tutorialOpen() && QFileInfo(window->m_tutorialFolder).fileName() == id) {
+    if (window != nullptr && window->tutorialOpen() && window->m_tutorialKey == key) {
       return window;
     }
   }
   // Left there, and the window shows the same design (a design opened,
   // made new or closed since has another m_mcpDocumentId).
   for (MainWindow* window : std::as_const(windows)) {
-    if (window != nullptr && !window->tutorialOpen() && !window->m_noDesign && !window->m_tutorialLeftId.isEmpty() &&
-        window->m_tutorialLeftId == id && window->m_tutorialLeftDesign == window->m_mcpDocumentId) {
+    if (window != nullptr && !window->tutorialOpen() && !window->m_noDesign && !window->m_tutorialLeftKey.isEmpty() &&
+        window->m_tutorialLeftKey == key && window->m_tutorialLeftDesign == window->m_mcpDocumentId) {
       return window;
     }
   }
@@ -302,7 +308,7 @@ bool MainWindow::tutorialMayOpen(const BrowserComponentInfo& component, const QS
   // user's designs stay as they are.
   if (!browserMayStartHere(tr("Tutorials"))) {
     qInfo().noquote() << QStringLiteral("Tutorial: %1 not opened: the web browser cannot start here")
-                             .arg(QFileInfo(folder).fileName());
+                             .arg(logname::file(QFileInfo(folder).fileName()));
     return false;
   }
   const QString id = QFileInfo(folder).fileName();
@@ -504,6 +510,8 @@ bool MainWindow::showTutorialPane(const BrowserComponentInfo& component, const Q
   m_tutorialPage = tutorialPage;
   m_tutorialPageWidget = widget;
   m_tutorialFolder = folder;
+  // By its course and id (mitcad#2680), as it is installed now.
+  m_tutorialKey = tutorialKey(tutorialsDirectory(), folder);
   // The design it reads: this one, until it opens a starting design
   // (mitcad#2615).
   m_tutorialDocumentId = m_mcpDocumentId;
@@ -511,7 +519,7 @@ bool MainWindow::showTutorialPane(const BrowserComponentInfo& component, const Q
   m_tutorialDesignsOpened = 0;
   // A tutorial left in this design earlier is not continued here any more:
   // this one works in it now (mitcad#2610).
-  m_tutorialLeftId.clear();
+  m_tutorialLeftKey.clear();
   m_tutorialLeftDesign.clear();
   m_tutorialTitle->setText(title);
   // Where it comes from, so that the user knows whose page it is
@@ -590,7 +598,7 @@ void MainWindow::ensureTutorialPane() {
   m_tutorialSource->setObjectName(QStringLiteral("tutorialSource"));
   m_tutorialSource->setTextFormat(Qt::PlainText);
   m_tutorialSource->setWordWrap(true);
-  setRoleStyleSheet(m_tutorialSource, ColorRole::TextSecondary);
+  setRoleStyleSheet(m_tutorialSource, quietTextRole());
   layout->addWidget(m_tutorialSource);
   if (m_floating != nullptr) {
     auto* card = new GlassCard;
@@ -598,7 +606,9 @@ void MainWindow::ensureTutorialPane() {
     card->setTitle(tr("Tutorial"));
     card->setContent(m_tutorialPane, QMargins(6, 0, 6, 8));
     // In the left column, as tall as it lets it be.
-    m_floating->addCard(card, FloatingLayout::Anchor::TopLeft, {360, [] { return 4000; }, 1.0, false});
+    m_floating->addCard(card, FloatingLayout::Anchor::TopLeft,
+                        sideSizing([this](int viewWidth, int) { return tutorialCardWidth(viewWidth); },
+                                   [this] { return tutorialLeastBeside(); }));
     m_tutorialContainer = card;
   } else {
     auto* dock = new QDockWidget(tr("Tutorial"), this);
@@ -619,6 +629,26 @@ void MainWindow::ensureTutorialPane() {
   }
 }
 
+int MainWindow::tutorialCardWidth(int viewWidth) const {
+  // Beside an open drawing (mitcad#7743): narrower in a smaller window, down
+  // to the Drawings card over it, so that its column leaves the drawing the
+  // half of the view that DrawingWorkspace::place asks for wherever the
+  // Drawings card alone does.
+  if (!drawingOpen()) {
+    return kTutorialCardWidth;
+  }
+  int room = viewWidth;
+  if (const auto* chat = qobject_cast<const GlassCard*>(m_chatContainer.data()); chat != nullptr && chat->isShown()) {
+    room -= FloatingLayout::kMargin + chat->slot().width() + FloatingLayout::kGap;
+  }
+  const int half = room / 2 - FloatingLayout::kMargin - FloatingLayout::kGap;
+  return std::clamp(std::min(viewWidth / 3, half), kBrowserCardWidth, kTutorialCardWidth);
+}
+
+int MainWindow::tutorialLeastBeside() const {
+  return drawingOpen() ? 2 * (FloatingLayout::kMargin + kBrowserCardWidth + FloatingLayout::kGap) : 0;
+}
+
 void MainWindow::dockTutorialPane(QDockWidget* dock, Qt::DockWidgetArea area) {
   if (dock->isFloating() || dockWidgetArea(dock) != area) {
     addDockWidget(area, dock, Qt::Horizontal);
@@ -633,7 +663,7 @@ void MainWindow::dockTutorialPane(QDockWidget* dock, Qt::DockWidgetArea area) {
   // 360 px wide, but never at the cost of the 3D view between the docks:
   // in a 1024 px window the Browser, the tutorial and the command panel
   // left it 100 px, the XY plane under the command panel (mitcad#2248).
-  constexpr int kWidth = 360;
+  constexpr int kWidth = kTutorialCardWidth;
   constexpr int kViewRoom = 320;
   int width = kWidth;
   if (const QWidget* central = centralWidget(); central != nullptr && dock->isVisible()) {
@@ -671,18 +701,21 @@ void MainWindow::placeTutorialPane(TutorialPlace place, bool animate) {
   const QString atOnce = QStringLiteral("at once");
   if (auto* card = qobject_cast<GlassCard*>(pane)) {
     // Floating: the card's anchor; the card moves to its new slot.
+    const FloatingLayout::Sizing side =
+        sideSizing([this](int viewWidth, int) { return tutorialCardWidth(viewWidth); },
+                   [this] { return tutorialLeastBeside(); });
     FloatingLayout::Sizing sizing;
     FloatingLayout::Anchor anchor = FloatingLayout::Anchor::TopLeft;
     switch (place) {
     case TutorialPlace::Left:
       // In the left column, as tall as it lets it be (ensureTutorialPane).
-      sizing = {360, [] { return 4000; }, 1.0, false};
+      sizing = side;
       break;
     case TutorialPlace::Right:
       // The right column from the rows to the bottom card; the Browser's
       // column at the left stays free.
       anchor = FloatingLayout::Anchor::Right;
-      sizing = {360, [] { return 4000; }, 1.0, false};
+      sizing = side;
       break;
     case TutorialPlace::Centre:
       anchor = FloatingLayout::Anchor::Center;
@@ -795,9 +828,10 @@ void MainWindow::closeTutorialPane() {
   // while this window still shows it (tutorialDesignWindow); never in a
   // design that is not the tutorial's own, which closed it (mitcad#2615).
   const bool ownDesign = !m_tutorialDocumentId.isEmpty() && m_tutorialDocumentId == m_mcpDocumentId;
-  m_tutorialLeftId = ownDesign ? QFileInfo(m_tutorialFolder).fileName() : QString();
+  m_tutorialLeftKey = ownDesign ? m_tutorialKey : QString();
   m_tutorialLeftDesign = ownDesign ? m_mcpDocumentId : QString();
   m_tutorialFolder.clear();
+  m_tutorialKey.clear();
   m_tutorialDocumentId.clear();
   m_tutorialOpening.clear();
   if (auto* card = qobject_cast<GlassCard*>(m_tutorialContainer.data())) {
@@ -848,7 +882,7 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
       QString ignored;
       if (GuideStep::parse(stepJson, &ignored).entity.isValid()) {
         *error = QStringLiteral("The tutorial's design is not open in its window any more");
-        qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(*error);
+        qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(logname::text(*error));
         return false;
       }
     }
@@ -864,13 +898,13 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
           *error = QStringLiteral("A tutorial of this source cannot show or allow %1: it sends the design or data out "
                                   "of MitCad, changes its settings or runs code")
                        .arg(loggedCall(id));
-          qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(*error);
+          qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(logname::text(*error));
           return false;
         }
       }
     }
     if (!startGuideStep(stepJson, error)) {
-      qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(*error);
+      qInfo().noquote() << QStringLiteral("Tutorial bridge: the step was refused: %1").arg(logname::text(*error));
       return false;
     }
     result = guide()->state();
@@ -919,7 +953,7 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
               {QStringLiteral("version"), QCoreApplication::applicationVersion()},
               // Where the tutorial was left (mitcad#2346): a page continues
               // from it.
-              {QStringLiteral("progress"), loadTutorialProgress(QFileInfo(m_tutorialFolder).fileName()).toJson()},
+              {QStringLiteral("progress"), loadTutorialProgress(m_tutorialKey).toJson()},
               // Where the pane is (mitcad#2367).
               {QStringLiteral("place"), tutorialPlaceName(m_tutorialPlace)},
               // MitCad's appearance as the window shows it now (mitcad#3792,
@@ -935,13 +969,13 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
     if (!tutorialProgressFromCall(args, &progress, error)) {
       return false;
     }
-    const QString id = QFileInfo(m_tutorialFolder).fileName();
-    if (id.isEmpty()) {
+    if (m_tutorialKey.isEmpty()) {
       *error = QStringLiteral("set_progress needs an open tutorial");
       return false;
     }
-    if (!(loadTutorialProgress(id) == progress)) {
-      saveTutorialProgress(id, progress);
+    if (!(loadTutorialProgress(m_tutorialKey) == progress)) {
+      saveTutorialProgress(m_tutorialKey, progress);
+      const QString id = QFileInfo(m_tutorialFolder).fileName();
       qInfo().noquote() << QStringLiteral("Tutorial: progress %1: %2").arg(id, progress.words());
       TutorialChoice::progressChanged(id);
     }
@@ -982,7 +1016,7 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
       *error = QStringLiteral("The starting design is larger than %1 MB").arg(kTutorialDesignBytes / (1024 * 1024));
       return false;
     }
-    const QString work = tutorialWorkFolder(QFileInfo(m_tutorialFolder).fileName());
+    const QString work = tutorialDesignsFolder(m_tutorialKey);
     QDir().mkpath(work);
     QString target = QDir(work).filePath(QFileInfo(source).fileName());
     if (QFileInfo::exists(target)) {
@@ -1010,12 +1044,12 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
     // only while the window holds the tutorial's own design (mitcad#2615).
     if (!ownDesign) {
       *error = QStringLiteral("The tutorial's design is not open in its window any more");
-      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(*error);
+      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(logname::text(*error));
       return false;
     }
     if (modelBusy() || !m_import.isNull()) {
       *error = QStringLiteral("The design is computing; ask again in a moment");
-      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(*error);
+      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(logname::text(*error));
       return false;
     }
     const QString openSketch = m_sketch != nullptr && m_sketch->isActive() ? m_sketch->uid() : QString();
@@ -1026,7 +1060,7 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
       result = read.object();
     } catch (const std::exception& failure) {
       *error = errorText(failure);
-      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(modelText(failure));
+      qInfo().noquote() << QStringLiteral("Tutorial bridge: query refused: %1").arg(logname::text(modelText(failure)));
       return false;
     }
     qInfo().noquote() << QStringLiteral("Tutorial bridge: query %1 answered")
@@ -1083,7 +1117,8 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
     };
     const GuideDemonstration demonstration = GuideDemonstration::parse(args, load, devicePixelRatioF(), error);
     if (demonstration.frames.isEmpty() || !guide()->demonstrate(demonstration, error)) {
-      qInfo().noquote() << QStringLiteral("Tutorial bridge: the demonstration was refused: %1").arg(*error);
+      qInfo().noquote() << QStringLiteral("Tutorial bridge: the demonstration was refused: %1")
+                               .arg(logname::text(*error));
       return false;
     }
     result = guide()->state();
@@ -1118,6 +1153,9 @@ bool MainWindow::tutorialBridgeCall(const QString& request, QString* answer, QSt
     // as Leave Tutorial leaves it, then the Start page's tutorials, where its
     // card shows its progress; after the answer, as the pane and its page go.
     QTimer::singleShot(0, this, [this] {
+      if (!leaveDrawingForStart()) {
+        return; // the tutorial goes on too (mitcad#6417)
+      }
       trigger(QString::fromLatin1(kLeaveTutorialCommand));
       showTutorials();
     });
@@ -1170,7 +1208,8 @@ void MainWindow::tutorialDesignInstalled(const QString& path) {
     // Its starting design: the design the page reads from now on.
     m_tutorialOpening.clear();
     m_tutorialDocumentId = m_mcpDocumentId;
-    qInfo().noquote() << QStringLiteral("Tutorial: works in its starting design %1").arg(QFileInfo(path).fileName());
+    qInfo().noquote() << QStringLiteral("Tutorial: works in its starting design %1")
+                             .arg(logname::file(QFileInfo(path).fileName()));
     return;
   }
   // Another design in the tutorial's window (mitcad#2615): the page reads

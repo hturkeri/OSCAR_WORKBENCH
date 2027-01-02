@@ -23,7 +23,8 @@ use super::mapping::map_params;
 use super::moves::{check_bodies, place_bodies};
 use super::pattern::none;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    is_false,
 };
 use mitcad_vec3::{add, dot, scale as scaled, sub};
 
@@ -105,7 +106,7 @@ impl AlignRef {
                 let mut frame = ctx.plane(plane)?.frame();
                 if let GeomRef::Face { body, face } = plane {
                     let shape = ctx.body(*body)?;
-                    let face = &super::renamed::face_for(ctx, &shape, face)?;
+                    let face = &super::renamed::face_for(ctx, (*body, &shape), face)?;
                     frame.origin = ctx
                         .kernel
                         .face_plane(&shape, face)
@@ -220,6 +221,14 @@ impl FeatureInfo for AlignDef {
                 self.to.kind()
             ))
         }
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.bodies.iter().copied())
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

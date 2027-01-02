@@ -2,13 +2,15 @@
 //! Scale of bodies: uniform about a point, or non-uniform along the model
 //! axes (experiment K53 asks which axes .f3d designs use in a moved
 //! component). Bodies keep their ids and faces their names; a
-//! non-uniform scale turns curved faces into B-splines.
+//! non-uniform scale turns the curved faces it puts out of round into B-splines.
 
 use serde::{Deserialize, Serialize};
 
 use super::geom_ref::{GeomRef, Want};
 use super::moves::{check_bodies, place_bodies};
-use super::{CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References};
+use super::{
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+};
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
@@ -95,6 +97,14 @@ impl FeatureInfo for ScaleDef {
             .params()
             .into_iter()
             .try_for_each(|id| check_factor(value(id)))
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these(self.bodies.iter().copied())
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

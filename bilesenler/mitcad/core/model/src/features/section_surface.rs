@@ -16,13 +16,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::boundary_surface::{BoundaryCurveRef, curves_of, openings_of, read};
+use super::boundary_surface::{BoundaryCurveRef, Role, curves_of, openings_of, read};
 use super::face_refs::kernel_error;
 use super::mapping::map_params;
 use super::sheet_edges;
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
@@ -161,6 +161,9 @@ impl FeatureInfo for SectionSurfaceDef {
             if let Some(sketch) = curve.sketch {
                 references.features.insert(sketch);
             }
+            if let Some(feature) = curve.feature {
+                references.features.insert(feature);
+            }
             if let Some(body) = curve.body {
                 sheet_edges::add_chain_references(
                     &mut references,
@@ -177,6 +180,9 @@ impl FeatureInfo for SectionSurfaceDef {
     fn check(&self, ctx: &CheckContext<'_>) -> Result<(), String> {
         self.check_shape()?;
         for (what, curve) in self.chains() {
+            if curve.to_face.is_some() || curve.normal_to.is_some() {
+                return Err(format!("the {what} meets no face"));
+            }
             if curve.point.is_some() {
                 return Err(format!("the {what} is curves or edges, not a point"));
             }
@@ -190,7 +196,7 @@ impl FeatureInfo for SectionSurfaceDef {
                 return Err(format!("the {what} is taken whole: it keeps no portions"));
             }
             curve
-                .check(ctx)
+                .check(ctx, Role::Network)
                 .map_err(|error| format!("the {what}: {error}"))?;
         }
         Ok(())
@@ -209,6 +215,14 @@ impl FeatureInfo for SectionSurfaceDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for SectionSurfaceDef {
@@ -223,7 +237,7 @@ impl<K: Kernel> Evaluate<K> for SectionSurfaceDef {
         };
         let read = self
             .chains()
-            .map(|(_, curve)| read(ctx, curve))
+            .map(|(_, curve)| read(ctx, curve, Role::Network))
             .collect::<Result<Vec<_>, _>>()?;
         let openings = openings_of(&read);
         let curves = curves_of(&read, &openings);

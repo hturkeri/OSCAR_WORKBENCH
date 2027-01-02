@@ -1098,7 +1098,7 @@ ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceE
   });
 }
 
-RebuiltSurface rebuild_surface(const Shape& body, const std::string& face, const NetFit& fit, BorderHold borders,
+RefittedSurface refit_surface(const Shape& body, const std::string& face, const NetFit& fit, BorderHold borders,
                                std::optional<double> tolerance) {
   if (tolerance) {
     detail::require_positive("the tolerance of the rebuilt face", *tolerance);
@@ -1114,7 +1114,7 @@ RebuiltSurface rebuild_surface(const Shape& body, const std::string& face, const
       }
     }
     const detail::Refit refitted = detail::refit(body.face(f), net, fit, holds, borders);
-    RebuiltSurface out;
+    RefittedSurface out;
     out.exact = refitted.exact;
     out.deviation = refitted.exact ? net.conversion : detail::largest_deviation(body.face(f), refitted.face);
     out.u_count = refitted.face.net->NbUPoles();

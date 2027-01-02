@@ -211,6 +211,7 @@ SelectionScope SelectionScope::project() {
                                                     {FilterRow::OccludedEdges, FilterState::Off},
                                                     {FilterRow::Faces, FilterState::Click},
                                                     {FilterRow::Vertices, FilterState::Click},
+                                                    {FilterRow::Bodies, FilterState::Click},
                                                     {FilterRow::OtherSketchGeometry, FilterState::Window},
                                                     // Construction axes and points (mitcad#3238).
                                                     {FilterRow::ReferenceGeometry, FilterState::Click}});
@@ -372,7 +373,8 @@ std::optional<SelectionScope> commandSelectionScope(const QString& commandId) {
   if (commandId == QStringLiteral("sketch.project") || commandId == QStringLiteral("sketch.project_with_options")) {
     return SelectionScope::project();
   }
-  if (commandId == QStringLiteral("sketch.intersect")) {
+  // Intersect with Options… picks as Intersect does (mitcad#4128).
+  if (commandId == QStringLiteral("sketch.intersect") || commandId == QStringLiteral("sketch.intersect_with_options")) {
     return SelectionScope::intersect();
   }
   return std::nullopt;

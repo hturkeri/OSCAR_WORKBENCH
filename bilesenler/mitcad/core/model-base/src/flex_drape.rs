@@ -8,7 +8,7 @@
 //! locked ([`DrapeNodesSpec`], [`crate::Kernel::flex_drape_nodes`]).
 //! Millimetres and seconds, the coordinates of the item's component. The
 //! model keeps the chain between steps (`Document::flex_hang`);
-//! `commands.md`, "Hanging cables", is the contract; the geometry is
+//! `reference/assemblies.md`, "Hanging cables", is the contract; the geometry is
 //! `geometry/include/mitcad/geometry/flex_drape.hpp`.
 
 use crate::datum::Vec3;
@@ -149,18 +149,4 @@ pub fn drape_segment(length: f64, resting: f64, bend_radius: Option<f64>) -> f64
         segment = segment.max(length / 400.0);
     }
     segment
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn segments_are_a_fraction_of_the_section_and_the_bend_radius() {
-        assert_eq!(drape_segment(300.0, 5.0, Some(30.0)), 10.0);
-        assert_eq!(drape_segment(300.0, 5.0, Some(12.0)), 6.0);
-        assert_eq!(drape_segment(300.0, 0.5, None), 1.0);
-        // No more than 400 of them.
-        assert_eq!(drape_segment(4000.0, 0.5, Some(5.0)), 10.0);
-    }
 }

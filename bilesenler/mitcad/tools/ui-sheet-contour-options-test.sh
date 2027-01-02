@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/SheetCommands.cpp app/commands/CommandSupport.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/ManipulatorOverlay.cpp
-# check-all sources: app/framework/TestDriver.cpp core/model/src/sheet tools/cli
+# check-all sources: app/framework/TestDriver.cpp core/model/src/sheet core/model-leaves/src/sheet tools/cli
 # check-all sources: tools/ui-scripts/sheet-contour-options.mitcad-ui tools/ui-scripts/sheet-contour-options.json
 # Contour Flange's panel without an edge (mitcad#3317, mitcad#3430) through
 # the real UI in the Floating and the Docked layout: the input script
@@ -22,7 +22,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sheet-contour-options.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sheet-contour-options.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=50
 export MITCAD_TEST_INPUT=$here/ui-scripts/sheet-contour-options.mitcad-ui
@@ -46,11 +46,15 @@ options() {
   ui_expect_log 'Manipulator Contour Flange distance dragged to' "$name: the Distance arrow dragged"
   ui_expect_log 'Manipulator Contour Flange distance2 dragged to' "$name: the Distance 2 arrow dragged"
   ui_expect_log 'wall center, two_sides' "$name: a centred sheet on two sides"
-  ui_expect_log 'wall side2, symmetric' "$name: Side 2, symmetric"
-  ui_expect_log 'wall side1, one_side, new component' "$name: a sheet in a new component"
+  ui_expect_log 'wall side2, symmetric, new component' "$name: Side 2, symmetric, in a new component"
   ui_expect_log 'TestDriver: done' "$name: the options made through the panel"
 }
 
-options "Floating" --chrome=floating
-options "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  options "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  options "Docked" --chrome=docked
+fi
 ui_finish 'UI sheet contour options'

@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use super::P2;
 use super::hatch_def::{HATCH_SPACING_MAX, HATCH_SPACING_MIN, HatchAngle};
 use super::tables_def::TableSettings;
+// Bold, Italic and Underline, and custom tables of the sheet (mitcad#5430).
+pub use super::custom_table_def::CustomTable;
+use super::notebook_page_def::PlacedPage;
+pub use super::text_style::TextStyle;
 use crate::document::{AnnotationFormat, GeometricTolerance, MeasureKind, Tolerance, datum_letter};
 use crate::features::OccurrencePath;
 use crate::ids::BodyUid;
@@ -173,12 +177,45 @@ impl AnnotationType {
     }
 
     /// Whether it takes a color of its own (mitcad#3188): a dimension, a
-    /// hole callout, a center mark, a centerline or a center pattern.
+    /// hole callout, a center mark, a centerline or a center pattern; since
+    /// mitcad#5680 also a leader note, a symbol (a datum label, a feature
+    /// control frame, a surface finish, a weld or an edge break symbol), a
+    /// balloon, an edge extension and a table. Every kind now, listed whole
+    /// so that a new kind is decided here.
     pub fn takes_color(self) -> bool {
-        self.is_dimension()
-            || matches!(
+        match self {
+            Self::Linear
+            | Self::Angle
+            | Self::Radius
+            | Self::Diameter
+            | Self::Ordinate
+            | Self::CenterMark
+            | Self::Centerline
+            | Self::CenterPattern
+            | Self::HoleCallout
+            | Self::Note
+            | Self::Datum
+            | Self::Frame
+            | Self::Finish
+            | Self::Weld
+            | Self::EdgeBreak
+            | Self::Balloon
+            | Self::EdgeExtension
+            | Self::HoleTable
+            | Self::PartsList
+            | Self::BendTable => true,
+        }
+    }
+
+    /// Whether it takes a color of its texts apart from its lines
+    /// (mitcad#5680, [`ViewAnnotation::text_color`]): what takes a color
+    /// and writes a text; not a center mark, a centerline, a center pattern
+    /// or an edge extension, which are lines only.
+    pub fn takes_text_color(self) -> bool {
+        self.takes_color()
+            && !matches!(
                 self,
-                Self::HoleCallout | Self::CenterMark | Self::Centerline | Self::CenterPattern
+                Self::CenterMark | Self::Centerline | Self::CenterPattern | Self::EdgeExtension
             )
     }
 
@@ -186,6 +223,14 @@ impl AnnotationType {
     /// linear (an aligned one too), a diameter or an angle dimension.
     pub fn takes_arrows(self) -> bool {
         matches!(self, Self::Linear | Self::Diameter | Self::Angle)
+    }
+
+    /// Whether it hides one of its ends by choice, its arrow and its
+    /// extension line (mitcad#5481): a linear (an aligned one too), a
+    /// diameter or a radius dimension; a radius only where it is seen from
+    /// the side (its view decides that, not its type).
+    pub fn takes_hide_end(self) -> bool {
+        matches!(self, Self::Linear | Self::Diameter | Self::Radius)
     }
 
     /// The kind of #702's dimensions whose words it takes: its prefix (Ø,
@@ -266,7 +311,8 @@ pub enum Want {
     Round,
     /// What an angle is between (mitcad#1693): a straight edge, or a
     /// centre line the view draws (a centre mark's line, a centre
-    /// pattern's radial line, a centreline).
+    /// pattern's radial line, a centreline); an edge extension's line or a
+    /// straight line drawn in the view too (mitcad#4500).
     Straight,
 }
 
@@ -298,6 +344,125 @@ pub enum Drawn {
     /// again on every draw from the extension's edges, so it follows the
     /// model.
     EdgeExtension { extension: u32 },
+    /// The centreline the view draws along the axis of the pick's round
+    /// face seen from the side (mitcad#4289): the one the center mark
+    /// annotation `mark` of the same view draws on it, else (none) the
+    /// view's automatic centreline through it (the round faces of one axis
+    /// joined, mitcad#3526). Picked only by an end, `point` `start` (the
+    /// end beyond the face's axis start) or `end`, as a point a dimension
+    /// measures from; found again on every draw with the line's reach.
+    AxisCenterline {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mark: Option<u32>,
+    },
+    /// The line of the edge extension annotation `extension` of the same
+    /// view along the pick's edge, one of the extension's edges
+    /// (mitcad#4500): the edge's line from the edge on as far as the
+    /// extension runs it, as the sheet draws it, a straight line an angle
+    /// measures from. Found again on every draw from the extension's edges,
+    /// so it follows the model.
+    ExtensionLine { extension: u32 },
+    /// The straight line `line` drawn in the same view (mitcad#4500, a
+    /// Line of the Geometry group drawn in the view), a straight line an
+    /// angle measures from; the pick (its body, its edge or face) is that
+    /// of one of the line's points' references to the model, so a line
+    /// none of whose points refers to the model is not picked. Found again
+    /// on every draw where its references take it, so it follows the
+    /// model.
+    ViewLine { line: u32 },
+    /// A thread's lines as the view draws them by ISO 6410 (mitcad#4573):
+    /// its crest and root lines seen from the side, its crest circle and
+    /// its root's three-quarter circle seen end on. The pick is its
+    /// threaded face (the face the `threads` query names), picked whole,
+    /// and stands for the thread: a diameter on its major diameter, written
+    /// as its designation. Found again on every draw from the thread on
+    /// that face, so it follows the thread's size and length; gone with
+    /// the thread.
+    Thread,
+    /// The line across a thread's end that a view draws where no face
+    /// ends the thread (mitcad#5472, ISO 6410): seen from the side, the
+    /// straight line across its major diameter (a tapering thread's
+    /// diameter there) at the `end` of the thread's axis, as the `threads`
+    /// query gives its `start` and `end`. The pick is its threaded face,
+    /// picked whole, and stands for that line, a straight line a linear
+    /// dimension or an angle measures from; Auto on it alone makes the
+    /// thread's dimension, as [`Drawn::Thread`] does. Found again on every
+    /// draw from the thread on that face, so it follows the thread's
+    /// length; gone with the thread, or where a face now ends the thread
+    /// there (the view draws no line across its end).
+    ThreadEnd { end: AxisEnd },
+    /// The circle or the arc `arc` drawn in the same view (mitcad#6705, a
+    /// Circle or an Arc of the Geometry group drawn in the view), seen end
+    /// on: what a radius, a diameter, a linear or an ordinate dimension
+    /// measures; with `point` `center` its centre, with `extreme` its near
+    /// or far tangent point, points a linear or an ordinate dimension
+    /// measures from. The pick (its body, its edge or face) is that of one
+    /// of its points' references to the model, as [`Drawn::ViewLine`]'s: one
+    /// none of whose points refers to the model is not picked. Found again
+    /// on every draw where its references take it, so it follows the model.
+    ViewArc { arc: u32 },
+}
+
+/// An end of an axis (mitcad#5472, [`Drawn::ThreadEnd`]): where it starts
+/// or where it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AxisEnd {
+    Start,
+    End,
+}
+
+impl Drawn {
+    /// Whether a pick with it may name an end of its line as a point
+    /// (mitcad#4289): a center mark's arm by its outer end (`end`), a
+    /// centreline by either end (`start` or `end`); `None` for a line or a
+    /// circle that is picked whole only. The automatic centreline of a
+    /// round face takes no pick without an end. A circle or an arc drawn in
+    /// the view has its centre (`center`, mitcad#6705), no end.
+    pub fn takes_end(self, point: PickPoint) -> bool {
+        match self {
+            Self::CenterMark { .. } => point == PickPoint::End,
+            Self::Centerline { .. } | Self::AxisCenterline { .. } => {
+                matches!(point, PickPoint::Start | PickPoint::End)
+            }
+            // A line drawn in the view by either end (mitcad#5003).
+            Self::ViewLine { .. } => matches!(point, PickPoint::Start | PickPoint::End),
+            // A circle or an arc drawn in the view by its centre (mitcad#6705).
+            Self::ViewArc { .. } => point == PickPoint::Center,
+            _ => false,
+        }
+    }
+}
+
+/// Whether a pick is the outer end of a center mark's line or an end of a
+/// centreline the view draws (mitcad#4289, [`Drawn::takes_end`]): a point
+/// a linear or an ordinate dimension measures from. An end of a line drawn
+/// in the view is not (mitcad#5003, [`is_view_line_end`]), nor the centre
+/// of a circle or an arc drawn in it (mitcad#6705).
+pub fn is_center_end(pick: &ViewPick) -> bool {
+    !matches!(
+        pick.drawn,
+        Some(Drawn::ViewLine { .. } | Drawn::ViewArc { .. })
+    ) && matches!((pick.drawn, pick.point), (Some(drawn), Some(point)) if drawn.takes_end(point))
+}
+
+/// Whether a pick is an end of a line drawn in its view (mitcad#5003,
+/// [`Drawn::ViewLine`] with `point` `start` or `end`): a point a linear or
+/// an ordinate dimension measures from.
+pub fn is_view_line_end(pick: &ViewPick) -> bool {
+    matches!(
+        (pick.drawn, pick.point),
+        (
+            Some(Drawn::ViewLine { .. }),
+            Some(PickPoint::Start | PickPoint::End)
+        )
+    )
+}
+
+/// Whether a pick is of a circle or an arc drawn in its view (mitcad#6705,
+/// [`Drawn::ViewArc`]): whole, its centre or a tangent point of it.
+pub fn is_view_arc(pick: &ViewPick) -> bool {
+    matches!(pick.drawn, Some(Drawn::ViewArc { .. }))
 }
 
 /// Which line of a centre mark, from the circle's centre: toward the
@@ -337,13 +502,29 @@ impl MarkArm {
 }
 
 /// The direction a linear or an ordinate dimension measures along: the
-/// view's x, its y, or the line between its picks.
+/// view's x, its y, or the line between its picks; a linear one's also
+/// along or square to a straight edge of its view that it does not
+/// measure (mitcad#5429, its [`ViewAnnotation::reference`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Along {
     Horizontal,
     Vertical,
     Aligned,
+    /// Along its reference edge as the view shows it (mitcad#5429): the
+    /// distance of its picks projected onto the edge's direction.
+    ParallelToEdge,
+    /// Square to its reference edge as the view shows it (mitcad#5429):
+    /// the distance of its picks projected onto the edge's normal.
+    PerpendicularToEdge,
+}
+
+impl Along {
+    /// Whether it is set by a reference edge (mitcad#5429): Parallel to
+    /// Edge or Perpendicular to Edge.
+    pub fn by_edge(self) -> bool {
+        matches!(self, Self::ParallelToEdge | Self::PerpendicularToEdge)
+    }
 }
 
 /// A point of an edge or a round face.
@@ -354,6 +535,22 @@ pub enum PickPoint {
     End,
     /// A circle's or a round face's centre, a straight edge's middle.
     Center,
+    /// Where a detail view's circle cuts the edge (mitcad#4411): the
+    /// point where the edge first enters the circle along it from its
+    /// start, as the view draws it. Found again on every draw from the
+    /// edge and the circle, so it follows both.
+    DetailStart,
+    /// Where the edge last leaves a detail view's circle before its end
+    /// (mitcad#4411), as [`PickPoint::DetailStart`].
+    DetailEnd,
+}
+
+impl PickPoint {
+    /// Whether it is where a detail view's circle cuts an edge
+    /// (mitcad#4411).
+    pub fn on_detail_circle(self) -> bool {
+        matches!(self, Self::DetailStart | Self::DetailEnd)
+    }
 }
 
 /// Model topology picked on a view: a body where an occurrence places it
@@ -387,6 +584,12 @@ pub struct ViewPick {
     /// point of one of its two cut lines in the face's own coordinates: mm
     /// along its axis from its axis point, and its angle round the axis in
     /// radians from the first of [`face_axes`]`(axis)` towards the second.
+    /// On a torus face the plane cuts through its axis, or a sphere face
+    /// (mitcad#4324: a fillet round a turned part), a point of one of its
+    /// cut circles: on a torus its angle round the axis (as a round
+    /// face's) and the tube's angle there (0 out from the axis, a quarter
+    /// turn along it); on a sphere its longitude and latitude about its
+    /// body's z axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_cut: Option<[f64; 2]>,
     /// A centre line or a centre pattern's circle the view draws for this
@@ -399,7 +602,9 @@ pub struct ViewPick {
     /// Which side of a torus face's axis it is picked on (mitcad#1694: a
     /// fillet round a turned part seen from the side, whose outline is an
     /// arc of its tube either side of the axis): a direction from the axis
-    /// that way, in its body's coordinates. The pick is then that arc.
+    /// that way, in its body's coordinates. The pick is then that arc. Of a
+    /// round face with a `crossing` (mitcad#7745) the side of the outline
+    /// that crosses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<[f64; 3]>,
     /// A silhouette of a curved face (mitcad#1909): the outline a view
@@ -424,6 +629,116 @@ pub struct ViewPick {
     /// follows the model while the bend is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bend: Option<BendLinePick>,
+    /// Where this pick's edge and a second edge the view draws cross
+    /// (mitcad#4626, [`EdgeCrossing`]): the pick is then that point, its
+    /// edge (picked whole) the first of the two, or a round face with the
+    /// `side` its outline lies on (mitcad#7745). Found again on every draw
+    /// from both edges, so it follows the model; broken when they no
+    /// longer cross so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossing: Option<Box<EdgeCrossing>>,
+    /// A point on a centre line (mitcad#5003): the pick names the line
+    /// whole (a round face seen from the side, by its axis; a centre mark's
+    /// line or a centreline, by `drawn`) and this is how far along it the
+    /// point lies from the line's start as the view sees it, view mm
+    /// (the model's), negative before it. Found again on every draw from
+    /// the line, so it follows the model. Only what a line or an arc drawn
+    /// in a view refers to takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<f64>,
+    /// On an angled section, the leg of its line that shows what is picked
+    /// (mitcad#6999), from 1 for the leg after the first bend; none for the
+    /// first leg and on any other view. An edge that runs across a bend is
+    /// drawn once on each leg, turned as that leg is, and this tells which
+    /// of its pieces is meant. Where that leg no longer shows it (or none
+    /// is given), the first leg that does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg: Option<u32>,
+    /// The near or the far side of a circle, an arc or a round face
+    /// (mitcad#7829, [`TangentPick`]): the rest of the pick names it whole.
+    /// A linear dimension to another circle, arc or round face then runs
+    /// from its contact point that way along the dimension's direction,
+    /// found again whenever that direction, the model or the view changes.
+    /// A tangent point against a straight edge or a corner is an `extreme`
+    /// point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tangent: Option<TangentPick>,
+}
+
+/// Which side of a round a linear dimension between two of them runs to
+/// (mitcad#7829, [`ViewPick::tangent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TangentPick {
+    pub side: TangentSide,
+    /// Where on it was clicked: a direction from its centre, in its body's
+    /// coordinates. While neither round's centre lies before the other's
+    /// along the dimension's direction (concentric circles), this side is
+    /// the near one.
+    pub toward: [f64; 3],
+}
+
+/// The side of a round toward the other pick of a dimension, or away from
+/// it (mitcad#7829).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TangentSide {
+    Near,
+    Far,
+}
+
+impl TangentSide {
+    /// The word an answer and a file give it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Near => "near",
+            Self::Far => "far",
+        }
+    }
+}
+
+/// The second edge of a pick where two edges a view draws cross
+/// (mitcad#4626, [`ViewPick::crossing`]): its body (in its occurrence) and
+/// its name, and which of the points where the two cross as the view sees
+/// them it is. Straight edges and circles or arcs, as the view draws them
+/// (a circle seen end on, or from the side as a line), and the outlines of
+/// round faces seen from the side (mitcad#7745).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeCrossing {
+    pub body: BodyUid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<OccurrencePath>,
+    /// Its edge; none for a round face's outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<EdgeName>,
+    /// The round face whose outline it is (mitcad#7745), with the side of
+    /// its axis that lies on, a direction in its body's coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<FaceName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<[f64; 3]>,
+    /// Which way the second edge crosses the first there, each followed
+    /// from its start as the view sees it (an arc counter-clockwise): 1
+    /// from the first's right to its left, -1 from its left to its right,
+    /// 0 where it touches the first without crossing it.
+    pub sense: i8,
+    /// Which of the points of that `sense`, from 0, in order along the
+    /// first edge from its start: two crossings of one pair of edges are
+    /// told apart, and one that is gone is not taken for another.
+    #[serde(default, skip_serializing_if = "is_first_crossing")]
+    pub index: u32,
+}
+
+fn is_first_crossing(index: &u32) -> bool {
+    *index == 0
+}
+
+impl EdgeCrossing {
+    /// The occurrence path it names, empty for none.
+    pub fn path(&self) -> &[crate::ids::OccurrenceUid] {
+        self.occurrence.as_ref().map_or(&[], |p| p.0.as_slice())
+    }
 }
 
 /// A bend line of a Flat Pattern (mitcad#2280): a bend of the sheet and
@@ -447,7 +762,224 @@ impl ViewPick {
         self.occurrence.as_ref().map_or(&[], |p| p.0.as_slice())
     }
 
+    /// Whether it is an edge extension's line or a line drawn in its view
+    /// (mitcad#4500, [`Drawn::ExtensionLine`], [`Drawn::ViewLine`]).
+    pub fn drawn_sheet_line(&self) -> bool {
+        matches!(
+            self.drawn,
+            Some(Drawn::ExtensionLine { .. } | Drawn::ViewLine { .. })
+        )
+    }
+
+    /// Whether the point of a pick of a center line is one it has
+    /// (mitcad#4289): a center mark's line has its outer end, a centerline
+    /// its start and its end, a round face's centerline seen from the side
+    /// is picked by one of them; a center pattern's lines and circles have
+    /// none. Picks resolved before their annotation's check (a dimension's
+    /// clicks and picks as added) ask it first, for these words.
+    pub fn check_drawn_point(&self) -> Result<(), String> {
+        let Some(drawn) = self.drawn else {
+            return Ok(());
+        };
+        if self.point.is_none() && !matches!(drawn, Drawn::AxisCenterline { .. }) {
+            return Ok(());
+        }
+        if self.point.is_some_and(|p| drawn.takes_end(p)) {
+            return Ok(());
+        }
+        Err(match drawn {
+            Drawn::CenterMark { .. } => {
+                "a center mark's line is picked whole or by its outer end".to_owned()
+            }
+            Drawn::Centerline { .. } => {
+                "a centerline is picked whole or by its start or its end".to_owned()
+            }
+            Drawn::AxisCenterline { .. } => {
+                "the centerline of a round face seen from the side is picked by its start or its \
+                 end"
+                .to_owned()
+            }
+            Drawn::ViewLine { .. } => {
+                "a line drawn in the view is picked whole or by its start or its end".to_owned()
+            }
+            Drawn::ViewArc { .. } => {
+                "a circle or an arc drawn in the view is picked whole or by its center".to_owned()
+            }
+            _ => "a center line or a center pattern's circle is picked whole: no point".to_owned(),
+        })
+    }
+
+    /// Whether a point along a centre line (mitcad#5003, [`ViewPick::along`])
+    /// is one: a finite distance on a round face picked whole (its axis) or
+    /// on a centre mark's line or a centreline, nothing more (Ok for any
+    /// other pick).
+    pub fn check_along(&self) -> Result<(), String> {
+        let Some(along) = self.along else {
+            return Ok(());
+        };
+        if !along.is_finite() {
+            return Err("a point along a center line needs its distance along it".to_owned());
+        }
+        let line = match self.drawn {
+            None => self.face.is_some() && self.edge.is_none(),
+            Some(
+                Drawn::CenterMark { .. } | Drawn::Centerline { .. } | Drawn::PatternLine { .. },
+            ) => true,
+            Some(_) => false,
+        };
+        if !line
+            || self.point.is_some()
+            || self.on_face.is_some()
+            || self.on_cut.is_some()
+            || self.side.is_some()
+            || self.outline.is_some()
+            || self.extreme.is_some()
+            || self.bend.is_some()
+            || self.crossing.is_some()
+        {
+            return Err(
+                "a point along a center line is picked by the line alone: a round face's axis, a \
+                 center mark's line or a centerline"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether a pick where two edges cross (mitcad#4626) is one: its first
+    /// edge whole and a second edge, either of them a round face's outline
+    /// by the face and its side (mitcad#7745), nothing more (Ok for any
+    /// other pick). A pick is resolved before its annotation's check, which
+    /// asks it too.
+    pub fn check_crossing(&self) -> Result<(), String> {
+        if let Some(crossing) = &self.crossing {
+            // A line of the view: an edge, or a round face's outline.
+            let line = |edge: bool, face: bool, side: Option<[f64; 3]>| {
+                edge != face
+                    && face == side.is_some()
+                    && side.is_none_or(|d| {
+                        d.iter().all(|v| v.is_finite()) && d.iter().any(|v| *v != 0.0)
+                    })
+            };
+            if !line(self.edge.is_some(), self.face.is_some(), self.side)
+                || !line(
+                    crossing.edge.is_some(),
+                    crossing.face.is_some(),
+                    crossing.side,
+                )
+                || self.point.is_some()
+                || self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.drawn.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some()
+                || self.bend.is_some()
+            {
+                return Err("where two edges cross is picked by the two edges alone".to_owned());
+            }
+            if crossing.body == self.body
+                && crossing.path() == self.path()
+                && self.edge == crossing.edge
+                && self.face == crossing.face
+            {
+                return Err("where two edges cross is picked by two different edges".to_owned());
+            }
+            if !(-1..=1).contains(&crossing.sense) {
+                return Err(
+                    "which way one edge crosses the other is 1, -1, or 0 where they touch"
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a pick of a circle or an arc drawn in the view (mitcad#6705)
+    /// is one: whole, by its centre or by a tangent point (`extreme`), on
+    /// the one edge or face it is drawn from (Ok for any other pick).
+    fn check_view_arc(&self) -> Result<(), String> {
+        if !is_view_arc(self) {
+            return Ok(());
+        }
+        self.check_drawn_point()?;
+        if (self.point.is_some() && self.extreme.is_some())
+            || self.on_face.is_some()
+            || self.on_cut.is_some()
+            || self.side.is_some()
+            || self.outline.is_some()
+        {
+            return Err(
+                "a circle or an arc drawn in the view is picked whole, by its center or by a \
+                 tangent point"
+                    .to_owned(),
+            );
+        }
+        if self
+            .extreme
+            .is_some_and(|d| d.iter().any(|v| !v.is_finite()) || d.iter().all(|v| *v == 0.0))
+        {
+            return Err("the direction of an extreme point is three numbers".to_owned());
+        }
+        if self.edge.is_some() == self.face.is_some() {
+            return Err("a pick is a body's edge or face".to_owned());
+        }
+        Ok(())
+    }
+
+    /// This pick without its near or far side (mitcad#7829): the circle, the
+    /// arc or the round face whole.
+    #[must_use]
+    pub fn without_side(&self) -> Self {
+        Self {
+            tangent: None,
+            ..self.clone()
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
+        // The near or the far side of a round (mitcad#7829): the round
+        // picked whole.
+        if let Some(tangent) = self.tangent {
+            if self.point.is_some()
+                || self.extreme.is_some()
+                || self.on_face.is_some()
+                || self.along.is_some()
+                || self.crossing.is_some()
+            {
+                return Err(
+                    "a near or a far side is of a circle, an arc or a round face picked whole"
+                        .to_owned(),
+                );
+            }
+            if tangent.toward.iter().any(|v| !v.is_finite())
+                || tangent.toward.iter().all(|v| *v == 0.0)
+            {
+                return Err("where a near or a far side was clicked is three numbers".to_owned());
+            }
+            return self.without_side().check();
+        }
+        // Where two edges cross (mitcad#4626): the first edge whole and
+        // the second, nothing more.
+        if self.crossing.is_some() {
+            return self.check_crossing();
+        }
+        // Where a detail's circle cuts an edge (mitcad#4411): a point of
+        // the edge alone.
+        if self.point.is_some_and(PickPoint::on_detail_circle)
+            && (self.edge.is_none()
+                || self.face.is_some()
+                || self.bend.is_some()
+                || self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.drawn.is_some()
+                || self.side.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some())
+        {
+            return Err(
+                "where a detail's circle cuts an edge is picked by the edge alone".to_owned(),
+            );
+        }
         // A Flat Pattern's bend line (mitcad#2280): the line or a point of
         // it, nothing else.
         if self.bend.is_some() {
@@ -464,6 +996,35 @@ impl ViewPick {
             }
             return Ok(());
         }
+        // A thread's lines (mitcad#4573): its threaded face, picked whole.
+        if matches!(self.drawn, Some(Drawn::Thread))
+            && (self.face.is_none()
+                || self.edge.is_some()
+                || self.point.is_some()
+                || self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.side.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some())
+        {
+            return Err("a thread's lines are picked by its threaded face alone".to_owned());
+        }
+        // The line across a thread's end (mitcad#5472): its threaded face,
+        // picked whole.
+        if matches!(self.drawn, Some(Drawn::ThreadEnd { .. }))
+            && (self.face.is_none()
+                || self.edge.is_some()
+                || self.point.is_some()
+                || self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.side.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some())
+        {
+            return Err(
+                "the line across a thread's end is picked by its threaded face alone".to_owned(),
+            );
+        }
         // Where an edge extension's lines cross (mitcad#4117) is a point
         // of its own, not of its first edge.
         if matches!(self.drawn, Some(Drawn::EdgeExtension { .. }))
@@ -473,6 +1034,53 @@ impl ViewPick {
                 "where an edge extension's lines cross is picked by its first edge alone"
                     .to_owned(),
             );
+        }
+        // A point along a centre line (mitcad#5003).
+        if self.along.is_some() {
+            return self.check_along();
+        }
+        // An edge extension's line or a line drawn in the view
+        // (mitcad#4500): picked whole, by its edge or face alone; a line
+        // drawn in the view by an end too (mitcad#5003).
+        if self.drawn_sheet_line()
+            && ((self.point.is_some() && !is_view_line_end(self))
+                || self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.side.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some())
+        {
+            return Err(
+                "an edge extension's line or a line drawn in the view is picked whole".to_owned(),
+            );
+        }
+        // A circle or an arc drawn in the view (mitcad#6705).
+        if is_view_arc(self) {
+            return self.check_view_arc();
+        }
+        // The end of a center mark's line or of a centreline (mitcad#4289):
+        // the line's pick with its end, nothing more.
+        if let Some(drawn) = self.drawn
+            && (self.point.is_some() || matches!(drawn, Drawn::AxisCenterline { .. }))
+        {
+            self.check_drawn_point()?;
+            if self.on_face.is_some()
+                || self.on_cut.is_some()
+                || self.side.is_some()
+                || self.outline.is_some()
+                || self.extreme.is_some()
+            {
+                return Err("the end of a center line is picked by its line alone".to_owned());
+            }
+            if matches!(drawn, Drawn::AxisCenterline { .. })
+                && (self.face.is_none() || self.edge.is_some())
+            {
+                return Err(
+                    "the centerline of a round face seen from the side is picked by its face"
+                        .to_owned(),
+                );
+            }
+            return Ok(());
         }
         if self.drawn.is_some()
             && (self.point.is_some() || self.on_face.is_some() || self.on_cut.is_some())
@@ -596,7 +1204,7 @@ pub enum FinishProcess {
 }
 
 /// A surface finish symbol's requirements: the process and the text over
-/// it (`Ra 1.6`).
+/// it (`Ra 1.6`); how it turns on the sheet (mitcad#4170).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceFinish {
@@ -604,10 +1212,49 @@ pub struct SurfaceFinish {
     pub process: FinishProcess,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Its turn on the sheet, degrees counter-clockwise from upright
+    /// (mitcad#4170): its own, over standing square to its pick (`stand`).
+    /// None: square to its pick where it stands so, else upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f64>,
+    /// The side of its pick it stands on, square to the pick at its tip
+    /// (mitcad#4170): set when it is added on a view (the side away from
+    /// the material), and when its pick changes. None (a finish of an
+    /// older file, one on the sheet, one on a point): upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<FinishSide>,
 }
 
 fn is_any(process: &FinishProcess) -> bool {
     *process == FinishProcess::Any
+}
+
+/// Which side of its pick a surface finish symbol stands on, square to
+/// it (mitcad#4170): left or right of the pick's own direction at its tip
+/// (an edge's from its start to its end, a circle's counter-clockwise, a
+/// round face's outline along its axis), as its view shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishSide {
+    Left,
+    Right,
+}
+
+impl SurfaceFinish {
+    /// Why it cannot be so, if it cannot: its rotation a number of
+    /// degrees, one turn either way at most.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(rotation) = self.rotation
+            && !(rotation.is_finite() && rotation.abs() <= 360.0)
+        {
+            return Err(
+                "a surface finish symbol turns by a number of degrees, at most a whole turn \
+                 either way"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
 }
 
 // --- Weld symbols (mitcad#2350) ---------------------------------------------
@@ -654,10 +1301,18 @@ pub enum WeldKind {
     Backing,
     /// Surfacing: two arcs side by side.
     Surfacing,
+    /// Single bevel butt with a broad root face, its chamfer on the left
+    /// (mitcad#4710): a full-height upright on the right, the sloping
+    /// branch leaving it partway up toward the left.
+    BevelRootFaceLeft,
+    /// Single bevel butt with a broad root face, its chamfer on the right
+    /// (mitcad#4710; ISO 2553's form): a full-height upright on the left,
+    /// the sloping branch leaving it partway up toward the right.
+    BevelRootFaceRight,
 }
 
 impl WeldKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Fillet,
         Self::Square,
         Self::V,
@@ -673,6 +1328,8 @@ impl WeldKind {
         Self::BackWeld,
         Self::Backing,
         Self::Surfacing,
+        Self::BevelRootFaceLeft,
+        Self::BevelRootFaceRight,
     ];
 
     /// Its name in commands and files.
@@ -693,6 +1350,8 @@ impl WeldKind {
             Self::BackWeld => "back_weld",
             Self::Backing => "backing",
             Self::Surfacing => "surfacing",
+            Self::BevelRootFaceLeft => "bevel_root_face_left",
+            Self::BevelRootFaceRight => "bevel_root_face_right",
         }
     }
 
@@ -714,6 +1373,8 @@ impl WeldKind {
             Self::BackWeld => "back weld",
             Self::Backing => "backing",
             Self::Surfacing => "surfacing",
+            Self::BevelRootFaceLeft => "left-chamfer bevel butt with broad root face",
+            Self::BevelRootFaceRight => "right-chamfer bevel butt with broad root face",
         }
     }
 
@@ -730,6 +1391,8 @@ impl WeldKind {
                 | Self::J
                 | Self::FlareV
                 | Self::FlareBevel
+                | Self::BevelRootFaceLeft
+                | Self::BevelRootFaceRight
         )
     }
 }
@@ -796,6 +1459,10 @@ pub struct WeldSide {
     /// What a fillet's size measures; the throat when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measure: Option<FilletMeasure>,
+    /// A fillet's second leg where its two legs differ (mitcad#6571):
+    /// written after the first, `z6×4`. With a size that measures the leg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leg2: Option<f64>,
     /// The depth of penetration (ISO's `s`; AWS's effective throat in
     /// parentheses).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -826,6 +1493,7 @@ impl WeldSide {
             symbol,
             size: None,
             measure: None,
+            leg2: None,
             penetration: None,
             count: None,
             length: None,
@@ -844,11 +1512,21 @@ impl WeldSide {
             _ => Ok(()),
         };
         size(self.size, "size")?;
+        size(self.leg2, "second leg")?;
         size(self.penetration, "penetration")?;
         size(self.length, "length")?;
         size(self.pitch, "pitch")?;
         if self.measure.is_some() && self.symbol != WeldKind::Fillet {
             return Err("only a fillet weld's size measures its throat or its leg".to_owned());
+        }
+        if self.leg2.is_some()
+            && (self.symbol != WeldKind::Fillet
+                || self.measure != Some(FilletMeasure::Leg)
+                || self.size.is_none())
+        {
+            return Err(
+                "a second leg goes with a fillet weld's size that measures its leg".to_owned(),
+            );
         }
         if let Some(count) = self.count
             && !(1..=MAX_WELD_COUNT).contains(&count)
@@ -956,7 +1634,11 @@ impl WeldSymbol {
                     (WeldKind::Fillet, FilletMeasure::Leg) => "z",
                     _ => "",
                 };
-                words.push(format!("{prefix}{}", number(size)));
+                let second = s
+                    .leg2
+                    .map(|leg| format!("×{}", number(leg)))
+                    .unwrap_or_default();
+                words.push(format!("{prefix}{}{second}", number(size)));
             }
             if let Some(p) = s.penetration {
                 words.push(format!("s{}", number(p)));
@@ -1062,16 +1744,19 @@ pub struct ViewAnnotation {
     /// rotated. None: along the view's x or y.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<f64>,
-    /// Where a datum label's triangle or a frame's arrow sits along its
-    /// pick (mitcad#1295), or a note's or a balloon's arrow once its tip
-    /// was dragged (mitcad#3186): the fraction of the way from the pick's start,
+    /// Where a datum label's triangle, a frame's arrow or a surface
+    /// finish's tip (mitcad#4109) sits along its pick (mitcad#1295), or a
+    /// note's or a balloon's arrow once its tip was dragged (mitcad#3186):
+    /// the fraction of the way from the pick's start,
     /// by its own direction (an edge from its start to its end, an arc
     /// from its first end to its second, a round face along its axis), 0
     /// to 1; so it keeps its place on the edge when the model or the view
     /// changes. None (older files, a point, a whole circle): the pick's
     /// point nearest `at`. A datum label on a straight edge may sit on the
     /// edge's line beyond its ends (below 0 or above 1, mitcad#1296): it
-    /// then draws its own extension line.
+    /// then draws its own extension line; so may a frame's arrow, a
+    /// surface finish symbol's tip and a weld symbol's arrow once slid
+    /// there (mitcad#4170).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tip_along: Option<f64>,
     /// A datum label's terminator (mitcad#1296); left out: a dot on a
@@ -1099,13 +1784,18 @@ pub struct ViewAnnotation {
     /// An annotation of a hidden view is not drawn either, whatever this.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
-    /// Its own color on the sheet and in the exported files (mitcad#3188):
-    /// a dimension's, a hole callout's, a center mark's, a centerline's or
-    /// a center pattern's ([`AnnotationType::takes_color`]) strokes, arrows
-    /// and texts. None (Auto, older files, the model's annotations brought
-    /// in): the sheet's own ink.
+    /// Its own color on the sheet and in the exported files (mitcad#3188,
+    /// every kind since mitcad#5680, [`AnnotationType::takes_color`]): its
+    /// strokes, leaders, arrows and grid, and its texts while its
+    /// `text_color` is Same as Color. None (Auto, older files, the model's
+    /// annotations brought in): the sheet's own ink.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<AnnotationColor>,
+    /// Its texts' color apart from its lines (mitcad#5680,
+    /// [`AnnotationType::takes_text_color`]): Auto (the sheet's ink) or a
+    /// drafting color. None (Same as Color, older files): its `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<TextColor>,
     /// A center mark's or a centerline's ends moved by hand (mitcad#3466):
     /// how far each runs on beyond, or stops short of, where it would
     /// end. All zero (older files): where it always ended.
@@ -1126,7 +1816,209 @@ pub struct ViewAnnotation {
     /// too short for two arrows (a circle's diameter too), else inside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrows: Option<ArrowSide>,
+    /// An angle's sector (mitcad#4500): of the four the lines of its two
+    /// picks make, the one between the ray from their crossing towards
+    /// its first pick's far end (`reverse_a`: away from it, along the
+    /// line's extension beyond the crossing) and the ray towards its
+    /// second pick's far end (`reverse_b`). Both false (older files): the
+    /// sector towards both far ends, as always. Set by the placing click's
+    /// sector and by Flip to Supplementary Angle; a drag keeps it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse_a: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse_b: bool,
+    /// One end hidden (mitcad#5481, [`AnnotationType::takes_hide_end`]):
+    /// its arrow and its extension line not drawn, its dimension line run
+    /// from the other end's arrow to its value and 2 mm past it; its value
+    /// the whole measure. The first or the second end by its picks' order
+    /// (a radius seen from the side: its centre's end first, the rim's
+    /// second; a diameter of a circle seen end on: the end away from its
+    /// value first). None (older files): both ends shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_end: Option<DimensionEnd>,
+    /// A radius seen from the side on the other half of its circle or its
+    /// round face (mitcad#5481): its line from the axis to the rim the
+    /// other way across, as its placing click or a drag across the axis
+    /// puts it. False (older files): the half it was always drawn on; an
+    /// arc seen from the side keeps its radius on a half the arc reaches,
+    /// whatever this.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub other_half: bool,
+    /// A note's text Bold, Italic or Underline (mitcad#5430); Normal (left
+    /// out, older files) for every other annotation.
+    #[serde(default, skip_serializing_if = "TextStyle::is_normal")]
+    pub style: TextStyle,
+    /// A linear dimension's reference edge (mitcad#5429): the straight
+    /// edge of its view whose direction it measures along (Parallel to
+    /// Edge) or square to (Perpendicular to Edge), picked whole and found
+    /// again on every draw, so the direction follows the model and the
+    /// view. None (older files, every other direction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<ViewPick>,
+    /// Pitch Circle (mitcad#6706): a hole callout's line with the diameter
+    /// of the circle its holes lie on (`@ Ø190 PCD`, under ASME `Ø190
+    /// B.C.`), worked out on every draw; no line while they lie on none.
+    /// False (older files): no such line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pitch_circle: bool,
+    /// Angular Spacing (mitcad#6706): how its holes are spaced on that
+    /// circle, on the same line (`EQSP` all the way round, `30°` between
+    /// neighbors on a part of it). False (older files): not written.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub angular_spacing: bool,
+    /// Inspection outline (mitcad#7749): a rounded capsule drawn around a
+    /// dimension's value, its tolerance and its own texts, whatever the
+    /// drawing's inspection balloons. False (older files): none.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inspection_outline: bool,
+    /// A note's Width (mitcad#8119), paper mm: its typed lines are broken
+    /// between words to fit it, its height growing with them. None (older
+    /// files): as wide as its widest typed line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_width: Option<f64>,
+    /// A note's Alignment (mitcad#8119): its lines at the left, in the
+    /// middle or at the right of its text's box. None (Auto, older files):
+    /// at the leader's end, left right of its arrow and right left of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<super::tables_def::CellAlign>,
 }
+
+impl ViewAnnotation {
+    /// Its picks and then its reference edge, if it has one (mitcad#5429):
+    /// every pick it keeps of the model.
+    pub fn all_picks(&self) -> impl Iterator<Item = &ViewPick> {
+        self.picks.iter().chain(self.reference.as_ref())
+    }
+
+    /// [`ViewAnnotation::all_picks`], to change in place (a body renamed,
+    /// an occurrence path followed, a copy's ids).
+    pub fn all_picks_mut(&mut self) -> impl Iterator<Item = &mut ViewPick> {
+        self.picks.iter_mut().chain(self.reference.as_mut())
+    }
+
+    /// Why its reference edge (mitcad#5429) is not one it can keep, if it
+    /// is not: one only with Parallel to Edge or Perpendicular to Edge, of
+    /// a linear dimension, which needs one; a model edge picked whole.
+    fn check_reference(&self) -> Result<(), String> {
+        let by_edge = self.along.is_some_and(Along::by_edge);
+        match (&self.reference, by_edge) {
+            (None, false) => Ok(()),
+            (None, true) => Err(
+                "a dimension parallel or perpendicular to an edge needs that edge: pick a \
+                 straight edge of its view"
+                    .to_owned(),
+            ),
+            (Some(_), false) => Err(
+                "only a dimension parallel or perpendicular to an edge keeps a reference edge"
+                    .to_owned(),
+            ),
+            (Some(reference), true) => {
+                if reference.point.is_some()
+                    || reference.along.is_some()
+                    || reference.crossing.is_some()
+                    || reference.drawn.is_some()
+                    || reference.extreme.is_some()
+                    || reference.tangent.is_some()
+                {
+                    return Err(
+                        "the reference edge is a straight edge of the model, picked whole"
+                            .to_owned(),
+                    );
+                }
+                reference.check()
+            }
+        }
+    }
+}
+
+/// One end of a dimension (mitcad#5481): the first or the second, by its
+/// picks' order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DimensionEnd {
+    First,
+    Second,
+}
+
+impl DimensionEnd {
+    /// Its name in commands and files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+        }
+    }
+}
+
+/// Why what is drawn takes no color of its own (mitcad#3188, mitcad#5680):
+/// a line, an arc, a hatch or a text drawn in a view keeps the sheet's
+/// ink with its pen.
+pub const COLOR_TAKEN: &str = "only an annotation, a text on the sheet, a symbol or a table has a \
+                               color of its own: a line, an arc, a hatch or a text drawn in a \
+                               view keeps the sheet's ink";
+
+/// Why an annotation takes no text color (mitcad#5680): it writes no text.
+pub const TEXT_COLOR_TAKEN: &str = "a center mark, a centerline or an edge extension writes no \
+                                    text: it has no text color of its own";
+
+/// A drawing annotation's text color apart from its lines (mitcad#5680):
+/// Auto, the sheet's ink, or one of the drafting colors
+/// ([`AnnotationColor`]). Left out of an annotation (Same as Color, files
+/// written before): its texts in its own color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextColor {
+    Auto,
+    Red,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Magenta,
+    Gray,
+}
+
+impl TextColor {
+    /// The drafting color it is, None for Auto.
+    pub fn color(self) -> Option<AnnotationColor> {
+        match self {
+            Self::Auto => None,
+            Self::Red => Some(AnnotationColor::Red),
+            Self::Yellow => Some(AnnotationColor::Yellow),
+            Self::Green => Some(AnnotationColor::Green),
+            Self::Cyan => Some(AnnotationColor::Cyan),
+            Self::Blue => Some(AnnotationColor::Blue),
+            Self::Magenta => Some(AnnotationColor::Magenta),
+            Self::Gray => Some(AnnotationColor::Gray),
+        }
+    }
+
+    /// The ink of texts of an annotation of `color` and this text color
+    /// (None: Same as Color): None for the sheet's ink.
+    pub fn ink(text: Option<Self>, color: Option<AnnotationColor>) -> Option<AnnotationColor> {
+        text.map_or(color, Self::color)
+    }
+}
+
+/// Why an annotation hides none of its ends (mitcad#5481): its type, or a
+/// radius of a circle seen end on, which has one end only.
+pub const HIDE_END_TAKEN: &str = "only a linear or a diameter dimension, or a radius seen from the \
+                                  side, hides one of its ends";
+
+/// Why an annotation has no line of a pitch circle (mitcad#6706): its type.
+pub const HOLE_CIRCLE_TAKEN: &str =
+    "only a hole callout writes the pitch circle and the angular spacing of its holes";
+
+/// Why an annotation has no inspection outline (mitcad#7749): its type.
+pub const OUTLINE_TAKEN: &str = "only a dimension has an inspection outline around its value";
+
+/// What takes a width and an alignment of its text (mitcad#8119).
+pub const NOTE_BOX_TAKEN: &str =
+    "only a note with a leader has a width and an alignment of its text";
+/// The narrowest and the widest a note's text is made, paper mm
+/// (mitcad#8119).
+pub const MIN_NOTE_WIDTH: f64 = 5.0;
+pub const MAX_NOTE_WIDTH: f64 = 1500.0;
 
 /// Where a dimension's arrows are drawn (mitcad#4120): inside, between its
 /// extension lines or a circle's rim, pointing out, or outside them,
@@ -1332,25 +2224,106 @@ impl AnnotationColor {
     }
 }
 
-/// A text note on the sheet, without a leader.
+/// A text note on the sheet, without a leader; or a surface finish symbol
+/// of the sheet (`finish`, mitcad#4170: a general requirement, a legend's
+/// symbol), its root at `at`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SheetNote {
     /// Unique among the drawing's annotations and text notes.
     pub id: u32,
-    /// Lines split at `\n`.
+    /// Lines split at `\n`; none for a surface finish symbol.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    /// Where its first line starts on the sheet, mm.
+    /// Where its first line starts on the sheet, mm; a surface finish
+    /// symbol's root.
     pub at: P2,
     /// Its letters' height, mm (3.5 when left out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
+    /// A surface finish symbol of the sheet (mitcad#4170): upright, or
+    /// turned by its rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<SurfaceFinish>,
+    /// Its text Bold, Italic or Underline (mitcad#5430); Normal when left
+    /// out.
+    #[serde(default, skip_serializing_if = "TextStyle::is_normal")]
+    pub style: TextStyle,
+    /// A custom table of the sheet (mitcad#5430): its upper left corner at
+    /// `at`, its cells' letters `height` high; no text of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<CustomTable>,
+    /// A page of the Notebook on the sheet (mitcad#8137): its frame's upper
+    /// left corner at `at`; no text of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notebook_page: Option<PlacedPage>,
+    /// Its own color (mitcad#5680): a text's letters, a surface finish
+    /// symbol's lines, a table's grid; its texts too while `text_color`
+    /// is Same as Color. None (Auto, older files): the sheet's ink.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<AnnotationColor>,
+    /// Its texts' color apart from its lines (mitcad#5680): a surface
+    /// finish symbol's requirement, a table's cells' texts, a text's
+    /// letters. None (Same as Color, older files): its `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<TextColor>,
 }
 
 impl SheetNote {
+    /// A text note there, Normal, its height the drawing's.
+    pub fn text(id: u32, text: impl Into<String>, at: P2) -> Self {
+        Self {
+            id,
+            text: text.into(),
+            at,
+            height: None,
+            finish: None,
+            style: TextStyle::NORMAL,
+            table: None,
+            notebook_page: None,
+            color: None,
+            text_color: None,
+        }
+    }
+
     pub fn check(&self) -> Result<(), String> {
         let at = format!("note {}", self.id);
-        if self.text.trim().is_empty() {
+        if let Some(page) = &self.notebook_page {
+            let at = format!("page on the sheet {}", self.id);
+            if !self.text.is_empty() || self.finish.is_some() || self.table.is_some() {
+                return Err(format!("{at}: it shows its page, no text of its own"));
+            }
+            page.check().map_err(|e| format!("{at}: {e}"))?;
+        } else if let Some(table) = &self.table {
+            let at = format!("table {}", self.id);
+            if !self.text.is_empty() || self.finish.is_some() || !self.style.is_normal() {
+                return Err(format!(
+                    "{at}: a table has its cells' texts and styles, no text or style of its own"
+                ));
+            }
+            table.check().map_err(|e| format!("{at}: {e}"))?;
+        } else if let Some(finish) = &self.finish {
+            let at = format!("surface finish symbol {}", self.id);
+            if !self.text.is_empty() {
+                return Err(format!(
+                    "{at}: a surface finish symbol has no text of its own: its requirement is \
+                     written over it"
+                ));
+            }
+            if !self.style.is_normal() {
+                return Err(format!(
+                    "{at}: only a note, a text, a title block field or a table's cell has a style \
+                     of its own"
+                ));
+            }
+            if finish.stand.is_some() {
+                return Err(format!(
+                    "{at}: a surface finish symbol on the sheet stands upright or at its \
+                     rotation: it has no edge to stand square to"
+                ));
+            }
+            finish.check().map_err(|e| format!("{at}: {e}"))?;
+        } else if self.text.trim().is_empty() {
             return Err(format!("{at}: a note needs a text"));
         }
         if !self.at.iter().all(|v| v.is_finite()) {
@@ -1393,11 +2366,34 @@ impl ViewAnnotation {
             text_from_center: false,
             hidden: false,
             color: None,
+            text_color: None,
             reach: CenterReach::default(),
             pattern: None,
             edge_break: None,
             arrows: None,
+            reverse_a: false,
+            reverse_b: false,
+            hide_end: None,
+            other_half: false,
+            style: TextStyle::NORMAL,
+            reference: None,
+            pitch_circle: false,
+            angular_spacing: false,
+            inspection_outline: false,
+            text_width: None,
+            text_align: None,
         }
+    }
+
+    /// Whether its value has an inspection outline (mitcad#7749), where its
+    /// kind shows a measured value.
+    pub fn outlined(&self) -> bool {
+        self.inspection_outline && self.kind.is_dimension()
+    }
+
+    /// The end it hides (mitcad#5481), where its kind takes one.
+    pub fn hidden_end(&self) -> Option<DimensionEnd> {
+        self.hide_end.filter(|_| self.kind.takes_hide_end())
     }
 
     /// Whether it takes a reach and a pattern of its own (mitcad#3466): a
@@ -1454,28 +2450,157 @@ impl ViewAnnotation {
     /// Why it cannot be kept, if it cannot (not its geometry).
     pub fn check(&self) -> Result<(), String> {
         let at = format!("annotation {}", self.id);
-        self.check_fields().map_err(|e| format!("{at}: {e}"))
+        self.check_fields(self.picks.len())
+            .map_err(|e| format!("{at}: {e}"))
     }
 
-    fn check_fields(&self) -> Result<(), String> {
+    /// [`ViewAnnotation::check`] of one whose picks are kept elsewhere
+    /// (mitcad#5553: an annotation of what is drawn on the sheet keeps its
+    /// own, [`super::drawn_def::DrawnPick`]): `picks` of them, none of its
+    /// own.
+    pub fn check_with_picks(&self, picks: usize) -> Result<(), String> {
+        let at = format!("annotation {}", self.id);
+        if !self.picks.is_empty() || self.reference.is_some() {
+            return Err(format!(
+                "{at}: an annotation of what is drawn on the sheet has no picks of the model"
+            ));
+        }
+        // A balloon of what is drawn keeps its number as its text, as no
+        // component gives it one (mitcad#5682).
+        if self.kind == AnnotationType::Balloon
+            && let Some(number) = &self.text
+        {
+            if number.trim().is_empty() {
+                return Err(format!("{at}: a balloon's number is not blank"));
+            }
+            let mut rest = self.clone();
+            rest.text = None;
+            return rest.check_fields(picks).map_err(|e| format!("{at}: {e}"));
+        }
+        self.check_fields(picks).map_err(|e| format!("{at}: {e}"))
+    }
+
+    fn check_fields(&self, picks: usize) -> Result<(), String> {
         // Whole messages (mitcad#3077): the annotation's kind is no word
         // put in as a value ("this kind of annotation", the panel shows
         // which); one for one pick and for several, the count a plural
         // template's (mitcad#3005).
         let kind = self.kind;
-        // A color of its own (mitcad#3188).
-        if self.color.is_some() && !kind.takes_color() {
+        // Bold, Italic and Underline (mitcad#5430): a note's text.
+        if !self.style.is_normal() && kind != AnnotationType::Note {
             return Err(
-                "only a dimension, a hole callout, a center mark or a centerline has a color \
-                 of its own"
-                    .to_owned(),
+                "only a note, a text, a title block field or a table's cell has a style of its \
+                 own"
+                .to_owned(),
             );
+        }
+        // A color of its own (mitcad#3188, every kind since mitcad#5680).
+        if self.color.is_some() && !kind.takes_color() {
+            return Err(COLOR_TAKEN.to_owned());
+        }
+        // Its texts' color (mitcad#5680): what writes a text.
+        if self.text_color.is_some() && !kind.takes_text_color() {
+            return Err(TEXT_COLOR_TAKEN.to_owned());
         }
         // Its arrows inside or outside by choice (mitcad#4120).
         if self.arrows.is_some() && !kind.takes_arrows() {
             return Err(
                 "only a linear, a diameter or an angle dimension has its arrows inside or \
                  outside by choice"
+                    .to_owned(),
+            );
+        }
+        // One end hidden (mitcad#5481); a radius seen end on is refused
+        // where its view is known.
+        if self.hide_end.is_some() && !kind.takes_hide_end() {
+            return Err(HIDE_END_TAKEN.to_owned());
+        }
+        // A radius on the other half of its circle (mitcad#5481).
+        if self.other_half && kind != AnnotationType::Radius {
+            return Err(
+                "only a radius dimension seen from the side lies on either half of its circle"
+                    .to_owned(),
+            );
+        }
+        // The line of the circle its holes lie on (mitcad#6706).
+        if (self.pitch_circle || self.angular_spacing) && kind != AnnotationType::HoleCallout {
+            return Err(HOLE_CIRCLE_TAKEN.to_owned());
+        }
+        // An outline around its value (mitcad#7749).
+        if self.inspection_outline && !kind.is_dimension() {
+            return Err(OUTLINE_TAKEN.to_owned());
+        }
+        // A note's width and alignment (mitcad#8119).
+        if (self.text_width.is_some() || self.text_align.is_some()) && kind != AnnotationType::Note
+        {
+            return Err(NOTE_BOX_TAKEN.to_owned());
+        }
+        if let Some(width) = self.text_width
+            && !(MIN_NOTE_WIDTH..=MAX_NOTE_WIDTH).contains(&width)
+        {
+            return Err(format!(
+                "a note's width is {MIN_NOTE_WIDTH} to {MAX_NOTE_WIDTH} mm"
+            ));
+        }
+        // An angle's sector (mitcad#4500).
+        if (self.reverse_a || self.reverse_b) && kind != AnnotationType::Angle {
+            return Err("only an angle dimension measures another corner of its lines".to_owned());
+        }
+        // A line drawn in the view or an edge extension's line as a
+        // reference (mitcad#4500): what an angle measures from; a line
+        // drawn in the view also what a linear dimension measures from or
+        // to, and its ends points a linear or an ordinate dimension
+        // measures from (mitcad#5003). A circle or an arc drawn in the view
+        // is measured by a radius or a diameter, and from its centre, which
+        // it stands for whole, by a linear or an ordinate dimension
+        // (mitcad#6705).
+        let sheet_line_taken = |p: &ViewPick| match p.drawn {
+            Some(Drawn::ViewArc { .. }) => {
+                matches!(kind, AnnotationType::Linear | AnnotationType::Ordinate)
+                    || (matches!(kind, AnnotationType::Radius | AnnotationType::Diameter)
+                        && p.point.is_none()
+                        && p.extreme.is_none())
+            }
+            Some(Drawn::ViewLine { .. }) if is_view_line_end(p) => {
+                matches!(kind, AnnotationType::Linear | AnnotationType::Ordinate)
+            }
+            Some(Drawn::ViewLine { .. }) => {
+                matches!(kind, AnnotationType::Angle | AnnotationType::Linear)
+            }
+            _ => kind == AnnotationType::Angle || !p.drawn_sheet_line(),
+        };
+        if let Some(p) = self.picks.iter().find(|p| !sheet_line_taken(p)) {
+            return Err(if is_view_arc(p) && p.point.is_some() {
+                "the center of a circle or an arc drawn in the view is a point a linear or an \
+                 ordinate dimension measures from"
+                    .to_owned()
+            } else if is_view_arc(p) && p.extreme.is_some() {
+                "a tangent point of a circle or an arc drawn in the view is a point a linear or \
+                 an ordinate dimension measures from"
+                    .to_owned()
+            } else if is_view_arc(p) {
+                "a circle or an arc drawn in the view is a reference of a radius, a diameter, a \
+                 linear or an ordinate dimension only"
+                    .to_owned()
+            } else if is_view_line_end(p) {
+                "the end of a line drawn in the view is a point a linear or an ordinate \
+                 dimension measures from"
+                    .to_owned()
+            } else if matches!(p.drawn, Some(Drawn::ViewLine { .. })) {
+                "a line drawn in the view is a reference of an angle or a linear dimension only"
+                    .to_owned()
+            } else {
+                "a line drawn in the view or an edge extension's line is a reference of an \
+                 angle dimension only"
+                    .to_owned()
+            });
+        }
+        // A point along a centre line (mitcad#5003) is what a line or an
+        // arc drawn in the view refers to, not an annotation's pick.
+        if self.picks.iter().any(|p| p.along.is_some()) {
+            return Err(
+                "a point along a center line is what a line drawn in the view refers to, not a \
+                 pick of an annotation"
                     .to_owned(),
             );
         }
@@ -1487,7 +2612,7 @@ impl ViewAnnotation {
         }
         self.reach.check()?;
         let (least, most) = kind.picks();
-        if !(least..=most).contains(&self.picks.len()) {
+        if !(least..=most).contains(&picks) {
             let plural_count = least;
             return Err(if least == 1 && most == 1 {
                 "this kind of annotation takes 1 pick".to_owned()
@@ -1500,10 +2625,42 @@ impl ViewAnnotation {
         for pick in &self.picks {
             pick.check()?;
         }
+        // The near or the far side of a round (mitcad#7829) follows the
+        // direction a linear dimension measures along.
+        if kind != AnnotationType::Linear && self.picks.iter().any(|p| p.tangent.is_some()) {
+            return Err(
+                "a near or a far side of a circle, an arc or a round face is measured by a \
+                 linear dimension between two picks"
+                    .to_owned(),
+            );
+        }
         if !kind.takes_drawn() && self.picks.iter().any(|p| p.drawn.is_some()) {
             return Err(
                 "this kind of annotation is of the model's edges and faces, not of a \
                  center line or a center pattern's circle"
+                    .to_owned(),
+            );
+        }
+        // A thread's lines (mitcad#4573) are measured across, as its
+        // major diameter.
+        if kind != AnnotationType::Diameter
+            && self
+                .picks
+                .iter()
+                .any(|p| matches!(p.drawn, Some(Drawn::Thread)))
+        {
+            return Err("a thread's lines are measured by a diameter dimension".to_owned());
+        }
+        // The line across a thread's end (mitcad#5472) is a straight line:
+        // a linear dimension or an angle measures from it.
+        if !matches!(kind, AnnotationType::Linear | AnnotationType::Angle)
+            && self
+                .picks
+                .iter()
+                .any(|p| matches!(p.drawn, Some(Drawn::ThreadEnd { .. })))
+        {
+            return Err(
+                "the line across a thread's end is measured by a linear dimension or an angle"
                     .to_owned(),
             );
         }
@@ -1523,11 +2680,37 @@ impl ViewAnnotation {
                     .to_owned(),
             );
         }
+        // Where two edges cross (mitcad#4626) is a point a linear or an
+        // ordinate dimension measures from, a baseline's and a chain's
+        // too.
+        if !matches!(kind, AnnotationType::Linear | AnnotationType::Ordinate)
+            && self.picks.iter().any(|p| p.crossing.is_some())
+        {
+            return Err(
+                "where two edges cross is a point a linear or an ordinate dimension measures \
+                 from"
+                    .to_owned(),
+            );
+        }
+        // The end of a center mark's line or of a centerline (mitcad#4289)
+        // is a point a linear or an ordinate dimension measures from.
+        if !matches!(kind, AnnotationType::Linear | AnnotationType::Ordinate)
+            && self.picks.iter().any(is_center_end)
+        {
+            return Err(
+                "the end of a center mark or a centerline is a point a linear or an ordinate \
+                 dimension measures from"
+                    .to_owned(),
+            );
+        }
         match (kind, self.along) {
             (AnnotationType::Linear, None) => {
                 return Err("a linear dimension measures along a direction".to_owned());
             }
-            (AnnotationType::Ordinate, None | Some(Along::Aligned)) => {
+            (
+                AnnotationType::Ordinate,
+                None | Some(Along::Aligned | Along::ParallelToEdge | Along::PerpendicularToEdge),
+            ) => {
                 return Err("an ordinate dimension measures along the view's x or y".to_owned());
             }
             (AnnotationType::Linear | AnnotationType::Ordinate, Some(_)) | (_, None) => {}
@@ -1535,6 +2718,9 @@ impl ViewAnnotation {
                 return Err("this kind of annotation has no direction to measure along".to_owned());
             }
         }
+        // A reference edge with Parallel to Edge or Perpendicular to Edge
+        // (mitcad#5429).
+        self.check_reference()?;
         if let Some(offset) = self.line_offset
             && !offset.is_finite()
         {
@@ -1549,19 +2735,28 @@ impl ViewAnnotation {
         }
         if let Some(t) = self.tip_along {
             match kind {
-                // On the edge's line beyond its ends too (mitcad#1296).
-                AnnotationType::Datum if !t.is_finite() => {
+                // On the edge's line beyond its ends too (mitcad#1296); a
+                // frame's arrow, a finish symbol's tip and a weld symbol's
+                // arrow as well (mitcad#4170).
+                AnnotationType::Datum
+                | AnnotationType::Frame
+                | AnnotationType::Finish
+                | AnnotationType::Weld
+                    if !t.is_finite() =>
+                {
                     return Err("a place along an edge is a number".to_owned());
                 }
-                AnnotationType::Datum => {}
+                AnnotationType::Datum
+                | AnnotationType::Frame
+                | AnnotationType::Finish
+                | AnnotationType::Weld => {}
                 // A note's and a balloon's arrow slid along its pick
-                // (mitcad#3186) stays on it, as a frame's.
-                AnnotationType::Frame | AnnotationType::Note | AnnotationType::Balloon
-                    if !(0.0..=1.0).contains(&t) =>
-                {
+                // (mitcad#3186) stays on it (a frame's and a surface
+                // finish's, kept since mitcad#4109, may run on: above).
+                AnnotationType::Note | AnnotationType::Balloon if !(0.0..=1.0).contains(&t) => {
                     return Err("a place along an edge is a fraction from 0 to 1".to_owned());
                 }
-                AnnotationType::Frame | AnnotationType::Note | AnnotationType::Balloon => {}
+                AnnotationType::Note | AnnotationType::Balloon => {}
                 _ => return Err("this kind of annotation has no place along its edge".to_owned()),
             }
         }
@@ -1571,7 +2766,7 @@ impl ViewAnnotation {
         if self.text_from_center && kind != AnnotationType::HoleCallout {
             return Err(
                 "this kind of annotation keeps its text from its arrow: a hole callout \
-                 keeps it from its hole's centre"
+                 keeps it from its hole's center"
                     .to_owned(),
             );
         }
@@ -1631,6 +2826,9 @@ impl ViewAnnotation {
         }
         if self.finish.is_some() && kind != AnnotationType::Finish {
             return Err("only a surface finish symbol has a finish".to_owned());
+        }
+        if let Some(finish) = &self.finish {
+            finish.check()?;
         }
         match (&self.weld, kind) {
             (Some(weld), AnnotationType::Weld) => weld.check()?,
@@ -1731,6 +2929,10 @@ pub enum PenPattern {
     /// Long dash double dotted (ISO 128 type 05, the phantom line,
     /// mitcad#1546), as adjacent parts and other positions.
     Phantom,
+    /// Dotted (ISO 128 type 07, mitcad#5811).
+    Dotted,
+    /// Dash dotted, short dashes (ISO 128 type 10, mitcad#5811).
+    DashDotted,
 }
 
 /// The pen of a line or an arc drawn on a sheet or in a view: any width
@@ -1782,7 +2984,7 @@ impl SketchPen {
             (PenWidth::Thin, PenPattern::Dashed) => Some(SketchPenName::Hidden),
             (PenWidth::Thin, PenPattern::Chain) => Some(SketchPenName::Chain),
             (PenWidth::Thick | PenWidth::ExtraThick, PenPattern::Dashed | PenPattern::Chain)
-            | (_, PenPattern::Phantom) => None,
+            | (_, PenPattern::Phantom | PenPattern::Dotted | PenPattern::DashDotted) => None,
         }
     }
 
@@ -1840,6 +3042,12 @@ pub enum SketchItem {
         pen: SketchPen,
         /// Empty, or the references of `from` and `to`.
         refs: Vec<Option<ViewPick>>,
+        /// A side of a drawn rectangle (mitcad#5357): the rectangle's id,
+        /// its first side's. Its four sides, in the order of their ids,
+        /// each start where the one before ends; the rectangle is edited
+        /// and selected as one while all four are there. None for a line
+        /// drawn alone (and a rectangle drawn before mitcad#5357).
+        rectangle: Option<u32>,
     },
     /// Counter-clockwise from `start` to `end` (radians; `end` - `start`
     /// up to a whole turn).
@@ -1861,6 +3069,8 @@ pub enum SketchItem {
         at: P2,
         /// Its letters' height, paper mm; the drawing's when left out.
         height: Option<f64>,
+        /// Bold, Italic or Underline (mitcad#5430).
+        style: TextStyle,
     },
     /// Hatching of the closed area of its view around `at` (mitcad#3323):
     /// the area the view's visible edges and its own lines and arcs bound,
@@ -1923,6 +3133,9 @@ enum SketchItemFile {
         from_ref: Option<ViewPick>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_ref: Option<ViewPick>,
+        /// The rectangle it is a side of (mitcad#5357), left out when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rectangle: Option<u32>,
     },
     Arc {
         id: u32,
@@ -1951,6 +3164,8 @@ enum SketchItemFile {
         at: P2,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<f64>,
+        #[serde(default, skip_serializing_if = "TextStyle::is_normal")]
+        style: TextStyle,
     },
     /// A hatch in a view (mitcad#3323): its point, angle (45 or 135) and
     /// spacing (paper mm); section hatching's 45 and 2.5 when left out.
@@ -1973,6 +3188,7 @@ impl From<&SketchItem> for SketchItemFile {
                 to,
                 pen,
                 refs,
+                rectangle,
             } => {
                 let (name, width, pattern) = pen.file_fields();
                 Self::Line {
@@ -1984,6 +3200,7 @@ impl From<&SketchItem> for SketchItemFile {
                     pattern,
                     from_ref: ref_at(refs, 0),
                     to_ref: ref_at(refs, 1),
+                    rectangle: *rectangle,
                 }
             }
             SketchItem::Arc {
@@ -2015,11 +3232,13 @@ impl From<&SketchItem> for SketchItemFile {
                 text,
                 at,
                 height,
+                style,
             } => Self::Text {
                 id: *id,
                 text: text.clone(),
                 at: *at,
                 height: *height,
+                style: *style,
             },
             SketchItem::Hatch {
                 id,
@@ -2048,12 +3267,14 @@ impl From<SketchItemFile> for SketchItem {
                 pattern,
                 from_ref,
                 to_ref,
+                rectangle,
             } => Self::Line {
                 id,
                 from,
                 to,
                 pen: SketchPen::default().chosen(pen, width, pattern),
                 refs: refs_of(vec![from_ref, to_ref]),
+                rectangle,
             },
             SketchItemFile::Arc {
                 id,
@@ -2081,11 +3302,13 @@ impl From<SketchItemFile> for SketchItem {
                 text,
                 at,
                 height,
+                style,
             } => Self::Text {
                 id,
                 text,
                 at,
                 height,
+                style,
             },
             SketchItemFile::Hatch {
                 id,
@@ -2163,6 +3386,21 @@ impl SketchItem {
     pub fn set_refs(&mut self, given: Vec<Option<ViewPick>>) {
         if let Self::Line { refs, .. } | Self::Arc { refs, .. } = self {
             *refs = refs_of(given);
+        }
+    }
+
+    /// The drawn rectangle a line is a side of (mitcad#5357): its id.
+    pub fn rectangle(&self) -> Option<u32> {
+        match self {
+            Self::Line { rectangle, .. } => *rectangle,
+            _ => None,
+        }
+    }
+
+    /// A line made a side of the rectangle `of`, or loose (None).
+    pub fn set_rectangle(&mut self, of: Option<u32>) {
+        if let Self::Line { rectangle, .. } = self {
+            *rectangle = of;
         }
     }
 
@@ -2292,6 +3530,16 @@ impl SketchItem {
             (!refs.is_empty() && refs.len() != self.points().len())
                 .then(|| "each of its points has one reference or none".to_owned())
         });
+        // A circle or an arc drawn in the view follows the model by its own
+        // references (mitcad#6705): one that referred to another, or to
+        // itself, would have nothing to be found from.
+        let why = why.or_else(|| {
+            refs.iter().flatten().any(is_view_arc).then(|| {
+                "its points refer to points of the model, not of a circle or an arc drawn in \
+                 the view"
+                    .to_owned()
+            })
+        });
         match why {
             Some(why) => Err(format!("{at}: {why}")),
             None if self.id() == 0 => Err("annotation ids start from 1".to_owned()),
@@ -2322,6 +3570,41 @@ impl SketchItem {
                 *end = *start + sweep;
             }
             Self::Text { at, .. } | Self::Hatch { at, .. } => *at = f(*at),
+        }
+    }
+
+    /// Mirrored by `mirror` (mitcad#4827: a reflection about the origin of
+    /// its coordinates, a Flat Pattern view seen from the other side): its
+    /// points where the mirror takes them; an arc, which runs
+    /// counter-clockwise, from where its end goes to where its start goes
+    /// (its centre, start and end references with them); a text's and a
+    /// hatch's place mirrored as it is (the letters of a text still read
+    /// from left to right: where they lie is the caller's).
+    pub fn mirrored(&mut self, mirror: [[f64; 2]; 2]) {
+        let apply = |p: P2| super::mirrored_point(mirror, p);
+        match self {
+            Self::Line { from, to, .. } => {
+                *from = apply(*from);
+                *to = apply(*to);
+            }
+            Self::Arc {
+                center,
+                start,
+                end,
+                refs,
+                ..
+            } => {
+                *center = apply(*center);
+                let sweep = *end - *start;
+                let from = super::mirrored_angle(mirror, *end).rem_euclid(TAU);
+                // A start a rounding below a whole turn is at none.
+                *start = if TAU - from < 1e-12 { 0.0 } else { from };
+                *end = *start + sweep;
+                if refs.len() == 3 {
+                    refs.swap(1, 2);
+                }
+            }
+            Self::Text { at, .. } | Self::Hatch { at, .. } => *at = apply(*at),
         }
     }
 }

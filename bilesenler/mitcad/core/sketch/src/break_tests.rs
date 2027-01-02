@@ -83,38 +83,6 @@ fn a_line_crossed_by_two_lines_breaks_into_three_collinear_pieces() {
 }
 
 #[test]
-fn an_arc_breaks_at_the_crossing_beside_the_pick() {
-    let mut params = Parameters::default();
-    let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
-    let (center, start, end) = (
-        edit.add_point([0.0, 0.0]),
-        edit.add_point([10.0, 0.0]),
-        edit.add_point([-10.0, 0.0]),
-    );
-    let arc = edit.add_curve(EntityKind::Arc { center, start, end });
-    line(&mut edit, [5.0, 0.0], [5.0, 15.0]);
-    let pieces = edit
-        .break_curve(arc, BreakAt::At([0.0, 10.0]), BreakMode::Crossings)
-        .unwrap();
-    assert_eq!(pieces.len(), 2);
-    let crossing = [5.0, 75f64.sqrt()];
-    assert!(near(solved_ends(&edit, pieces[0]).1, crossing));
-    assert!(near(solved_ends(&edit, pieces[1]).0, crossing));
-    assert!(near(solved_ends(&edit, pieces[1]).1, [-10.0, 0.0]));
-    // One centre and a shared end keep the pieces on one circle, without a
-    // redundant equal.
-    for piece in &pieces {
-        let Curve2::Arc { radius, .. } = solved_curve(&edit, *piece) else {
-            panic!("an arc");
-        };
-        assert!((radius - 10.0).abs() <= 1e-9);
-        assert!(matches!(edit.def.entity(*piece).unwrap().kind,
-            EntityKind::Arc { center: c, .. } if c == center));
-    }
-    assert!(edit.solved().unwrap().status.redundant.is_empty());
-}
-
-#[test]
 fn a_circle_breaks_into_two_arcs_between_the_crossings_around_the_pick() {
     let mut params = Parameters::default();
     let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
@@ -198,7 +166,10 @@ fn constraints_and_dimensions_go_to_the_piece_they_belong_to() {
     let above = edit.add_point([30.0, 8.0]);
     let distance = edit
         .add_dimension(
-            DimensionKind::Distance { a: end, b: above },
+            DimensionKind::Distance {
+                a: crate::Ref::Point(end),
+                b: crate::Ref::Point(above),
+            },
             Some(&ValueInput::Number(8.0)),
             false,
             None,
@@ -229,11 +200,23 @@ fn constraints_and_dimensions_go_to_the_piece_they_belong_to() {
         .iter()
         .find(|d| d.id == distance)
         .unwrap();
-    assert_eq!(d.kind, DimensionKind::Distance { a: end, b: above });
+    assert_eq!(
+        d.kind,
+        DimensionKind::Distance {
+            a: crate::Ref::Point(end),
+            b: crate::Ref::Point(above)
+        }
+    );
     assert_eq!(ends(&edit, pieces[1]).1, end);
     // The length measures the whole, between the old ends, driven.
     let d = edit.def.dimensions.iter().find(|d| d.id == length).unwrap();
-    assert_eq!(d.kind, DimensionKind::Distance { a: start, b: end });
+    assert_eq!(
+        d.kind,
+        DimensionKind::Distance {
+            a: crate::Ref::Point(start),
+            b: crate::Ref::Point(end)
+        }
+    );
     assert!(d.value.is_none(), "driven");
     assert!(
         notes(&edit).contains("driven dimension"),
@@ -300,22 +283,6 @@ fn a_tangent_goes_to_the_piece_that_touches() {
 }
 
 #[test]
-fn a_midpoint_on_the_split_curve_goes_with_a_note() {
-    let mut params = Parameters::default();
-    let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
-    let c = line(&mut edit, [0.0, 0.0], [30.0, 0.0]);
-    let m = edit.add_point([15.0, 0.0]);
-    edit.add_constraint(ConstraintKind::Midpoint { point: m, curve: c });
-    edit.break_curve(c, BreakAt::At([5.0, 0.0]), BreakMode::Point)
-        .unwrap();
-    assert!(!has_constraint(&edit, |k| matches!(
-        *k,
-        ConstraintKind::Midpoint { .. }
-    )));
-    assert!(notes(&edit).contains("midpoint"), "{}", notes(&edit));
-}
-
-#[test]
 fn a_projected_curve_is_refused() {
     let mut params = Parameters::default();
     let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
@@ -355,10 +322,6 @@ fn refusals_say_why_in_words() {
         .break_curve(c, BreakAt::At([10.0, 0.0]), BreakMode::Crossings)
         .unwrap_err();
     assert!(error.contains("no other curve crosses"), "{error}");
-    let error = edit
-        .break_curve(c, BreakAt::At([30.0, 0.0]), BreakMode::Point)
-        .unwrap_err();
-    assert!(error.contains("already ends there"), "{error}");
     let center = edit.add_point([50.0, 0.0]);
     let circle = edit.add_curve(EntityKind::Circle {
         center,

@@ -5,7 +5,7 @@
 # check-all sources: app/sketch/Sketch3dController.cpp app/sketch/Sketch3dController.hpp app/sketch/Sketch3dEditing.cpp
 # check-all sources: app/MainWindowSketch3d.cpp app/MainWindow.cpp app/framework/TestDriver.cpp
 # check-all sources: tools/ui-scripts/sketch3d-relations.mitcad-ui tools/ui-scripts/sketch3d-relations.json
-# check-all sources: tools/cli core/sketch core/solver core/model core/model-api
+# check-all sources: tools/cli core/sketch core/solver core/model core/model-commands core/model-leaves core/model-cam core/model-api
 # 3D relations applied from the 3D Sketch Palette (mitcad#1661) through the
 # real UI, the shared input script tools/ui-scripts/sketch3d-relations.mitcad-ui
 # (also run by tools/ui-windows-sketch3d-relations-test.ps1) on a design
@@ -24,9 +24,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-sketch3d-relations.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-sketch3d-relations.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/sketch3d-relations.mitcad-ui
 "$cli" run "$here/ui-scripts/sketch3d-relations.json" --save "$work/sketch3d-relations.mitcad" || exit 1
 ui_start_display

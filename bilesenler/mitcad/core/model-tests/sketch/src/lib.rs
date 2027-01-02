@@ -35,3 +35,24 @@ mod sketch_origin_3204_tests;
 // A sketch's own warnings acknowledged from the Sketch Palette: the sketch
 // query's feature_warnings and warnings_acknowledged (mitcad#3956).
 mod sketch_acknowledged_warnings_3956_tests;
+// A drawing inserted into a new sketch keeps its curves after Finish Sketch,
+// its splines in the form the geometry kernel builds (mitcad#4682).
+mod sketch_dxf_finish_4682_tests;
+// A dense drawing inserted: its profiles counted in the insert's answer,
+// its regions in the sketch query (mitcad#4966).
+mod sketch_dense_dxf_4966_tests;
+// A sketch on a coordinate system or a joint origin keeps its frame with
+// `upright`; its YZ and XZ planes as own frames follow it (mitcad#5469).
+mod sketch_coordinate_system_5469_tests;
+// A sketch's brief definition for the selection card and the timeline's
+// tooltip: what it lies on, none of what it draws (mitcad#5495).
+mod sketch_brief_definition_5495_tests;
+// Horizontal and vertical distances with a stored direction, never refused
+// for their sign; angles modulo a whole turn (mitcad#5804).
+mod sketch_directions_5804_tests;
+// Convert to 3D Sketch keeps the sketch's origin and its texts' formulas,
+// and tells what it does not keep (mitcad#6467).
+mod sketch_convert_keeps_6467_tests;
+// A sketch dimension's own tolerance, stored, read back and scaled by a
+// radius and diameter switch (mitcad#8219).
+mod dimension_tolerances_8219_tests;

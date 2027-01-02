@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! The application interface of the Mitcad model (mitcad#777: a crate of
 //! its own above `mitcad-model`): JSON commands, queries and previews (see
-//! `commands.md` next to this file). The application and `mitcad-cli` use
+//! `reference/README.md` next to this file). The application and `mitcad-cli` use
 //! only this and the shape handles, so a new command needs no change to the
 //! C++ bridge. The document's api methods are extension traits of
 //! [`Document`]; import [`DocumentApi`] (or the [`prelude`]) to call them.
 
+// A drawing view's answer is one `json!` object of many fields.
+#![recursion_limit = "256"]
+
 // The tests: the model code the api reaches, compiled for the mock kernel
 // in the support crate, is linked from there instead of compiled again
 // (mitcad#3741, core/model-tests/README.md).
+use mitcad_model_commands::prelude::*;
 #[cfg(test)]
 use mitcad_model_tests_support as _;
 
@@ -42,6 +46,8 @@ pub mod classes;
 mod tangent_chains;
 // The BUILD tab: profile assemblies (mitcad#375).
 mod build;
+// Ways of joining two profiles (mitcad#7472).
+mod build_connections;
 // Motion studies and contact sets (mitcad#454).
 mod motion;
 // Drawings: views with dimensions and a hole table as PDF, SVG or DXF
@@ -64,6 +70,8 @@ mod seats;
 // The enums of commands and queries with their names, and the table of
 // command families (mitcad#585).
 mod dispatch;
+// The commands and queries in parts that compile apart (W-156).
+pub mod parts;
 // Print Analysis: overhangs, thin walls and a print estimate (mitcad#620).
 mod print;
 // Materials as objects, component default materials and the print key
@@ -95,6 +103,9 @@ mod two_sides;
 mod purge_volumes;
 // Dimensions, centre marks and notes on drawings' views (mitcad#707 phase 2).
 mod drawing_annotations;
+// How many drawn lines the draws of sheets worked out (mitcad#6724) and
+// looked at for loops (mitcad#6825).
+pub use drawing_annotations::{drawn_lines_found, drawn_lines_looked_at};
 // Hole tables, parts lists and balloons on drawings' views (mitcad#707
 // phase 3).
 mod drawing_tables;
@@ -121,6 +132,8 @@ mod tables_csv;
 mod cut_sheets;
 // Clearance holes and head recesses by screw size (mitcad#903).
 mod hole_sizes;
+// The sizes of retaining ring grooves and keyways (mitcad#6397).
+mod shaft_grooves;
 // Hole callouts on the model, their text from the hole's feature
 // (mitcad#902).
 mod hole_callouts;
@@ -220,6 +233,8 @@ mod mesh_tools;
 mod sketch_blocks;
 // Boundary Fill's closed regions of surfaces and planes (mitcad#2149).
 mod boundary_regions;
+// Silhouette Curve from a Draft Analysis (mitcad#8108).
+mod draft_silhouette;
 // Groups of user parameters: their commands and query (mitcad#2180).
 mod parameter_groups;
 // Selection sets: named links to bodies, occurrences and features
@@ -246,7 +261,7 @@ mod drawing_flat;
 // Edit in Place: a linked component edited inside the assembly that holds
 // it, its start and end functions of both documents (mitcad#2321).
 mod edit_in_place;
-pub use edit_in_place::{begin_edit_in_place, finish_edit_in_place};
+pub use edit_in_place::{begin_edit_in_place, finish_edit_in_place, in_place_target};
 // Weld symbols proposed from BUILD's joints on drawing views (mitcad#2350).
 mod drawing_welds;
 // What a tutorial's page reads of its design through the bridge: an
@@ -289,6 +304,8 @@ mod midsurface;
 mod welds;
 // Cosmetic weld beads drawn on drawing views (mitcad#2745).
 mod drawing_weld_beads;
+// Simulation studies: commands, checks, solving, results (mitcad#1335).
+mod simulation;
 
 // Circuit boards linked from their .kicad_pcb files: insert_board,
 // set_board_options and the board_options query (mitcad#2648).
@@ -321,6 +338,9 @@ mod sheet_bend_allowances;
 mod check_geometry;
 // Where Used of a parameter: the parameter_uses query (mitcad#3112).
 mod parameter_uses;
+// A simulation study's report as HTML: the simulation_report query and
+// solve_simulation_study's report file (mitcad#3352).
+mod simulation_report;
 // A bend table on a Flat Pattern view, in the bends' order (mitcad#3124).
 mod drawing_bend_table;
 // The design's decimals of masses, areas and volumes: set_physical_decimals
@@ -366,7 +386,8 @@ mod assembly_policy;
 // (mitcad#3661).
 mod drawing_linked;
 // Assembly Pose: set_assembly_pose, pose_occurrence, reset_assembly_pose
-// and pose_by_move (mitcad#3494).
+// and pose_by_move (mitcad#3494); a drag's pose_occurrences, undo_pose and
+// redo_pose (mitcad#7378).
 mod assembly_poses;
 // Convert to Curve: a sketch path replaced by one smooth spline, refused
 // when a later feature uses it (mitcad#3633).
@@ -379,17 +400,475 @@ mod discard_history;
 // A local section's depth measured to an edge, an axis or a hole's centre
 // picked on a view across it (mitcad#3854).
 mod drawing_local_depth;
+// The faces of a shaded view cut along a local section's boundary
+// (mitcad#7142).
+mod drawing_local_shading;
 // Clone Body: the clone_body command and the body_timeline query
 // (mitcad#3834).
 mod body_clone;
 // Edit Surface: a face's control net, the surface_poles query.
 mod surface_poles;
+// The texture sets fetched for library appearances: embed_library_texture
+// (mitcad#4092).
+mod library_textures;
+// Copy and Paste of bodies between designs: the copy_bodies query and the
+// paste_bodies command (mitcad#4094).
+mod body_paste;
+// The Sketch tab's Blend Curve from a model edge, named or open, projected
+// into the sketch first (mitcad#4138).
+mod sketch_blend_edges;
+// Thread libraries of one's own (mitcad#4520).
+mod thread_library;
+
+// Where a sketch of a component placed several times was made: the
+// set_sketch_place command (mitcad#4478).
+mod sketch_places;
+// Where a Break's sides snap: its parent's band sides and the grid
+// (mitcad#4712).
+mod drawing_break_snap;
+// Project Sketch Again: its result as sketch.project_sketch_again gives it
+// (mitcad#4678).
+mod sketch_again;
+// Move to User Parameters of any model parameter: move_to_user_parameters
+// (mitcad#4788).
+mod parameter_moves;
+// Holes clicked on one face with their placement sketch: add_feature's
+// placement_sketch (mitcad#4777).
+mod hole_sketch;
+// A project's design policy in an open design: set_project_policy and the
+// project_policy query (mitcad#4973).
+mod project_policy;
+// Optimize Design: unused_resources and remove_unused_resources
+// (mitcad#5143).
+mod unused_resources;
+// Hidden and tangent edges per body in drawing views: the command
+// edit_drawing_body_edges (mitcad#5158).
+mod drawing_body_edges;
+// Movement levels of components: set_movement_level and the
+// movement_level query (mitcad#5279).
+mod movement_levels;
+// Move to origin of an import: import_file's to_origin (mitcad#5435).
+mod import_to_origin;
+// Simplify Spline: sketch.simplify_spline (mitcad#5550).
+mod sketch_simplify_spline;
+// Tables' formats kept in a sheet's template: save_drawing_table_format and
+// apply_drawing_table_format (mitcad#5676).
+mod drawing_table_formats;
+// 2D drafting in a drawing's spaces: drafting_add, drafting_modify,
+// drafting_erase, drafting_pick, drafting_query (mitcad#4734).
+mod drafting;
+// The drafting command line on a drawing's spaces: drafting_command_line,
+// drafting_aliases, drafting_commands (mitcad#4735).
+mod drafting_line;
+// A DXF file's 2D content as a drawing: drafting_import_dxf (mitcad#4736).
+mod drafting_dxf;
+// Snaps, tracking, polar and ortho in a drawing's spaces: drafting_snap,
+// drafting_snap_settings (mitcad#4738).
+mod drafting_snap;
+// Layers, line types, line weights, colors and the Properties palette of
+// 2D drafting: the drafting_*layer* commands, drafting_set_properties,
+// drafting_match_properties, drafting_layers, drafting_properties
+// (mitcad#4743).
+mod drafting_layers;
+// The drafting view's tiles by chunk token: drafting_view (mitcad#4737).
+mod drafting_view;
+// Selection and grips in a drawing's spaces: drafting_select,
+// drafting_selection (mitcad#4739).
+mod drafting_select;
+// Text styles of 2D drafting: drafting_add_text_style,
+// drafting_edit_text_style, drafting_text_styles (mitcad#4744).
+mod drafting_text;
+// Blocks of 2D drafting: drafting_define_block, drafting_insert_block,
+// drafting_set_attributes, drafting_explode, drafting_edit_block,
+// drafting_close_block, drafting_blocks (mitcad#4747).
+mod drafting_blocks;
+// The drafting clipboard: drafting_copy, drafting_paste (mitcad#4750).
+mod drafting_clip;
+// Annotation scaling of 2D drafting: drafting_annotation_scale,
+// drafting_scale_list, drafting_object_scales, drafting_scales
+// (mitcad#4901).
+mod drafting_annotation;
+// Shape fonts of 2D drafting and their substitution: drafting_font_setup,
+// drafting_fonts (mitcad#4903).
+mod drafting_fonts;
+// Plotting of 2D drafting: drafting_page_setup, drafting_plot_style_table,
+// drafting_plot_setup, and the sheets' plots of Export Drawing (mitcad#4749).
+mod drafting_plot;
+// A dimension style's own variables in 2D drafting: drafting_edit_dim_style,
+// drafting_dim_styles (mitcad#5031).
+mod drafting_dim_styles;
+// A `.dwg` drawing's 2D content as a drawing: drafting_import_dwg
+// (mitcad#4752).
+mod drafting_dwg;
+
+// Optional constraints of 2D drafting: drafting_add_constraint,
+// drafting_edit_constraint, drafting_delete_constraints,
+// drafting_convert_dimensions, drafting_constraints (mitcad#4753).
+mod drafting_constraints;
+// Sketch interop of 2D drafting: drafting_from_sketch, drafting_to_sketch,
+// drafting_clip_outline (mitcad#4754).
+mod drafting_sketch;
+// Dynamic blocks and external references of 2D drafting:
+// drafting_attach_xref, drafting_reload_xref, drafting_bind_xref,
+// drafting_detach_xref, drafting_xrefs, drafting_dynamic_blocks
+// (mitcad#4755).
+mod drafting_xref;
+// Purge, Audit and Overkill of 2D drafting: drafting_purge, drafting_audit,
+// drafting_overkill, drafting_purgeable (mitcad#4757).
+mod drafting_purge;
+// A dynamic block reference's values of 2D drafting:
+// drafting_set_dynamic_value (mitcad#5191).
+mod drafting_dynamic;
+// Regions of 2D drafting: drafting_boundary, drafting_region,
+// drafting_region_boolean (mitcad#5218).
+mod drafting_region;
+
+// Raster images and PDF underlays of 2D drafting: drafting_attach_image,
+// drafting_attach_pdf, drafting_clip_image, drafting_adjust_image,
+// drafting_underlay_layer, drafting_detach_image, drafting_image_settings,
+// drafting_images (mitcad#5219).
+mod drafting_images;
+
+// Edit Spline of 2D drafting: drafting_edit_spline (mitcad#5220).
+mod drafting_spline;
+
+// Edit Polyline of 2D drafting: drafting_edit_polyline (mitcad#5221).
+mod drafting_pedit;
+
+// A multiline text as the in-place editor shows and gives it back
+// (mitcad#5222).
+mod drafting_mtext;
+
+// External references clipped, opened and edited in place in 2D drafting:
+// drafting_clip_xref, drafting_set_clip_frame, drafting_edit_xref,
+// drafting_close_xref_edit, drafting_xref_file (mitcad#5215).
+mod drafting_xref_edit;
+
+// Named views of 2D drafting: drafting_named_view, drafting_named_views
+// (mitcad#5226).
+mod drafting_views;
+
+// Live previews of the running drafting command: drafting_preview
+// (mitcad#5542).
+mod drafting_preview;
+
+// The model space put on a sheet: drafting_add_viewport,
+// drafting_edit_viewport, drafting_viewport_fit, drafting_extents
+// (mitcad#5584).
+mod drafting_viewports;
+// Display States and View › Show's finer kinds: add_display_state and the
+// others, the display_states query (mitcad#5530).
+mod display_states;
+// Insert DXF's one sketch per layer: sketch.import_dxf_layers
+// (mitcad#5748).
+mod sketch_dxf_layers;
+// Dependencies of a design object both ways and the impact of a change:
+// the dependencies query (mitcad#5752).
+mod dependencies;
+// Appearances that follow a feature's faces: set_feature_appearance and the
+// feature_faces query (mitcad#5754).
+mod feature_appearances;
+// A sketch's curves alone, for the Browser: the sketch_curves query
+// (mitcad#5714).
+mod sketch_curves;
+// Sketch repair for imported outlines: sketch.join_open_ends,
+// sketch.close_with_line, sketch.remove_duplicates, sketch.merge_regions,
+// sketch.fit_lines_and_arcs, sketch.check, sketch.clean_up (mitcad#5835).
+mod sketch_repair;
+// Which regions of a sketch the features after it use (mitcad#6467).
+mod sketch_region_uses;
+// Notes on a sketch's curve or point: their picks resolved where the
+// sketch solves them (mitcad#5780).
+mod annotation_sketch_picks;
+// A sketch's curve or point measured by the measure query (mitcad#6968).
+mod measure_sketch_picks;
+// A new drawing view's preview while it is placed: the drawing_view_preview
+// query (mitcad#5931).
+mod drawing_view_preview;
+// Recognize Threads: the recognize_threads query and the convert_threads
+// command (mitcad#5749).
+mod thread_recognition;
+// The eye of an occurrence's Origin folder: the
+// set_occurrence_origin_visible command (mitcad#6001).
+mod occurrence_origins;
+// Design Instructions for AI assistants: set_design_instructions and the
+// design_instructions query (mitcad#5776).
+mod design_instructions;
+// The Notebook: its pages, links, pins, Named Places and files (mitcad#8137).
+mod notebook;
+// Export Notebook and Import Notebook: a folder of Markdown files (mitcad#8137).
+mod notebook_folder;
+// Where a sketch lies, without its geometry: the sketch_plane_def query
+// (mitcad#5910).
+mod sketch_plane_def;
+// Insert Sheet Parts: sheet.insert_source, sheet.parts_from_sketch and the
+// sheet_source_info query (mitcad#5795).
+mod sheet_parts;
+// Parametric sketches under a drawing view: add_drawing_sketch,
+// edit_drawing_sketch, delete_drawing_sketch and the drawing_sketch query
+// (mitcad#5811).
+mod drawing_sketches;
+// Print Appearance, the relief of the appearances' height images in the 3D
+// print: set_print_appearance and the print_appearance query (mitcad#6169).
+mod print_appearances;
+// The design's file name, the computed File name: set_file_name
+// (mitcad#6006).
+mod file_names;
+// Leaders and offsets between a sheet's views: add_drawing_link and the
+// others, the drawing_links and drafting_viewport_snap queries
+// (mitcad#5816), and the drawing_link_distance query (mitcad#6174).
+mod view_links;
+// Mass property overrides: override_mass_properties,
+// restore_mass_properties and the queries mass_overrides (mitcad#5822) and
+// check_mass_properties (mitcad#6172).
+mod mass_overrides;
+// Asking before keeping a change that moves components off assembly
+// constraints: set_constraint_questions, break_constraints and the
+// constraint_question query (mitcad#5818).
+mod constraint_questions;
+// Quick Select's dialog: the drafting_quick_select_choices query
+// (mitcad#5453).
+mod drafting_qselect_choices;
+// The editing overlays of an open drawing sketch: the drawing_sketch
+// query's marks and free curves (mitcad#5832).
+mod drawing_sketch_marks;
+// The design sketch's sketch.* commands and sketch query on a drawing
+// sketch (mitcad#5837).
+mod drawing_sketch_editor;
+// Bodies packed for a manufacturing service's online quote:
+// export_quote_package (mitcad#2043).
+mod quote_package;
+// Surface Type Analysis: faces by the type of their surface, the
+// surface_type_analysis query (mitcad#5960).
+mod surface_types;
+// A supplier's order list: the order_list query, and the parts_list
+// query's order_parts (mitcad#6166).
+mod order_list;
+// The commands it takes, for their JSON Schemas (mitcad#6233).
+pub use drawing_sketch_editor::TAKEN as DRAWING_SKETCH_COMMANDS;
+// My Part Numbers, the user's own list of suppliers' part numbers:
+// import_my_part_numbers, remove_my_part_numbers and the my_part_numbers
+// query (mitcad#6168).
+mod part_numbers;
+// A drawing sketch in a view with breaks: its curves cut and hit as the
+// sheet draws them (mitcad#6318).
+mod drawing_sketch_breaks;
+// Bodies and components a drawing's view alone hides: edit_drawing_view's
+// hide_placements and show_placements, and the drawing_body_at query
+// (mitcad#6258).
+mod drawing_hidden_bodies;
+// The single edges a drawing's view leaves out, listed by the drawing query
+// (mitcad#6952).
+mod drawing_hidden_edges;
+// Print Strength studies: the simulation_print query and the printed part
+// of the results' summary (mitcad#5986).
+mod simulation_printed;
+// Propeller studies: the simulation_blade query, their results, field,
+// solve and report (mitcad#6074).
+mod simulation_propeller;
+// Wind turbine studies: their part of the simulation_blade query, their
+// results, field and report (mitcad#8139).
+mod simulation_wind_turbine;
+// Fan studies: the simulation_fan query, their results and report
+// (mitcad#8138).
+mod simulation_fan;
+// Airflow studies: their estimate, results, field, streamlines, vortices
+// and report (mitcad#6076).
+mod simulation_airflow;
+// The pressure around a section of an external flow, and a study's result
+// along a path (mitcad#8145).
+mod simulation_airflow_curves;
+mod simulation_path;
+// What the results view reads under the pointer (mitcad#8205).
+mod simulation_element;
+// Cooling studies: their estimate, results, field, coefficients and report
+// (mitcad#6431).
+mod simulation_cooling;
+// Pump studies: the simulation_impeller query, their results, solve and
+// report (mitcad#6075).
+mod simulation_pump;
+// Aerodynamics studies: the simulation_surfaces and simulation_air_forces
+// queries, their results, field, solve and report (mitcad#6073).
+mod simulation_aerodynamics;
+// Test flights of a study's aircraft: the simulation_flight and
+// simulation_flight_modes queries (mitcad#6077).
+mod simulation_flight;
+// Flow studies: the design's parameters they list, kept results compared,
+// Use These Values and a parameter's range (mitcad#6123).
+mod simulation_kept;
+// Loudspeaker studies: the loudspeaker_box, loudspeaker_crossover,
+// loudspeaker_estimate and loudspeaker_picture queries, their results, solve
+// and report, and the commands of their box and crossover (mitcad#7998).
+mod simulation_loudspeaker;
+// Thermal studies over time: a chosen time's temperatures, the time to
+// reach one, the whole time's extremes and the probes' curves
+// (mitcad#6152).
+mod simulation_transient;
+// Fatigue studies: the simulation_fatigue_curve and simulation_load_history
+// queries, their results, field, solve and report (mitcad#6150).
+mod simulation_fatigue;
+// Simulation is experimental: said in the answers of a solve and of the
+// results' queries, a study's report and its VTK files.
+mod simulation_experimental;
+// Vibration studies: their results, a picked point's curve, their field and
+// report (mitcad#6433).
+mod simulation_vibration;
+// The Symbol Library: the symbol.* commands and the symbols,
+// symbol_picture, symbol_selection, symbol_origin and symbol_import
+// queries (mitcad#6225).
+mod symbols;
+// Where Undo or Redo would leave a drawing's sheet: the drawing_sheet_after
+// query (mitcad#6420).
+mod drawing_sheet_after;
+// The drafted line, arc or circle a click on a model space view picks: the
+// drafting_viewport_curve query (mitcad#6831).
+mod drafting_viewport_curve;
+// A drawing's projected view made a base view and the other way: the
+// convert_drawing_view command (mitcad#6966).
+mod drawing_convert_view;
+// An airfoil's profile fields: the airfoil_profile query (mitcad#6184).
+mod airfoil_profile;
+// Airfoils of sketches: sketch.airfoil, sketch.edit_airfoil (mitcad#6184).
+mod sketch_airfoils;
+
+// Views moved to another sheet of their drawing: move_drawing_views
+// (mitcad#6961).
+mod drawing_move_views;
+
+// The marks of a sheet's section, detail and auxiliary views on their
+// parents, and the zones their labels name (mitcad#6959, mitcad#7114).
+mod drawing_view_zones;
+
+// The set_parameter command's work, which the parameter_range query does on
+// a copy without a command (mitcad#6633).
+mod set_parameter;
+// Several parameters set with one rebuild: set_parameters_together
+// (mitcad#7909).
+mod parameters_together;
+// The bend_board query: what a Bend Board feature's bend gives.
+mod bend_board;
+// A bent board's two shapes: `switch_board` and `board_states`.
+mod board_switch;
+// A sheet part between its flat pattern and its finished shape: the
+// sheet_folding query of Folding (mitcad#6759).
+mod sheet_folding;
+// The name a feature takes when none is given: the default_feature_name
+// query (mitcad#6699).
+mod default_feature_name;
+// What deleting a selection of features takes and what of it stays: the
+// delete_plan query (mitcad#7409).
+mod delete_plan;
+// Deleting several things at once: the delete_set command and its plan, and
+// the design's Build operations (mitcad#7845).
+mod delete_set;
+// Propellers: the propeller_blade query and the commands of its stations
+// (mitcad#7254).
+mod propellers;
+// Fans: the fan and fan_start queries (mitcad#8138).
+mod fans;
 // Section Analysis worked out without the document, off the UI thread
 // (mitcad#438).
 pub use analysis::{PreparedClips, PreparedQuery};
+// A simulation study's solve prepared on the document's thread, run on any
+// thread (mitcad#1335).
+pub use simulation::{PreparedSolve, prepare_simulation_solve, take_gpu_fault};
+// A test flight prepared on the document's thread, flown on any thread, and
+// one flown by hand (mitcad#6077).
+pub use simulation_flight::{PreparedFlight, prepare_flight, prepare_simulation_flight};
+// A parameter's range prepared on the document's thread, solved on any
+// thread (mitcad#6123).
+pub use simulation_kept::{PreparedRange, prepare_simulation_range};
+// The report's rows of a study's set-up besides its materials, supports and
+// loads.
+mod simulation_report_setup;
+// A study's mesh made and estimated before its solve, and a load case's
+// reactions beside its loads (mitcad#6149).
+mod simulation_mesh;
+mod simulation_reactions;
+// What a study's mesh or time steps make less sure in its results, in
+// words.
+mod simulation_warnings;
+// Threaded joints in the interference check (mitcad#6575).
+mod thread_joints;
+// What simulation_field gives to draw over the results: the elements'
+// edges, a grid, the supports and loads (mitcad#6728).
+mod simulation_overlays;
+pub use simulation_mesh::{
+    PreparedMeshEstimate, PreparedMeshing, prepare_simulation_mesh,
+    prepare_simulation_mesh_estimate,
+};
+// What the results' stresses are measured against: each body's strengths,
+// the lowest safety factors and the warnings beside them.
+mod simulation_safety;
+// Rubber: the rubber_fit query, the stretch, the force over the squeeze and
+// the report's part of them (mitcad#6434).
+mod simulation_rubber;
+// Drop studies: their results over time, moments, estimate and report rows
+// (mitcad#6432).
+mod simulation_drop;
+// The settings that go with a body taken off its study: the
+// simulation_bodies_off query and the edit's answer (mitcad#7014).
+mod simulation_bodies_off;
+// Sheet rules kept in libraries (mitcad#6984).
+mod sheet_rules_library;
+// Whether components can be made by their Manufacturing Methods: the
+// manufacturing_check query, and the print checks it shares with
+// design_review (mitcad#7292).
+mod manufacturing_check;
+mod print_checks;
+// Accepted overlaps and what a check says of them (mitcad#7242).
+mod accepted_overlaps;
+// Steel frames' plates, coped ends and welds (mitcad#7286).
+mod frame_plates;
+// Ends of profiles trimmed to a face (mitcad#8196).
+mod build_trims;
+// The lightest shape and print (mitcad#6645).
+mod simulation_lightest;
+// A wing's sections edited, and its numbers and lines (mitcad#7196).
+mod wings;
+// A Wing Structure's ribs, spars and findings, and the wings left out for
+// their structures (mitcad#7196).
+mod wing_structures;
+// The parts of a wing for the workshop: the list, the files and the nests
+// (mitcad#7785).
+mod wing_production;
+// Two Wing Structures side by side (mitcad#7785).
+mod wing_comparison;
+// The annotations in STEP AP242 files (mitcad#7236), and as pictures.
+mod annotation_pictures;
+mod step_annotations;
+// Interference over a motion: the interference query with a motion, and the
+// motion_pose query (mitcad#7238).
+mod interference_motion;
+// Flow data of components: set_flow_data, edit_flow_data, remove_flow_data
+// and the flow_data query (mitcad#7193).
+mod flow_data;
+// Piping components joined end by end (mitcad#7161).
+mod piping;
+// Tolerance stacks: a gap by its chain of dimensions (mitcad#7237).
+mod tolerance_stack;
+// A 3D sketch's flat profiles out of its sketch plane (mitcad#7383).
+mod spatial_profiles;
+// One step of an explode view on a drawing view, and the drawing made of
+// them as assembly instructions (mitcad#7285).
+mod assembly_instructions;
+mod drawing_explode_step;
+// A sheet's own items for the Drawings card's rows (mitcad#7451).
+mod drawing_sheet_rows;
+// What New Bodies and New Components made of each area, in the answers
+// (mitcad#7513).
+mod made_areas;
+// Convert Solids to Sheet Parts: detect_sheet_parts and
+// convert_sheet_parts.
+mod plates;
+// The unfinished features refused while the program hides them (mitcad#7998).
+pub mod unfinished;
+// Loudspeaker drivers' data of components (mitcad#7998).
+mod driver_data;
 // The public api traits (mitcad#777).
 pub use analysis::AnalysisApi;
 pub use drawing::DrawingApi;
+pub use exchange::UrdfExportApi;
 pub use report::ReportApi;
 pub use script::ScriptApi;
 // The plate moves a script's commands report (mitcad#1595).
@@ -463,7 +942,6 @@ pub mod prelude {
     pub use super::sketch::SketchApi;
     pub(crate) use super::sketch::SketchOps;
     pub(crate) use super::tangent_chains::TangentChainsOps;
-    pub(crate) use super::threads::ThreadsOps;
     pub(crate) use super::two_sides::TwoSidesOps;
     pub(crate) use mitcad_model_drawing::DrawingCache;
     // Copy, Cut and Paste of sketch geometry (mitcad#788).
@@ -513,16 +991,41 @@ pub mod prelude {
     pub(crate) use super::drawing_bend_table::DrawingBendTableOps;
     // Symmetry Check (mitcad#3867).
     pub(crate) use super::print::SymmetryOps;
+    // A Flat Pattern view seen from its other side (mitcad#4781).
+    pub(crate) use super::drawing_annotations::FlatFlipOps;
+    // A hole's placement sketch (mitcad#4777).
+    pub(crate) use super::hole_sketch::HoleSketchOps;
+    // Hidden and tangent edges per body in drawing views (mitcad#5158).
+    pub(crate) use super::drawing_body_edges::DrawingBodyEdgesOps;
+    // Tables' formats kept in a sheet's template (mitcad#5676).
+    pub(crate) use super::drawing_table_formats::DrawingTableFormatsOps;
+    // Parametric sketches under a drawing view (mitcad#5811).
+    pub(crate) use super::drawing_sketches::DrawingSketchesOps;
+    // The design sketch's commands on a drawing sketch (mitcad#5837).
+    pub(crate) use super::drawing_sketch_editor::DrawingSketchEditorOps;
+    // Surface Type Analysis (mitcad#5960).
+    pub(crate) use super::surface_types::SurfaceTypeOps;
+    // Bodies and components a drawing's view alone hides (mitcad#6258).
+    pub(crate) use super::drawing_hidden_bodies::DrawingHiddenBodiesOps;
+    pub(crate) use super::set_parameter::SetParameterOps;
+    // The stages of a sheet part's folding (mitcad#6759).
+    pub(crate) use super::sheet_folding::SheetFoldingOps;
+    // Manufacturing Check (mitcad#7292).
+    pub(crate) use super::manufacturing_check::ManufacturingOps;
 }
 
+use mitcad_model_cam::prelude::*;
 use std::fmt;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use self::dispatch::named_enum;
+use self::piping::PipingApi;
 use self::prelude::*;
+use self::wing_structures::WingStructuresOps;
 use mitcad_model::expr::{DEFAULT_DECIMALS, Unit, value_to_expression};
+use mitcad_model::features::construction::DisplaySize;
 use mitcad_model::features::{FeatureDef, ValueInput};
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::internal::document::remark_notices;
@@ -631,6 +1134,118 @@ fn words_with_detail(message: String, detail: String) -> String {
     .text()
 }
 
+/// How a construction plane or axis is drawn, given with its feature in
+/// the same undo step: its display size (mitcad#4634), the shift of a
+/// plane's drawing and Keep Screen Size (mitcad#8084). Each None: as it is
+/// (Some(None) clears a size or a shift).
+#[derive(Debug, Clone, Copy, Default)]
+struct DisplayOptions {
+    size: Option<Option<DisplaySize>>,
+    offset: Option<Option<[f64; 2]>>,
+    screen: Option<bool>,
+}
+
+impl DisplayOptions {
+    /// Whether a feature to add or edit takes them: only a construction
+    /// plane or axis, with values the model keeps
+    /// (`Document::check_display_values`). What sets nothing always is
+    /// taken.
+    fn check<K: Kernel>(
+        &self,
+        doc: &Document<K>,
+        def: &FeatureDef<ValueInput>,
+    ) -> Result<(), ApiError> {
+        let (size, offset) = (self.size.flatten(), self.offset.flatten());
+        let (what, plane) = match def {
+            FeatureDef::ConstructionPlane(_) => ("the plane", true),
+            FeatureDef::ConstructionAxis(_) => ("the axis", false),
+            _ if size.is_some() || offset.is_some() => {
+                return Err(ApiError(
+                    "only construction planes and axes have a display size".to_owned(),
+                ));
+            }
+            _ if self.screen == Some(true) => {
+                return Err(ApiError(
+                    "only construction planes and axes keep a screen size".to_owned(),
+                ));
+            }
+            _ => return Ok(()),
+        };
+        doc.check_display_values(what, plane, size, offset)?;
+        Ok(())
+    }
+
+    /// A feature just added or edited takes them in the same undo step: the
+    /// steps after `depth` merged under the add's or edit's label, or the
+    /// first of their own when the definition stayed as it was.
+    fn keep<K: Kernel>(
+        &self,
+        doc: &mut Document<K>,
+        depth: usize,
+        uid: FeatureUid,
+    ) -> Result<(), ApiError> {
+        if !doc.feature(uid).is_some_and(|entry| {
+            matches!(
+                entry.def,
+                FeatureDef::ConstructionPlane(_) | FeatureDef::ConstructionAxis(_)
+            )
+        }) {
+            return Ok(());
+        }
+        let label_after = |doc: &Document<K>| {
+            (doc.undo_depth() > depth)
+                .then(|| doc.undo_label().map(str::to_owned))
+                .flatten()
+        };
+        let mut label = label_after(doc);
+        match (self.size, self.offset) {
+            (Some(size), offset) => doc.set_datum_display_size(uid, size, offset)?,
+            (None, Some(offset)) => doc.set_datum_display_offset(uid, offset)?,
+            (None, None) => {}
+        }
+        label = label.or_else(|| label_after(doc));
+        if let Some(on) = self.screen {
+            doc.set_datum_screen_size(uid, on)?;
+        }
+        if let Some(label) = label
+            && doc.undo_depth() > depth + 1
+        {
+            doc.merge_undo(depth, &label);
+        }
+        Ok(())
+    }
+}
+
+/// The shift of a plane's drawing after an edit that turns its normal round
+/// (Reverse Normal): the plane's y axis turns with it and the drawing stays
+/// where it is (mitcad#8084). None: the edit leaves the shift as it is.
+fn turned_offset<K: Kernel>(
+    doc: &Document<K>,
+    uid: FeatureUid,
+    def: &FeatureDef<ValueInput>,
+) -> Option<Option<[f64; 2]>> {
+    let [x, y] = doc.datum_display_offset(uid)?;
+    match (&doc.feature(uid)?.def, def) {
+        (FeatureDef::ConstructionPlane(before), FeatureDef::ConstructionPlane(after))
+            if before.flip != after.flip =>
+        {
+            Some(Some([x, 0.0 - y]))
+        }
+        _ => None,
+    }
+}
+
+/// Keeps a value given as `null` (Some(None): none, drawn fitted) apart
+/// from one left out (None: as it is), for `edit_feature`'s and a preview's
+/// `display_size` (mitcad#4634) and `display_offset` (mitcad#8084).
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(value: Value, what: &str) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|e| ApiError(format!("invalid {what}: {e}")))
 }
@@ -673,7 +1288,7 @@ named_enum! {
             /// What that fit does with a named parameter other places use
             /// too (`parameter` or `own`, as `auto_fix`'s `shared`).
             #[serde(default)]
-            shared: Option<mitcad_model::SharedChoice>,
+            shared: Option<mitcad_model_commands::SharedChoice>,
             /// The feature's uid instead of the next one: an exported
             /// script's features keep theirs (mitcad#2245).
             #[serde(default)]
@@ -683,10 +1298,59 @@ named_enum! {
             /// an exported script's pieces keep their ids (mitcad#2268).
             #[serde(default)]
             pieces: Option<Vec<mitcad_model::features::PieceGroup>>,
+            /// A construction plane's or axis's display size, mm, set in
+            /// the same undo step (mitcad#4634: the panel's Display Size),
+            /// a plane's also `[width, height]` (mitcad#8084); left out or
+            /// null: drawn fitted to what it is made from.
+            #[serde(default)]
+            display_size: Option<DisplaySize>,
+            /// How far a construction plane's drawing is moved from where
+            /// it is fitted, mm along the plane's x and y axes
+            /// (mitcad#8084).
+            #[serde(default)]
+            display_offset: Option<[f64; 2]>,
+            /// A construction plane or axis drawn at a size on the screen
+            /// (mitcad#8084: the panel's Keep Screen Size).
+            #[serde(default)]
+            screen_size: bool,
+            /// A hole's places on one face of a body, each as its `at`
+            /// placement takes one (mitcad#4777, `hole_sketch.rs`): the
+            /// hole is added on every point of a placement sketch made of
+            /// them first, in the same undo step; the reply gets `sketch`.
+            #[serde(default)]
+            placement_sketch: Vec<Value>,
+            /// A Joint or a Motion Link without a `name` named after its
+            /// type (`Revolute1`, `RackPinion1`) instead of Joint<n> or
+            /// MotionLink<n> (mitcad#5485); ignored for other features.
+            #[serde(default)]
+            name_by_kind: bool,
         },
         "edit_feature" => EditFeature {
             uid: FeatureUid,
             def: FeatureDef<ValueInput>,
+            /// A construction plane's or axis's display size, mm, set in
+            /// the same undo step (mitcad#4634); null clears it, left out
+            /// keeps it as it is.
+            #[serde(default, deserialize_with = "present")]
+            display_size: Option<Option<DisplaySize>>,
+            /// The shift of a construction plane's drawing, likewise
+            /// (mitcad#8084).
+            #[serde(default, deserialize_with = "present")]
+            display_offset: Option<Option<[f64; 2]>>,
+            /// Keep Screen Size of a construction plane or axis, in the
+            /// same undo step (mitcad#8084); left out: as it is.
+            #[serde(default)]
+            screen_size: Option<bool>,
+            /// A Joint or a Motion Link whose type the edit changes is
+            /// renamed after its new type while its name is automatic, in
+            /// the same undo step (mitcad#5485).
+            #[serde(default)]
+            follow_kind: bool,
+            /// The feature's name from now on, set in the same undo step
+            /// (mitcad#6699: the panel's name field); left out: it keeps
+            /// its own.
+            #[serde(default)]
+            name: Option<String>,
         },
         "delete_feature" => DeleteFeature {
             uid: FeatureUid,
@@ -710,6 +1374,10 @@ named_enum! {
         "reorder_feature" => ReorderFeature {
             uid: FeatureUid,
             index: usize,
+            /// Of the timeline entries at its new place (mitcad#6671), how
+            /// many go before it; all when left out.
+            #[serde(default)]
+            entries: Option<usize>,
         },
         "rename_feature" => RenameFeature {
             uid: FeatureUid,
@@ -728,6 +1396,20 @@ named_enum! {
             position: usize,
             #[serde(default)]
             temporary: bool,
+            /// Edit Sketch's roll-back (mitcad#4952): the results from
+            /// before the move stay held until the marker is back.
+            #[serde(default)]
+            hold_results: bool,
+            /// Edit Sketch's roll-back too (mitcad#6125): the occurrences
+            /// are shown where they were before the move, until the edit
+            /// ends.
+            #[serde(default)]
+            hold_placements: bool,
+            /// Of the timeline entries at `position` (mitcad#6671), how
+            /// many are before the marker; left out, all of them, or as many
+            /// as before the command that rolled the marker back from there.
+            #[serde(default)]
+            entries: Option<usize>,
         },
         "add_parameter" => AddParameter {
             name: String,
@@ -865,7 +1547,13 @@ named_enum! {
         "delete_parameter" => DeleteParameter {
             name: String,
         },
-        "undo" => Undo,
+        "undo" => Undo {
+            /// False: the step taken back is dropped, not kept for Redo
+            /// (an action taken back as if it had not been made: the
+            /// Browser's eye swipe cancelled with Esc, mitcad#5186).
+            #[serde(default)]
+            keep_redo: Option<bool>,
+        },
         "redo" => Redo,
         "recompute" => Recompute {
             /// Every feature evaluated again from the start, without the
@@ -928,6 +1616,11 @@ named_enum! {
             /// (mitcad#800); "" removes it.
             #[serde(default)]
             expression: Option<String>,
+            /// The faces' filament material (mitcad#5758): a material id,
+            /// null for the body's again; left out, each face keeps its
+            /// own.
+            #[serde(default, deserialize_with = "limits::present")]
+            filament_material: Option<Value>,
         },
         "clear_face_appearances" => ClearFaceAppearances {
             uid: BodyUid,
@@ -940,6 +1633,12 @@ named_enum! {
         "merge_undo" => MergeUndo {
             depth: usize,
             label: String,
+            /// False leaves the sketch work steps the merged commands
+            /// recorded as they are (a whole sketch edit, mitcad#4790);
+            /// true or left out makes them one step per sketch
+            /// (mitcad#1750).
+            #[serde(default)]
+            sketch_steps: Option<bool>,
         },
         // Browser and timeline (U3): the light bulb of sketches and
         // construction features.
@@ -948,11 +1647,30 @@ named_enum! {
             visible: bool,
         },
         // How large a construction plane or axis is drawn (mitcad#1748):
-        // mm, or null (left out) for the default size.
+        // mm, a plane's also [width, height] (mitcad#8084), or null (left
+        // out) for the default size.
         "set_datum_display_size" => SetDatumDisplaySize {
             uid: FeatureUid,
             #[serde(default)]
-            size: Option<f64>,
+            size: Option<DisplaySize>,
+            /// Where a plane is drawn, in the same undo step: as
+            /// `set_datum_display_offset`'s; left out: as it is.
+            #[serde(default, deserialize_with = "present")]
+            offset: Option<Option<[f64; 2]>>,
+        },
+        // How far a construction plane's drawing is moved from where it is
+        // fitted (mitcad#8084): mm along the plane's x and y axes, or null
+        // (left out) for where it is fitted.
+        "set_datum_display_offset" => SetDatumDisplayOffset {
+            uid: FeatureUid,
+            #[serde(default)]
+            offset: Option<[f64; 2]>,
+        },
+        // A construction plane or axis drawn at a size on the screen
+        // (Keep Screen Size, mitcad#4634), or in millimetres again.
+        "set_datum_screen_size" => SetDatumScreenSize {
+            uid: FeatureUid,
+            on: bool,
         },
         // Acknowledged warnings (mitcad#1935): features' warnings marked
         // seen, or shown again (`acknowledged` false).
@@ -979,6 +1697,10 @@ named_enum! {
             /// Replace a view of the same name instead of refusing.
             #[serde(default)]
             replace: bool,
+            /// The Display State the view brings with its camera
+            /// (mitcad#5530), by name.
+            #[serde(default)]
+            display_state: Option<String>,
         },
         "delete_named_view" => DeleteNamedView {
             name: String,
@@ -1006,7 +1728,9 @@ named_enum! {
             visible: bool,
         },
         "delete_center_of_mass" => DeleteCenterOfMass,
-        // View › Show of the whole design (mitcad#1287, `document/display.rs`).
+        // View › Show of the whole design (mitcad#1287, `document/display.rs`);
+        // its finer kinds and an occurrence with everything below it
+        // (mitcad#5530).
         "set_view_show" => SetViewShow {
             #[serde(default)]
             origins: Option<bool>,
@@ -1014,6 +1738,31 @@ named_enum! {
             construction: Option<bool>,
             #[serde(default)]
             sketches: Option<bool>,
+            #[serde(default)]
+            planes: Option<bool>,
+            #[serde(default)]
+            axes: Option<bool>,
+            #[serde(default)]
+            points: Option<bool>,
+            #[serde(default)]
+            curves: Option<bool>,
+            #[serde(default)]
+            planar_sketches: Option<bool>,
+            #[serde(default)]
+            sketches_3d: Option<bool>,
+            #[serde(default)]
+            surface_bodies: Option<bool>,
+            #[serde(default)]
+            mesh_bodies: Option<bool>,
+            #[serde(default)]
+            joints: Option<bool>,
+            #[serde(default)]
+            annotations: Option<bool>,
+            /// An occurrence by its path from the root (`O1/O4`), name or
+            /// uid: the kinds there and below it; the whole design when
+            /// left out or empty.
+            #[serde(default)]
+            occurrence: Option<String>,
         },
         // The eye of a component's Bodies, Sketches or Construction folder
         // (mitcad#1771, `document/display.rs`), or of the root's
@@ -1029,6 +1778,12 @@ named_enum! {
         // `document/display.rs`): its dimensions drawn outside sketch mode.
         "set_sketch_dimensions_shown" => SetSketchDimensionsShown {
             sketch: FeatureUid,
+            shown: bool,
+        },
+        // The eye of a joint's or an as-built joint's row (mitcad#4351,
+        // `document/display.rs`): its frames drawn in the view.
+        "set_joint_shown" => SetJointShown {
+            joint: FeatureUid,
             shown: bool,
         },
         // A body's or a sketch's row's Selectable (mitcad#3244,
@@ -1062,7 +1817,13 @@ named_enum! {
             new_name: String,
         },
         // The saved state (P8): the design file was written or read.
-        "mark_saved" => MarkSaved,
+        "mark_saved" => MarkSaved {
+            /// The design was opened, and names of its file went for those
+            /// of its linked designs (`update_links`' `names_replaced`,
+            /// mitcad#7823): it stays modified.
+            #[serde(default)]
+            names_replaced: bool,
+        },
         // The release of the version history the saved state is
         // (mitcad#3548): null clears it.
         "set_version_release" => SetVersionRelease {
@@ -1095,6 +1856,13 @@ named_enum! {
         },
         "delete_analysis" => DeleteAnalysis {
             name: String,
+        },
+        // A copy of an analysis, right after it (mitcad#7237).
+        "duplicate_analysis" => DuplicateAnalysis {
+            name: String,
+            /// `<name> (2)`, the next free number, when left out.
+            #[serde(default)]
+            new_name: Option<String>,
         },
         // Appearances kept in the document (mitcad#46, `document/appearances.rs`).
         "create_appearance" => CreateAppearance(mitcad_model::appearance::AppearanceChange),
@@ -1129,6 +1897,11 @@ named_enum! {
             /// Show the developed solid in place of the body (mitcad#210).
             #[serde(default)]
             shown: Option<bool>,
+            /// The face picked as the Fixed Face of a lofted flange's or
+            /// a contour roll's sheet (mitcad#5792): the blank lies in the
+            /// plane touching it.
+            #[serde(default)]
+            face: Option<String>,
         },
         "remove_flat_pattern" => RemoveFlatPattern {
             body: BodyUid,
@@ -1182,6 +1955,11 @@ named_enum! {
             #[serde(default)]
             down: Option<[f64; 3]>,
         },
+        // A bent board switched between flat and bent (`board_switch.rs`).
+        "switch_board" => SwitchBoard {
+            body: BodyUid,
+            to: board_switch::Shape,
+        },
         // The order a sheet's bends are made in (mitcad#3124,
         // `document/flat_patterns.rs`): picked bends numbered from `first`,
         // or the automatic order again.
@@ -1194,6 +1972,26 @@ named_enum! {
             #[serde(default)]
             automatic: bool,
         },
+        // A body's own grain direction (mitcad#4366,
+        // `document/body_grain.rs`): a direction in the body's own
+        // coordinates; without `along` it is cleared.
+        "set_body_grain" => SetBodyGrain {
+            uid: BodyUid,
+            #[serde(default)]
+            along: Option<[f64; 3]>,
+        },
+        // Bodies packed for a manufacturing service's online quote: STEP,
+        // their drawings and Flat Patterns in one Zip (mitcad#2043,
+        // `quote_package.rs`).
+        "export_quote_package" => ExportQuotePackage(quote_package::ExportQuotePackageCommand),
+        // The parts of a Wing Structure written into a folder, and its flat
+        // ones nested (mitcad#7785, `wing_production.rs`).
+        "export_wing_production" => ExportWingProduction(wing_production::ExportWingProductionCommand),
+        "nest_wing_production" => NestWingProduction(Box<wing_production::NestWingProductionCommand>),
+        // A propeller blade's stations (mitcad#7254, `propellers.rs`).
+        "add_propeller_station" => AddPropellerStation(propellers::AddStation),
+        "edit_propeller_station" => EditPropellerStation(propellers::EditStation),
+        "remove_propeller_stations" => RemovePropellerStations(propellers::RemoveStations),
     }
 }
 
@@ -1263,7 +2061,7 @@ enum PreviewCommand {
         #[serde(default)]
         fit_faces: bool,
         #[serde(default)]
-        shared: Option<mitcad_model::SharedChoice>,
+        shared: Option<mitcad_model_commands::SharedChoice>,
         /// The component it goes into, as `add_feature`'s (mitcad#1856: a
         /// joint made in the component that holds its picks); the active
         /// one when left out.
@@ -1274,9 +2072,45 @@ enum PreviewCommand {
         /// own `add_feature`; the report gets `failed_definition`.
         #[serde(default)]
         more: Vec<FeatureDef<ValueInput>>,
+        /// A construction plane's or axis's display size, as
+        /// `add_feature`'s (mitcad#4634): the report's `datum` `drawn` at
+        /// that size; left out or null, fitted.
+        #[serde(default)]
+        display_size: Option<DisplaySize>,
+        /// As `add_feature`'s (mitcad#8084), in the report's `drawn`.
+        #[serde(default)]
+        display_offset: Option<[f64; 2]>,
+        /// As `add_feature`'s (mitcad#8084), so that the preview takes the
+        /// command OK sends; `drawn` is the size in millimeters.
+        #[serde(default)]
+        screen_size: bool,
+        /// As `add_feature`'s (mitcad#4777), so that the preview takes the
+        /// command OK sends: the preview shows `def` as it is, the holes at
+        /// the places its own placement gives, and makes no sketch.
+        #[serde(default)]
+        placement_sketch: Vec<Value>,
+        /// As `add_feature`'s (mitcad#5485), so that the preview takes the
+        /// command OK sends; a preview's feature keeps its default name.
+        #[serde(default, rename = "name_by_kind")]
+        _name_by_kind: bool,
+        /// Works out what the feature removes from each body it changes
+        /// (mitcad#6251): the report gets `removed_material`.
+        #[serde(default)]
+        removed_material: bool,
     },
     EditFeature {
         uid: FeatureUid,
+        /// As `edit_feature`'s (mitcad#4634): null draws it fitted, left
+        /// out at the feature's own display size.
+        #[serde(default, deserialize_with = "present")]
+        display_size: Option<Option<DisplaySize>>,
+        /// Likewise (mitcad#8084).
+        #[serde(default, deserialize_with = "present")]
+        display_offset: Option<Option<[f64; 2]>>,
+        /// As `edit_feature`'s (mitcad#8084), so that the preview takes the
+        /// command OK sends.
+        #[serde(default)]
+        screen_size: Option<bool>,
         def: FeatureDef<ValueInput>,
         /// Suggest an extrusion operation from the bodies before the edit.
         #[serde(default)]
@@ -1286,6 +2120,16 @@ enum PreviewCommand {
         /// are computed up to it.
         #[serde(default)]
         through: Option<usize>,
+        /// As `edit_feature`'s (mitcad#5485), so that the preview takes the
+        /// command OK sends; a preview renames nothing.
+        #[serde(default, rename = "follow_kind")]
+        _follow_kind: bool,
+        /// As `edit_feature`'s (mitcad#6699), likewise.
+        #[serde(default, rename = "name")]
+        _name: Option<String>,
+        /// As `add_feature`'s (mitcad#6251).
+        #[serde(default)]
+        removed_material: bool,
     },
 }
 
@@ -1333,7 +2177,7 @@ named_enum! {
             // Only this sketch's regions, by uid or name (mitcad#1269).
             #[serde(default)]
             sketch: Option<String>,
-            // Each region's area and centre (mitcad#1587: MCP asks for
+            // Each region's area, centre and box (mitcad#1587: MCP asks for
             // them; the application's own queries leave them out).
             #[serde(default)]
             measures: bool,
@@ -1341,6 +2185,11 @@ named_enum! {
             // (mitcad#1587: MCP picks a profile by a point inside it).
             #[serde(default)]
             point: Option<[f64; 2]>,
+            // Which regions are the letters of a sketch text, and which the
+            // openings in them (mitcad#7368: a profile input takes every
+            // letter of a text as the text).
+            #[serde(default)]
+            texts: bool,
         },
         "autoselect_profiles" => AutoselectProfiles,
         "sheet_state" => SheetState {
@@ -1353,6 +2202,12 @@ named_enum! {
         },
         "feature" => Feature {
             uid: FeatureUid,
+            // A sketch's definition without what it draws (mitcad#5495,
+            // `SketchDef::brief`), a base feature's without its bodies'
+            // geometry (mitcad#8062, `BaseDef::brief`): what a card or
+            // tooltip about it reads.
+            #[serde(default)]
+            brief: bool,
         },
         // With geometry, filters and pages (mitcad#714, `face_lists.rs`).
         "faces" => Faces(face_lists::FacesQuery),
@@ -1371,6 +2226,13 @@ named_enum! {
             /// Only cosmetic threads, the ones a view draws (mitcad#878).
             #[serde(default)]
             cosmetic: bool,
+            /// The cosmetic threads of linked bodies and library components
+            /// instead of the design's own (mitcad#6716).
+            #[serde(default)]
+            linked: bool,
+            /// With `linked`: of these bodies only.
+            #[serde(default)]
+            bodies: Option<std::collections::BTreeSet<BodyUid>>,
         },
         // The general sketch (S1, `sketch.rs`).
         "sketch" => Sketch {
@@ -1395,6 +2257,12 @@ named_enum! {
         "thread_sizes" => ThreadSizes {
             #[serde(default)]
             standard: Option<mitcad_model::features::ThreadStandard>,
+            /// The sizes of My library and This project too (mitcad#4520).
+            #[serde(default)]
+            library: bool,
+            /// The project's folder, for This project's sizes.
+            #[serde(default)]
+            project: Option<String>,
         },
         "dxf_info" => DxfInfo {
             path: String,
@@ -1410,7 +2278,13 @@ named_enum! {
         // Analyses kept in the document (mitcad#41).
         "analyses" => Analyses,
         // Appearances: the library's and the document's (mitcad#46).
-        "appearances" => Appearances,
+        "appearances" => Appearances {
+            // Only these, by id (mitcad#4367): the application's refresh
+            // asks for the ones its bodies and faces use, not the whole
+            // library at every step of a drag.
+            #[serde(default)]
+            ids: Option<Vec<String>>,
+        },
         // An appearance's embedded texture image (mitcad#53), of the base
         // colour or another map of its set (mitcad#313).
         "appearance_image" => AppearanceImage {
@@ -1421,7 +2295,12 @@ named_enum! {
         // Render settings of the document (mitcad#47).
         "render_settings" => RenderSettings,
         // Joints between occurrences (mitcad#55, `joints.rs`).
-        "joints" => Joints,
+        "joints" => Joints {
+            // False: without the degrees of freedom (mitcad#6427), for a
+            // caller that only wants the joints and their motions.
+            #[serde(default = "joints::with_dof")]
+            dof: bool,
+        },
         "joint_dof" => JointDof(joints::JointDofQuery),
         "joint_drag" => JointDrag(joints::JointDragQuery),
         // The frame a joint origin gives (mitcad#55 phase 3: the panels show
@@ -1458,6 +2337,15 @@ named_enum! {
             /// `welds` query lists them (mitcad#2644).
             #[serde(default)]
             welds: bool,
+            /// Each row with its `order_parts`: the parts it stands for with
+            /// their articles, for an order list (mitcad#6166).
+            #[serde(default)]
+            order: bool,
+            /// Each row of a library part that the design has several equal
+            /// components of with its `equal_parts`: those components with
+            /// their part numbers, for numbering them as one (mitcad#7323).
+            #[serde(default)]
+            equal_parts: bool,
         },
         // A row of assembly constraints before it is added: its references' kinds,
         // the types they fit and what they measure (mitcad#148).
@@ -1501,6 +2389,10 @@ named_enum! {
             // piece it names when no point is picked.
             #[serde(default)]
             boundary: Option<mitcad_model::sheet::BoundaryRef>,
+            // A point of a contour roll's blank, instead of a face or an
+            // edge (mitcad#6200): the face it lies on and the point there.
+            #[serde(default)]
+            blank_at: Option<[f64; 2]>,
         },
         "sheet_seam" => SheetSeam {
             body: BodyUid,
@@ -1618,7 +2510,7 @@ named_enum! {
         // The letter a new datum label takes (mitcad#702 phase 2).
         "next_datum_letter" => NextDatumLetter,
         // The parameters as CSV (mitcad#666, `parameters_csv.rs`).
-        "parameters_csv" => ParametersCsv,
+        "parameters_csv" => ParametersCsv(parameters_csv::ParametersCsvExportQuery),
         "parameters_csv_preview" => ParametersCsvPreview(parameters_csv::ParametersCsvQuery),
         // Purge volumes on filament changes (mitcad#705, `purge_volumes.rs`).
         "purge_volumes" => PurgeVolumes(purge_volumes::PurgeVolumesQuery),
@@ -1627,7 +2519,8 @@ named_enum! {
         "drawings" => Drawings,
         "drawing" => Drawing(drawings::DrawingQuery),
         // What a click on a drawing's view picks (mitcad#707 phase 2).
-        "drawing_pick" => DrawingPick(drawing_annotations::PickQuery),
+        // Boxed: the query enum stays small (clippy large_enum_variant).
+        "drawing_pick" => DrawingPick(Box<drawing_annotations::PickQuery>),
         // The sheet templates a drawing can choose (mitcad#707 phase 4).
         "drawing_templates" => DrawingTemplates(drawing_templates::TemplatesQuery),
         // Copy of sketch geometry for a paste (mitcad#788, `sketch_clipboard.rs`).
@@ -1698,7 +2591,7 @@ named_enum! {
         "drawing_snap" => DrawingSnap(drawing_spacing::SnapQuery),
         // The print plates and a plate's layout beside the design
         // (mitcad#1050, `print_plates.rs`).
-        "print_plates" => PrintPlates,
+        "print_plates" => PrintPlates(print_plates::PrintPlatesQuery),
         "plate_layout" => PlateLayout(print_plates::PlateLayoutQuery),
         // Materials' properties in the design's units, the bundled material
         // dataset and materials as JSON or CSV (mitcad#1213, `materials.rs`).
@@ -1718,6 +2611,9 @@ named_enum! {
         "links" => Links {
             #[serde(default)]
             base: Option<String>,
+            // An earlier answer's `revision` (mitcad#8096).
+            #[serde(default)]
+            since: Option<String>,
         },
         // The curves of Intersection Curves as polylines, for the view to draw
         // (mitcad#1405, `feature_curves.rs`).
@@ -1770,11 +2666,17 @@ named_enum! {
         // The work a setup would have with the fields given (the setup
         // panel's work zero while it is open).
         "cam_setup_work" => CamSetupWork(cam::SetupWorkQuery),
+        "cam_height_of" => CamHeightOf(cam::HeightOfQuery),
         "cam_operations" => CamOperations(cam::OperationsQuery),
         "cam_toolpaths" => CamToolpaths(cam::ToolpathsQuery),
         "cam_post" => CamPost(cam::PostQuery),
+        // One program per tool (mitcad#8006).
+        "cam_post_split" => CamPostSplit(cam::PostSplitQuery),
         // The contour a points profile's rows make, for its panel.
         "cam_points_path" => CamPointsPath(cam::PointsPathQuery),
+        // The holes and bosses of a mill setup's bodies, for hole
+        // selection (H1a).
+        "cam_holes" => CamHoles(cam::HolesQuery),
         "cam_machines" => CamMachines,
         "cam_dialects" => CamDialects,
         "cam_library" => CamLibrary(cam::LibraryQuery),
@@ -1783,8 +2685,14 @@ named_enum! {
         "cam_simulate" => CamSimulate(cam::SimulateQuery),
         // A setup's moves with their times, for the playback.
         "cam_timeline" => CamTimeline(cam::TimelineQuery),
+        "cam_setup_sheet" => CamSetupSheet(cam::SetupSheetQuery),
+        "cam_setup_sheet_labels" => CamSetupSheetLabels,
+        // A setup's report before posting (mitcad#8011).
+        "cam_sanity_check" => CamSanityCheck(Box<mitcad_model_cam::cam::sanity_check::SanityCheckQuery>),
+        // Make Hole Operations' plan (HR2).
+        "cam_hole_plan" => CamHolePlan(cam::HolePlanQuery),
         // The stock at any place of the program, for Simulate's player.
-        "cam_playback" => CamPlayback(Box<mitcad_model::cam::simulate::PlaybackQuery>),
+        "cam_playback" => CamPlayback(Box<mitcad_model_cam::cam::simulate::PlaybackQuery>),
         // The design at values of a parameter, tried on a copy (mitcad#1730,
         // `parameter_range.rs`).
         "parameter_range" => ParameterRange(parameter_range::ParameterRangeQuery),
@@ -1858,6 +2766,9 @@ named_enum! {
             path: Option<String>,
             #[serde(default)]
             base: Option<String>,
+            // The rows an insert offers alone (mitcad#6373).
+            #[serde(default)]
+            rows_only: bool,
         },
         // The closed regions tool bodies and planes bound, for Boundary
         // Fill's panel (mitcad#2149, `boundary_regions.rs`).
@@ -1867,6 +2778,9 @@ named_enum! {
         // Draft Analysis: the bodies' faces by their draft from a pull
         // direction (mitcad#2166, `print.rs`).
         "draft_analysis" => DraftAnalysis(print::DraftQuery),
+        // The Silhouette Curve such an analysis starts (mitcad#8108,
+        // `draft_silhouette.rs`).
+        "draft_silhouette" => DraftSilhouette(draft_silhouette::DraftSilhouetteQuery),
         // The design's selection sets with their members (mitcad#2192,
         // `selection_sets.rs`).
         "selection_sets" => SelectionSets,
@@ -1902,6 +2816,17 @@ named_enum! {
         // The design's end caps and a preview of capping ends (mitcad#2243,
         // `build.rs`).
         "build_end_caps" => BuildEndCaps(build::EndCapsQuery),
+        // Piping: the panel's choices, the design's pipe ends and a placed
+        // component (mitcad#7161, `piping.rs`).
+        "build_piping_choices" => BuildPipingChoices(Box<piping::ChoicesQuery>),
+        "build_piping_ends" => BuildPipingEnds,
+        "build_piping_cells" => BuildPipingCells,
+        "build_piping_part" => BuildPipingPart {
+            occurrence: String,
+        },
+        // The connectors' fasteners that touch, as they stand (mitcad#6316,
+        // `build.rs`).
+        "build_clashes" => BuildClashes(build::ClashesQuery),
         // Exploded views: every view as kept, and one worked out at a time
         // of its animation (mitcad#2113, `explode.rs`).
         "explode_views" => ExplodeViews,
@@ -1921,6 +2846,7 @@ named_enum! {
         // back angle and outline, for the tool editor (mitcad#2502,
         // `cam.rs`); nothing is kept.
         "cam_tool_shape" => CamToolShape(cam::ToolShapeQuery),
+        "cam_lathe_code" => CamLatheCode(cam::LatheCodeQuery),
         // The holder library's holders (TL6a, `cam.rs`): the common ones, or
         // the one a name gives.
         "cam_holders" => CamHolders(cam::HoldersQuery),
@@ -1928,6 +2854,15 @@ named_enum! {
         "cam_holder_from_body" => CamHolderFromBody(cam::HolderFromBodyQuery),
         // What Simulate's player draws for each operation's tool (S4a).
         "cam_tool_bodies" => CamToolBodies(cam::ToolBodiesQuery),
+        "cam_table" => CamTable(cam::TableQuery),
+        "cam_fixtures" => CamFixtures(cam::FixturesQuery),
+        // The table a part file makes (FX2).
+        "cam_table_from_file" => CamTableFromFile(cam::TableFromFileQuery),
+        // The user's fixture library (FX2).
+        "cam_fixture_library" => CamFixtureLibrary(cam::FixtureLibraryQuery),
+        // The user's CAM templates (idea C1), and what inserting one would do.
+        "cam_templates" => CamTemplates(cam::TemplatesQuery),
+        "cam_template_plan" => CamTemplatePlan(cam::TemplatePlanQuery),
         // Minimum Radius: the smallest radius of curvature of faces and
         // those under a limit (mitcad#2518, `print.rs`).
         "min_radius_analysis" => MinRadiusAnalysis(print::MinRadiusQuery),
@@ -1963,7 +2898,7 @@ named_enum! {
         "form" => Form(parameter_forms::FormQuery),
         // The component libraries on this computer and their components
         // (mitcad#2691, `libraries.rs`).
-        "installed_libraries" => InstalledLibraries,
+        "installed_libraries" => InstalledLibraries(Box<libraries::InstalledLibrariesQuery>),
         // Accessibility Analysis: the faces a tool reaches from a direction
         // or a plane (mitcad#2638, `accessibility.rs`).
         "accessibility_analysis" => AccessibilityAnalysis(Box<accessibility::AccessibilityQuery>),
@@ -1979,6 +2914,14 @@ named_enum! {
         // The Bottom a milling Contour or Drill resolves with Bottom empty,
         // before it is added or changed (mitcad#2792, `cam.rs`).
         "cam_auto_bottom" => CamAutoBottom(cam::AutoBottomQuery),
+        // Simulation studies (mitcad#1335, `simulation.rs`).
+        "simulation_studies" => SimulationStudies,
+        "simulation_check" => SimulationCheck(simulation::CheckQuery),
+        "simulation_results" => SimulationResults(simulation::ResultsQuery),
+        "simulation_cache" => SimulationCache(simulation::CacheQuery),
+        "simulation_field" => SimulationField(simulation::FieldQuery),
+        // A topology study's optimised shape (mitcad#3281).
+        "simulation_topology_shape" => SimulationTopologyShape(simulation::TopologyShapeQuery),
 
         // A linked circuit board's options (mitcad#2648, `boards.rs`).
         "board_options" => BoardOptions(boards::OptionsQuery),
@@ -1992,6 +2935,9 @@ named_enum! {
         "cam_operation_auto" => CamOperationAuto(cam::OperationAutoQuery),
         // The post Save as My Post starts from (mitcad#2838, `cam.rs`).
         "cam_my_post_template" => CamMyPostTemplate(cam::MyPostTemplateQuery),
+        // A post file read, and a post's text as its file holds it.
+        "cam_my_post_read" => CamMyPostRead(cam::MyPostReadQuery),
+        "cam_my_post_export" => CamMyPostExport(cam::MyPostExportQuery),
         // Trace Image's preview: the curves a trace of an image reference
         // into a sketch would make (mitcad#2674, `image_references.rs`).
         "image_reference_trace" => ImageReferenceTrace(Box<image_references::TraceImage>),
@@ -2004,11 +2950,13 @@ named_enum! {
         // Standard tool libraries, tool cribs and the design's copies
         // against their cribs.
         "cam_tool_libraries" => CamToolLibraries(cam::ToolLibrariesQuery),
+        "cam_cutting_data" => CamCuttingData(cam::CuttingDataQuery),
         "cam_crib_changes" => CamCribChanges(cam::CribChangesQuery),
+        "cam_default_tools" => CamDefaultTools(cam::DefaultToolsQuery),
         "cam_crib_groups" => CamCribGroups(cam::CribGroupsQuery),
         "cam_design_tool_changes" => CamDesignToolChanges(cam::DesignToolChangesQuery),
         // The speeds and feeds calculator (`cam.rs`).
-        "cam_cutting_calculate" => CamCuttingCalculate(Box<mitcad_model::cam::cutting_query::CuttingCalculate>),
+        "cam_cutting_calculate" => CamCuttingCalculate(Box<mitcad_model_cam::cam::cutting_query::CuttingCalculate>),
         "cam_tools_read" => CamToolsRead(cam::ToolsReadQuery),
         "cam_tools_place" => CamToolsPlace(cam::ToolsPlaceQuery),
         "cam_tools_export" => CamToolsExport(cam::ToolsExportQuery),
@@ -2024,6 +2972,11 @@ named_enum! {
         // The loop of edges round the level face beside an edge, for a
         // contour's Select Chain (mitcad#3013, `cam.rs`).
         "cam_edge_chain" => CamEdgeChain(cam::EdgeChainQuery),
+        "cam_edge_path" => CamEdgePath(cam::EdgePathQuery),
+        // Who uses an item of the CAM libraries, and the tools a design
+        // command's cutter can be taken from (mitcad#7226, `cam.rs`).
+        "cam_item_uses" => CamItemUses(cam::ItemUsesQuery),
+        "cam_cutters" => CamCutters(cam::CuttersQuery),
         // A Kerf Cuts feature's layout, or the previewed one's (mitcad/Mitcad#964,
         // `kerf_cuts.rs`).
         "kerf_cuts" => KerfCuts(kerf_cuts::KerfCutsQuery),
@@ -2046,6 +2999,11 @@ named_enum! {
         // Where Used of a parameter, or the parameters a field's value
         // refers to (mitcad#3112, `parameter_uses.rs`).
         "parameter_uses" => ParameterUses(parameter_uses::ParameterUsesQuery),
+        // Show Mesh: a solved study's mesh coloured by its elements'
+        // quality, and its report (mitcad#3352, `simulation.rs`,
+        // `simulation_report.rs`).
+        "simulation_mesh" => SimulationMesh(simulation::MeshQuery),
+        "simulation_report" => SimulationReport(simulation_report::ReportQuery),
         // A thread size's undercut from the public tables (mitcad#3137,
         // `threads.rs`).
         "thread_undercut" => ThreadUndercut(threads::ThreadUndercutQuery),
@@ -2093,7 +3051,7 @@ named_enum! {
             design: Option<String>,
         },
         "assembly_projection_sources" => AssemblyProjectionSources {
-            requests: Vec<mitcad_model::AssemblyProjectionRequest>,
+            requests: Vec<mitcad_model_commands::AssemblyProjectionRequest>,
             /// A repair: the placements must have the names they had.
             #[serde(default)]
             check_names: bool,
@@ -2112,6 +3070,10 @@ named_enum! {
         "linked_drawing_views" => LinkedDrawingViews {
             #[serde(default)]
             base: Option<String>,
+            /// This design's own file: the designs that use it follow
+            /// (mitcad#5815).
+            #[serde(default)]
+            file: Option<String>,
         },
         // The face proposed for a reference whose face a linked design read
         // again could not find (mitcad#3643, Re-attach).
@@ -2130,6 +3092,28 @@ named_enum! {
             /// file's.
             #[serde(default)]
             base: Option<String>,
+        },
+        // The linked components whose file is not there, and whether one can
+        // take a file (mitcad#7826, `components.rs`).
+        "missing_links" => MissingLinks {
+            /// The folder of relative link paths; left out: the design
+            /// file's.
+            #[serde(default)]
+            base: Option<String>,
+            /// Also the linked designs that link the same files, which are
+            /// read for it.
+            #[serde(default)]
+            used_by: bool,
+        },
+        "link_path_check" => LinkPathCheck {
+            /// The linked component (uid or name).
+            component: String,
+            path: String,
+            #[serde(default)]
+            base: Option<String>,
+            /// The open design's file.
+            #[serde(default)]
+            design: Option<String>,
         },
         // The nests with their sheets' setups (mitcad#3362,
         // `cut_sheets/nest.rs`).
@@ -2158,6 +3142,361 @@ named_enum! {
         // A face's control net, as Edit Surface moves it
         // (`surface_poles.rs`).
         "surface_poles" => SurfacePoles(Box<surface_poles::PolesQuery>),
+        // Bodies and occurrences copied for a paste into any design
+        // (mitcad#4094, `body_paste.rs`).
+        "copy_bodies" => CopyBodies(body_paste::CopyBodiesQuery),
+        // Components copied with their history (mitcad#8101).
+        "copy_components" => CopyComponents(body_paste::CopyComponentsQuery),
+        // Mount Component: its preview, a mount face's holes and the
+        // mounted components (mitcad#4345, `build.rs`).
+        "build_mount_preview" => BuildMountPreview(Box<mitcad_model_build::BuildMountInput>),
+        "build_mount_holes" => BuildMountHoles(build::MountHolesQuery),
+        "build_mounts" => BuildMounts,
+        // A simulation study's supports, loads and contacts drawn in the
+        // view (mitcad#3881, `simulation.rs`).
+        "simulation_glyphs" => SimulationGlyphs(Box<simulation::GlyphsQuery>),
+        // One body meshed by the analysis mesher for its checks (mitcad#3881,
+        // `simulation.rs`).
+        "simulation_mesh_body" => SimulationMeshBody(simulation::MeshBodyQuery),
+        // Thread libraries of one's own (mitcad#4520, `thread_library.rs`).
+        "thread_library" => ThreadLibrary(thread_library::ThreadLibraryQuery),
+        "thread_library_import" => ThreadLibraryImport(thread_library::ThreadImportQuery),
+        // A shaft mounted into a hole: its preview (mitcad#4605, `build.rs`).
+        "build_mount_shaft_preview" => BuildMountShaftPreview(Box<mitcad_model_build::BuildMountShaftInput>),
+        // A project's design policy in an open design (mitcad#4973,
+        // `project_policy.rs`).
+        "project_policy" => ProjectPolicy,
+        // Whether a sheet's shaded views paint the nearest face at each
+        // point (mitcad#5141, `drawings.rs`).
+        "drawing_shading_check" => DrawingShadingCheck(drawings::ShadingCheckQuery),
+        // Optimize Design: the resources nothing uses, with their sizes
+        // (mitcad#5143, `unused_resources.rs`).
+        "unused_resources" => UnusedResources,
+        // The window's movement level of components (mitcad#5279,
+        // `movement_levels.rs`).
+        "movement_level" => MovementLevel,
+        // 2D drafting in a drawing's spaces (mitcad#4734, `drafting.rs`).
+        "drafting_pick" => DraftingPick(drafting::DraftingPickQuery),
+        "drafting_query" => DraftingWindow(drafting::DraftingWindowQuery),
+        // The drafting command line's commands and aliases (mitcad#4735,
+        // `drafting_line.rs`).
+        "drafting_commands" => DraftingCommands,
+        // Where a click at the pointer lands in a drawing's space
+        // (mitcad#4738, `drafting_snap.rs`).
+        "drafting_snap" => DraftingSnap(drafting_snap::DraftingSnapQuery),
+        // Layers and the Properties palette of 2D drafting (mitcad#4743,
+        // `drafting_layers.rs`).
+        "drafting_layers" => DraftingLayers(drafting_layers::DraftingLayersQuery),
+        "drafting_properties" => DraftingProperties(drafting_layers::DraftingPropertiesQuery),
+        // The drafting view's tiles by chunk token (mitcad#4737,
+        // `drafting_view.rs`).
+        "drafting_view" => DraftingView(drafting_view::DraftingViewQuery),
+        // The selection of a drawing's space with its grips and highlight
+        // (mitcad#4739, `drafting_select.rs`).
+        "drafting_selection" => DraftingSelection(drafting_select::DraftingSelectionQuery),
+        // Text styles of 2D drafting (mitcad#4744, `drafting_text.rs`).
+        "drafting_text_styles" => DraftingTextStyles(drafting_text::DraftingTextStylesQuery),
+        // A drawing's blocks (mitcad#4747, `drafting_blocks.rs`).
+        "drafting_blocks" => DraftingBlocks(drafting_blocks::DraftingBlocksQuery),
+        // The drafting clipboard (mitcad#4750, `drafting_clip.rs`).
+        "drafting_copy" => DraftingCopy(drafting_clip::DraftingCopyQuery),
+        // A drawing's annotation scales (mitcad#4901,
+        // `drafting_annotation.rs`).
+        "drafting_scales" => DraftingScales(drafting_annotation::DraftingScalesQuery),
+        // Where a drawing's shape fonts come from and their substitutions
+        // (mitcad#4903, `drafting_fonts.rs`).
+        "drafting_fonts" => DraftingFonts(drafting_fonts::DraftingFontsQuery),
+        // A drawing's sheets' plot settings, its file's page setups and
+        // plot style tables (mitcad#4749, `drafting_plot.rs`).
+        "drafting_plot_setup" => DraftingPlotSetup(drafting_plot::DraftingPlotSetupQuery),
+        // A drawing's dimension styles with their variables (mitcad#5031,
+        // `drafting_dim_styles.rs`).
+        "drafting_dim_styles" => DraftingDimStyles(drafting_dim_styles::DraftingDimStylesQuery),
+        // A drawing's constraints and how their groups stand (mitcad#4753,
+        // `drafting_constraints.rs`).
+        "drafting_constraints" => DraftingConstraints(drafting_constraints::DraftingConstraintsQuery),
+        // A drafting clip as the sketch's Paste preview draws it
+        // (mitcad#4754, `drafting_sketch.rs`).
+        "drafting_clip_outline" => DraftingClipOutline(drafting_sketch::DraftingClipOutlineQuery),
+        // A drawing's external references and dynamic blocks (mitcad#4755,
+        // `drafting_xref.rs`).
+        "drafting_xrefs" => DraftingXrefs(drafting_xref::DraftingXrefsQuery),
+        "drafting_dynamic_blocks" => DraftingDynamicBlocks(drafting_xref::DraftingDynamicBlocksQuery),
+        // What a purge would remove (mitcad#4757, `drafting_purge.rs`).
+        "drafting_purgeable" => DraftingPurgeable(drafting_purge::DraftingPurgeableQuery),
+        // A drawing's image files and PDF pages (mitcad#5219,
+        // `drafting_images.rs`).
+        "drafting_images" => DraftingImages(drafting_images::DraftingImagesQuery),
+        "drafting_pdf_conversion" => DraftingPdfConversion(drafting_images::DraftingPdfConversionQuery),
+        // A multiline text's codes as the editor's paragraphs and back
+        // (mitcad#5222, `drafting_mtext.rs`).
+        "drafting_mtext_format" => DraftingMTextFormat(drafting_mtext::DraftingMTextFormatQuery),
+        "drafting_mtext_codes" => DraftingMTextCodes(drafting_mtext::DraftingMTextCodesQuery),
+
+        // The file Open Reference opens (mitcad#5215, `drafting_xref_edit.rs`).
+        "drafting_xref_file" => DraftingXrefFile(drafting_xref_edit::DraftingXrefFileQuery),
+
+        // A drawing's named views and active view (mitcad#5226,
+        // `drafting_views.rs`).
+        "drafting_named_views" => DraftingNamedViews(drafting_views::DraftingNamedViewsQuery),
+
+        // What the running drafting command's next step would do with the
+        // pointer (mitcad#5542, `drafting_preview.rs`).
+        "drafting_preview" => DraftingPreview(drafting_preview::DraftingPreviewQuery),
+
+        // The scale and place of a window fitted into a frame, and a
+        // space's extents, for the model space put on a sheet (mitcad#5584,
+        // `drafting_viewports.rs`).
+        "drafting_viewport_fit" => DraftingViewportFit(drafting_viewports::DraftingViewportFitQuery),
+        "drafting_extents" => DraftingExtents(drafting_viewports::DraftingExtentsQuery),
+        // Display States (mitcad#5530, `display_states.rs`).
+        "display_states" => DisplayStates,
+        // Dependencies of a design object both ways and the impact of a
+        // change (mitcad#5752, `dependencies.rs`).
+        "dependencies" => Dependencies(dependencies::DependenciesQuery),
+        // The faces a feature identifies at the marker, which an appearance
+        // that follows it paints (mitcad#5754, `feature_appearances.rs`).
+        "feature_faces" => FeatureFaces {
+            uid: FeatureUid,
+        },
+        // What a print appearance does on a body's faces (mitcad#6169,
+        // `print_appearances.rs`).
+        "print_appearance" => PrintAppearance(Box<print_appearances::PrintAppearanceQuery>),
+        // A sketch's curves alone, for the Browser's rows of them
+        // (mitcad#5714, `sketch_curves.rs`).
+        "sketch_curves" => SketchCurves {
+            uid: FeatureUid,
+        },
+        // Where a drag of a joint's offset snaps flush (mitcad#5789,
+        // `joints.rs`).
+        "joint_offset_snaps" => JointOffsetSnaps(Box<joints::JointOffsetSnapsQuery>),
+        // Whether two origins are threaded ends, and their Gap
+        // (mitcad#6756, `joints.rs`).
+        "joint_gap" => JointGap(Box<joints::JointGapQuery>),
+        // The blocks Insert can take from a DXF, DWG or MitCad file
+        // (mitcad#5810, `drafting_blocks.rs`).
+        "drafting_file_blocks" => DraftingFileBlocks(drafting_blocks::DraftingFileBlocksQuery),
+        // A new drawing view as add_drawing_view would place it, for the
+        // preview while it is placed (mitcad#5931, `drawing_view_preview.rs`).
+        "drawing_view_preview" => DrawingViewPreview(drawing_view_preview::ViewPreviewQuery),
+        // The threads modelled as grooves in a body (mitcad#5749,
+        // `thread_recognition.rs`).
+        "recognize_threads" => RecognizeThreads(thread_recognition::RecognizeThreadsQuery),
+        // Design Instructions for AI assistants (mitcad#5776,
+        // `design_instructions.rs`).
+        "design_instructions" => DesignInstructions,
+        "agent_instructions" => AgentInstructions,
+        // The Notebook (mitcad#8137, `notebook.rs`): its pages, Named Places
+        // and files; one page; what a link can be about; a text's lines on
+        // every page; a picture or a file with its bytes.
+        "notebook" => Notebook(notebook::NotebookQuery),
+        "notebook_page" => NotebookPage(notebook::PageQuery),
+        "link_items" => LinkItems(notebook::ItemsQuery),
+        "notebook_search" => NotebookSearch(notebook::SearchQuery),
+        "notebook_file" => NotebookFile(notebook::FileQuery),
+        "notebook_pieces" => NotebookPieces(notebook::PiecesQuery),
+        "linked_notebook" => LinkedNotebook(notebook::LinkedQuery),
+        // Where a sketch lies, without its geometry, for the plane line of
+        // the selection card and the tooltips (mitcad#5910,
+        // `sketch_plane_def.rs`).
+        "sketch_plane_def" => SketchPlaneDef {
+            uid: FeatureUid,
+        },
+        // A drawing's layers, texts and unit for Insert Sheet Parts
+        // (mitcad#5795, `sheet_parts.rs`).
+        "sheet_source_info" => SheetSourceInfo(sheet_parts::SheetSourceInfoQuery),
+        // A drawing view's parametric sketch with its geometry on the sheet
+        // (mitcad#5811, `drawing_sketches.rs`).
+        "drawing_sketch" => DrawingSketch(drawing_sketches::SketchQuery),
+        // A sheet's leaders and offsets between its views, and the point
+        // of a model space view's drafting a click takes (mitcad#5816,
+        // `view_links.rs`).
+        "drawing_links" => DrawingLinks(view_links::DrawingLinksQuery),
+        "drafting_viewport_snap" => DraftingViewportSnap(view_links::DraftingViewportSnapQuery),
+        // An offset's distance shown and typed (mitcad#6174).
+        "drawing_link_distance" => DrawingLinkDistance(Box<view_links::DrawingLinkDistanceQuery>),
+        // Mass property overrides (mitcad#5822, `mass_overrides.rs`).
+        "mass_overrides" => MassOverrides,
+        // The automatic centre mark or centreline at a point of a drawing's
+        // view (mitcad#5933, `drawing_lines.rs`).
+        "drawing_center_mark" => DrawingCenterMark(drawing_lines::CenterMarkQuery),
+        // The rows of assembly constraints a refused change would move off,
+        // for the application's question (mitcad#5818,
+        // `constraint_questions.rs`).
+        "constraint_question" => ConstraintQuestion,
+        // What Quick Select's dialog offers for its choices (mitcad#5453,
+        // `drafting_qselect_choices.rs`).
+        "drafting_quick_select_choices" => DraftingQuickSelectChoices(drafting_qselect_choices::QuickSelectChoicesQuery),
+        // What override_mass_properties would refuse of values still being
+        // typed (mitcad#6172, `mass_overrides.rs`).
+        "check_mass_properties" => CheckMassProperties(mass_overrides::CheckMassQuery),
+        // Surface Type Analysis: faces by the type of their surface
+        // (mitcad#5960, `surface_types.rs`).
+        "surface_type_analysis" => SurfaceTypeAnalysis(surface_types::SurfaceTypeQuery),
+        // The Bill of Materials as one supplier's order list (mitcad#6166,
+        // `order_list.rs`).
+        "order_list" => OrderList(order_list::OrderListQuery),
+        // My Part Numbers, the user's own list (mitcad#6168,
+        // `part_numbers.rs`).
+        "my_part_numbers" => MyPartNumbers(part_numbers::PartNumbersQuery),
+        // The body of a drawing's view under a point, as Hide Body and Hide
+        // Component name it (mitcad#6258, `drawing_hidden_bodies.rs`).
+        "drawing_body_at" => DrawingBodyAt(drawing_hidden_bodies::BodyAtQuery),
+        // The sizes of retaining ring grooves and keyways for a shaft or a
+        // bore (mitcad#6397, `shaft_grooves.rs`).
+        "shaft_groove_sizes" => ShaftGrooveSizes(shaft_grooves::ShaftGrooveSizesQuery),
+        // A print strength study's print values with where each comes from,
+        // its material and the print's estimate (mitcad#5986).
+        "simulation_print" => SimulationPrint(simulation::CheckQuery),
+        // The blades found on a propeller study's bodies (mitcad#6074).
+        "simulation_blade" => SimulationBlade(simulation_propeller::BladeQuery),
+        // The fan found on a fan study's bodies (mitcad#8138).
+        "simulation_fan" => SimulationFan(simulation_fan::FanStudyQuery),
+        // Airflow studies (mitcad#6076, `simulation_airflow.rs`).
+        "simulation_airflow_estimate" => SimulationAirflowEstimate(simulation_airflow::EstimateQuery),
+        "simulation_flow_lines" => SimulationFlowLines(simulation_airflow::LinesQuery),
+        "simulation_vortices" => SimulationVortices(simulation_airflow::VorticesQuery),
+        // The pressure around a section of it, and a result along a path
+        // (mitcad#8145).
+        "simulation_section_curve" => SimulationSectionCurve(simulation_airflow_curves::SectionCurveQuery),
+        "simulation_path_curve" => SimulationPathCurve(simulation_path::PathCurveQuery),
+        // One element's nodes, read under the pointer (mitcad#8205).
+        "simulation_element" => SimulationElement(simulation_element::ElementQuery),
+        // Cooling studies (mitcad#6431, `simulation_cooling.rs`).
+        "simulation_cooling_estimate" => SimulationCoolingEstimate(simulation_cooling::EstimateQuery),
+        // The impeller read off a pump study's bodies (mitcad#6075).
+        "simulation_impeller" => SimulationImpeller(simulation::CheckQuery),
+        // The aircraft found on an aerodynamics study's bodies (mitcad#6073).
+        "simulation_surfaces" => SimulationSurfaces(simulation::CheckQuery),
+        // A test flight by control inputs over time, and the steady flight
+        // with the aircraft's own motions (mitcad#6077,
+        // `simulation_flight.rs`).
+        "simulation_flight" => SimulationFlight(simulation_flight::FlightQuery),
+        "simulation_flight_modes" => SimulationFlightModes(simulation_flight::ModesQuery),
+        // A solved aircraft at any angle, speed and deflection (mitcad#6077,
+        // `simulation_aerodynamics.rs`).
+        "simulation_air_forces" => SimulationAirForces(simulation_aerodynamics::AirForcesQuery),
+        // Loudspeaker studies (mitcad#7998, `simulation_loudspeaker.rs`).
+        "loudspeaker_box" => LoudspeakerBox(simulation_loudspeaker::BoxQuery),
+        "loudspeaker_crossover" => LoudspeakerCrossover(simulation_loudspeaker::CrossoverQuery),
+        "loudspeaker_estimate" => LoudspeakerEstimate(simulation_loudspeaker::EstimateQuery),
+        "loudspeaker_picture" => LoudspeakerPicture(simulation_loudspeaker::PictureQuery),
+        // Flow studies' parameters, kept results and ranges (mitcad#6123,
+        // `simulation_kept.rs`).
+        "simulation_parameters" => SimulationParameters(simulation::CheckQuery),
+        "simulation_comparison" => SimulationComparison(simulation::CheckQuery),
+        "simulation_range" => SimulationRange(simulation_kept::RangeQuery),
+        "simulation_range_estimate" => SimulationRangeEstimate(simulation_kept::RangeEstimateQuery),
+        // The elements a study's sizes give, before any mesh (mitcad#6149,
+        // `simulation_mesh.rs`).
+        "simulation_mesh_estimate" => SimulationMeshEstimate(simulation_mesh::EstimateQuery),
+        // Fatigue studies' S-N curves, and a load history read from a file
+        // (mitcad#6150, `simulation_fatigue.rs`).
+        "simulation_fatigue_curve" => SimulationFatigueCurve(simulation_fatigue::CurveQuery),
+        "simulation_load_history" => SimulationLoadHistory(simulation_fatigue::HistoryQuery),
+        // The Symbol Library (mitcad#6225, `symbols.rs`).
+        "symbols" => Symbols(symbols::SymbolsQuery),
+        "symbol_picture" => SymbolPicture(symbols::SymbolPictureQuery),
+        "symbol_selection" => SymbolSelection(symbols::SymbolSelectionQuery),
+        "symbol_origin" => SymbolOrigin(symbols::SymbolOriginQuery),
+        "symbol_import" => SymbolImport(symbols::SymbolImportQuery),
+        // Where Undo or Redo would leave a drawing's sheet (mitcad#6420,
+        // `drawing_sheet_after.rs`).
+        "drawing_sheet_after" => DrawingSheetAfter(drawing_sheet_after::SheetAfterQuery),
+        // The drafted line, arc or circle a click on a model space view
+        // picks (mitcad#6831, `drafting_viewport_curve.rs`).
+        "drafting_viewport_curve" => DraftingViewportCurve(drafting_viewport_curve::ViewportCurveQuery),
+        // An airfoil's profile as its panel's fields show it, also with a
+        // designation set into them (mitcad#6184, `airfoil_profile.rs`).
+        "airfoil_profile" => AirfoilProfile(airfoil_profile::AirfoilProfileQuery),
+        // A rubber's constants, fitted to its curve or estimated
+        // (mitcad#6434, `simulation_rubber.rs`).
+        "rubber_fit" => RubberFit(simulation_rubber::RubberFitQuery),
+        // A Bend Board feature's bends and hinges, or the previewed one's
+        // (`bend_board.rs`).
+        "bend_board" => BendBoard(bend_board::BendBoardQuery),
+        // The boards a Bend Board bent and the shape each has
+        // (`board_switch.rs`).
+        "board_states" => BoardStates(board_switch::BoardStatesQuery),
+        // The settings that would go with bodies taken off a study
+        // (mitcad#7014, `simulation_bodies_off.rs`).
+        "simulation_bodies_off" => SimulationBodiesOff(simulation_bodies_off::BodiesOffQuery),
+        // A sheet part between its flat pattern and its finished shape
+        // (mitcad#6759, `sheet_folding.rs`).
+        "sheet_folding" => SheetFolding(sheet_folding::FoldingQuery),
+        // The name a feature takes when none is given (mitcad#6699,
+        // `default_feature_name.rs`).
+        "default_feature_name" => DefaultFeatureName(default_feature_name::DefaultNameQuery),
+        // Sheet rules kept in libraries (mitcad#6984,
+        // `sheet_rules_library.rs`).
+        "sheet_rules_library" => SheetRulesLibrary(sheet_rules_library::SheetRulesLibraryQuery),
+        "sheet_rules_library_import" => SheetRulesLibraryImport(sheet_rules_library::SheetRulesImportQuery),
+        // A wing's sections edited in a definition, and its numbers and
+        // lines (mitcad#7196, `wings.rs`).
+        "wing_sections" => WingSections(Box<wings::WingSectionsQuery>),
+        "wing_info" => WingInfo(wings::WingInfoQuery),
+        // A Wing Structure's ribs, spars and findings (mitcad#7196,
+        // `wing_structures.rs`).
+        "wing_structure_info" => WingStructureInfo(wing_structures::WingStructureInfoQuery),
+        // Its parts with marks, stock and mass (mitcad#7785,
+        // `wing_production.rs`).
+        "wing_production" => WingProduction(wing_production::WingProductionQuery),
+        // Two structures side by side (mitcad#7785, `wing_comparison.rs`).
+        "wing_structure_comparison" => WingStructureComparison(wing_comparison::WingComparisonQuery),
+        // Where a checked motion puts the occurrences at a position
+        // (mitcad#7238, `interference_motion.rs`).
+        "motion_pose" => MotionPose(interference_motion::MotionPoseQuery),
+        // Flow data of a component, or of all the design uses (mitcad#7193,
+        // `flow_data.rs`).
+        "flow_data" => FlowData(flow_data::FlowDataQuery),
+        // A custom thread's calculated profile (mitcad#7288, `threads.rs`).
+        "thread_profile" => ThreadProfile(threads::ThreadProfileQuery),
+        // A tolerance stack's gap by each method (mitcad#7237,
+        // `tolerance_stack.rs`).
+        "tolerance_stack" => ToleranceStack(tolerance_stack::ToleranceStackQuery),
+        // Whether components can be made by their Manufacturing Methods
+        // (mitcad#7292, `manufacturing_check.rs`).
+        "manufacturing_check" => ManufacturingCheck(Box<manufacturing_check::ManufacturingQuery>),
+        // What a save writes besides the design (mitcad#7241,
+        // `export_on_save.rs`).
+        "export_on_save" => ExportOnSave,
+        // What deleting a selection of features takes, and what of it stays
+        // (mitcad#7409, `delete_plan.rs`).
+        "delete_plan" => DeletePlan(delete_plan::DeletePlanQuery),
+        // What deleting a set of components, bodies, features and Build
+        // operations takes, and the Build operations (mitcad#7845,
+        // `delete_set.rs`).
+        "delete_set_plan" => DeleteSetPlan(delete_set::DeleteSet),
+        "build_operations" => BuildOperations(delete_set::OperationsQuery),
+        // A 3D sketch's closed flat loops out of its sketch plane
+        // (mitcad#7383, `spatial_profiles.rs`).
+        "spatial_profiles" => SpatialProfiles(spatial_profiles::SpatialProfilesQuery),
+        // What a propeller and its blade are, or the previewed one's
+        // (mitcad#7254, `propellers.rs`).
+        "propeller_blade" => PropellerBlade(propellers::PropellerBladeQuery),
+        // What a fan is, and the values one begins with (mitcad#8138,
+        // `fans.rs`).
+        "fan" => Fan(fans::FanQuery),
+        "fan_start" => FanStart(fans::FanStartQuery),
+        // The design's solids that are plates (`plates.rs`).
+        "detect_sheet_parts" => DetectSheetParts(plates::DetectSheetPartsQuery),
+        // A saw plan, and the sheet parts a new one starts with
+        // (`cut_sheets/saw.rs`).
+        "saw_plan" => SawPlan(cut_sheets::saw::SawPlanQuery),
+        "saw_plan_parts" => SawPlanParts,
+        // Steel frames (mitcad#7286, `frame_plates.rs`): the plates and a
+        // preview of putting them, the welds a frame would get, and a coped
+        // end unrolled.
+        "build_frame_plates" => BuildFramePlates(Box<frame_plates::FramePlatesQuery>),
+        "build_frame_welds" => BuildFrameWelds(Box<frame_plates::FrameWeldsQuery>),
+        "cope_template" => CopeTemplate(frame_plates::CopeTemplateQuery),
+        // Loudspeaker drivers' data of a component, or of all the design
+        // uses (mitcad#7998, `driver_data.rs`).
+        "driver_data" => DriverData(driver_data::DriverDataQuery),
+        "driver_file" => DriverFile(driver_data::DriverFileQuery),
+        // The ends of profiles trimmed to a face, and a preview of trimming
+        // some (mitcad#8196, `build_trims.rs`).
+        "build_trims" => BuildTrims(Box<build_trims::TrimsQuery>),
     }
 }
 
@@ -2200,7 +3539,7 @@ fn unknown_fields_json<K: Kernel>(doc: &Document<K>, path: Option<&str>) -> Valu
 }
 
 /// The JSON api of a document: commands, previews and queries
-/// (`commands.md`). An extension trait (mitcad#777), so that the api can
+/// (`reference/README.md`). An extension trait (mitcad#777), so that the api can
 /// live in a crate above the model; import it (or the [`prelude`]) to call
 /// these methods on a [`Document`].
 pub trait DocumentApi<K: Kernel> {
@@ -2218,6 +3557,40 @@ pub trait DocumentApi<K: Kernel> {
 
 impl<K: Kernel> DocumentApi<K> for Document<K> {
     fn command(&mut self, json: &str) -> Result<String, ApiError> {
+        parts::CommandTable::of().command(self, json)
+    }
+
+    fn preview(&mut self, json: &str) -> Result<String, ApiError> {
+        parts::CommandTable::of().preview(self, json)
+    }
+
+    fn query(&self, json: &str) -> Result<String, ApiError> {
+        parts::QueryTable::of().query(self, json)
+    }
+}
+
+/// The api's entries themselves, for its tables ([`parts`]): everything
+/// else calls [`DocumentApi`] or `run_command`, which go through those.
+trait EntriesHere<K: Kernel> {
+    fn command_here(&mut self, json: &str) -> Result<String, ApiError>;
+
+    fn preview_here(&mut self, json: &str) -> Result<String, ApiError>;
+
+    /// [`DocumentCrateOps::run_command`] itself.
+    fn run_command_here(&mut self, value: Value) -> Result<Value, ApiError>;
+
+    /// Reads a query and answers the document's own; those of a subject
+    /// that compiles apart are answered in its file under `parts/`.
+    fn query_here(&self, json: &str) -> Result<String, ApiError>;
+}
+
+impl<K: Kernel> EntriesHere<K> for Document<K> {
+    fn command_here(&mut self, json: &str) -> Result<String, ApiError> {
+        // The 2D drafting's dimensions drawn as the sheets' (mitcad#4745).
+        mitcad_model_drawing::annotate::drafting::install();
+        // The rows a refused change was asked about are the last command's
+        // only (mitcad#5818, `constraint_questions.rs`).
+        self.clear_asked_constraint_breaks();
         let value = read_json(json)?;
         // A hanging Flex item's runtime commands (mitcad#1713,
         // `flex_hang.rs`): they change the hanging item only, never the
@@ -2228,37 +3601,45 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             let command = parse(value, "flex command")?;
             return Ok(flex::run_flex_command(self, command)?.to_string());
         }
-        // While the design is edited in place (mitcad#2321): the command, to
-        // freeze what it refers to in the assembly around it.
-        let in_place = self.in_place_mode().is_some().then(|| value.clone());
+        // While the design is edited in place (mitcad#2321) each command
+        // freezes what it refers to in the assembly around it.
+        let mut frozen = Vec::new();
         let mut result = match value {
             Value::Array(commands) => {
                 let mut results = Vec::with_capacity(commands.len());
                 for (i, command) in commands.into_iter().enumerate() {
                     results.push(
-                        self.run_command(command)
+                        edit_in_place::run_command(self, command, &mut frozen)
                             .map_err(|e| ApiError(format!("commands[{i}]: {e}")))?,
                     );
                 }
                 Value::Array(results)
             }
-            command => self.run_command(command)?,
+            command => edit_in_place::run_command(self, command, &mut frozen)?,
         };
-        if let Some(command) = &in_place {
-            edit_in_place::after_command(self, command, &mut result)?;
-        }
+        edit_in_place::add_notices(&mut result, frozen);
         // The comments' targets as the change left them (mitcad#1119): an
         // orphan keeps its last known place.
         self.settle_comments_now();
         Ok(result.to_string())
     }
 
-    fn preview(&mut self, json: &str) -> Result<String, ApiError> {
+    fn preview_here(&mut self, json: &str) -> Result<String, ApiError> {
         self.with_policy_checks(|doc| doc.checked_preview(json))
     }
 
-    fn query(&self, json: &str) -> Result<String, ApiError> {
-        let query: Query = parse(read_json(json)?, "query")?;
+    fn run_command_here(&mut self, value: Value) -> Result<Value, ApiError> {
+        unfinished::refuse_command(self, &value)?;
+        self.with_policy_checks(|doc| doc.run_checked_command(value))
+            .map_err(unfinished::without_hidden_names)
+    }
+
+    fn query_here(&self, json: &str) -> Result<String, ApiError> {
+        // The 2D drafting's dimensions drawn as the sheets' (mitcad#4745).
+        mitcad_model_drawing::annotate::drafting::install();
+        let value = read_json(json)?;
+        unfinished::refuse_query(self, &value)?;
+        let query: Query = parse(value, "query").map_err(unfinished::without_hidden_names)?;
         let mut result = match query {
             Query::Document => {
                 let context = self.parameters().context();
@@ -2271,6 +3652,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                     "bodies": self.bodies().len(),
                     "undo": self.undo_label(),
                     "redo": self.redo_label(),
+                    // The revision Redo brings back (mitcad#4622).
+                    "redo_revision": self.redo_revision(),
                     "units": {"length": context.default_length_unit.symbol(),
                               "angle": context.default_angle_unit.symbol(),
                               // How lengths are shown (mitcad#3252).
@@ -2299,9 +3682,27 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                     "revision": self.revision(),
                     "modified": self.is_modified(),
                 });
+                // Modified by its opening alone (mitcad#7823).
+                if self.only_opening_changed() {
+                    value["names_replaced"] = json!(true);
+                }
+                // The formats a save writes besides the design (mitcad#7241),
+                // while it writes any: the Browser's row.
+                let exported = self.export_on_save().written();
+                if !exported.is_empty() {
+                    value["export_on_save"] = json!(exported);
+                }
                 // The Center of Mass marker (mitcad#1094), while there is one.
                 if let Some(marker) = self.display().center_of_mass {
                     value["display"]["center_of_mass"] = json!({"visible": marker.visible});
+                }
+                // The drag that Undo or Redo takes before the design's own
+                // step, while there is one (mitcad#7378).
+                if let Some(step) = self.pose_undo_step() {
+                    value["pose_undo"] = json!(step);
+                }
+                if let Some(step) = self.pose_redo_step() {
+                    value["pose_redo"] = json!(step);
                 }
                 // Edited in place in a holder (mitcad#2321), while it is.
                 if self.in_place_mode().is_some() {
@@ -2309,21 +3710,30 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 }
                 // View › Show of the whole design (mitcad#1287), while it
                 // hides a kind.
+                // Every kind and group by its key since mitcad#5530.
                 let hidden = self.display().hidden;
                 if !hidden.is_default() {
-                    value["display"]["show"] = json!({
-                        "origins": !hidden.origins,
-                        "construction": !hidden.construction,
-                        "sketches": !hidden.sketches,
-                    });
+                    value["display"]["show"] = display_states::show_json(&hidden);
+                }
+                // What it hides in occurrences and below them
+                // (mitcad#5530), by path, while it does.
+                let scoped = display_states::scoped_json(self, &self.display().scoped);
+                if scoped.as_object().is_some_and(|s| !s.is_empty()) {
+                    value["display"]["scoped"] = scoped;
                 }
                 // The folders the components' own eyes hide (mitcad#1771),
                 // while one does: by component, each folder shown or not;
                 // the root's with its Annotations folder too (mitcad#2041).
                 let folders = &self.display().folders;
-                if !folders.is_empty() {
+                // The origins of a library's component are hidden without an
+                // entry (mitcad#7679).
+                let without_origins = self.components_without_origins();
+                if !folders.is_empty() || !without_origins.is_empty() {
                     let mut shown = serde_json::Map::new();
-                    for (component, hidden) in folders {
+                    let components: std::collections::BTreeSet<_> =
+                        folders.keys().chain(&without_origins).copied().collect();
+                    for component in &components {
+                        let hidden = folders.get(component).copied().unwrap_or_default();
                         let mut entry = json!({
                             "bodies": !hidden.bodies,
                             "sketches": !hidden.sketches,
@@ -2333,7 +3743,12 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                             entry["annotations"] = json!(!hidden.annotations);
                         }
                         // Its origin and joint origins (mitcad#3997).
-                        entry["origins"] = json!(!hidden.origins);
+                        entry["origins"] = json!(!without_origins.contains(component));
+                        // Its Joints folder while its eye shows it
+                        // (mitcad#4351): hidden when left out.
+                        if hidden.joints_shown {
+                            entry["joints"] = json!(true);
+                        }
                         shown.insert(component.to_string(), entry);
                     }
                     value["display"]["folders"] = Value::Object(shown);
@@ -2343,6 +3758,18 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 let sketch_dimensions = self.sketches_with_dimensions_shown();
                 if !sketch_dimensions.is_empty() {
                     value["display"]["sketch_dimensions"] = json!(sketch_dimensions);
+                }
+                // The joints whose own eyes draw their frames (mitcad#4351),
+                // while there are any.
+                let shown_joints = self.joints_shown();
+                if !shown_joints.is_empty() {
+                    value["display"]["joints"] = json!(shown_joints);
+                }
+                // The occurrences whose Origin folder's eye draws their
+                // component's origin (mitcad#6001), while there are any.
+                let occurrence_origins = self.occurrence_origins_shown();
+                if !occurrence_origins.is_empty() {
+                    value["display"]["occurrence_origins"] = json!(occurrence_origins);
                 }
                 // The bodies and sketches the view does not pick, each in
                 // one occurrence (mitcad#3244), while there are any.
@@ -2362,7 +3789,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 let assembly = self.assembly();
                 if !assembly.is_empty() {
                     value["components"] = json!(assembly.components.len());
-                    value["occurrences"] = json!(assembly.occurrences.len());
+                    // Not those a Remove Component step ended (mitcad#8216).
+                    value["occurrences"] = json!(self.live_assembly().occurrences.len());
                     value["active_component"] = json!(assembly.active);
                 }
                 value
@@ -2376,6 +3804,9 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 let params = self.parameters();
                 // The features' own limits of the parameters' slots (mitcad#665).
                 let intrinsic = self.intrinsic_limits();
+                // The linked designs' parameters the driven dimensions of
+                // linked projections measure (mitcad#5756).
+                let sources = self.linked_source_parameters();
                 Value::Array(
                     params
                         .iter()
@@ -2392,7 +3823,7 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                             // form properties (mitcad#2691).
                             parameter_forms::add_parameter_fields(self, p, &mut value);
                             // Its group, when it is in one (mitcad#2180).
-                            if let Some(group) = self.parameter_groups().group_of(p.id()) {
+                            if let Some(group) = self.state().shown_parameter_group(p.id()) {
                                 value["group"] = json!(group);
                             }
                             // The table columns it looks values up in
@@ -2422,10 +3853,26 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                             }
                             // What keeps a user parameter from being
                             // deleted, in words (mitcad#2202).
-                            if p.kind().as_str() == "user" {
+                            if matches!(p.kind().as_str(), "user" | "linked") {
                                 let users = self.state().parameter_users(p.name());
                                 if !users.is_empty() {
                                     value["used_by"] = json!(users);
+                                }
+                            }
+                            // The linked design's parameter it measures,
+                            // shown beside its name (mitcad#5756).
+                            if let Some(source) = sources.get(&p.id()) {
+                                value["source_parameter"] = json!(source.name);
+                                value["source_component"] = json!(source.component);
+                            }
+                            // The linked skeleton's parameter it follows
+                            // (mitcad#6566).
+                            if let Some(linked) = self.state().linked_parameter(p.id()) {
+                                value["source_parameter"] = json!(linked.name);
+                                value["source_component"] =
+                                    json!(self.assembly().name(linked.component));
+                                if linked.gone {
+                                    value["source_gone"] = json!(true);
                                 }
                             }
                             value
@@ -2467,6 +3914,7 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 sketch,
                 measures,
                 point,
+                texts,
             } => {
                 // One sketch's regions (mitcad#1269): by uid or name, as
                 // other fields that take a sketch read it (mitcad#1107).
@@ -2497,8 +3945,23 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                     FeatureUid,
                     Option<(Keys, Keys, bool)>,
                 > = std::collections::BTreeMap::new();
-                Value::Array(
-                    self.profiles()
+                // Each sketch's regions that belong to its texts, found once
+                // (mitcad#7368): the texts whose ink a region is, then those
+                // in whose letters it is an opening. A QR code is no text of
+                // letters: its regions are left out.
+                type OfTexts =
+                    std::collections::BTreeMap<mitcad_model::topo::RegionKey, [Vec<String>; 2]>;
+                let mut text_regions: std::collections::BTreeMap<FeatureUid, OfTexts> =
+                    std::collections::BTreeMap::new();
+                // Its parts' times (mitcad#5649: 0.3 to 0.45 s on the
+                // window's thread at each refresh of a dense design).
+                let started = std::time::Instant::now();
+                let mut outline_time = std::time::Duration::ZERO;
+                let mut hash_time = std::time::Duration::ZERO;
+                let listed = self.profiles();
+                let list_time = started.elapsed();
+                let answer = Value::Array(
+                    listed
                         .into_iter()
                         .filter(|p| only.is_none_or(|uid| p.sketch == uid))
                         .filter(|p| {
@@ -2525,6 +3988,7 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                             // In its sketch's outline set or not (a hole,
                             // which Show profiles leaves unfilled), or the
                             // sketch's closed curves cross (mitcad#2194).
+                            let outline_started = std::time::Instant::now();
                             let outline = outlines.entry(p.sketch).or_insert_with(|| {
                                 self.sketch_output(p.sketch).map(|o| {
                                     let set = o.outline_set();
@@ -2536,6 +4000,7 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                                     (keys(&set.regions), keys(&set.leftover), set.crossing)
                                 })
                             });
+                            outline_time += outline_started.elapsed();
                             // The face's leftover bounded by the outline
                             // projected when the sketch was made has no
                             // `outline`, as a face-bounded region
@@ -2549,6 +4014,39 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                                 }
                                 _ => {}
                             }
+                            if texts {
+                                let of = text_regions.entry(p.sketch).or_insert_with(|| {
+                                    let mut found = OfTexts::new();
+                                    let (Some(o), Some(FeatureDef::Sketch(def))) = (
+                                        self.sketch_output(p.sketch),
+                                        self.feature(p.sketch).map(|f| &f.def),
+                                    ) else {
+                                        return found;
+                                    };
+                                    for text in def.texts.iter().filter(|t| t.code.is_none()) {
+                                        let parts = o.text_parts(text.id);
+                                        for (role, regions) in
+                                            [parts.ink, parts.openings].iter().enumerate()
+                                        {
+                                            for region in regions {
+                                                found
+                                                    .entry(region.profile.key.clone())
+                                                    .or_default()[role]
+                                                    .push(format!("t{}", text.id.0));
+                                            }
+                                        }
+                                    }
+                                    found
+                                });
+                                if let Some([ink, openings]) = of.get(&p.region) {
+                                    if !ink.is_empty() {
+                                        value["text_ink"] = json!(ink);
+                                    }
+                                    if !openings.is_empty() {
+                                        value["text_openings"] = json!(openings);
+                                    }
+                                }
+                            }
                             // Its area and centre (sketch coordinates), to
                             // tell regions apart without their keys
                             // (mitcad#1587).
@@ -2559,28 +4057,74 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                                 let round = |x: f64| (x * 1e6).round() / 1e6 + 0.0;
                                 value["area"] = json!(round(area));
                                 value["center"] = json!([round(center[0]), round(center[1])]);
+                                // Its box, for the direction of its longer
+                                // side (Living Hinge's Angle, mitcad#7214).
+                                let points = region
+                                    .loops
+                                    .iter()
+                                    .flat_map(|l| &l.segments)
+                                    .flat_map(|s| s.geometry.sample());
+                                let (min, max) = points.fold(
+                                    ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+                                    |(min, max), p| {
+                                        (
+                                            [min[0].min(p[0]), min[1].min(p[1])],
+                                            [max[0].max(p[0]), max[1].max(p[1])],
+                                        )
+                                    },
+                                );
+                                value["box"] = json!([min.map(round), max.map(round)]);
                             }
                             if hashes {
-                                let hash = self
-                                    .profile_region(p.sketch, &p.region)
-                                    .map(|(frame, region)| profile_hash(&frame, region));
+                                // Kept per sketch evaluation (mitcad#5714:
+                                // 0.2 s for a dense design's 6 to 11
+                                // profiles at every roll and refresh).
+                                let hash_started = std::time::Instant::now();
+                                let hash = self.kept_profile_hash(
+                                    p.sketch,
+                                    &p.region,
+                                    mitcad_model::ProfileHashKind::Region,
+                                    || {
+                                        self.profile_region(p.sketch, &p.region)
+                                            .map(|(frame, region)| profile_hash(&frame, region))
+                                    },
+                                );
                                 value["hash"] = json!(hash);
+                                hash_time += hash_started.elapsed();
                             }
                             value
                         })
                         .collect(),
-                )
+                );
+                log_profiles_query(
+                    started.elapsed(),
+                    answer.as_array().map_or(0, Vec::len),
+                    list_time,
+                    outline_time,
+                    hash_time,
+                );
+                answer
             }
             Query::AutoselectProfiles => json!(self.autoselect_profiles()),
             Query::SheetState { body } => self.sheet_state_json(body),
             Query::SheetRules { feature } => self.sheet_rules_json(feature),
-            Query::Feature { uid } => {
+            Query::Feature { uid, brief } => {
                 let entry = self
                     .feature(uid)
                     .ok_or_else(|| ApiError(format!("feature {uid} does not exist")))?;
                 let params = self.parameters();
-                let def = entry
-                    .def
+                // A sketch without its items with `brief` (mitcad#5495): a
+                // dense drawing's tens of thousands are neither copied nor
+                // written out for a card that reads what it lies on. A base
+                // feature likewise without its bodies' geometry (mitcad#8062).
+                let brief_def = match &entry.def {
+                    FeatureDef::Sketch(sketch) if brief => Some(FeatureDef::Sketch(sketch.brief())),
+                    FeatureDef::Base(base) if brief => Some(FeatureDef::Base(base.brief())),
+                    _ => None,
+                };
+                let def = brief_def
+                    .as_ref()
+                    .unwrap_or(&entry.def)
                     .map_params(&mut |_, id| Ok::<_, ()>(params.name(*id)))
                     .expect("names never fail");
                 let status = self.status(uid);
@@ -2609,6 +4153,11 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                        "error": status.and_then(FeatureStatus::error),
                        "level": feature_level(status, warnings, infos, note).map(NoticeLevel::as_str),
                        "def": def});
+                // Its place in the timeline the user sees, as
+                // reorder_feature takes it (mitcad#4374).
+                if let Some(position) = self.state().position(uid) {
+                    value["index"] = json!(position.saturating_sub(self.in_place_leading()));
+                }
                 if !notices.is_empty() {
                     value["notices"] = notice::to_json(&notices);
                 }
@@ -2636,7 +4185,33 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                     value["visible"] = json!(visible);
                     value["visible_set"] = json!(self.feature_visible(uid).is_some());
                 }
+                // A construction plane's or axis's display size and Keep
+                // Screen Size (mitcad#4634), which its edit panel loads
+                // while the timeline is rolled back.
+                if let Some(size) = self.datum_display_size(uid) {
+                    value["display_size"] = json!(size);
+                }
+                if let Some(offset) = self.datum_display_offset(uid) {
+                    value["display_offset"] = json!(offset);
+                }
+                if self.datum_screen_size(uid) {
+                    value["screen_size"] = json!(true);
+                }
+                if let Some(folder) = components::feature_folder(self, uid) {
+                    value["folder"] = json!(folder);
+                }
                 self.add_suppressed_when(uid, &mut value);
+                // A hole's number of holes (mitcad#4873): on every point of
+                // its sketch, that sketch's points, which its edit panel's
+                // line gives.
+                if let FeatureDef::Hole(hole) = &entry.def {
+                    value["holes"] = json!(hole.count_with(|sketch| {
+                        match self.feature(sketch).map(|entry| &entry.def) {
+                            Some(FeatureDef::Sketch(def)) => Some(def),
+                            _ => None,
+                        }
+                    }));
+                }
                 value
             }
             Query::Faces(query) => self.faces_json(&query)?,
@@ -2685,7 +4260,19 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 answer
             }
             Query::CompareStep(query) => self.compare_step_json(&query)?,
-            Query::Threads { cosmetic } => self.threads_json_of(cosmetic),
+            Query::Threads {
+                cosmetic,
+                linked,
+                bodies,
+            } => match (linked, bodies) {
+                (true, bodies) => self.linked_threads_json(bodies.as_ref()),
+                (false, None) => self.threads_json_of(cosmetic),
+                (false, Some(_)) => {
+                    return Err(ApiError(
+                        "`bodies` goes with `linked` in the threads query".to_owned(),
+                    ));
+                }
+            },
             // Answered as before while nothing it is made from changed
             // (mitcad#679).
             Query::Sketch { uid } => return self.sketch_answer(uid),
@@ -2701,7 +4288,14 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                         json!({"uid": d, "name": name})
                     })
                     .collect();
-                json!({"dependents": dependents})
+                // The setups and operations that use what would go
+                // (mitcad#7223).
+                let cam = dependencies::cam_users_json(self, uid)?;
+                let mut answer = json!({"dependents": dependents});
+                if !cam.is_empty() {
+                    answer["cam"] = Value::Array(cam);
+                }
+                answer
             }
             Query::CanReorder { uid, index } => {
                 match self.check_reorder(uid, index + self.in_place_leading()) {
@@ -2714,7 +4308,18 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             // Recompute speed (P10).
             Query::RecomputeTimes => self.recompute_times_json(),
             // Small UI gaps and metric defaults (P9, P11).
-            Query::ThreadSizes { standard } => threads::thread_sizes_json(standard),
+            Query::ThreadSizes {
+                standard,
+                library,
+                project,
+            } => {
+                let mut sizes = threads::thread_sizes_json(standard);
+                // Library sizes of one's own (mitcad#4520).
+                if library {
+                    sizes["library"] = thread_library::library_sizes_json(self, project.as_deref());
+                }
+                sizes
+            }
             Query::DxfInfo { path } => sketch::dxf_info_json(&path)?,
             // The caches (P7d).
             Query::Cache { disk } => self.cache_json(disk),
@@ -2726,60 +4331,30 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             // Analyses kept in the document (mitcad#41).
             Query::Analyses => self.analyses_json(),
             // Appearances (mitcad#46).
-            Query::Appearances => self.appearances_json(),
+            Query::Appearances { ids } => self.appearances_json_of(ids.as_deref()),
             Query::AppearanceImage { id, map } => {
                 self.appearance_image_json(&id, map.as_deref())?
             }
             // Render settings (mitcad#47).
             Query::RenderSettings => self.render_settings_json(),
             // Joints between occurrences (mitcad#55).
-            Query::Joints => self.joints_json(),
+            Query::Joints { dof } => self.joints_json(dof),
             Query::JointDof(query) => self.joint_dof_json(&query)?,
             Query::JointDrag(query) => self.joint_drag_json(&query)?,
             Query::JointFrame(query) => self.joint_frame_json(&query)?,
             // Configuration tables and library parts (mitcad#64).
             Query::Configurations { rules } => self.configurations_json(rules),
             Query::LibraryParts => self.library_parts_json(),
-            Query::PartsList {
-                properties,
-                group_identical,
-                kind,
-                bom_structure,
-                view,
-                welds,
-            } => welds::with_welds(
-                self,
-                welds,
-                libraries::filter_parts_list(
-                    match view.as_deref().map(str::trim) {
-                        None | Some("") | Some("list") => {
-                            self.bom_list_with(&properties, group_identical)
-                        }
-                        Some("structured") => self.bom_view_with(
-                            &properties,
-                            mitcad_model::BomView::Structured,
-                            group_identical,
-                        ),
-                        Some("parts") => self.bom_view_with(
-                            &properties,
-                            mitcad_model::BomView::Parts,
-                            group_identical,
-                        ),
-                        Some(other) => {
-                            return Err(ApiError(format!(
-                                "there is no view {other}; the views are list, structured and parts"
-                            )));
-                        }
-                    },
-                    &kind,
-                    &bom_structure,
-                )?,
-            ),
             // Assembly constraints (mitcad#148).
             Query::ConstraintRow(query) => self.constraint_row_json(&query)?,
             // Move Features into a Component (mitcad#171).
             Query::MoveToComponent(selection) => self.move_plan_json(&selection)?,
             Query::FeatureReferences(query) => self.feature_references_json(&query),
+            // A 3D sketch's profile out of its sketch plane by its own name
+            // (mitcad#7383), never the nearest region in the plane.
+            Query::Profile { sketch, region } if self.spatial_loop(sketch, &region).is_some() => {
+                json!({"sketch": sketch, "region": region, "exact": true, "regions": [region]})
+            }
             Query::Profile { sketch, region } => match self.profile_pieces(sketch, &region) {
                 Some((_, found, exact)) => json!({"sketch": sketch, "region": found[0].key,
                                                   "exact": exact,
@@ -2794,10 +4369,18 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             }
             Query::SheetReference {
                 body,
+                blank_at: Some(blank_at),
+                ..
+            } => self
+                .sheet_blank_place_json(body, blank_at)
+                .map_err(ApiError)?,
+            Query::SheetReference {
+                body,
                 face,
                 edge,
                 at,
                 boundary,
+                blank_at: None,
             } => self
                 .sheet_reference_kept_json(
                     body,
@@ -2833,13 +4416,6 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::TangentChains(query) => self.tangent_chains_json(&query)?,
             // A thread's default end chamfer (mitcad#304).
             Query::ThreadChamfer(query) => threads::thread_chamfer_json(&query)?,
-            // The BUILD tab (mitcad#375).
-            Query::BuildPreview(fields) => self.build_preview_json(fields)?,
-            Query::BuildParts => self.build_parts_json(),
-            Query::BuildJunctions(query) => self.build_junctions_json(&query)?,
-            Query::BuildCutList(query) => self.build_cut_list_json(&query)?,
-            Query::BuildEndMeets(query) => self.build_end_meets_json(&query)?,
-            Query::BuildHost => self.host_json(),
             // The library parts the design uses (mitcad#418).
             Query::LibraryUsage => self.library_usage_json(),
             // Motion studies and contact sets (mitcad#454).
@@ -2850,25 +4426,12 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::MotionLinkOffset(query) => self.motion_link_offset_json(*query)?,
             // Bodies moved into another component (mitcad#465).
             Query::TransferBodies(query) => self.transfer_plan_json(&query)?,
-            // Gears (mitcad#472).
-            Query::GearValues(query) => self.gear_values_json(&query)?,
-            Query::GearLink(query) => self.gear_link_json(&query),
             // An SVG drawing (mitcad#473).
             Query::SvgInfo { path } => sketch::svg_info_json(&path)?,
             // Typed property sets (mitcad#496).
             Query::PropertySets(query) => self.property_sets_json(&query)?,
             Query::PropertyTypes => self.property_types_json(),
             Query::PropertySearch(query) => self.property_search_query_json(&query)?,
-            // Mount frames (mitcad#525).
-            Query::MountFrames(query) => self.mount_frames_json(&query)?,
-            Query::MountPreview(query) => self.mount_preview_json(*query)?,
-            // Pulleys (mitcad#562).
-            Query::PulleyValues(query) => self.pulley_values_json(&query)?,
-            // Printable bearings (mitcad#577).
-            Query::BearingValues(query) => self.bearing_values_json(&query)?,
-            Query::BearingSizes(query) => self.bearing_sizes_json(&query)?,
-            // Seats on shafts (mitcad#578).
-            Query::SeatFrame(query) => self.seat_frame_json(&query)?,
             // Print Analysis (mitcad#620).
             Query::PrintOverhangs(query) => self.print_overhangs_json(&query)?,
             Query::PrintThickness(query) => self.print_thickness_json(&query)?,
@@ -2883,32 +4446,14 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::PrintSettings(query) => self.print_settings_query(&query)?,
             Query::BuildVolume => self.build_volume_json(),
             Query::PrintLibrary(query) => self.print_library_query(&query),
-            // Placement by picked geometry, Gear Pair and Belt Drive (mitcad#656).
-            Query::PlaceFrame(query) => self.place_frame_json(&query)?,
-            Query::GearPair(query) => self.gear_pair_json(&query)?,
-            Query::BeltDrive(query) => self.belt_drive_json(&query)?,
-            Query::BeltCheck(query) => self.belt_check_json(&query)?,
             // Choosable materials and profiles where they live (mitcad#655).
             Query::LibraryItems(query) => self.library_items_query(&query)?,
-            // Measurement objects (mitcad#649).
-            Query::Measurements { measure_hidden } => self.annotations_json(measure_hidden),
-            // Annotations (mitcad#702).
-            Query::Annotations { measure_hidden } => self.annotations_json(measure_hidden),
-            Query::GeometricCharacteristics => annotations::geometric_characteristics_json(),
-            Query::NextDatumLetter => {
-                json!({"letter": self.next_datum_letter().map_err(ApiError)?})
-            }
             // The parameters as CSV (mitcad#666).
-            Query::ParametersCsv => self.parameters_csv_json(),
+            Query::ParametersCsv(query) => self.parameters_csv_json(&query),
             Query::ParametersCsvPreview(query) => self.parameters_csv_preview_json(&query)?,
             // Purge volumes on filament changes (mitcad#705).
             Query::PurgeVolumes(query) => self.purge_volumes_query(&query)?,
             Query::PurgeDefaults(query) => purge_volumes::purge_defaults_query(&query)?,
-            // Drawings kept in the design (mitcad#707).
-            Query::Drawings => self.drawings_json(),
-            Query::Drawing(query) => self.drawing_json(&query)?,
-            Query::DrawingPick(query) => self.drawing_pick_json(&query)?,
-            Query::DrawingTemplates(query) => self.drawing_templates_json(&query),
             // Copy of sketch geometry for a paste (mitcad#788).
             Query::SketchFragment(query) => self.sketch_fragment_json(&query)?,
             // Image references (mitcad#782).
@@ -2926,10 +4471,6 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             // A table as CSV (mitcad#804).
             Query::TableCsv(query) => self.table_csv_json(&query)?,
             Query::TableCsvPreview(query) => self.table_csv_preview_json(&query)?,
-            // Cut sheets (mitcad#853).
-            Query::CutSheet(query) => self.cut_sheet_json(&query)?,
-            // The height of the annotations' texts (mitcad#894).
-            Query::AnnotationTextHeight => self.annotation_text_height_json(),
             // Clearance holes and head recesses by screw size (mitcad#903).
             Query::HoleSizes(query) => hole_sizes::hole_sizes_json(&query)?,
             // A Fillet's or Chamfer's picked edges kept with its result
@@ -2953,30 +4494,32 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             // The fields of a newer MitCad's design that were not read
             // (mitcad#1132).
             Query::UnknownFields { path } => unknown_fields_json(self, path.as_deref()),
-            // Dimension spacing (mitcad#1173).
-            Query::DrawingSnap(query) => self.drawing_snap_json(&query)?,
             // Print plates (mitcad#1050).
-            Query::PrintPlates => self.print_plates_query(),
+            Query::PrintPlates(query) => self.print_plates_query(&query),
             Query::PlateLayout(query) => self.plate_layout_query(&query)?,
             // Material properties, the dataset and files (mitcad#1213).
             Query::MaterialUnits(query) => self.material_units_json(&query)?,
-            Query::MaterialDataset(query) => materials::material_dataset_json(&query),
+            Query::MaterialDataset(query) => materials::material_dataset_json(&query)?,
             Query::ExportMaterials(query) => self.export_materials_json(&query)?,
             Query::FileStructure { path } => {
                 // And whether import_file wraps it in a component by
                 // default (mitcad#1629), and whether the design has content
                 // (a design file of another format comes in as a component
                 // or as a new design, the app's Where to Import, mitcad#1894).
+                // And whether a STEP file has annotations as data, which
+                // import_file brings in (mitcad#7236).
+                let contents = mitcad_model::exchange::step_contents(&path)?;
                 json!({
-                    "assembly": mitcad_model::exchange::file_has_assembly(&path)?,
+                    "assembly": contents.assembly,
+                    "annotations": contents.annotations,
                     "wrap": self.import_wraps_by_default(&path),
                     "content": self.has_content(),
                 })
             }
-            // A sheet's visible corners (mitcad#1338).
-            Query::DrawingCorners(query) => self.drawing_corners_json(&query)?,
             // Linked designs' files that changed (mitcad#1416).
-            Query::Links { base } => components::links_json(self, base.as_deref()),
+            Query::Links { base, since } => {
+                components::links_json(self, base.as_deref(), since.as_deref())
+            }
             Query::FeatureCurves => feature_curves::feature_curves_json(self),
             // The closed loop of a sketch curve (mitcad#1541).
             Query::SketchLoop(query) => sketch_loop::sketch_loop_json(self, &query)?,
@@ -3008,20 +4551,6 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::FlexHang => flex_hang::query_json(self),
             // The direction of gravity and the Flex item that hangs (mitcad#1713).
             Query::Gravity => gravity::gravity_json(self),
-            // CAM (mitcad#1013).
-            Query::CamSetups => self.cam_setups_json(),
-            Query::CamSetupWork(query) => cam::setup_work(self, query)?,
-            Query::CamOperations(query) => cam::operations(self, &query)?,
-            Query::CamToolpaths(query) => cam::toolpaths(self, &query)?,
-            Query::CamPost(query) => cam::post(self, &query)?,
-            Query::CamPointsPath(query) => cam::points_path(self, &query)?,
-            Query::CamMachines => self.cam_machines_json(),
-            Query::CamDialects => cam::dialects(self),
-            Query::CamLibrary(query) => cam::library_json(self, &query),
-            // The stock simulation (mitcad#1013, phase 3).
-            Query::CamSimulate(query) => cam::simulate(self, query)?,
-            Query::CamTimeline(query) => cam::timeline(self, &query)?,
-            Query::CamPlayback(query) => self.cam_playback_json(&query)?,
             // The design at values of a parameter, on a copy (mitcad#1730).
             Query::ParameterRange(query) => parameter_range::query(self, &query)?,
             // Whether a link to a file would be followed (mitcad#1719).
@@ -3069,11 +4598,13 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
                 component,
                 path,
                 base,
+                rows_only,
             } => components::link_parts_json(
                 self,
                 component.as_deref(),
                 path.as_deref(),
                 base.as_deref(),
+                rows_only,
             )?,
             // Boundary Fill's closed regions (mitcad#2149).
             Query::BoundaryRegions(query) => boundary_regions::query(self, &query)?,
@@ -3081,6 +4612,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::ParameterGroups(_) => parameter_groups::groups_json(self),
             // Draft Analysis (mitcad#2166).
             Query::DraftAnalysis(query) => self.draft_analysis_json(&query)?,
+            // The Silhouette Curve it starts (mitcad#8108).
+            Query::DraftSilhouette(query) => draft_silhouette::query(self, query),
             // Selection sets (mitcad#2192).
             Query::SelectionSets => selection_sets::sets_json(self),
             Query::NamedFaces { body } => named_faces::named_faces_json(self, body),
@@ -3098,23 +4631,8 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::Decals => self.decals_json(),
             Query::DecalImage { name } => self.decal_image_json(&name)?,
             Query::DecalOutline(query) => decals::outline_json(self, &query)?,
-            // End caps (mitcad#2243).
-            Query::BuildEndCaps(query) => self.build_end_caps_json(&query)?,
-            // Exploded views (mitcad#2113).
-            Query::ExplodeViews => explode::views_json(self),
-            Query::ExplodeView(query) => explode::view_json(self, &query)?,
-            // The drawing book (mitcad#2448).
-            Query::DrawingBook { base } => drawing_book::book_json(self, base.as_deref()),
-            Query::DrawingBookSheets(query) => drawing_book::sheets_json(self, &query)?,
             // A point cloud's alignment (mitcad#2516).
             Query::PointCloudAlignment(fields) => point_clouds::alignment_json(self, &fields)?,
-            // A lathe tool's insert and holder (mitcad#2502).
-            Query::CamToolShape(query) => cam::tool_shape(self, &query)?,
-            Query::CamHolders(query) => cam::holders(self, &query)?,
-            Query::CamHolderFromBody(query) => {
-                self.cam_holder_from_body_json(query.body, query.deviation)?
-            }
-            Query::CamToolBodies(query) => self.cam_tool_bodies_json(&query.setup)?,
             // Minimum Radius (mitcad#2518).
             Query::MinRadiusAnalysis(query) => self.min_radius_analysis_json(&query)?,
             // Construction sets (mitcad#2514).
@@ -3129,15 +4647,10 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::SurfaceDeviation(query) => surface_inspection::query(self, *query)?,
             // Curvature combs (mitcad#2520).
             Query::CurvatureComb(query) => curvature_comb::query(self, &query)?,
-            // A cut sheet's cutting paths (mitcad#2553).
-            Query::CutSheetCutting(query) => cut_sheets::cutting::cutting_query(self, &query)?,
-            // Gear Drive (mitcad#2608).
-            Query::GearDriveValues(query) => gear_drives::values_query(&query),
-            Query::GearDrive(query) => gear_drives::drive_query(self, &query)?,
             // The design's form (mitcad#2691).
             Query::Form(query) => parameter_forms::query(self, &query)?,
             // The installed component libraries (mitcad#2691).
-            Query::InstalledLibraries => libraries::installed_libraries_json(self)?,
+            Query::InstalledLibraries(query) => libraries::installed_libraries_json(self, &query)?,
             // Accessibility Analysis (mitcad#2638).
             Query::AccessibilityAnalysis(query) => self.accessibility_analysis_json(&query)?,
             // Thickness Analysis (mitcad#2639).
@@ -3146,47 +4659,20 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::MidsurfacePatches(query) => midsurface::patches_json(self, &query)?,
             // Welds (mitcad#2644).
             Query::Welds => welds::welds_json(self),
-            // A CAM operation's Auto Bottom (mitcad#2792).
-            Query::CamAutoBottom(query) => cam::auto_bottom(self, query)?,
-
             // A linked circuit board's options (mitcad#2648).
             Query::BoardOptions(query) => boards::options_query(self, &query)?,
-            // Turn Threading's panel (mitcad#2782).
-            Query::CamThreadStandard(query) => threads::cam_thread_standard_json(&query)?,
-            Query::CamTurnFace(query) => cam::turn_face(self, &query)?,
-            // A CAM operation panel's Auto values (mitcad#2813).
-            Query::CamOperationAuto(query) => cam::operation_auto(self, query)?,
-            // Save as My Post's start (mitcad#2838).
-            Query::CamMyPostTemplate(query) => cam::my_post_template(self, &query)?,
             // Trace Image's preview (mitcad#2674).
             Query::ImageReferenceTrace(query) => self.image_trace_preview_json(&query)?,
-            // Machines and Tools…' libraries and tool tables (mitcad#2839).
-            Query::CamLibraryMachine(query) => cam::library_machine(self, &query)?,
-            Query::CamToolUses(query) => cam::tool_uses(self, &query),
-            Query::CamToolLibraries(query) => cam::tool_libraries(self, &query),
-            Query::CamCribChanges(query) => cam::crib_changes(self, &query)?,
-            Query::CamCribGroups(query) => cam::crib_groups(self, &query)?,
-            Query::CamDesignToolChanges(query) => cam::design_tool_changes(self, &query)?,
-            Query::CamCuttingCalculate(query) => cam::cutting_calculate(self, &query)?,
-            Query::CamToolsRead(query) => cam::tools_read(self, &query)?,
-            Query::CamToolsPlace(query) => cam::tools_place(self, query),
-            Query::CamToolsExport(query) => cam::tools_export(self, &query)?,
             // Purchased items of a design (mitcad#2913).
             Query::PurchasedItems { component } => {
                 purchased_items::items_json(self, component.as_deref())?
             }
-            // A Contour's outlines and their arrows (mitcad#3018).
-            Query::CamContourOutlines(query) => cam::contour_outlines(self, query)?,
-            // A contour's Select Chain (mitcad#3013).
-            Query::CamEdgeChain(query) => cam::edge_chain(self, &query)?,
             // A Kerf Cuts feature's layout (mitcad/Mitcad#964).
             Query::KerfCuts(query) => kerf_cuts::kerf_cuts_json(self, &query)?,
             // A sketch curve's ends in space (mitcad#3116).
             Query::SketchCurveEnds(query) => {
                 sketch_curve_ends::sketch_curve_ends_json(self, &query)?
             }
-            // Section hatching per body (mitcad#3135).
-            Query::DrawingHatch(query) => self.drawing_hatch_json(&query)?,
             // Show Surrounding Bodies' bodies (mitcad#3114).
             Query::SurroundingBodies(query) => surrounding::surrounding_json(self, &query)?,
             // Shipped bend tables and a table's CSV text (mitcad#3122).
@@ -3247,20 +4733,28 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             }
             // What Save as Single Body would take (mitcad#3421).
             Query::SaveAsSingleBody(query) => single_body::plan(self, &query)?,
-            // Drawing sheet items for the clipboard (mitcad#3651).
-            Query::CopyDrawingItems(query) => drawings::copy_items_json(self, &query)?,
-            // The linked drawings' views to place (mitcad#3661).
-            Query::LinkedDrawingViews { base } => {
-                drawing_linked::sources_json(self, base.as_deref())
-            }
             // Re-attach's proposal (mitcad#3643).
             Query::ReattachProposal { pick } => json!({ "pick": self.reattach_proposal(&pick) }),
             // Update Link's preview (mitcad#3643).
             Query::LinkUpdatePreview { component, base } => {
                 components::link_update_preview_json(self, component.as_deref(), base.as_deref())?
             }
-            // The nests (mitcad#3362).
-            Query::CamNests => self.cam_nests_json(),
+            // Links whose file is not there (mitcad#7826).
+            Query::MissingLinks { base, used_by } => {
+                components::missing_links_json(self, base.as_deref(), used_by)
+            }
+            Query::LinkPathCheck {
+                component,
+                path,
+                base,
+                design,
+            } => components::link_path_check_json(
+                self,
+                &component,
+                &path,
+                base.as_deref(),
+                design.as_deref(),
+            )?,
             // The saved Positions (mitcad#3395).
             Query::AssemblyPositions => assembly_positions::positions_json(self),
             // What Discard History would do (mitcad#3720).
@@ -3275,6 +4769,90 @@ impl<K: Kernel> DocumentApi<K> for Document<K> {
             Query::BodyTimeline(query) => body_clone::timeline(self, &query)?,
             // A face's control net.
             Query::SurfacePoles(query) => surface_poles::query(self, &query)?,
+            // Bodies copied for a paste (mitcad#4094).
+            Query::CopyBodies(query) => body_paste::copy(self, &query)?,
+            // Components copied with their history (mitcad#8101).
+            Query::CopyComponents(query) => body_paste::copy_components(self, &query)?,
+            // Thread libraries of one's own (mitcad#4520).
+            Query::ThreadLibrary(query) => thread_library::library_json(self, &query),
+            Query::ThreadLibraryImport(query) => thread_library::import_json(self, &query)?,
+            // A project's design policy (mitcad#4973).
+            Query::ProjectPolicy => project_policy::query(self),
+            // Optimize Design (mitcad#5143).
+            Query::UnusedResources => unused_resources::query(self),
+            // The window's movement level (mitcad#5279).
+            Query::MovementLevel => movement_levels::query(self),
+            // Display States (mitcad#5530).
+            Query::DisplayStates => display_states::query(self),
+            // Dependencies of a design object (mitcad#5752).
+            Query::Dependencies(query) => dependencies::dependencies_json(self, &query)?,
+            // The faces of a feature (mitcad#5754).
+            Query::FeatureFaces { uid } => feature_appearances::faces_json(self, uid)?,
+            // A body's relief in the 3D print (mitcad#6169).
+            Query::PrintAppearance(query) => print_appearances::query_json(self, *query)?,
+            Query::SketchCurves { uid } => sketch_curves::sketch_curves_json(self, uid)?,
+            // Where a drag of a joint's offset snaps (mitcad#5789).
+            Query::JointOffsetSnaps(query) => self.joint_offset_snaps_json(*query)?,
+            // A joint of two threaded ends (mitcad#6756).
+            Query::JointGap(query) => self.joint_gap_json(*query)?,
+            // Recognize Threads (mitcad#5749).
+            Query::RecognizeThreads(query) => thread_recognition::query(self, &query)?,
+            // Design Instructions for AI assistants (mitcad#5776).
+            Query::DesignInstructions => design_instructions::query(self),
+            Query::AgentInstructions => design_instructions::agent_query(self),
+            // Where a sketch lies, without its geometry (mitcad#5910).
+            Query::SketchPlaneDef { uid } => sketch_plane_def::sketch_plane_def_json(self, uid)?,
+            // Mass property overrides (mitcad#5822).
+            Query::MassOverrides => mass_overrides::overrides_json(self),
+            // The rows a refused change would move off (mitcad#5818).
+            Query::ConstraintQuestion => constraint_questions::query(self),
+            // Mass property values still being typed (mitcad#6172).
+            Query::CheckMassProperties(query) => mass_overrides::check_json(&query)?,
+            // Surface Type Analysis (mitcad#5960).
+            Query::SurfaceTypeAnalysis(query) => self.surface_type_analysis_json(&query)?,
+            // My Part Numbers (mitcad#6168).
+            Query::MyPartNumbers(query) => part_numbers::list_json(self, &query)?,
+            // The sizes of a shaft's or a bore's groove (mitcad#6397).
+            Query::ShaftGrooveSizes(query) => shaft_grooves::shaft_groove_sizes_json(self, &query)?,
+            // A Bend Board feature's bends and hinges.
+            Query::BendBoard(query) => bend_board::bend_board_json(self, &query)?,
+            Query::BoardStates(_) => board_switch::board_states_json(self),
+            // A sheet part's folding (mitcad#6759).
+            Query::SheetFolding(query) => self.sheet_folding_json(&query)?,
+            // A panel's name field (mitcad#6699).
+            Query::DefaultFeatureName(query) => default_feature_name::answer(self, &query)?,
+            // Sheet rules kept in libraries (mitcad#6984).
+            Query::SheetRulesLibrary(query) => sheet_rules_library::library_json(self, &query),
+            Query::SheetRulesLibraryImport(query) => {
+                sheet_rules_library::import_json(self, &query)?
+            }
+            // One position of a motion (mitcad#7238).
+            Query::MotionPose(query) => interference_motion::motion_pose(self, &query)?,
+            // A custom thread's calculated profile (mitcad#7288).
+            Query::ThreadProfile(query) => threads::thread_profile_json(&query)?,
+            // A tolerance stack (mitcad#7237).
+            Query::ToleranceStack(query) => tolerance_stack::tolerance_stack_json(self, &query)?,
+            // Manufacturing Check (mitcad#7292).
+            Query::ManufacturingCheck(query) => self.manufacturing_check_json(&query)?,
+            // A Delete of several features, before it runs (mitcad#7409).
+            Query::DeletePlan(query) => delete_plan::answer(self, &query)?,
+            // A Delete of several things of several kinds, before it runs,
+            // and the Build operations (mitcad#7845).
+            Query::DeleteSetPlan(query) => delete_set::plan(self, &query)?,
+            Query::BuildOperations(query) => delete_set::operations(self, &query)?,
+            // A 3D sketch's loops out of its sketch plane (mitcad#7383).
+            Query::SpatialProfiles(query) => spatial_profiles::spatial_profiles_json(self, &query)?,
+            // The subjects' (`parts/`).
+            query @ parts::assembly_queries!() => {
+                parts::QueryTable::of().assembly().answer(self, query)?
+            }
+            query @ parts::cam_queries!() => parts::QueryTable::of().cam().answer(self, query)?,
+            query @ parts::drawing_queries!() => {
+                parts::QueryTable::of().drawing().answer(self, query)?
+            }
+            query @ parts::simulation_queries!() => {
+                parts::QueryTable::of().simulation().answer(self, query)?
+            }
         };
         // A result with `warnings` lists them as `notices` too (mitcad#1040).
         notice::add_notices(&mut result);
@@ -3293,7 +4871,7 @@ pub(crate) trait DocumentCrateOps<K: Kernel> {
 
 impl<K: Kernel> DocumentCrateOps<K> for Document<K> {
     fn run_command(&mut self, value: Value) -> Result<Value, ApiError> {
-        self.with_policy_checks(|doc| doc.run_checked_command(value))
+        parts::CommandTable::of().run(self, value)
     }
 }
 
@@ -3374,10 +4952,20 @@ trait DocumentLocal<K: Kernel> {
 
 impl<K: Kernel> DocumentLocal<K> for Document<K> {
     fn run_checked_command(&mut self, value: Value) -> Result<Value, ApiError> {
+        // The user's Continue after the question about assembly constraints
+        // (mitcad#5818): the change asked about runs as itself, with its own
+        // checks and report, not inside another command's.
+        if value.get("cmd").and_then(Value::as_str) == Some("break_constraints") {
+            return constraint_questions::run(self, parse(value, "command")?);
+        }
         // A Flex definition's nodes picked in other components
         // (mitcad#1713, `flex.rs`).
         let mut value = value;
         flex::place_definition(self, &mut value, false)?;
+        // A thread's or a tapped hole's library size (mitcad#4520).
+        thread_library::choose_in_definition(self, &mut value)?;
+        // Sheet rules chosen from a library (mitcad#6984).
+        sheet_rules_library::choose_in_definition(self, &mut value)?;
         // The family that runs the command (`dispatch.rs`); the document's
         // own commands take every other name.
         let families = Self::command_families();
@@ -3386,13 +4974,24 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             .and_then(Value::as_str)
             .and_then(|cmd| families.iter().find(|family| family.runs(cmd)));
         self.run_checked_action(value, |doc, value| {
-            if let Some(rules) = inline_face_rules(&value) {
+            // The drawings' offsets between views held after the command,
+            // in its own undo step (mitcad#5816).
+            let links = view_links::LinksBefore::of(doc, value.get("cmd").and_then(Value::as_str));
+            // And the pages of the assembly instructions (mitcad#7285).
+            let pages = assembly_instructions::PagesBefore::of(
+                doc,
+                value.get("cmd").and_then(Value::as_str),
+            );
+            let mut result = if let Some(rules) = inline_face_rules(&value) {
                 doc.add_face_with_rules_command(rules, &value)
             } else if let Some(family) = family {
                 (family.run)(doc, value)
             } else {
                 doc.run_document_command(parse(value, "command")?)
-            }
+            }?;
+            pages.hold(doc, &mut result);
+            links.hold(doc);
+            Ok(result)
         })
     }
 
@@ -3416,17 +5015,35 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         // What the explode views move, to say what a deletion takes out of
         // them (mitcad#2113).
         let exploded = explode::ExplodeBefore::of(self, cmd);
-        let mut result = action(self, value)?;
-        exploded.warn(self, &mut result);
-        if let Some(content) = &content {
-            hidden_parents::show_new_content(self, &mut result, content)?;
-        }
+        // The lines of designs linked with their options read again are
+        // this command's only (mitcad#4253): none left by an earlier call.
+        self.take_link_messages();
+        // A body a modelling command makes as the only body of a named
+        // component takes the component's name (mitcad#5791); a command
+        // run within another follows the outer one.
+        let mut result = hidden_parents::with_content_shown(
+            self,
+            content,
+            |doc| {
+                let mut result =
+                    doc.naming_bodies_after_components(adds || edits, |doc| action(doc, value))?;
+                exploded.warn(doc, &mut result);
+                Ok(result)
+            },
+            hidden_parents::show_new_content,
+        )?;
+        // What Edit Options or the refresh after a parameter edit lost in
+        // a design linked with its components and options, in the words
+        // Update Link gives for the same change (mitcad#4253), and what
+        // failed in the source of a placed part (mitcad#7658).
+        let link_messages = self.take_link_messages();
         add_new_warnings(
             self,
             &mut result,
             &warned,
             target.filter(|_| edits),
             adds || edits,
+            &link_messages,
         );
         let stats = self.stats();
         let recomputed = self.recompute_count() != recomputes;
@@ -3459,8 +5076,11 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         if !failed.is_empty() {
             result["failed_features"] = json!(failed);
         }
+        if !link_messages.is_empty() {
+            result["link_messages"] = json!(link_messages);
+        }
         // Its notices (mitcad#1040): a result's `warnings` are warnings;
-        // the key stays beside them for one release (`commands.md`).
+        // the key stays beside them for one release (`reference/README.md`).
         notice::add_notices(&mut result);
         Ok(result)
     }
@@ -3486,12 +5106,62 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 shared,
                 uid,
                 pieces,
+                display_size,
+                display_offset,
+                screen_size,
+                placement_sketch,
+                name_by_kind,
             } => {
                 let component = component
                     .as_deref()
                     .map(|c| self.component_ref(c))
                     .transpose()?;
                 let requested = component.unwrap_or(self.active_component());
+                // A Joint or a Motion Link named after its type
+                // (mitcad#5485).
+                let name = match name {
+                    None if name_by_kind => self.kind_name(&def),
+                    name => name,
+                };
+                // How it is drawn, in the same undo step (mitcad#4634):
+                // checked before anything is added.
+                let display = DisplayOptions {
+                    size: display_size.map(Some),
+                    offset: display_offset.map(Some),
+                    screen: screen_size.then_some(true),
+                };
+                display.check(self, &def)?;
+                let start_depth = self.undo_depth();
+                // A hole with its placement sketch (mitcad#4777): both at
+                // the marker, the sketch first, one undo step.
+                if !placement_sketch.is_empty() {
+                    if uid.is_some() || after.is_some() || index.is_some() || fit_faces {
+                        return Err(ApiError(
+                            "a hole with its placement sketch is added at the marker: no uid, \
+                             after, index or fit_faces"
+                                .to_owned(),
+                        ));
+                    }
+                    self.check_two_side_distances(&def, None)?;
+                    let (added, sketch) = self.add_hole_with_sketch(
+                        &def,
+                        name.as_deref(),
+                        component,
+                        &placement_sketch,
+                    )?;
+                    let mut reply = json!({"uid": added.uid, "name": added.name,
+                                           "parameters": names(&added.parameters),
+                                           "sketch": sketch});
+                    let warnings = self.warnings(added.uid);
+                    if !warnings.is_empty() {
+                        reply["warnings"] = json!(warnings);
+                    }
+                    add_remark_notices(
+                        &mut reply,
+                        &remark_notices(self.remarks(added.uid), added.uid),
+                    );
+                    return Ok(reply);
+                }
                 // The pieces' memory names the feature's bodies by its uid
                 // (mitcad#2268).
                 if pieces.is_some() && uid.is_none() {
@@ -3533,6 +5203,7 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                             None => doc.add_feature_to(&def, name.as_deref(), component),
                         })
                     })?;
+                    display.keep(self, start_depth, added.uid)?;
                     let mut reply = json!({"uid": added.uid, "name": added.name,
                                            "parameters": names(&added.parameters)});
                     let warnings = self.warnings(added.uid);
@@ -3543,10 +5214,8 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                         &mut reply,
                         &remark_notices(self.remarks(added.uid), added.uid),
                     );
-                    if let Some(made) = self.assembly().created_by(added.uid) {
-                        let what = format!("{}'s new component", added.name);
-                        self.note_placed_beside(&mut reply, requested, made, &what);
-                    }
+                    self.note_made_beside(&mut reply, requested, added.uid, &added.name, &[]);
+                    made_areas::add_to(&mut reply, self, &self.made_areas(added.uid));
                     return Ok(reply);
                 }
                 // At a timeline position (mitcad#403).
@@ -3585,6 +5254,7 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     }
                     None => self.add_feature_to(&def, name.as_deref(), component)?,
                 };
+                display.keep(self, start_depth, added.uid)?;
                 let mut reply = json!({"uid": added.uid, "name": added.name,
                                        "parameters": names(&added.parameters)});
                 if let Some((fits, left)) = fitted {
@@ -3606,15 +5276,38 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     &remark_notices(self.remarks(added.uid), added.uid),
                 );
                 // A new component placed beside a part (mitcad#292).
-                if let Some(made) = self.assembly().created_by(added.uid) {
-                    let what = format!("{}'s new component", added.name);
-                    self.note_placed_beside(&mut reply, requested, made, &what);
-                }
+                self.note_made_beside(&mut reply, requested, added.uid, &added.name, &[]);
+                // What New Bodies and New Components made of each area
+                // (mitcad#7513).
+                made_areas::add_to(&mut reply, self, &self.made_areas(added.uid));
                 reply
             }
-            Command::EditFeature { uid, def } => {
-                let before = self.assembly().created_by(uid);
+            Command::EditFeature {
+                uid,
+                def,
+                display_size,
+                display_offset,
+                screen_size,
+                follow_kind,
+                name,
+            } => {
+                let before: Vec<mitcad_model::ComponentUid> =
+                    self.assembly().all_created_by(uid).collect();
                 self.check_two_side_distances(&def, Some(uid))?;
+                // How it is drawn, in the same undo step (mitcad#4634):
+                // checked before anything changes.
+                let display = DisplayOptions {
+                    size: display_size,
+                    offset: display_offset.or_else(|| turned_offset(self, uid, &def)),
+                    screen: screen_size,
+                };
+                display.check(self, &def)?;
+                if let Some(size) = display_size {
+                    self.check_datum_display_size(uid, size)?;
+                }
+                if let Some(offset) = display_offset {
+                    self.check_datum_display_offset(uid, offset)?;
+                }
                 let member =
                     self.feature(uid)
                         .filter(|entry| {
@@ -3630,12 +5323,20 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                                 )
                         })
                         .map(|entry| entry.component);
+                let source_of = |doc: &Self| match doc.feature(uid).map(|e| &e.def) {
+                    Some(FeatureDef::DerivedPart(part)) => Some(part.source),
+                    _ => None,
+                };
+                let made_from = member.and_then(|_| source_of(self));
                 let depth = self.undo_depth();
-                let (created, kept) = self.edit_feature_keeping(uid, &def)?;
+                // Renamed after a new type when asked (mitcad#5485).
+                let (created, kept) =
+                    self.edit_feature_naming(uid, &def, follow_kind, name.as_deref())?;
                 let stale_joints = member.and_then(|component| {
                     mitcad_model_build::EditBuild::refresh_build_joints(self, component, depth)
                         .err()
                 });
+                display.keep(self, depth, uid)?;
                 let mut reply = json!({"parameters": names(&created)});
                 // Own parameters kept as user parameters (mitcad#1536), as
                 // `sketch.set_dimension` reports a dimension's.
@@ -3649,6 +5350,16 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     reply["notes"] = json!(notes);
                 }
                 let mut warnings = self.warnings(uid).to_vec();
+                // A Build part's source changed here (mitcad#7465): its
+                // lists go by it, but nothing else of the part follows.
+                if made_from.is_some() && made_from != source_of(self) {
+                    warnings.push(
+                        "the Build part is made from another library part now, but its joints and \
+                         lengths, and what is placed on it, stay as they were for the old one: \
+                         change a placed part with build_edit and `part`, which carries them over"
+                            .to_owned(),
+                    );
+                }
                 if let Some(error) = stale_joints {
                     warnings.push(format!("the feature was edited, but its BUILD joints could not be refreshed: {error}"));
                 }
@@ -3658,12 +5369,10 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 // What its panel pointed out (mitcad#1914): information.
                 add_remark_notices(&mut reply, &remark_notices(self.remarks(uid), uid));
                 // A new component the edit made, placed beside a part (mitcad#292).
-                if let (None, Some(made), Some(entry)) =
-                    (before, self.assembly().created_by(uid), self.feature(uid))
-                {
-                    let what = format!("{}'s new component", entry.name);
-                    self.note_placed_beside(&mut reply, entry.component, made, &what);
+                if let Some(entry) = self.feature(uid) {
+                    self.note_made_beside(&mut reply, entry.component, uid, &entry.name, &before);
                 }
+                made_areas::add_to(&mut reply, self, &self.made_areas(uid));
                 reply
             }
             Command::DeleteFeature { uid, dependents } => {
@@ -3712,11 +5421,15 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     json!({})
                 }
             },
-            Command::ReorderFeature { uid, index } => {
+            Command::ReorderFeature {
+                uid,
+                index,
+                entries,
+            } => {
                 // Positions are those of the timeline the user sees, which
                 // leaves out the assembly around a design edited in place
                 // (mitcad#2353), as the marker's and an insert's.
-                self.move_feature(uid, index + self.in_place_leading())?;
+                self.move_feature_among_entries(uid, index + self.in_place_leading(), entries)?;
                 json!({})
             }
             Command::RenameFeature { uid, name } => {
@@ -3747,10 +5460,26 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             Command::SetMarker {
                 position,
                 temporary,
+                hold_results,
+                hold_placements,
+                entries,
             } => {
                 let position = position + self.in_place_leading();
-                if temporary {
+                if let Some(entries) = entries {
+                    if temporary || hold_results || hold_placements {
+                        return Err(ApiError(
+                            "`entries` places the marker for good: leave out `temporary`, \
+                             `hold_results` and `hold_placements`"
+                                .to_owned(),
+                        ));
+                    }
+                    self.set_marker_among_entries(position, entries)?;
+                } else if temporary {
                     self.set_temporary_marker(position)?;
+                } else if hold_placements {
+                    self.set_marker_holding_placements(position)?;
+                } else if hold_results {
+                    self.set_marker_holding(position)?;
                 } else {
                     self.set_marker(position)?;
                 }
@@ -3868,189 +5597,31 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 formula,
                 reset,
                 per_occurrence,
-            } => {
-                let unit = unit.as_deref().map(parse_unit).transpose()?;
-                let mut changed = Vec::new();
-                // Its form properties (mitcad#2691): a formula set without
-                // an expression becomes the expression.
-                let form = parameter_forms::FormInput {
-                    published,
-                    favorite,
-                    label,
-                    help,
-                    widget,
-                    value_labels,
-                    value_pictures,
-                    visible_when,
-                    formula,
-                    reset,
-                    per_occurrence,
-                }
-                .edit(value.is_some() || expression.is_some())?;
-                // Every part of the command is one undo step, named as its
-                // first part.
-                let depth = self.undo_depth();
-                let limits = limits::LimitInput {
-                    min,
-                    max,
-                    step,
-                    strict,
-                    values,
-                    value_type,
-                };
-                // The cascade of configuration rules runs on a value change
-                // (mitcad#799); a comment or a favourite moves nothing.
-                let edits_value =
-                    limits.is_given() || value.is_some() || expression.is_some() || unit.is_some();
-                if limits.is_given() {
-                    // With the expression and unit in one step (mitcad#665).
-                    let current = self
-                        .parameters()
-                        .find(&name)
-                        .and_then(|id| self.parameters().get(id))
-                        .map(|p| p.limits().clone())
-                        .ok_or_else(|| ApiError(format!("unknown parameter {name}")))?;
-                    let limits = limits.apply_to(current)?;
-                    let expression = match (value, expression) {
-                        (None, None) => None,
-                        (value, expression) => Some(match expression_of(value, expression)? {
-                            Expression::Number(value) => {
-                                let id = self.parameters().find(&name).expect("found above");
-                                let unit = unit.unwrap_or_else(|| {
-                                    self.parameters().get(id).expect("found").unit()
-                                });
-                                value_to_expression(value, unit)
-                            }
-                            Expression::Text(text) => text,
-                        }),
-                    };
-                    changed = self
-                        .set_parameter_limits(&name, limits, expression.as_deref(), unit)
-                        .map_err(|e| parameter_refusal(self.parameters().table(), e))?;
-                } else if value.is_some() || expression.is_some() || unit.is_some() {
-                    changed = if value.is_none() && expression.is_none() {
-                        // Only a new unit: the expression stays, so a value
-                        // in the same kind of unit is kept (`10 mm` in
-                        // centimetres is 1). A unit of another kind keeps
-                        // the number the table shows (mitcad#3183, GitHub
-                        // #1105): one literal in the old unit (`0.2 mm`)
-                        // becomes the bare number, read in the new unit
-                        // (0.2 for Number, 0.2 deg); a formula stays and
-                        // is refused if it does not fit the new unit. The
-                        // number kept must leave every other parameter's
-                        // value (and so every feature's) as it was.
-                        let (expression, rewritten) = self
-                            .parameters()
-                            .find(&name)
-                            .and_then(|id| self.parameters().get(id))
-                            .map(|p| {
-                                let shown = p.shown_expression();
-                                let other_kind = unit.is_some_and(|new| {
-                                    !new.is_text() && !p.is_text() && new.dims() != p.unit().dims()
-                                });
-                                if other_kind && shown != p.expression() {
-                                    (shown, true)
-                                } else {
-                                    (p.expression().to_owned(), false)
-                                }
-                            })
-                            .ok_or_else(|| ApiError(format!("unknown parameter {name}")))?;
-                        if rewritten
-                            && let Some(new) = unit
-                            && let Some(moved) = kept_number_moves(
-                                self.parameters().table(),
-                                &name,
-                                &expression,
-                                new,
-                            )
-                        {
-                            let shown = if new.is_unitless() {
-                                "Number".to_owned()
-                            } else {
-                                new.to_string()
-                            };
-                            return Err(ApiError(format!(
-                                "{name} cannot change to {shown}: {moved}"
-                            )));
-                        }
-                        self.set_parameter_expression(&name, &expression, unit)
-                            .map_err(|e| parameter_refusal(self.parameters().table(), e))?
-                    } else {
-                        match expression_of(value, expression)? {
-                            // From the table's change set: a text parameter's
-                            // value is always 0 (mitcad#758).
-                            Expression::Number(value) if unit.is_none() => self
-                                .set_parameter_value(&name, value)
-                                .map_err(|e| parameter_refusal(self.parameters().table(), e))?,
-                            Expression::Number(value) => {
-                                let unit = unit.expect("checked");
-                                let text = value_to_expression(value, unit);
-                                self.set_parameter_expression(&name, &text, Some(unit))
-                                    .map_err(|e| parameter_refusal(self.parameters().table(), e))?
-                            }
-                            Expression::Text(text) => self
-                                .set_parameter_expression(&name, &text, unit)
-                                .map_err(|e| parameter_refusal(self.parameters().table(), e))?,
-                        }
-                    };
-                }
-                let mut moves = if edits_value {
-                    self.configuration_moves().to_vec()
-                } else {
-                    Vec::new()
-                };
-                // The label of the command's first undo step.
-                let mut first: Option<String> = None;
-                let note = |doc: &Self, first: &mut Option<String>| {
-                    if first.is_none() && doc.undo_depth() > depth {
-                        *first = doc.undo_label().map(str::to_owned);
-                    }
-                };
-                note(self, &mut first);
-                if let Some(comment) = comment {
-                    self.set_parameter_comment(&name, &comment)?;
-                    note(self, &mut first);
-                }
-                // Its group (mitcad#2180, `parameter_groups.rs`), before
-                // its form properties, which may follow the group's.
-                if let Some(group) = group {
-                    self.set_parameters_group(std::slice::from_ref(&name), &group)?;
-                    note(self, &mut first);
-                }
-                // Published (`favorite`), the form properties and a formula
-                // back as the expression (mitcad#2691).
-                if !form.is_empty() {
-                    let reset = self
-                        .set_parameter_form(&name, &form)
-                        .map_err(|e| parameter_refusal(self.parameters().table(), e))?;
-                    if form.use_formula {
-                        moves.extend(self.configuration_moves().iter().cloned());
-                    }
-                    for name in reset {
-                        if !changed.contains(&name) {
-                            changed.push(name);
-                        }
-                    }
-                }
-                if self.undo_depth() > depth + 1 {
-                    let label = first.unwrap_or_default();
-                    self.merge_undo(depth, &label);
-                }
-                let mut answer = json!({"changed": changed});
-                if !moves.is_empty() {
-                    // The moved options changed too.
-                    for m in &moves {
-                        if !changed.contains(&m.option) {
-                            changed.push(m.option.clone());
-                        }
-                    }
-                    answer = json!({
-                        "changed": changed,
-                        "moves": configurations::moves_json(&moves),
-                    });
-                }
-                answer
-            }
+            } => self.set_parameter_command(set_parameter::ParameterChange {
+                name,
+                value,
+                expression,
+                unit,
+                comment,
+                favorite,
+                min,
+                max,
+                step,
+                strict,
+                values,
+                group,
+                value_type,
+                published,
+                label,
+                help,
+                widget,
+                value_labels,
+                value_pictures,
+                visible_when,
+                formula,
+                reset,
+                per_occurrence,
+            })?,
             Command::SetUnits {
                 length,
                 sketch_length_decimals,
@@ -4093,7 +5664,11 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 json!({})
             }
             // A cancelled computation (P7) rejects these too.
-            Command::Undo => json!({"label": self.try_undo()?}),
+            Command::Undo { keep_redo } => json!({"label": if keep_redo.unwrap_or(true) {
+                self.try_undo()?
+            } else {
+                self.try_undo_dropping()?
+            }}),
             Command::Redo => json!({"label": self.try_redo()?}),
             Command::Recompute { all } => {
                 // Recompute All: one undo step when what it measured
@@ -4230,12 +5805,30 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 faces,
                 appearance,
                 expression,
+                filament_material,
             } => {
+                // The faces' filament material (mitcad#5758).
+                let material = match &filament_material {
+                    None => mitcad_model::FaceMaterial::Keep,
+                    Some(Value::Null) => mitcad_model::FaceMaterial::Clear,
+                    Some(Value::String(id)) => mitcad_model::FaceMaterial::Set(id.as_str()),
+                    Some(_) => {
+                        return Err(ApiError(
+                            "`filament_material` must be a material id or null".to_owned(),
+                        ));
+                    }
+                };
                 match (appearance, expression) {
                     (Some(_), Some(_)) => return Err(both("appearance")),
+                    (_, Some(_)) if filament_material.is_some() => {
+                        return Err(ApiError(
+                            "`filament_material` goes with `appearance`, not with `expression`"
+                                .to_owned(),
+                        ));
+                    }
                     (_, Some(expression)) => self.bind_face_appearance(uid, &faces, &expression)?,
                     (appearance, None) => {
-                        self.set_face_appearance(uid, &faces, appearance.as_deref())?
+                        self.set_face_appearance_with(uid, &faces, appearance.as_deref(), material)?
                     }
                 }
                 json!({})
@@ -4247,22 +5840,34 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             Command::ImportFile(command) => self.import_file_command(command)?,
             Command::Export(command) => self.export_command(command)?,
             Command::ExportSketch(command) => self.export_sketch_command(command)?,
-            Command::MergeUndo { depth, label } => {
+            Command::MergeUndo {
+                depth,
+                label,
+                sketch_steps,
+            } => {
                 if depth > self.undo_depth() {
                     return Err(ApiError(format!(
                         "undo depth {depth} is past the last step ({})",
                         self.undo_depth()
                     )));
                 }
-                self.merge_undo(depth, &label);
+                self.merge_undo_with(depth, &label, sketch_steps.unwrap_or(true));
                 json!({"undo_depth": self.undo_depth()})
             }
             Command::SetFeatureVisible { uid, visible } => {
                 self.set_feature_visible(uid, visible)?;
                 json!({})
             }
-            Command::SetDatumDisplaySize { uid, size } => {
-                self.set_datum_display_size(uid, size)?;
+            Command::SetDatumDisplaySize { uid, size, offset } => {
+                self.set_datum_display_size(uid, size, offset)?;
+                json!({})
+            }
+            Command::SetDatumDisplayOffset { uid, offset } => {
+                self.set_datum_display_offset(uid, offset)?;
+                json!({})
+            }
+            Command::SetDatumScreenSize { uid, on } => {
+                self.set_datum_screen_size(uid, on)?;
                 json!({})
             }
             Command::AcknowledgeWarnings { uids, acknowledged } => {
@@ -4279,6 +5884,7 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 orthographic_faces,
                 height,
                 replace,
+                display_state,
             } => {
                 let view = NamedView {
                     name,
@@ -4288,6 +5894,7 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     perspective,
                     orthographic_faces,
                     height,
+                    display_state: display_state.filter(|s| !s.trim().is_empty()),
                 };
                 json!({"name": self.add_named_view(view, replace)?})
             }
@@ -4342,8 +5949,8 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 json!({})
             }
             // The saved state (P8).
-            Command::MarkSaved => {
-                self.mark_saved();
+            Command::MarkSaved { names_replaced } => {
+                self.mark_opened(names_replaced);
                 json!({"revision": self.revision()})
             }
             // A release of the version history (mitcad#3548).
@@ -4379,6 +5986,9 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 self.delete_analysis(&name)?;
                 json!({})
             }
+            Command::DuplicateAnalysis { name, new_name } => {
+                json!({"name": self.duplicate_analysis(&name, new_name.as_deref())?})
+            }
             // Appearances kept in the document (mitcad#46).
             Command::CreateAppearance(change) => {
                 json!({"id": self.create_appearance(&change)?})
@@ -4397,7 +6007,12 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     .iter()
                     .map(|(body, face)| json!({"body": body, "face": face}))
                     .collect();
-                json!({"bodies": deleted.bodies, "faces": faces})
+                let mut result = json!({"bodies": deleted.bodies, "faces": faces});
+                // The features whose faces followed it (mitcad#5754).
+                if !deleted.features.is_empty() {
+                    result["features"] = json!(deleted.features);
+                }
+                result
             }
             // Render settings of the document (mitcad#47).
             Command::SetRenderSettings(change) => {
@@ -4442,8 +6057,33 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 x_axis,
                 reference_side,
                 shown,
+                face,
             } => {
-                self.set_flat_pattern(body, stationary, x_axis, reference_side, shown)?;
+                // A drawing's Flat Pattern views of the body turn to the
+                // other side with its Seen From: their details and
+                // annotations follow, in the same undo step (mitcad#4781).
+                let turned = match reference_side {
+                    Some(side) => self.seen_from_turns(body, side)?,
+                    None => Vec::new(),
+                };
+                // Another fixed panel turns and moves the blank in them:
+                // what they keep in their coordinates follows it
+                // (mitcad#4827).
+                let turned =
+                    self.fixed_panel_moves(body, stationary, x_axis, reference_side, turned)?;
+                if turned.is_empty() {
+                    self.set_flat_pattern(body, stationary, face, x_axis, reference_side, shown)?;
+                } else {
+                    self.as_one_step(|doc| {
+                        for (uid, drawing) in turned {
+                            // A drawing the design cannot change (a linked
+                            // component's) keeps its places.
+                            let _ = doc.set_drawing(uid, "Edit Flat Pattern".to_owned(), drawing);
+                        }
+                        let face = face.clone();
+                        doc.set_flat_pattern(body, stationary, face, x_axis, reference_side, shown)
+                    })?;
+                }
                 json!({})
             }
             Command::RemoveFlatPattern { body } => {
@@ -4465,8 +6105,44 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 origins,
                 construction,
                 sketches,
+                planes,
+                axes,
+                points,
+                curves,
+                planar_sketches,
+                sketches_3d,
+                surface_bodies,
+                mesh_bodies,
+                joints,
+                annotations,
+                occurrence,
             } => {
-                self.set_view_show(origins, construction, sketches)?;
+                use mitcad_model::ShowKind as K;
+                // In View › Show's order: a group before its kinds, so that
+                // `construction: false, planes: true` hides all but planes.
+                let changes: Vec<(K, bool)> = [
+                    (K::Origins, origins),
+                    (K::Construction, construction),
+                    (K::Planes, planes),
+                    (K::Axes, axes),
+                    (K::Points, points),
+                    (K::Curves, curves),
+                    (K::Sketches, sketches),
+                    (K::PlanarSketches, planar_sketches),
+                    (K::Sketches3d, sketches_3d),
+                    (K::SurfaceBodies, surface_bodies),
+                    (K::MeshBodies, mesh_bodies),
+                    (K::Joints, joints),
+                    (K::Annotations, annotations),
+                ]
+                .into_iter()
+                .filter_map(|(kind, shown)| shown.map(|shown| (kind, shown)))
+                .collect();
+                let path = occurrence
+                    .as_deref()
+                    .map(|text| self.view_show_path(text))
+                    .transpose()?;
+                self.set_view_show(&changes, path.as_deref())?;
                 json!({})
             }
             Command::SetFolderVisible {
@@ -4484,6 +6160,10 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             }
             Command::SetSketchDimensionsShown { sketch, shown } => {
                 self.set_sketch_dimensions_shown(sketch, shown)?;
+                json!({})
+            }
+            Command::SetJointShown { joint, shown } => {
+                self.set_joint_shown(joint, shown)?;
                 json!({})
             }
             Command::SetSelectable {
@@ -4566,6 +6246,23 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                         .collect::<Vec<_>>(),
                 })
             }
+            // A body's grain direction (mitcad#4366): the body's own after
+            // it, null when cleared.
+            Command::SetBodyGrain { uid, along } => {
+                self.set_body_grain(uid, along)?;
+                json!({"grain": self.body_own_grain(uid)})
+            }
+            Command::ExportQuotePackage(command) => quote_package::export(self, &command)?,
+            // The parts of a wing for the workshop (mitcad#7785).
+            Command::ExportWingProduction(command) => wing_production::export(self, &command)?,
+            Command::NestWingProduction(command) => wing_production::nest_groups(self, &command)?,
+            Command::SwitchBoard { body, to } => board_switch::switch_board(self, body, to)?,
+            // A propeller blade's stations (mitcad#7254).
+            Command::AddPropellerStation(command) => propellers::add_station(self, command)?,
+            Command::EditPropellerStation(command) => propellers::edit_station(self, command)?,
+            Command::RemovePropellerStations(command) => {
+                propellers::remove_stations(self, &command)?
+            }
         })
     }
 
@@ -4581,6 +6278,10 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         // A Flex definition's nodes picked in other components
         // (mitcad#1713, `flex.rs`).
         flex::place_definition(self, &mut value, true)?;
+        // A thread's or a tapped hole's library size (mitcad#4520).
+        thread_library::choose_in_definition(self, &mut value)?;
+        // Sheet rules chosen from a library (mitcad#6984).
+        sheet_rules_library::choose_in_definition(self, &mut value)?;
         // Motions: a study's playback, a driven joint (mitcad#454).
         if let Some((report, outcome)) = self.motion_preview(&value)? {
             let mut value = preview_json(&report);
@@ -4595,6 +6296,12 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         let mut fitted = None;
         // The feature of a batch that fails first (mitcad#3829).
         let mut batch_failed = None;
+        // The display size the panel's Display Size gives the previewed
+        // plane or axis (mitcad#4634), and the shift of its drawing
+        // (mitcad#8084): None, its own.
+        let mut pending = DisplayOptions::default();
+        // Whether the caller draws what the feature removes (mitcad#6251).
+        let mut removes = false;
         let report = if let Some(rules) = inline_face_rules(&value) {
             let (rules, face, name) = face_with_rules(rules, &value)?;
             self.preview_face_with_rules(&rules, &face, name.as_deref())?
@@ -4602,14 +6309,53 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             let command = parse::<PreviewCommand>(value, "preview command")?;
             // As the command would (mitcad#693).
             match &command {
-                PreviewCommand::AddFeature { def, more, .. } => {
+                PreviewCommand::AddFeature {
+                    def,
+                    more,
+                    display_size,
+                    display_offset,
+                    screen_size,
+                    placement_sketch,
+                    removed_material,
+                    ..
+                } => {
+                    removes = *removed_material;
+                    // A hole's placement sketch (mitcad#4777), as the
+                    // command refuses it with another feature.
+                    if !placement_sketch.is_empty() && !matches!(def, FeatureDef::Hole(_)) {
+                        return Err(ApiError(
+                            "a placement sketch is a hole's: placement_sketch goes with a hole only"
+                                .to_owned(),
+                        ));
+                    }
                     self.check_two_side_distances(def, None)?;
                     for def in more {
                         self.check_two_side_distances(def, None)?;
                     }
+                    pending = DisplayOptions {
+                        size: Some(*display_size),
+                        offset: Some(*display_offset),
+                        screen: Some(*screen_size),
+                    };
+                    pending.check(self, def)?;
                 }
-                PreviewCommand::EditFeature { uid, def, .. } => {
+                PreviewCommand::EditFeature {
+                    uid,
+                    def,
+                    display_size,
+                    display_offset,
+                    screen_size,
+                    removed_material,
+                    ..
+                } => {
+                    removes = *removed_material;
                     self.check_two_side_distances(def, Some(*uid))?;
+                    pending = DisplayOptions {
+                        size: *display_size,
+                        offset: display_offset.or_else(|| turned_offset(self, *uid, def)),
+                        screen: *screen_size,
+                    };
+                    pending.check(self, def)?;
                 }
             }
             match command {
@@ -4679,6 +6425,7 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     def,
                     auto_operation: false,
                     through,
+                    ..
                 } => {
                     // A marker of the timeline the user sees (mitcad#2353).
                     let through = through.map(|t| t + self.in_place_leading());
@@ -4695,14 +6442,18 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             }
         };
         let mut value = preview_json(&report);
+        // What New Bodies and New Components make of each area
+        // (mitcad#7513).
+        made_areas::add_to(&mut value, self, &self.previewed_areas());
         if let Some(datum) = self.preview_datum() {
             value["datum"] = analysis::datum_json(&datum);
             // Where the view draws it, as the finished one (mitcad#1827).
-            if let Some((drawn, source)) = self.preview_drawn() {
+            if let Some((drawn, source)) = self.preview_drawn(pending.size, pending.offset) {
                 value["datum"]["drawn"] = analysis::drawn_json(&drawn, source);
             }
             // Plane Along Path's path at Distance 0 and 1, its length and
             // whether it closes (mitcad#3529): the panel's markers there.
+            // Point Along Path's too (mitcad#4639).
             if let Some(limits) = self.preview_path_limits() {
                 value["path_limits"] = json!(limits);
             }
@@ -4721,6 +6472,16 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         if let Some(run) = self.preview_composite_run() {
             value["composite_curve"] = json!(run);
         }
+        // A Curve Through Points' length, start, direction and end
+        // (mitcad#4130): its panel's readout and markers.
+        if let Some(run) = self.preview_through_points_run() {
+            value["curve_through_points"] = json!(run);
+        }
+        // A Curve on Face's held ends where its curve meets what holds them
+        // (mitcad#4413): its panel's markers of the first and the last point.
+        if let Some(held) = self.preview_curve_on_face_held() {
+            value["curve_on_face"] = json!(held);
+        }
         // A Split Body's pieces before it kept some, each with a point for
         // its dot and what keeps it (mitcad#2504): the panel's Pieces.
         let choices = self.preview_piece_choices();
@@ -4733,6 +6494,34 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             let mut layout = json!({});
             kerf_cuts::add_layout(&mut layout, &output);
             value["kerf_cuts"] = layout;
+        }
+        // A Bend Board feature's bends, as the `bend_board` query gives them,
+        // for its panel's result lines.
+        if let Some(output) = self.preview_bend_board() {
+            let mut report = json!({});
+            bend_board::add_report(&mut report, &output);
+            value["bend_board"] = report;
+        }
+        // What a Rebuild Surface did to each face (mitcad#6976): its control
+        // points before and after and its deviation, for its panel's readout.
+        let rebuilt = self.preview_rebuilt_faces();
+        if !rebuilt.is_empty() {
+            value["rebuilt_faces"] = json!(rebuilt);
+        }
+        // How deep a Dogbone's or a Mortise and Tenon's cutter goes
+        // (mitcad#7226): its panel tells a tool that is too short.
+        if let Some(depth) = self.preview_cut_depth() {
+            value["cut_depth"] = json!(depth);
+        }
+        // A Propeller's hub, blade and stations as the `propeller_blade`
+        // query gives them (mitcad#7254): its panel's readouts and markers.
+        if let Some(report) = self.preview_propeller(&[]) {
+            value["propeller"] = propellers::report_json(&report);
+        }
+        // What a Fan is as the `fan` query gives it (mitcad#8138), for its
+        // panel; its blades are `propeller`.
+        if let Some(report) = self.preview_fan() {
+            value["fan"] = fans::report_json(&report);
         }
         if let Some(choice) = auto {
             value["auto_operation"] =
@@ -4753,6 +6542,26 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             value["fitted"] = json!(fits.iter().map(auto_fix::fit_json).collect::<Vec<_>>());
             if !left.is_empty() {
                 value["fit_left"] = fit_left_json(&left);
+            }
+        }
+        // What the feature removes from each body it changes (mitcad#6251):
+        // the view marks this as removed, not the whole tool.
+        if removes && let Some(removed) = self.preview_removed_material()? {
+            let bodies: Vec<Value> = removed
+                .bodies
+                .iter()
+                .map(|from| {
+                    let mut entry =
+                        json!({"body": from.body, "shown": from.shown, "amount": from.amount});
+                    if let Some(occurrence) = &from.occurrence {
+                        entry["occurrence"] = json!(occurrence);
+                    }
+                    entry
+                })
+                .collect();
+            value["removed_material"] = json!(bodies);
+            if !removed.unknown.is_empty() {
+                value["removed_material_unknown"] = json!(removed.unknown);
             }
         }
         Ok(value.to_string())
@@ -4801,6 +6610,12 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 if !notices.is_empty() {
                     value["notices"] = notice::to_json(&notices);
                 }
+                // A curve feature (mitcad#5358): the application lists it
+                // under Construction, picks its curve in the view and lets
+                // the inputs that take a curve feature's curve take it.
+                if item.entry.def.curve_feature() {
+                    value["curve_feature"] = json!(true);
+                }
                 // Its warning acknowledged (mitcad#1935): not yellow, not
                 // counted in the warnings badge; still its notices.
                 if self.warning_acknowledged(item.entry.uid) {
@@ -4814,8 +6629,15 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 // The component a new-component operation makes, which its
                 // bodies are in (mitcad#2185): the timeline marks it in
                 // that component's colour, at once after an edit.
-                if let Some(made) = self.assembly().created_by(item.entry.uid) {
-                    value["made_component"] = json!(made);
+                // Of New Components' several (mitcad#7513) none is: they are
+                // all in `made_components`.
+                let made: Vec<mitcad_model::ComponentUid> =
+                    self.assembly().all_created_by(item.entry.uid).collect();
+                if !made.is_empty() {
+                    if let [one] = made.as_slice() {
+                        value["made_component"] = json!(one);
+                    }
+                    value["made_components"] = json!(made);
                 }
                 // What the importer said about it (mitcad#170): also its
                 // last notice, as information.
@@ -4828,6 +6650,11 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     value["visible"] = json!(visible);
                     value["visible_set"] = json!(self.feature_visible(item.entry.uid).is_some());
                 }
+                // The folder of the Sketches or Construction folder it is
+                // in (mitcad#7754).
+                if let Some(folder) = self.state().feature_folder(item.entry) {
+                    value["folder"] = json!(folder);
+                }
                 // A sketch's degrees of freedom (P9: the browser marks a
                 // fully constrained one).
                 if let Some(sketch) = self.sketch_output(item.entry.uid) {
@@ -4837,6 +6664,21 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                     let again = crate::sketch::again_candidates(&sketch.follow).len();
                     if again > 0 {
                         value["project_again"] = json!(again);
+                    }
+                    // The earlier sketches whose curves it projects,
+                    // linked (mitcad#4678): the timeline offers Project
+                    // Sketch Again then.
+                    if let FeatureDef::Sketch(def) = &item.entry.def {
+                        let sketches: std::collections::BTreeSet<FeatureUid> = def
+                            .projections
+                            .iter()
+                            .filter_map(|p| p.source.sketch())
+                            .filter(|e| matches!(e.entity, mitcad_model::sketch::Ref::Curve(_)))
+                            .map(|e| e.sketch)
+                            .collect();
+                        if !sketches.is_empty() {
+                            value["sketch_projections"] = json!(sketches.len());
+                        }
                     }
                 }
                 // A 3D sketch's too, when it solved (mitcad#1524).
@@ -4864,6 +6706,20 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 let links = self.geometry_links(item.entry.uid);
                 if !links.is_empty() {
                     value["geometry_links"] = geometry_links_json(&links);
+                }
+                // Where a sketch of a component was made (mitcad#4478): the
+                // application draws it there.
+                if let Some(place) = self.sketch_place(item.entry.uid) {
+                    value["place"] = json!(place);
+                }
+                // The body an Infill Zones feature is of and its zones'
+                // densities in percent (mitcad#6068): the browser lists it
+                // under the body.
+                if let FeatureDef::InfillZones(def) = &item.entry.def {
+                    value["infill_zones"] = json!({
+                        "body": def.body.to_string(),
+                        "densities": def.zones.iter().map(|z| z.density).collect::<Vec<_>>(),
+                    });
                 }
                 self.add_suppressed_when(item.entry.uid, &mut value);
                 // How many of its warnings Auto Fix can write into its
@@ -4896,20 +6752,57 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         if !self.timeline_groups().is_empty() {
             value["groups"] = json!(self.timeline_groups());
         }
+        // When components were made and copied, where no feature says so
+        // (mitcad#6671), when there are any.
+        let entries = self.timeline_entries();
+        if !entries.is_empty() {
+            value["entries"] = entries
+                .iter()
+                .map(|e| {
+                    json!({"occurrence": e.occurrence, "kind": e.kind, "name": e.name,
+                           "component": e.component, "parent": e.parent,
+                           "position": e.position.saturating_sub(leading),
+                           "before_marker": e.before_marker})
+                })
+                .collect();
+            value["marker_entries"] = json!(self.marker_entries());
+        }
         value
     }
 
     fn bodies_json(&self, properties: bool, volumes: bool) -> Result<Value, ApiError> {
         let mut bodies = Vec::new();
-        for body in self.bodies() {
+        let all = self.bodies();
+        // The boxes `properties` gives, measured beside each other where the
+        // kernel can, else body by body (mitcad#7461: a pattern's 62 copies
+        // of a body of 178 spline faces took 5 s one after another).
+        let mut boxes = None;
+        if properties {
+            let shapes: Vec<&K::Shape> = all.iter().map(|body| body.shape).collect();
+            boxes = self
+                .kernel()
+                .bounding_boxes(&shapes)
+                .ok()
+                .filter(|boxes| boxes.len() == shapes.len())
+                .map(Vec::into_iter);
+        }
+        for body in all {
+            let measured = boxes.as_mut().map(|boxes| boxes.next().flatten());
             let mut value = json!({"uid": body.uid, "name": body.name});
             if let Some(component) = self.body_component(body.uid).filter(|c| !c.is_root()) {
                 value["component"] = json!(component);
             }
             self.add_body_attributes(body.uid, &mut value);
+            // What the body is made of (mitcad#4534: the Browser's icon of a
+            // solid, surface or mesh body), asked once: before it only with
+            // `properties`. A kernel that cannot tell gives none.
+            let kind = self.kernel().body_kind(body.shape).ok();
+            if let Some(kind) = kind {
+                value["kind"] = json!(kind.as_str());
+            }
             // The app's inputs of surface operations leave mesh bodies out
             // (mitcad#399).
-            if mitcad_model::internal::features::is_mesh(self.kernel(), body.shape) {
+            if kind == Some(mitcad_model::BodyKind::Mesh) {
                 value["mesh"] = json!(true);
             }
             // An Envelope's body (mitcad#1271).
@@ -4919,6 +6812,8 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
             {
                 value["envelope"] = json!(true);
             }
+            // A wing that only shows where its structure is (mitcad#7196).
+            self.mark_reference(body.uid, &mut value);
             if volumes && !properties {
                 let mass = self
                     .kernel()
@@ -4934,14 +6829,15 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
                 value["volume"] = json!(mass.volume);
                 value["area"] = json!(mass.area);
                 value["center"] = json!(mass.center);
-                if let Some(bounds) = kernel.bounding_box(body.shape).map_err(error)? {
+                let bounds = match measured {
+                    Some(bounds) => bounds,
+                    None => kernel.bounding_box(body.shape).map_err(error)?,
+                };
+                if let Some(bounds) = bounds {
                     value["bbox"] = json!({"min": bounds.min, "max": bounds.max});
                 }
-                value["faces"] = json!(kernel.faces(body.shape).map_err(error)?.len());
-                value["edges"] = json!(kernel.edges(body.shape).map_err(error)?.len());
-                if let Ok(kind) = kernel.body_kind(body.shape) {
-                    value["kind"] = json!(kind.as_str());
-                }
+                value["faces"] = json!(kernel.face_count(body.shape).map_err(error)?);
+                value["edges"] = json!(kernel.edge_count(body.shape).map_err(error)?);
             }
             bodies.push(value);
         }
@@ -5027,6 +6923,36 @@ impl<K: Kernel> DocumentLocal<K> for Document<K> {
         Ok(json!({"uid": added.uid, "name": added.name, "rules": rules,
                   "parameters": names(&added.parameters)}))
     }
+}
+
+/// The `profiles` query's parts on standard error with `MITCAD_LOG_TIMING`
+/// (not `0`), as the recompute's lines, when it took 50 ms or more
+/// (mitcad#5649: a dense design's took 0.3 to 0.45 s at each refresh): the
+/// regions listed, the sketches' outline sets and the regions' hashes. (A
+/// log: the translations' message scan passes `eprintln!` texts by.)
+fn log_profiles_query(
+    total: std::time::Duration,
+    count: usize,
+    listed: std::time::Duration,
+    outlines: std::time::Duration,
+    hashes: std::time::Duration,
+) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::var_os("MITCAD_LOG_TIMING").is_some_and(|v| v != "0" && !v.is_empty())
+    });
+    if !on || total < std::time::Duration::from_millis(50) {
+        return;
+    }
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    eprintln!(
+        "Timing profiles query in the model: {:.2} ms, {count} profiles: listed {:.2} ms, \
+         outline sets {:.2} ms, hashes {:.2} ms",
+        ms(total),
+        ms(listed),
+        ms(outlines),
+        ms(hashes)
+    );
 }
 
 /// A hash of a profile region's geometry and sketch frame (the `profiles`
@@ -5134,7 +7060,34 @@ fn preview_json(report: &PreviewReport) -> Value {
     let bodies: Vec<Value> = report
         .bodies
         .iter()
-        .map(|(uid, name, changed)| json!({"uid": uid, "name": name, "changed": changed}))
+        .map(|(uid, name, changed)| {
+            let mut row = json!({"uid": uid, "name": name, "changed": changed});
+            // A changed body's faces that keep the look of the body they
+            // came from (mitcad#5759), with its own face appearances, on
+            // the preview's shape: as the `bodies` query lists them.
+            if let Some(looks) = report.face_looks.get(uid) {
+                row["face_appearances"] = json!(
+                    looks
+                        .iter()
+                        .map(|look| {
+                            let mut entry = match look.feature {
+                                Some(feature) => json!({"feature": feature,
+                                                        "appearance": look.appearance,
+                                                        "faces": look.faces}),
+                                None => json!({"face": look.face, "appearance": look.appearance,
+                                               "faces": look.faces}),
+                            };
+                            if let Some(from) = look.kept_from {
+                                entry["kept"] = json!(true);
+                                entry["from"] = json!(from);
+                            }
+                            entry
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            row
+        })
         .collect();
     let mut value = json!({
         "uid": report.uid,
@@ -5148,12 +7101,15 @@ fn preview_json(report: &PreviewReport) -> Value {
     });
     // What is worth knowing of how it was built (mitcad#1106: a fillet
     // built 0.1 % smaller than asked), information beside the warnings.
-    if !report.infos.is_empty() {
-        value["infos"] = json!(report.infos);
+    // Then the own parameters OK will keep (mitcad#1536).
+    let infos: Vec<&String> = report.infos.iter().chain(&report.kept_parameters).collect();
+    if !infos.is_empty() {
+        value["infos"] = json!(infos);
     }
-    // The warnings as notices in plain words with their places
-    // (mitcad#1327: the panel paints them while the pointer is over its
-    // message); `warnings` keeps the model's own text for one release.
+    // The warnings and the information as notices in plain words with their
+    // places (mitcad#1327, mitcad#6159: the panel shows them and paints the
+    // places while the pointer is over its message); `warnings` and `infos`
+    // keep the model's own text, with its names, for agents and the log.
     // (A failure's error first, in plain words too.)
     // (Its message and places, mitcad#1612.)
     let failure = report
@@ -5170,6 +7126,18 @@ fn preview_json(report: &PreviewReport) -> Value {
             }
             .to_json()
         }))
+        .chain(
+            report
+                .infos
+                .iter()
+                .map(|info| notice::Notice::info(info.as_str()).to_json()),
+        )
+        .chain(
+            report
+                .kept_parameters
+                .iter()
+                .map(|kept| notice::Notice::info_as_worded(kept.as_str()).to_json()),
+        )
         // What the panel points out while it is open (mitcad#1914), as
         // information with its places.
         .chain(report.remarks.iter().map(|(message, places)| {
@@ -5188,6 +7156,20 @@ fn preview_json(report: &PreviewReport) -> Value {
     }
     if !notices.is_empty() {
         value["notices"] = Value::Array(notices);
+    }
+    // The areas a Support Regions feature marks (mitcad#4406), an Infill
+    // Zones feature's zones (mitcad#6068).
+    if !report.support_outlines.is_empty() {
+        value["support_outlines"] = json!(report.support_outlines);
+    }
+    // A fillet weld's corner in degrees (mitcad#6571), for its panel's
+    // reference values.
+    if let Some(corner) = report.weld_corner {
+        value["weld_corner"] = json!(corner.to_degrees());
+    }
+    // A loft's connection lines (mitcad#4669): what its panel draws.
+    if !report.preview_lines.is_empty() {
+        value["preview_lines"] = json!(report.preview_lines);
     }
     // A pattern's elements (P9): rows of each element's transform.
     if let Some(anchor) = &report.anchor {
@@ -5378,17 +7360,30 @@ impl WarningsBefore {
 /// and after a sketch command's own, in both of its lists. Any other
 /// `warnings` a command gives (an export's, a count) stay as they are.
 /// Each is also a warning among the `notices`, about its feature
-/// (`target`) and with its places.
+/// (`target`) and with its places. One the answer has already as a line of
+/// the feature's linked design (`link_messages`, or Update Link's
+/// `messages`: a feature of its source that failed, mitcad#7658) is not
+/// said again.
 fn add_new_warnings<K: Kernel>(
     doc: &Document<K>,
     result: &mut Value,
     before: &WarningsBefore,
     edited: Option<FeatureUid>,
     feature_command: bool,
+    link_messages: &[String],
 ) {
     let Some(object) = result.as_object_mut() else {
         return;
     };
+    let words = |text: &str| notice::Notice::warning(text).message;
+    let messages = object.get("messages").and_then(Value::as_array);
+    let lines: Vec<String> = messages
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(link_messages.iter().map(String::as_str))
+        .map(words)
+        .collect();
     let mut texts = Vec::new();
     let mut shown = Vec::new();
     let mut notices = Vec::new();
@@ -5399,6 +7394,10 @@ fn add_new_warnings<K: Kernel>(
         let old = before.warnings.get(&r.uid);
         for warning in r.warnings() {
             if old.is_some_and(|old| old.contains(warning)) {
+                continue;
+            }
+            let said = format!(": {}", words(warning));
+            if lines.iter().any(|line| line.ends_with(&said)) {
                 continue;
             }
             let text = match doc.feature(r.uid) {
@@ -5475,6 +7474,8 @@ fn inline_face_rules(value: &Value) -> Option<Value> {
                 | "sheet_convert"
                 | "sheet_lofted_flange"
                 | "sheet_contour_roll"
+                // A Bump Bending's profile (mitcad#5823).
+                | "sheet_bump_bend"
         )
     ) {
         return None;
@@ -5516,16 +7517,17 @@ fn face_with_rules(
 
 /// What a thread's fit left (mitcad#1632): each face (its name, for
 /// agents) with why, in words.
-fn fit_left_json(left: &[(String, mitcad_model::NoFit)]) -> Value {
+fn fit_left_json(left: &[(String, mitcad_model_commands::NoFit)]) -> Value {
     json!(
         left.iter()
             .map(|(face, why)| {
                 let mut value = json!({"face": face});
                 match why {
-                    mitcad_model::NoFit::Choice { parameter, others } => {
+                    mitcad_model_commands::NoFit::Choice { parameter, others } => {
                         value["choice"] = json!({"parameter": parameter, "others": others});
                     }
-                    mitcad_model::NoFit::Source(reason) | mitcad_model::NoFit::Refused(reason) => {
+                    mitcad_model_commands::NoFit::Source(reason)
+                    | mitcad_model_commands::NoFit::Refused(reason) => {
                         value["reason"] = json!(reason);
                     }
                 }
@@ -5558,10 +7560,10 @@ fn thread_fits_json<K: Kernel>(
                 value["source"] = json!(source.feature);
             }
             match doc.fit_question(miss) {
-                Some(mitcad_model::NoFit::Choice { parameter, others }) => {
+                Some(mitcad_model_commands::NoFit::Choice { parameter, others }) => {
                     value["choice"] = json!({"parameter": parameter, "others": others});
                 }
-                Some(mitcad_model::NoFit::Refused(reason)) => {
+                Some(mitcad_model_commands::NoFit::Refused(reason)) => {
                     value["fixable"] = json!(false);
                     value["reason"] = json!(reason);
                 }
@@ -5577,7 +7579,7 @@ fn thread_fits_json<K: Kernel>(
 /// (mitcad#3288), the timeline's `geometry_links`: each `{"feature", "source",
 /// "target"}` (occurrence paths from the root, "" for the root) and `"body"`
 /// when the reference names the body.
-fn geometry_links_json(links: &[mitcad_model::GeometryLink]) -> Value {
+fn geometry_links_json(links: &[mitcad_model_commands::GeometryLink]) -> Value {
     let path = |uids: &[mitcad_model::ids::OccurrenceUid]| {
         uids.iter()
             .map(ToString::to_string)
@@ -5600,3 +7602,9 @@ fn geometry_links_json(links: &[mitcad_model::GeometryLink]) -> Value {
         .collect();
     json!(items)
 }
+
+// Export on Save (mitcad#7241): set_export_on_save, write_export_on_save, the
+// export_on_save query, and the run that writes a save's files on another
+// thread.
+mod export_on_save;
+pub use export_on_save::{ExportOnSaveRun, prepare_export_on_save};

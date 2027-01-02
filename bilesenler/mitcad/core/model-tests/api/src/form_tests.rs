@@ -723,3 +723,189 @@ fn a_symmetric_form_fills_both_sides() {
     assert!(error.contains("crosses the symmetry plane"), "{error}");
     assert_eq!(undo_label(&doc), "Delete Faces in Form1");
 }
+
+/// Edit Form's Transform (mitcad#5529): the top of a box cage turned about
+/// its middle (x, then y, then z) and then moved, as one undo step that
+/// one undo takes back whole; a preview changes nothing; a turn that is no
+/// number leaves no step.
+#[test]
+fn a_transform_turns_and_moves_as_one_step() {
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!({"cmd": "form.create", "primitive": {"type": "box", "size": [40, 40, 40]}}),
+    );
+    let before = cage(&doc, "F1");
+    let top = face_towards(&before, [0.0, 0.0, 1.0]);
+    let corners: Vec<i64> = before["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == top)
+        .unwrap()["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let transform = json!({"cmd": "form.transform", "form": "F1", "faces": [top],
+                           "angles": [0, 0, quarter], "by": [3, 0, 5]});
+
+    // A preview answers with the turned and moved cage and changes nothing.
+    let mut preview = transform.clone();
+    preview["preview"] = json!(true);
+    let previewed = command(&mut doc, preview);
+    assert_eq!(previewed["preview"], true);
+    assert_eq!(undo_label(&doc), "Add Form1");
+    assert_eq!(cage(&doc, "F1"), before);
+
+    // A quarter turn about z through the top's middle (0, 0, 20), then 3
+    // along x and 5 up: (x, y, 20) goes to (3 - y, x, 25).
+    let moved = command(&mut doc, transform);
+    assert_eq!(moved["moved"].as_array().unwrap().len(), 4);
+    assert_eq!(undo_label(&doc), "Transform in Form1");
+    let after = cage(&doc, "F1");
+    for corner in &corners {
+        let p = position(&before, *corner);
+        let q = position(&after, *corner);
+        assert!(
+            (q[0] - (3.0 - p[1])).abs() < 1e-9
+                && (q[1] - p[0]).abs() < 1e-9
+                && (q[2] - 25.0).abs() < 1e-9,
+            "{p:?} went to {q:?}"
+        );
+        assert_eq!(
+            position(&previewed["cage"], *corner),
+            q,
+            "the preview showed the same edit"
+        );
+    }
+    // One undo takes the whole edit back.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(undo_label(&doc), "Add Form1");
+    assert_eq!(cage(&doc, "F1"), before);
+
+    // Nothing picked: refused in words, no step.
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "form.transform", "form": "F1", "angles": [0, 0, quarter]}),
+    );
+    assert!(error.contains("nothing is selected"), "{error}");
+    assert_eq!(undo_label(&doc), "Add Form1");
+}
+
+/// Edit Form's Transform with its scales (mitcad#8224): each picked vertex
+/// scaled along x, y and z about the picks' middle, then turned, then
+/// moved, as one undo step; the preview shows the same; a factor of zero is
+/// refused in words.
+#[test]
+fn a_transform_scales_before_it_turns_and_moves() {
+    /// Where a corner goes, by its x and y from the picks' middle.
+    type Goal<'a> = &'a dyn Fn(f64, f64) -> [f64; 3];
+
+    let mut doc = Document::new(MockKernel::default());
+    // The top's middle at (10, 0, 20): not the origin.
+    command(
+        &mut doc,
+        json!({"cmd": "form.create", "center": [10, 0, 0],
+               "primitive": {"type": "box", "size": [40, 40, 40]}}),
+    );
+    let before = cage(&doc, "F1");
+    let top = face_towards(&before, [0.0, 0.0, 1.0]);
+    let corners: Vec<i64> = before["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == top)
+        .unwrap()["vertices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let wider =
+        json!({"cmd": "form.transform", "form": "F1", "faces": [top], "factors": [2, 1, 1]});
+    let whole = json!({"cmd": "form.transform", "form": "F1", "faces": [top], "factors": [2, 1, 1],
+                       "angles": [0, 0, quarter], "by": [3, 0, 5]});
+    // Twice as wide along x: (x, y) from the middle goes to (2 x, y). With
+    // the quarter turn about z after it to (-y, 2 x), then 3 along x and 5
+    // up; turned before it would go to (-2 y, x).
+    let scaled = |x: f64, y: f64| [10.0 + 2.0 * x, y, 20.0];
+    let all = |x: f64, y: f64| [13.0 - y, 2.0 * x, 25.0];
+    let cases: [(Value, Goal<'_>); 2] = [(wider, &scaled), (whole, &all)];
+    for (transform, expected) in cases {
+        let mut preview = transform.clone();
+        preview["preview"] = json!(true);
+        let previewed = command(&mut doc, preview);
+        assert_eq!(cage(&doc, "F1"), before);
+        command(&mut doc, transform);
+        assert_eq!(undo_label(&doc), "Transform in Form1");
+        let after = cage(&doc, "F1");
+        for corner in &corners {
+            let p = position(&before, *corner);
+            let q = position(&after, *corner);
+            let to = expected(p[0] - 10.0, p[1]);
+            assert!(
+                (0..3).all(|k| (q[k] - to[k]).abs() < 1e-9),
+                "{p:?} went to {q:?}, not to {to:?}"
+            );
+            assert_eq!(position(&previewed["cage"], *corner), q);
+        }
+        command(&mut doc, json!({"cmd": "undo"}));
+        assert_eq!(cage(&doc, "F1"), before);
+    }
+
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "form.transform", "form": "F1", "faces": [top], "factors": [0, 1, 1], "by": [0, 0, 5]}),
+    );
+    assert!(
+        error.contains("a scale factor must be finite and not zero"),
+        "{error}"
+    );
+    assert_eq!(undo_label(&doc), "Add Form1");
+}
+
+/// Edit Form's Slide Edge (mitcad#7440): a ring of a cylinder cage slid
+/// towards the next one. The preview shows the edit and changes nothing,
+/// the edit is one undo step that one undo takes back whole, and a slide
+/// without a clear way leaves no step.
+#[test]
+fn a_loop_slides_as_one_step() {
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!({"cmd": "form.create", "primitive":
+               {"type": "cylinder", "diameter": 40, "height": 60, "segments": 8, "rows": 3}}),
+    );
+    let before = cage(&doc, "F1");
+    let ring: Vec<[i64; 2]> = (0..8).map(|k| [9 + k, 9 + (k + 1) % 8]).collect();
+    let slide = json!({"cmd": "form.slide", "form": "F1", "edges": ring, "by": 0.25});
+    let mut preview = slide.clone();
+    preview["preview"] = json!(true);
+    let previewed = command(&mut doc, preview);
+    assert_eq!(undo_label(&doc), "Add Form1");
+    assert_eq!(cage(&doc, "F1"), before);
+
+    let slid = command(&mut doc, slide);
+    assert_eq!(slid["moved"].as_array().unwrap().len(), 8);
+    assert_eq!(undo_label(&doc), "Slide Edge in Form1");
+    let after = cage(&doc, "F1");
+    for v in 9..=16 {
+        // From z -10 a quarter of the 20 mm to the next ring.
+        assert!((position(&after, v)[2] + 5.0).abs() < 1e-9);
+    }
+    assert_eq!(previewed["cage"]["vertices"], after["vertices"]);
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(cage(&doc, "F1"), before);
+
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "form.slide", "form": "F1", "edges": [[9, 10], [13, 14]], "by": 0.25}),
+    );
+    assert!(error.contains("do not meet"), "{error}");
+    assert_eq!(undo_label(&doc), "Add Form1");
+    assert_eq!(cage(&doc, "F1"), before);
+}

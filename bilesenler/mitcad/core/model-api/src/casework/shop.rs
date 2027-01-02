@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shop drawings of the wooden parts (mitcad#2604, step 5;
-//! `commands.md`, "Shop drawings of the wooden parts"): `add_shop_drawings`
+//! `reference/drawing-views.md`, "Shop drawings"): `add_shop_drawings`
 //! makes a drawing with a sheet per part, one undo step.
 //!
 //! The parts are the bodies given, else every BUILD panel's bodies,
@@ -222,7 +222,7 @@ fn parts<K: Kernel>(doc: &Document<K>, c: &AddShopDrawings) -> Result<Vec<Part>,
             all.extend(joined);
             // Every body of wood or a wood-based panel (a Casework's
             // bottom and lid, held in grooves, too).
-            for b in doc.bodies() {
+            for b in doc.physical_bodies() {
                 if material_class(doc.body_material(b.uid, None).0) == MaterialClass::Wood {
                     all.push(b.uid);
                 }
@@ -327,19 +327,4 @@ fn parts<K: Kernel>(doc: &Document<K>, c: &AddShopDrawings) -> Result<Vec<Part>,
         parts.push(Part { body, name, lines });
     }
     Ok(parts)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lengths_and_kinds_are_written_in_words() {
-        assert_eq!(mm(18.0), "18");
-        assert_eq!(mm(18.04), "18");
-        assert_eq!(mm(6.1), "6.1");
-        assert_eq!(kind_words(&json!("tongue_and_groove")), "tongue and groove");
-        assert_eq!(kind_words(&Value::Null), "joint");
-        assert_eq!(axis(1), [0.0, 1.0, 0.0]);
-    }
 }

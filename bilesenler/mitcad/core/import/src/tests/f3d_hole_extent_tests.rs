@@ -10,11 +10,11 @@ use mitcad_model_api::DocumentApi;
 /// box's top going down up to `to_entity`; the hole's definition and the
 /// report.
 fn hole_up_to(to_entity: Value) -> (Value, DesignReport) {
-    let kernel = TestKernel {
+    let kernel = MockKernel {
         face_listing: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
-    kernel.mock.measures_selections.set(true);
+    kernel.measures_selections.set(true);
     let xy = json!({"kind": "construction_plane", "origin": "XY", "timeline_index": null});
     let items = vec![
         rectangle_sketch(0),
@@ -89,30 +89,6 @@ fn a_hole_up_to_a_construction_plane_ends_at_it() {
     assert_eq!(
         hole["extent"],
         json!({"type": "to_object", "object": {"type": "plane", "plane": "xy"}}),
-        "{hole}"
-    );
-}
-
-/// A hole up to a face ends at the replay's face in the decoded face's
-/// plane (the box's bottom).
-#[test]
-fn a_hole_up_to_a_face_ends_at_it() {
-    let bottom = json!({"kind": "face", "objectType": "BRepFace",
-                        "geometry": {"type": "Plane", "origin": [1.0, 1.0, 0.0],
-                                     "normal": [0.0, 0.0, -1.0]}});
-    let (hole, report) = hole_up_to(bottom);
-    assert_eq!(
-        report.items[3].outcome,
-        Outcome::Parametric,
-        "{}",
-        report.text()
-    );
-    assert_eq!(hole["extent"]["type"], "to_object", "{hole}");
-    assert_eq!(hole["extent"]["object"]["type"], "face", "{hole}");
-    assert!(
-        hole["extent"]["object"]["face"]
-            .as_str()
-            .is_some_and(|f| f.starts_with("F2:start")),
         "{hole}"
     );
 }

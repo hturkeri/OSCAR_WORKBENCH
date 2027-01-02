@@ -55,6 +55,18 @@ struct Part {
   // `part.parameters`; empty for a row as it is. A part with options has
   // an options key (optionsKey).
   QJsonObject parameters;
+  // A profile whose section is a closed region of a sketch of the design
+  // (mitcad#5762, Profile's Custom Sketch Profile): `build_place`'s
+  // `part.section`, {"sketch", "region"}; empty for a library's part.
+  QJsonObject section;
+  // A way of joining two profiles a library lists (mitcad#7472;
+  // docs/libraries.md, "Connections"): `component` is its id, and `ref()`
+  // a command's `connection`. Whether it can be ordered mounted in the
+  // profile, and whether its other way round is another one.
+  bool connection = false;
+  bool mountable = false;
+  bool flips = false;
+  QString description; // of a connection
   // Whether its table is open: options, not only rows.
   bool openTable() const;
 
@@ -67,8 +79,11 @@ struct Part {
   QString slotsText() const;
   // How the picker lists it: "Profile 30x30 B-type slot 8 - B8 30, 4 slots - Motedis P30_N8_B".
   QString label() const;
-  // `build_place`'s `part`: the source when the design has it, else the
-  // library reference.
+  // A command's `connection`: the library's own, or a connector component
+  // as the connection it is.
+  QJsonObject connectionRef() const;
+  // `build_place`'s `part`: a sketch's section alone (mitcad#5762), else the
+  // source when the design has it, else the library reference.
   QJsonObject ref() const;
   // Whether every word is in its name, designation, ids, supplier, part
   // number, system, size or library.
@@ -105,6 +120,11 @@ struct Part {
   double joinedCover() const;
 };
 
+// The region of the picker's Standards filter into a command's fields (a
+// part, a connection, a mount), so that the model names what it places by
+// it (mitcad#7938); nothing with Europe and All.
+void nameByRegion(QJsonObject& fields);
+
 // "30 mm" -> 30; a plain number is millimetres; NaN when it is not one.
 double millimetres(const QJsonValue& value);
 
@@ -120,6 +140,10 @@ QJsonObject keyOptions(const QString& key);
 // The key's part without its row: "lib|shelf-board", "source:S1".
 QString keyPrefix(const QString& key);
 
+// A connection's key (Part::key): without its version, so that the one
+// chosen last is found again after its library's update.
+QString connectionKey(const QString& library, const QString& id);
+
 // The parts of the pickers and the connectors of junctions, read when a
 // command starts and after it placed something. Shared by the commands'
 // definitions (their lambdas), so guarded: an inspection may read it on
@@ -134,6 +158,14 @@ public:
   // "sheet" (`role: panel` with `mount: face`); "profile" lists no timber
   // and "panel" no sheets.
   void refresh(const QString& role, const CommandContext& context);
+  // Mount Component's screws (mitcad#4533) as the role "screw": every
+  // fetched library's component held by a `shaft` mount frame, once and
+  // without a row (the mount sizes it), whatever its BUILD role (the
+  // component library's fastener screws have none), a BUILD fastener's
+  // with its table; and the BUILD fasteners only the design has. Reads
+  // the role "fastener" too. Logs "BUILD parts screw: <n> held by a shaft
+  // frame".
+  void refreshScrews(const CommandContext& context);
   QVector<Part> parts(const QString& role) const;
   // A part by its key, from any role read; an options key (optionsKey)
   // gives its component's part in the key's row with the key's options.
@@ -142,12 +174,20 @@ public:
   QString problem(const QString& role) const;
 
   // The connectors that fit a junction (an entry of `build_junctions`),
-  // best first, and those that nearly fit with the reason
-  // (library_build_candidates); asked once per junction until refresh. A
+  // best first (library_build_candidates); asked once per junction until
+  // refresh. `notes`: what the user is told beside them, why a library
+  // could not be read and what fits but waits for a newer MitCad
+  // (mitcad#8172; junctionNotes). A
   // junction of two timber members (its `wood`, mitcad#478) lists each wood
   // fastener once, without a row (the model sizes it from the members), and
-  // of an outer connector the rows that fit member a's section.
-  QVector<Part> forJunction(const QJsonObject& junction, QStringList* refused = nullptr);
+  // of an outer connector the rows that fit member a's section. A
+  // library's connections (mitcad#7472) come first, and the connector
+  // component one of them places is not listed beside it. `junction` may
+  // also be `build_preview`'s `meets`: where a profile being placed goes.
+  QVector<Part> forJunction(const QJsonObject& junction, QStringList* notes = nullptr);
+  // Why a connection (its key) does not go there, "<name>: <reason>";
+  // empty for one that does, or that nothing is known of (mitcad#7472).
+  QString refusal(const QJsonObject& junction, const QString& key);
   // The configuration rows of a wood fastener forJunction lists once, by
   // its key (mitcad#478).
   QStringList rowsOf(const QString& key) const;
@@ -157,7 +197,9 @@ private:
   QHash<QString, QVector<Part>> m_byRole;
   QHash<QString, QString> m_problems;
   QHash<QString, QVector<Part>> m_byJunction;
-  QHash<QString, QStringList> m_refused;
+  QHash<QString, QStringList> m_notes;
+  // By the junction, the refused connections' keys with their reasons.
+  QHash<QString, QHash<QString, QString>> m_refusals;
   QHash<QString, QStringList> m_rows;
   // The design's sources: by "<library>|<component>", their id.
   QHash<QString, QString> m_sources;

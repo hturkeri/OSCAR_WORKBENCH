@@ -37,6 +37,13 @@
 // release takes it), previewed live; each corner is one sketch3d.fillet
 // and one undo step, the tool stays for the next corner.
 //
+// Trim, Extend, Break, Split at Point and Offset (mitcad#6979,
+// Sketch3dCutTool.cpp, the plain logic in Sketch3dCut.hpp) act on the
+// sketch's curves, as the planar tools of these names: the model's preview
+// of the curve under the pointer is drawn before the click (the piece Trim
+// removes, in the remove color), a drag of Trim takes every piece it
+// crosses, and each click or drag is one model edit and one undo step.
+//
 // Editing (mitcad#1526, Sketch3dEditing.cpp, the plain logic in
 // Sketch3dEdit.hpp): relations and dimensions added from the selection,
 // edited and removed in the 3D Sketch Palette; Fix and Unfix, Detach,
@@ -45,6 +52,8 @@
 // through it, previewed live, taken as one undo step on release, taken
 // back by Esc; Delete naming what goes with a point still used.
 
+#include <array>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -53,6 +62,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QObject>
+#include <QPointer>
 #include <QPointF>
 #include <QString>
 #include <QStringList>
@@ -60,13 +70,19 @@
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Trsf.hxx>
+#include <TopoDS_Shape.hxx>
 
 #include "../commands/CurvatureComb.hpp"
 #include "../framework/Selection.hpp"
+#include "../framework/UndoSteps.hpp"
+#include "Sketch3dCut.hpp"
 #include "Sketch3dDraw.hpp"
 #include "Sketch3dEdit.hpp"
 #include "Sketch3dFillet.hpp"
 #include "Sketch3dModel.hpp"
+#include "Sketch3dPane.hpp"
+#include "SnapChoices.hpp"
+#include "WaitingPresses.hpp"
 
 class QEvent;
 class QMouseEvent;
@@ -104,16 +120,29 @@ enum class Sketch3dTool {
   PolygonCircumscribed,
   PolygonInscribed,
   PolygonEdge,
-  Text
+  Text,
+  Trim, // the curves' own tools (mitcad#6979)
+  Extend,
+  Break,
+  Split,
+  Offset
 };
 
 // A plane-bound tool (mitcad#1550): its shape lies in the active plane
 // through its first point.
 bool isShapeTool(Sketch3dTool tool);
 
+// Trim, Extend, Break, Split at Point and Offset (mitcad#6979): the tool
+// picks curves of the sketch.
+bool isCutTool(Sketch3dTool tool);
+
+// The tool places points on the temporary plane: every one but Fillet and
+// the tools that pick curves. Only these show the manipulator.
+bool placesPoints(Sketch3dTool tool);
+
 // The tool's new geometry follows Construction (mitcad#3652): every
-// drawing tool but Point, Text and Fillet, as the 3D Sketch Palette shows
-// the box; its precision cursor then shows the construction badge.
+// drawing tool but Point, Text, Fillet and the tools that pick curves, as
+// the 3D Sketch Palette shows the box; its precision cursor then shows the construction badge.
 bool followsConstruction(Sketch3dTool tool);
 
 // What a tool shows over the view, in local coordinates.
@@ -125,6 +154,7 @@ struct Sketch3dPreview {
     Plane,        // the temporary plane through the anchor
     Axis,         // an axis through the anchor (`axis`: 0, 1, 2)
     Ring,         // a rotation handle about an axis (mitcad#1661)
+    Remove,       // what Trim takes away (mitcad#6979)
   };
   struct Path {
     std::vector<Xyz> points;
@@ -164,6 +194,9 @@ public:
     // Palette", the row under the pointer with its source; mitcad#1653:
     // "3D sketch snap", the source a tool's snap is on); none clears them.
     std::function<void(const QString& source, const QJsonArray& places)> paintPlaces;
+    // What Construction turned to with nothing selected, with the command's
+    // key as Keyboard Shortcuts has it (constructionModeHint, mitcad#7257).
+    std::function<QString(bool construction)> constructionModeHint;
   };
   void setHooks(Hooks hooks) { m_hooks = std::move(hooks); }
   const SourceNames& sourceNames() const { return m_hooks.names; }
@@ -195,6 +228,11 @@ public:
   // overlay draws as the hover's ball while the view draws no point
   // markers (Show points off, mitcad#3625).
   const QString& hoverPoint() const { return m_hoverPoint; }
+  // The control polygon segments picked in the view and the one under the
+  // pointer (mitcad#4706), which the overlay draws solid in the selection's
+  // and the hover's color; editSelection() takes the picked ones.
+  QStringList pickedSegments() const;
+  const QString& hoverSegment() const { return m_hoverSegment; }
   // The selected entities of the sketch, described in words (one line
   // each), and the same for agents and the log, with the ids.
   QStringList selectionTexts() const;
@@ -231,19 +269,29 @@ public:
   // view shows its component (once).
   gp_Pnt designPoint(const Xyz& local) const;
   gp_Pnt designOrigin() const;
+  // Where the view shows the sketch's component, as the sketch was last
+  // read with it.
+  const gp_Trsf& designPlacement() const { return m_placement; }
   // A local direction of the sketch in the design.
   gp_Pnt designAlong(const Xyz& local, double length) const;
   // A point of the design in the sketch's local coordinates.
   Xyz localPoint(const gp_Pnt& design) const;
   const OcctViewer& viewer() const { return m_viewer; }
+  // Multiple Viewports (mitcad#7663, view/ViewPanes.hpp): the overlay is
+  // drawn over each of these panes too, by its own camera; none for the one
+  // view. The view lies over the active pane, so that picks, snaps and drags
+  // are its as before; paneChanged: it lies over another one.
+  void setPanes(const std::vector<Sketch3dPane*>& panes);
+  void paneChanged();
   const QPointF& pointer() const { return m_pointer; }
   bool pointerInView() const { return m_pointerInView; }
 
   // --- Drawing tools (Sketch3dTools.cpp)
 
   // Starts a tool (the SKETCH tab's Point, Line, arcs and splines run it
-  // in a 3D sketch); logs "3D sketch tool <name>: started".
-  void startTool(Sketch3dTool tool);
+  // in a 3D sketch); logs "3D sketch tool <name>: started". `curves`: the
+  // curves selected before it, which Offset takes (mitcad#6979).
+  void startTool(Sketch3dTool tool, const QStringList& curves = {});
   // Ends the tool, dropping what it has pending.
   void stopTool();
   Sketch3dTool tool() const { return m_tool; }
@@ -276,7 +324,9 @@ public:
   const QString& planeHeldPoint() const { return m_planeHeldPoint; }
   // Release from Plane of the point the problem names (one undo step).
   void releaseHeldPoint();
-  Sketch3dPreview preview() const;
+  // `pane`: as a pane of Multiple Viewports shows it, the manipulator as
+  // large there as in the view; null for the view.
+  Sketch3dPreview preview(const Sketch3dPane* pane = nullptr) const;
 
   // The temporary manipulator and the tool's options.
   const Placement& placement() const { return m_place; }
@@ -291,8 +341,8 @@ public:
   // normal guide the placement; the typed Delta X, Y, Z, Axis and Length
   // and Keep Axis are along its axes (stored as relations and dimensions
   // along those directions), and the plane-bound shapes lie on it (stored
-  // with its frame). The sketch's own frame never changes. Every drawing
-  // tool takes it but Fillet, which places no point.
+  // with its frame). The sketch's own frame never changes. Every tool that
+  // places points takes it.
   bool offersRotation() const;
   bool planeRotated() const { return m_place.rotated(); }
   // Turns the manipulator about its own axis by `angle` radians; logs "3D
@@ -318,14 +368,14 @@ public:
   // the Shortcuts list lists them and they can be changed: Tab and
   // Shift+Tab cycle the plane XY, YZ, ZX (backwards) as the plane buttons
   // do, Up Arrow switches between On Plane and Normal as Place does. They
-  // act while a drawing tool other than Fillet is active; a field with the
+  // act while a tool that places points is active; a field with the
   // keyboard keeps them (MainWindow::runSketch3dKey). `key` names the key
   // in the log: "3D placement plane: YZ (Tab)", "3D placement: Normal
   // (Up)".
   static constexpr const char* kNextPlaneCommand = "sketch.next_plane";
   static constexpr const char* kPreviousPlaneCommand = "sketch.previous_plane";
   static constexpr const char* kNormalCommand = "sketch.placement_normal";
-  bool takesPlacementKeys() const { return toolActive() && m_tool != Sketch3dTool::Fillet; }
+  bool takesPlacementKeys() const { return placesPoints(m_tool); }
   void cyclePlane(bool backwards, const QString& key);
   void toggleNormal(const QString& key);
   // A command's key as the Shortcuts list has it now (native text), for
@@ -352,13 +402,23 @@ public:
   void setKeepPlane(bool keep);
   bool construction() const { return m_construction; }
   void setConstruction(bool construction);
+  // The Object snap menu at a point prompt (mitcad#8194,
+  // Sketch3dSnapChoices.cpp), as the 2D sketch's (SketchController): what it
+  // shows now, a snap checked or not until this edit of the sketch ends, the
+  // action for the next point, and the snap found again after the menu.
+  std::optional<SnapPrompt> snapPrompt() const;
+  void setObjectSnap(const QString& kind, bool on);
+  void startSnapOnce(SnapOnce action);
+  void resnap();
   const SegmentInput& input() const { return m_input; }
   // Offsets or Axis and Length: the other mode's typed values are dropped.
   void setInputMode(SegmentInput::Mode mode);
   void setInputAxis(Axis3 axis);
   void setInputNegative(bool negative);
   // Which fields the tool shows now: dx, dy, dz, length, radius,
-  // arc_length; whether it offers Axis and Length (Line), Keep Axis
+  // arc_length, start_extension, end_extension (a Line's, mitcad#8106);
+  // once_x, once_y, once_z while From asks for its offsets (mitcad#8194);
+  // whether it offers Axis and Length (Line), Keep Axis
   // (Line) and Keep Plane (arcs).
   QStringList fieldIds() const;
   bool offersAxisLength() const { return m_tool == Sketch3dTool::Line; }
@@ -377,6 +437,8 @@ public:
   void focusView();
   // "Delta X", "Arc Length" (translated).
   static QString fieldLabel(const QString& id);
+  // What a field takes, for its tooltip (translated).
+  static QString fieldTip(const QString& id);
   // A Center Point Arc's normal: the active plane's, or the direction of
   // a line, a straight edge or an axis, or the normal of a planar face,
   // picked after Pick Normal (a direction, taken once: the arc's normal
@@ -385,6 +447,32 @@ public:
   void useActivePlaneNormal();
   bool pickingNormal() const { return m_pickingNormal; }
   QString arcNormalText() const;
+
+  // Limit to Face of a Line (mitcad#8106, Sketch3dFaceLimit.cpp): the next
+  // click picks a face, and from then on the whole line with its extensions
+  // must lie on it (why not is the problem); off unless chosen, and only
+  // while the tool is on. Logged "3D sketch Line: limited to face …".
+  bool offersFaceLimit() const { return m_tool == Sketch3dTool::Line; }
+  void startFaceLimitPick();
+  void clearFaceLimit();
+  bool pickingFaceLimit() const { return m_pickingFaceLimit; }
+  bool limitedToFace() const { return m_faceLimit.has_value(); }
+  // The face in words, or what the pick waits for; empty without one.
+  QString faceLimitText() const;
+
+  // What Extend runs a curve to (mitcad#6979): the next curve it meets, or
+  // a construction plane, a face or another sketch's plane, clicked after
+  // the curve's end.
+  bool extendsToPlane() const { return m_extendToPlane; }
+  void setExtendToPlane(bool toPlane);
+  // Extend waits for that plane or face: the view picks them.
+  bool pickingExtendTarget() const { return m_tool == Sketch3dTool::Extend && m_cut.end.has_value(); }
+  // Offset's Chain Selection (a click takes every curve joined end to end)
+  // and Corners.
+  bool chainSelection() const { return m_offsetChain; }
+  void setChainSelection(bool chain);
+  bool roundCorners() const { return m_offsetRound; }
+  void setRoundCorners(bool on);
 
   // --- Editing (Sketch3dEditing.cpp, mitcad#1526)
 
@@ -400,6 +488,16 @@ public:
   // The SKETCH tab's Sketch Dimension and Fix on the selection.
   bool applyAutoDimension();
   bool toggleFix();
+  // Construction (X) in the 3D sketch (mitcad#5957), as the 2D sketch's
+  // SketchController::toggleConstruction: with curves of this sketch
+  // selected and no tool running, they become construction curves
+  // (`sketch3d.set_construction`, one undo step "Construction in
+  // 3DSketch1"), or ordinary ones when all of them already are; Keep
+  // selection off clears the selection afterwards. With no curves selected
+  // or while a tool runs, the mode for new geometry turns over
+  // (setConstruction) and a hint says which, in the 2D sketch's words.
+  // False when the model refused the change (its reason is shown).
+  bool toggleConstruction();
   // A dimension's value typed (a number, an expression or a parameter's
   // name: set_dimension), made driven or driving (set_driven); relations
   // and dimensions removed by their ids.
@@ -440,10 +538,9 @@ public:
   // The source under the pointer while picking; none when nothing is near.
   std::optional<SnapTarget> sourceSnap() const;
   // A tool or a source pick takes the view's clicks and picks body and
-  // other sketches' geometry; Fillet picks the sketch's own only.
-  bool picksSources() const {
-    return (toolActive() && m_tool != Sketch3dTool::Fillet) || m_sourcePick != SourcePick::None;
-  }
+  // other sketches' geometry; the tools that place no point pick the
+  // sketch's own only.
+  bool picksSources() const { return placesPoints(m_tool) || m_sourcePick != SourcePick::None; }
 
   // Dragging a point, a curve or a spline's tangent handle (with no tool):
   // on the drag plane XY, YZ or ZX, or along X, Y or Z, through the place
@@ -488,22 +585,23 @@ public:
 
   // --- Curvature comb (Sketch3dComb.cpp, mitcad#3636)
 
-  // As the 2D sketch's (SketchController::showCurvatureComb): the combs of
-  // the selected curves of this sketch, else of its splines and ellipses,
-  // drawn over the sketch in its own frame with their inflection points,
-  // read again as the sketch changes and at each step of a drag from the
-  // drag's live geometry (at the scale the drag started with). A UI
-  // preference (QSettings sketch3d/curvatureComb, off by default), not in
-  // the design; drawn with the Density and Scale Inspect › Curvature Comb
-  // and the palettes share. Logged "3D sketch curvature comb[ (dragging)]:
-  // c3 c5: <curvatureCombLog>" when it changes.
-  bool showCurvatureComb() const { return m_showComb; }
-  void setShowCurvatureComb(bool on);
-  // The combs read again (the selection or the palette's Density or Scale
-  // changed), at their own scale, and drawn.
+  // As the 2D sketch's (SketchController::setKeptCurvatureComb; no
+  // palette option since mitcad#5804): the combs of a shown Curvature
+  // Comb analysis' curves of this sketch, with its own Density, Scale and
+  // Radius Limit, drawn over the sketch in its own frame with their
+  // inflection points and portions under the limit, read again as the
+  // sketch changes and at each step of a drag from the drag's live
+  // geometry (at the scale the drag started with). Logged "3D sketch kept
+  // curvature comb CurvatureComb2: c3" ("…: none") when the curves change
+  // and "3D sketch curvature comb[ (dragging)]: c3 c5: <curvatureCombLog>"
+  // when the combs do.
+  void setKeptCurvatureComb(const SketchCurvatureComb& kept);
+  bool curvatureCombShown() const { return !m_keptComb.empty() && m_keptComb.sketch == m_uid; }
+  // The combs read again (the sketch reloaded), at their own scale, and
+  // drawn.
   void refreshCurvatureComb();
   // The combs as last read, in the sketch's local coordinates; empty while
-  // the option is off.
+  // none is shown.
   const CurvatureCombDrawing& curvatureComb() const { return m_comb; }
 
 signals:
@@ -520,6 +618,8 @@ protected:
 
 private:
   void logPlaces();
+  // Where the points and what is pending show in the panes, for UI tests.
+  void logPanes();
   // The overlay drawn again (its class is Sketch3dController.cpp's).
   void updateOverlay();
   // Where the overlay draws a badge of `text` beside the sketch's point
@@ -558,8 +658,14 @@ private:
   QString shapeHint() const;
   QStringList shapeFields() const;
   int sides() const;
+  // Control Point Spline's degree (mitcad#4358): the one typed in its
+  // Degree field, 3 until one is typed; it stays for the next spline.
+  int splineDegree() const;
   void afterCommit(const QString& endPoint);
   PlacedPoint fromPoint() const;
+  // Tangent Arc in a sketch without a curve to continue (mitcad#7918): its
+  // first two points draw the line that the arc then continues.
+  bool drawsLeadLine() const;
   bool usesOffsets() const;
   QString computeProblem();
   PlacedPoint fromPointOfChain() const;
@@ -567,12 +673,19 @@ private:
   // Pick Normal's click (Sketch3dSnaps.cpp): a line, a straight edge, an
   // axis or a planar face under the pointer.
   void pickNormal();
+  // Limit to Face's click, and why a line to `at` (or its start there) does
+  // not lie on that face; empty when it does.
+  void pickFaceLimit();
+  QString faceLimitProblem(const Xyz& at) const;
   std::optional<Xyz> localDirection(const gp_Vec& design) const;
   void resetInput();
   void toolLog(const QString& text) const;
   std::optional<Ray3> rayAt(const QPointF& position) const;
   QPointF onScreen(const Xyz& local) const;
+  QPointF onScreen(const Xyz& local, const Sketch3dPane* pane) const;
   int undoDepth() const;
+  // The undo steps made from now on (mitcad#6469).
+  UndoSteps undoSteps();
 
   // The manipulator's rotation (Sketch3dTools.cpp, mitcad#1661).
   // The placement the tool places by (the manipulator's, rotated or not).
@@ -582,8 +695,8 @@ private:
   ShapePlane shapePlane() const { return ShapePlane(m_place.plane, m_place.frame); }
   // The manipulator's size (mm) for its plane's half side on the screen at
   // `anchor`, whatever the zoom; the rings are a little larger.
-  double manipulatorSize(const Xyz& anchor) const;
-  double ringRadius(const Xyz& anchor) const;
+  double manipulatorSize(const Xyz& anchor, const Sketch3dPane* pane = nullptr) const;
+  double ringRadius(const Xyz& anchor, const Sketch3dPane* pane = nullptr) const;
   // The rotation handle within a few pixels of `position`; none when the
   // handles are hidden, not offered or not near.
   std::optional<Axis3> ringAt(const QPointF& position) const;
@@ -600,6 +713,31 @@ private:
   std::vector<SnapTarget> snapCandidates(const QPointF& pointer, const Xyz& from,
                                          const std::optional<Xyz>& placed);
   void addPickedCandidates(const SelectionItem& item, const QPointF& pointer, std::vector<SnapTarget>& out);
+  // The Object snap menu's choices (Sketch3dSnapChoices.cpp, mitcad#8194).
+  // Whether the next click places a point of the tool's.
+  bool asksPoint() const;
+  // Without the snaps that do not run, before the ranking.
+  void dropUncheckedSnaps(std::vector<SnapTarget>& candidates) const;
+  // Whether the next click picks the action's first point; whether From asks
+  // for its offsets.
+  bool snapOncePicks() const;
+  bool snapOnceOffsets() const;
+  // The axes through the Temporary Track Point, as guides.
+  void addTrackCandidates(const std::optional<Ray3>& ray, std::vector<SnapTarget>& candidates) const;
+  // The place From or Mid Between 2 Points gives, instead of `at`.
+  void applySnapOnce(const std::optional<Ray3>& ray, std::optional<Xyz>& at);
+  // A click that picks the action's first point; false: the tool's click.
+  bool takeSnapOncePick();
+  // How far the tool had got before a click, to tell whether it took it.
+  struct OnceProgress {
+    std::size_t pending = 0;
+    QString chain;
+    int undo = 0;
+  };
+  void settleSnapOnce(const OnceProgress& before);
+  bool dropSnapOnce(const QString& why);
+  QString snapOnceHint() const;
+  void addSnapOncePreview(Sketch3dPreview& out) const;
   // A curve's points in the design (placed), sampled; cached until the
   // model changes.
   const std::vector<gp_Pnt>& polylineOf(const SelectionItem& item);
@@ -621,6 +759,43 @@ private:
   QString filletHint() const;
   void addFilletPreview(Sketch3dPreview& out) const;
 
+  // Trim, Extend, Break, Split at Point and Offset (Sketch3dCutTool.cpp,
+  // mitcad#6979).
+  // The curve under the pointer and the model's preview of a click there; a
+  // drag of Trim on to the pointer.
+  void updateCutHover();
+  void cutPress();
+  void cutRelease(bool click);
+  bool confirmCut();
+  // Trim's press or drag, Extend's picked end or Offset's chain dropped;
+  // false when there was none.
+  bool dropCut();
+  // The model read again: what is picked of a curve that went is dropped.
+  void cutReloaded();
+  bool commitTrim(const std::vector<CurvePick3>& picks);
+  void commitBreak();
+  void commitExtend();
+  void commitOffset();
+  // The curve within a few pixels of `position` and the nearest place on
+  // it; none when there is none.
+  std::optional<CurvePick3> curveAt(const QPointF& position);
+  Path3 localPath(const Sketch3dCurve& curve);
+  // A preview asked of the model; none while the model computes (asked for
+  // again once it is done) or when it is refused (its words in m_problem).
+  std::optional<QJsonObject> cutPreview(const QJsonObject& command);
+  // What the view picks at the pointer for Extend to run to.
+  QJsonObject extendTargetAt(const QPointF& position, QString* words);
+  // Trim's drag from its last place to `position`: the pieces it crosses.
+  void sweepTo(const QPointF& position);
+  void addSwept(const CurvePick3& pick);
+  void updateOffset();
+  // Offset's distance as its command takes it: typed, else the pointer's.
+  std::optional<QJsonValue> offsetDistance() const;
+  // The picked curves as the chain, with Chain Selection each one's whole.
+  void takeOffsetChain(const QStringList& picked);
+  QString cutHint() const;
+  void addCutPreview(Sketch3dPreview& out) const;
+
   // Clipboard (Sketch3dClipboard.cpp): `items` on the clipboard; false,
   // with the model's reason shown, when it refused them.
   bool copyToClipboard(const QStringList& items, bool cut);
@@ -631,6 +806,16 @@ private:
   void setEditNotice(const QString& notice);
   // A press on a tangent handle, a point or a curve of the sketch.
   bool grabAt(const QPointF& position);
+  // The control polygon segment a press at `position` picks
+  // (mitcad#4706), empty for none: one within a curve's pick distance,
+  // not where a handle's tip or a point is, and nearer than any curve; one
+  // lying on its own spline (Degree 1, a straight stretch) where that
+  // spline is selected already, so that a second click there takes the
+  // segment. pressSegment() picks it: alone, or added or taken away with
+  // Ctrl or Shift; a plain click on a picked segment lying on its spline
+  // selects the spline again.
+  QString segmentPick(const QPointF& position, bool* onSpline = nullptr) const;
+  bool pressSegment(const QPointF& position, Qt::KeyboardModifiers modifiers);
   void dragTo(const QPointF& position);
   void applyDragPreview();
   void commitDrag();
@@ -650,8 +835,22 @@ private:
   Sketch3dModel m_model;
   gp_Trsf m_placement;
   Sketch3dOverlay* m_overlay = nullptr;
+  // Over the panes of Multiple Viewports (mitcad#7663).
+  struct PaneOverlay {
+    Sketch3dPane* pane = nullptr;
+    QPointer<QWidget> overlay;
+  };
+  std::vector<PaneOverlay> m_paneOverlays;
+  QString m_loggedPanes;
+  bool m_panesPending = false; // a tool's or a drag's place was in them (the log)
   QString m_hoverText;
   QString m_hoverPoint; // mitcad#3625
+  // The control polygon segments picked in the view and the one under the
+  // pointer (mitcad#4706); a press that picked one, whose release is its
+  // own too.
+  QStringList m_segments;
+  QString m_hoverSegment;
+  bool m_segmentPressed = false;
   QString m_paletteHover;        // the palette's row under the pointer
   QJsonArray m_paletteHoverPlaces; // what the view paints for it
   std::optional<Relation3> m_axisGuide; // an axis button under the pointer (mitcad#2662)
@@ -677,6 +876,11 @@ private:
   TypedValue m_size;
   TypedValue m_size2;
   TypedValue m_sidesField;
+  // Control Point Spline's Degree (mitcad#4358), kept as the sides are,
+  // and what the last spline's degree was lowered to for fewer points
+  // (said in the hint until the next point is placed).
+  TypedValue m_degreeField;
+  QString m_splineDegreeNote;
   TypedValue m_textField;
   TypedValue m_textHeight;
   std::optional<Xyz> m_textFrame; // a text's frame corner, dragged
@@ -685,9 +889,24 @@ private:
   // preview frames it to the pointer, as the planar Text tool does.
   std::optional<Xyz> m_textPress;
   bool m_textDragging = false;
+  // The Object snap menu's checks until this edit of the sketch ends, and
+  // its action for the next point (mitcad#8194): the point picked first, what
+  // the pointer is on for the second, From's offsets, live and typed.
+  SnapChoices m_snapChoices;
+  struct Once {
+    SnapOnce action = SnapOnce::Off;
+    std::optional<PlacedPoint> first;
+    std::optional<Xyz> pick;
+    Xyz offset{};
+    std::array<TypedValue, 3> offsets;
+  };
+  Once m_once;
   std::vector<PlacedPoint> m_pending;
   QString m_chainPoint; // the committed end the next segment starts from
   QString m_chainCurve; // the curve a Tangent Arc continues
+  // The curves ending at the clicked start of a Tangent Arc, of which the
+  // one leaving nearest the pointer's way is m_chainCurve (mitcad#6010).
+  QStringList m_chainChoices;
   Xyz m_anchor{};
   QString m_anchorPoint;
   std::optional<Xyz> m_placed; // the pointer's last stable place
@@ -698,6 +917,8 @@ private:
   QString m_planeHeldPoint;
   QString m_focusField;
   bool m_leftPressed = false;
+  // The presses waiting for a job to end (mitcad#6114).
+  WaitingPresses m_waitingPresses;
   QPointF m_pressAt;
   bool m_hasPointer = false;
   QString m_loggedSnap;
@@ -708,6 +929,15 @@ private:
   std::optional<Xyz> m_arcNormal; // picked; else the active plane's
   QString m_arcNormalWhat;  // the log's, with the ids
   QString m_arcNormalWords; // as shown (mitcad#1653)
+
+  // The face a Line is limited to (mitcad#8106), in the design.
+  struct FaceLimit {
+    SelectionItem item;
+    TopoDS_Shape shape;
+    QString words;
+  };
+  std::optional<FaceLimit> m_faceLimit;
+  bool m_pickingFaceLimit = false;
 
   // The rotation handles' state (mitcad#1661).
   struct RotationDrag {
@@ -733,6 +963,41 @@ private:
   std::optional<double> m_filletDragged;       // the radius the pointer gives
   bool m_filletPressPicked = false;            // the last press picked the corner
   QString m_loggedFillet;
+
+  // Trim's, Extend's, Break's, Split at Point's and Offset's state
+  // (mitcad#6979).
+  struct Cut {
+    std::optional<CurvePick3> hover; // the curve under the pointer
+    std::vector<Path3> paths;        // what a click there removes, adds or makes
+    std::vector<Xyz> places;         // where it splits
+    QString point;                   // Split at Point: the sketch's point there
+    // Trim: the button held since a press, and past a click a drag.
+    bool pressed = false;
+    bool sweeping = false;
+    std::optional<CurvePick3> pressPick;
+    QPointF sweptTo;
+    std::vector<Xyz> sweep; // the drag's way, on the pointer's rays
+    std::vector<CurvePick3> swept;
+    std::vector<Path3> sweptPaths;
+    // Extend: the end picked, and what it runs to under the pointer.
+    std::optional<CurvePick3> end;
+    QJsonObject target;
+    QString targetWords;
+    // Offset: the chain picked, its plane's normal, the pointer's place in
+    // that plane (the copy goes to its side) and distance from it (mm).
+    QStringList chain;
+    std::vector<Path3> chainPaths;
+    std::optional<Xyz> normal;
+    std::optional<double> dragged;
+    std::optional<Xyz> toward;
+    bool waiting = false; // a preview waits for the model
+  };
+  Cut m_cut;
+  bool m_extendToPlane = false;
+  bool m_offsetChain = true;
+  bool m_offsetRound = false;
+  TypedValue m_offsetField;
+  QString m_loggedCut;
 
   // Editing's state (mitcad#1526).
   struct Drag {
@@ -767,15 +1032,45 @@ private:
   bool m_sourceSnapped = false;
   QString m_editNotice;
   QString m_loggedDrag;
-  // Curvature comb (mitcad#3636): the option, the combs, the scale a drag
-  // keeps and the line last logged; the model's answer to a query
-  // (Sketch3dEditing.cpp), so that Sketch3dComb.cpp needs no view.
+  // Curvature comb (mitcad#3636): the kept analysis' curves (mitcad#5804),
+  // the combs, the scale a drag keeps and the line last logged; the
+  // model's answer to a query (Sketch3dEditing.cpp), so that
+  // Sketch3dComb.cpp needs no view.
   void updateCurvatureComb();
   QJsonObject queryModel(const QJsonObject& query) const;
-  bool m_showComb = false;
+  SketchCurvatureComb m_keptComb;
   CurvatureCombDrawing m_comb;
   double m_combScale = 0.0;
   QString m_combLogged;
+
+public:
+  // A panel over the sketch (mitcad#4707: Mirror and the patterns): while
+  // paused, a press in the view drags nothing and no tool runs; the view's
+  // picks go to the panel's inputs.
+  void setPaused(bool paused);
+  bool paused() const { return m_paused; }
+  // While a panel's input takes points with the sketch's snaps
+  // (InputDef::sketchSnaps, mitcad#6144: Move/Copy's Origin and Target
+  // Point, Sketch3dCommandPicks.cpp): what a click would give it, none when
+  // nothing is near, and the places its inputs hold, in their order.
+  const std::optional<SnapTarget>& panelSnap() const { return m_panelSnap; }
+  std::vector<Xyz> panelPicks() const;
+
+private:
+  // The view's pointer for such an input: it snaps as the drawing tools do,
+  // and a click picks the point it snapped to, or the place
+  // (placePick3, "@x,y,z"). A drag stays the view's. True for an event that
+  // is the pick's.
+  bool panelSnapPick(QEvent* event);
+  void updatePanelSnap();
+  void endPanelSnap();
+  // The snap's place on the exact geometry it is on: a snap onto a curve or
+  // an edge is found on its polyline.
+  Xyz exactPlace(const SnapTarget& snap);
+  bool m_paused = false;
+  std::optional<SnapTarget> m_panelSnap;
+  bool m_panelPressed = false;
+  QPointF m_panelPress;
 };
 
 } // namespace sketch

@@ -29,7 +29,7 @@
 //!   first.
 
 use super::grbl::work_offset;
-use super::{CycleStyle, Job, NumberFormat, Output, PostProcessor, ToolChange};
+use super::{CycleStyle, Job, NumberFormat, Output, PostProcessor, Tapping, ToolChange};
 use crate::CamError;
 use crate::machine::Machine;
 use crate::program::Coolant;
@@ -53,14 +53,32 @@ fn pointed(s: String) -> String {
 }
 
 impl PostProcessor for HaasClassic {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "haas_pre_ngc"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "Haas pre-NGC"
     }
     fn canned_cycles(&self) -> CycleStyle {
         CycleStyle::Modal
+    }
+    /// `G84` / `G74`, rigid (the machine's own setting) or in a floating
+    /// holder (H2b).
+    fn tapping(&self, _rigid: bool) -> Option<Tapping> {
+        Some(Tapping::Canned)
+    }
+    /// `G85` and `G89` (H2c; `G86` is never written).
+    fn boring_cycles(&self) -> bool {
+        true
     }
     fn tool_length_offset(&self) -> bool {
         true
@@ -118,6 +136,11 @@ impl PostProcessor for HaasClassic {
     }
     fn dwell(&self, out: &mut Output, seconds: f64) {
         out.line(format!("G4 P{}", pointed(out.seconds(seconds))));
+    }
+    /// With a point, as its G4: seconds (without one the control reads
+    /// milliseconds).
+    fn cycle_dwell(&self, out: &Output, seconds: f64) -> String {
+        pointed(out.seconds(seconds))
     }
     fn park(&self, out: &mut Output, at: P3) {
         out.line(format!("G53 G0 Z{}", out.len(at[2])));

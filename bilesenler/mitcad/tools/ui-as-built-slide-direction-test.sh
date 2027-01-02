@@ -22,6 +22,8 @@
 #     arrow along the axis, reversed; OK. The saved design: the joint keeps
 #     the axis, and the rack slides along it.
 #
+# Kept in the tests' cleanup: no other test tells what Slide Direction
+# takes, draws and saves.
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-as-built-slide-direction-test.sh
 set -uo pipefail
@@ -30,7 +32,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-WORK=$(mktemp -d "$root/build/ui-as-built-slide-direction.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$root/build}/ui-as-built-slide-direction.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 RECT='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 # The rack's long top edge (its sketch's first line, along its own X).
@@ -39,10 +41,10 @@ EDGE="edge F4.b0/E{F4:end($RECT)|F4:side(c1[c4,c2])}"
 RIM="refused edge F6.b0/E{F6:end(r{c1})|"
 ARROW="Preview marker direction As-Built Joint Slide direction: "
 
-# Frame (C1, Frame:1 O1): Sketch1 F1, Extrude1 F2 (Body1). Rack (C2,
-# Rack:1 O2, turned 30 degrees about Z): Sketch2 F3, Extrude2 F4 (Body2,
-# the block), Sketch3 F5, Extrude3 F6 (Body3, the boss), Axis1 F7 (along
-# the rack's X). The joint is F8.
+# Frame (C1, Frame:1 O1): Sketch1 F1, Extrude1 F2 (body Frame). Rack (C2,
+# Rack:1 O2, turned 30 degrees about Z): Sketch2 F3, Extrude2 F4 (body
+# Rack, the block), Sketch3 F5, Extrude3 F6 (Body1, the boss), Axis1 F7
+# (along the rack's X). The joint is F8.
 sed "s/RECT/$RECT/g" > "$WORK/model.json" << 'EOF'
 [
   {"cmd": "create_component", "name": "Frame"},
@@ -76,7 +78,7 @@ COS=0.8660254037844387
 SIN=0.5
 
 # check FILE "description" expectations...: the saved design opened by
-# mitcad-cli, with the script's commands and expectations (commands.md,
+# mitcad-cli, with the script's commands and expectations (reference/core.md,
 # "Scripts").
 check() {
   local file=$1 description=$2
@@ -152,7 +154,7 @@ slide() {
   ui_expect_log "As-Built Joint Component B: 1 component [component C1 in O1]" "$name: B is the frame"
   ui_expect_log "Preview As-Built Joint: ok" "$name: previewed"
   ui_mark
-  ui_step "slider"                         ui_choose "Panel As-Built Joint input kind" 2
+  ui_step "slider"                         ui_click_logged "Panel As-Built Joint input kind=slider"
   ui_expect_new "As-Built Joint: Type = Slider" "$name: a slider"
   ui_expect_new "Panel As-Built Joint input slide_direction at" "$name: Slide Direction shows for a slider"
   ui_mark
@@ -183,7 +185,7 @@ slide() {
   ui_step "reverse"                        ui_click_logged "Panel As-Built Joint input slide_reverse"
   ui_expect_new "As-Built Joint: Reverse = on" "$name: reversed"
   ui_expect_new "$ARROW$reversed" "$name: Reverse turned the arrow over"
-  ui_expect_log "Preview As-Built Joint: ok" "$name: previewed the other way"
+  ui_expect_new "Preview As-Built Joint: ok" "$name: previewed the other way"
   ui_mark
   ui_step "OK (Enter)"                     ui_key Return
   ui_expect_new "Added as-built joint AsBuiltJoint1 (slider): " "$name: the slider added"
@@ -193,9 +195,9 @@ slide() {
   ui_expect_new "Saved $file" "$name: saved"
   check "$file" "$name: the joint keeps the edge, reversed, and slides the rack along it the way the arrow showed" \
     '{"expect": {"query": {"query": "joints"}, "result": {"joints": [{"name": "AsBuiltJoint1", "kind": "slider", "slide_direction": {"occurrence": "Rack:1", "geometry": {"body": "F4.b0"}}, "slide_reverse": true}]}}}' \
-    '{"expect": {"occurrence": "Rack:1", "body": "Body2", "center": ['"$CX, $CY, $CZ"'], "tolerance": 1e-6}}' \
+    '{"expect": {"occurrence": "Rack:1", "body": "Rack", "center": ['"$CX, $CY, $CZ"'], "tolerance": 1e-6}}' \
     '{"cmd": "drive_joint", "joint": "F8", "values": {"tz": 10}}' \
-    '{"expect": {"occurrence": "Rack:1", "body": "Body2", "center": '"$(moved_block $((-sign)))"', "tolerance": 1e-6}}'
+    '{"expect": {"occurrence": "Rack:1", "body": "Rack", "center": '"$(moved_block $((-sign)))"', "tolerance": 1e-6}}'
 
   echo "--- $name: AsBuiltJoint1 edited from the browser: the edge and Reverse come back; the axis instead"
   ui_mark
@@ -204,15 +206,18 @@ slide() {
   ui_step "edit"                           ui_menu_choose "Edit AsBuiltJoint1"
   ui_expect_new "Editing F8 with As-Built Joint" "$name: editing AsBuiltJoint1"
   ui_expect_new "As-Built Joint Slide Direction: 1 edge [edge " "$name: Slide Direction came from the joint"
-  ui_expect_log "Panel As-Built Joint input slide_reverse at" "$name: Reverse shows"
+  ui_expect_new "Panel As-Built Joint input slide_reverse at" "$name: Reverse shows"
   ui_expect_new "$ARROW$reversed" "$name: Reverse came from the joint (the arrow as it was)"
+  ui_sync
+  [[ $(grep -F "Panel As-Built Joint input slide_reverse at" "$UI_LOG" | tail -1) == *"(hidden)" ]] &&
+    ui_fail "$name: Reverse is hidden in the edited joint's panel"
   show_axis_row "$name"
   ui_mark
   ui_step "the Slide Direction input"      ui_click_logged "Panel As-Built Joint input slide_direction"
   ui_step "the rack's Axis1 in the browser" ui_click_logged "Browser Root/Rack:1/Construction/Axis1"
   ui_expect_new "As-Built Joint Slide Direction: 1 axis [axis F7 in O2]" "$name: Slide Direction on the rack's axis"
   ui_expect_new "${ARROW}-0.866,-0.500,0.000" "$name: the arrow along the axis, reversed"
-  ui_expect_log "Preview As-Built Joint: ok" "$name: previewed along the axis"
+  ui_expect_new "Preview As-Built Joint: ok" "$name: previewed along the axis"
   ui_mark
   ui_step "OK (Enter)"                     ui_key Return
   ui_expect_new "Edited F8" "$name: AsBuiltJoint1 edited"
@@ -222,12 +227,17 @@ slide() {
   check "$file" "$name: the joint keeps the axis, reversed, and slides the rack along it" \
     '{"expect": {"query": {"query": "joints"}, "result": {"joints": [{"name": "AsBuiltJoint1", "kind": "slider", "slide_direction": {"occurrence": "Rack:1", "geometry": "F7"}, "slide_reverse": true}]}}}' \
     '{"cmd": "drive_joint", "joint": "F8", "values": {"tz": 10}}' \
-    '{"expect": {"occurrence": "Rack:1", "body": "Body2", "center": '"$(moved_block -1)"', "tolerance": 1e-6}}'
+    '{"expect": {"occurrence": "Rack:1", "body": "Rack", "center": '"$(moved_block -1)"', "tolerance": 1e-6}}'
   grep -q "Recompute failed" "$UI_LOG" && ui_fail "$name: a recompute failed"
   ui_stop_app
 }
 
 ui_start_display
-slide "Floating" --chrome=floating
-slide "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  slide "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  slide "Docked" --chrome=docked
+fi
 ui_finish "UI As-Built Joint Slide Direction"

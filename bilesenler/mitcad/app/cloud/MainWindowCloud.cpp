@@ -9,6 +9,7 @@
 #include "../MainWindow.hpp"
 
 #include <exception>
+#include <functional>
 #include <utility>
 
 #include <QAction>
@@ -26,6 +27,7 @@
 #include "../files/Projects.hpp"
 #include "../files/PublicationFiles.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/InputTurn.hpp"
 #include "../framework/Json.hpp"
 #include "../framework/ModelMessages.hpp"
 #include "../report/ReportCenter.hpp"
@@ -34,12 +36,19 @@
 #include "CloudConsent.hpp"
 #include "CloudController.hpp"
 #include "MoveProject.hpp"
+#include "PipingLibraries.hpp"
+#include "SettingLocks.hpp"
+#include "SettingsSync.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
 void MainWindow::createCloud() {
   CloudController::Host host;
-  host.modified = [this] { return modelBusy() || isModified(); };
+  // A title block being edited too (mitcad#6418): a newer version does not
+  // take the design's place while its changes are open. What its opening
+  // alone changed is made again (mitcad#7823).
+  host.modified = [this] { return modelBusy() || hasOwnChanges() || titleBlockChanged(); };
   host.status = [this](const QString& message, bool error) {
     if (error) {
       showError(message);
@@ -47,8 +56,13 @@ void MainWindow::createCloud() {
       showHint(message);
     }
   };
-  host.openWorkingCopy = [this](const QString& root, const QString& design) {
+  std::function<void(const QString&, const QString&)> openCopy = [this](const QString& root, const QString& design) {
     if (projectReplacesDesign() && !maybeSave()) {
+      return;
+    }
+    // Instructions for AI assistants of another computer or of unknown
+    // origin: seen first, or kept from AI assistants (mitcad#5776).
+    if (!confirmCloudInstructions(root, design)) {
       return;
     }
     // The design open here stays (mitcad#2461).
@@ -56,18 +70,26 @@ void MainWindow::createCloud() {
     target->setCurrentProject(projectOfInspection(inspectFolder(root)), false);
     target->openProjectDesign(root, design);
   };
+  // The answer of a task comes in a job's wait too (mitcad#6319).
+  host.openWorkingCopy = [this, openCopy = std::move(openCopy)](const QString& root, const QString& design) {
+    onceReadable(*this, this, [openCopy, root, design] { openCopy(root, design); })();
+  };
   host.reload = [this](const QString& path) {
-    if (isModified()) {
-      return;
-    }
-    QString error;
-    if (!loadDesign(path, error) && !error.isEmpty()) {
-      showError(tr("Could not read %1 again: %2").arg(QDir::toNativeSeparators(path), error));
-    }
+    onceReadable(*this, this, [this, path] {
+      if (hasOwnChanges() || titleBlockChanged()) {
+        return;
+      }
+      QString error;
+      if (!loadDesign(path, error) && !error.isEmpty()) {
+        showError(tr("Could not read %1 again: %2").arg(QDir::toNativeSeparators(path), error));
+      }
+    })();
   };
   host.readOnlyChanged = [this] { readOnlyChanged(); };
   host.saveAsCopy = [this] { saveAs(); };
   host.project = [this] { return m_project; };
+  host.designOpen = [this](const QString& path) { return windowOfDesign(path) != nullptr; };
+  host.finishInPlace = [this] { finishEditInPlace(); };
   m_cloud = new CloudController(*this, *m_indicator, std::move(host), this);
   // Feedback and error reports through MitCad Cloud (mitcad#1961).
   if (m_reports != nullptr) {
@@ -97,6 +119,34 @@ void MainWindow::createCloud() {
   m_viewController->cloudTurnOn = [this] { m_cloud->signIn(); };
   m_viewController->cloudTurnOff = [this] { m_cloud->signOut(); };
   connect(m_cloud, &CloudController::accountChanged, m_viewController, &ViewController::cloudAccountChanged);
+  // Settings sync (mitcad#1959): this window for the application's one
+  // SettingsSync; nothing is sent until the user turns it on.
+  m_viewController->cloudManageSync = [this] {
+    m_cloud->openInCloud(QStringLiteral("/account/sync"), [this](bool opened, const QString& error) {
+      if (!opened) {
+        showError(error.isEmpty() ? tr("The browser did not open.") : error);
+      }
+    });
+  };
+  // Keyboard Shortcuts leaves the keys an organization locks as they are, in
+  // each shortcut set (mitcad#7316).
+  m_registry->setShortcutLocks([](const QString& key) {
+    const QStringList locks = SettingsSync::instance().locks();
+    return !locks.isEmpty() && settingLocked(key, locks);
+  });
+  SettingsSync::Host sync;
+  sync.cloud = m_cloud;
+  sync.settingsShown = [this] { return m_viewController->settingsWindowShown(); };
+  sync.apply = [this](const QMap<QString, QVariant>& values) { return m_viewController->applySyncedSettings(values); };
+  sync.follow = [this](const QStringList& groups) { m_viewController->followSyncedSettings(groups); };
+  sync.keepLayout = [this] { keepDockLayoutForExport(); };
+  sync.status = [this](const QString& message, NoticeLevel level) { showStatus(message, level); };
+  sync.commandName = [this](const QString& id) {
+    const CommandDef* command = m_registry->find(id);
+    // The drawing's Dimension told from the 3D view's (mitcad#6800).
+    return command != nullptr ? m_registry->shortcutName(*command) : QString();
+  };
+  SettingsSync::instance().attach(std::move(sync));
   // On or off from anywhere (this window, another one, the start page,
   // Preferences), as this window's controller follows it: the commands
   // follow.
@@ -110,6 +160,20 @@ void MainWindow::createCloud() {
     updateCloudCommands();
     updateActions();
   });
+  // Build's Piping while a piping library for subscribers is on this
+  // computer or MitCad Cloud lets the account download one (mitcad#7161).
+  PipingLibraries& piping = PipingLibraries::instance();
+  connect(&piping, &PipingLibraries::shownChanged, this, [this](bool shown) {
+    for (const QString& id : PipingLibraries::commandIds()) {
+      m_registry->setOffered(id, shown);
+    }
+    updateActions();
+  });
+  connect(m_cloud, &CloudController::accountChanged, this,
+          [this] { PipingLibraries::instance().cloudChanged(m_cloud->community()); });
+  connect(m_cloud, &CloudController::enabledChanged, this,
+          [this] { PipingLibraries::instance().cloudChanged(m_cloud->community()); });
+  piping.follow(m_cloud->community());
   // The account indicator as the controller starts (mitcad#2628).
   updateCloudCommands();
 }
@@ -239,7 +303,7 @@ void MainWindow::newMitCadCloudProject() {
   }
   // The Start page's card of My public projects (mitcad#2336), once the
   // groups are read; else the dialog (it signs in first).
-  if (!showStartAddCard(QStringLiteral("public"))) {
+  if (showStartAddCard(QStringLiteral("public")) == StartRequest::Unavailable) {
     m_cloud->newProject();
   }
 }
@@ -259,8 +323,8 @@ void MainWindow::moveProjectToMitCadCloud(const QString& root) {
       return;
     }
   }
-  qInfo().noquote() << QStringLiteral("Cloud: move project %1").arg(QFileInfo(root).fileName());
-  if (!showStartMoveCard(root)) {
+  qInfo().noquote() << QStringLiteral("Cloud: move project %1").arg(logname::project(QFileInfo(root).fileName()));
+  if (showStartMoveCard(root) == StartRequest::Unavailable) {
     showHint(tr("Move Project to MitCad Cloud needs the Start page, which this window does not have."));
   }
 }
@@ -317,13 +381,18 @@ void MainWindow::publishDesignToCloud(const QString& design) {
     saveDesignPreview(path, designPreviewImage());
   }
   qInfo().noquote() << QStringLiteral("Cloud: publish design %1%2")
-                           .arg(QFileInfo(path).fileName(), untitled ? QStringLiteral(" (untitled)") : QString());
+                           .arg(logname::file(QFileInfo(path).fileName()),
+                                untitled ? QStringLiteral(" (untitled)") : QString());
   // The Start page's add card of My public projects in its publish form
   // (mitcad#2480): name, folder, license and tags as for a new project.
-  if (!showStartPublishCard(QDir::cleanPath(QFileInfo(path).absoluteFilePath()), untitled)) {
-    if (untitled) {
-      QDir(QFileInfo(path).absolutePath()).removeRecursively();
-    }
+  const StartRequest request = showStartPublishCard(QDir::cleanPath(QFileInfo(path).absoluteFilePath()), untitled);
+  if (request == StartRequest::Shown) {
+    return;
+  }
+  if (untitled) {
+    QDir(QFileInfo(path).absolutePath()).removeRecursively();
+  }
+  if (request == StartRequest::Unavailable) {
     showHint(tr("Publish Design to MitCad Cloud needs the Start page, which this window does not have."));
   }
 }
@@ -358,7 +427,7 @@ QString MainWindow::stageUntitledDesign() {
     return {};
   }
   qInfo().noquote() << QStringLiteral("Cloud publish design: the untitled design staged as %1")
-                           .arg(QFileInfo(path).fileName());
+                           .arg(logname::file(QFileInfo(path).fileName()));
   return path;
 }
 
@@ -383,7 +452,7 @@ QString MainWindow::savePublishedCopy(const QString& root, const QString& from) 
     return {};
   }
   qInfo().noquote() << QStringLiteral("Cloud publish design: the untitled design saved in its project as %1")
-                           .arg(QFileInfo(designs.first()).fileName());
+                           .arg(logname::file(QFileInfo(designs.first()).fileName()));
   return designs.first();
 }
 

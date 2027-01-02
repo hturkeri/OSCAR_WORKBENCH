@@ -8,11 +8,18 @@
 // address. Qt Core only, no windows (app.unit tests it).
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QList>
 #include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+
+#include <vector>
+
+namespace mitcad::mcp {
+struct LogLine;
+}
 
 namespace mitcad::report {
 
@@ -44,27 +51,48 @@ MaskContext currentMaskContext();
 //   with them are masked anyway).
 QString mask(const QString& text, const MaskContext& context);
 
-// The automatically bundled design ZIP log can mention opened and saved
-// designs without their paths. Keep their names out of its diagnostics too.
-// The projects' names (the ones MitCad knows and the ones the run's log
-// names, mitcad#3072) become `<project>` after the line's label, wherever
-// they stand: Open Recent, the Open dialog's projects, the Project menu
-// and the File menu list them.
-class DesignZipLogMasker {
+// The names of the user's things the application knows, for a report's log.
+struct KnownNames {
+  QStringList files;      // files' names or paths, designs' among them
+  QStringList designs;    // designs as their tabs name them
+  QStringList projects;   // projects, MitCad Cloud's spaces and folders
+  QStringList components; // the designs' components
+};
+
+// The names read or marked in this run (mcp/LogNames.hpp).
+KnownNames rememberedNames();
+
+// Masks the names of designs, projects, components and files in a report's
+// log lines (mitcad#6885): `<file>` (a file's extension stays), `<project>`,
+// `<component>`.
+//
+// - A name marked where it is logged (mcp/LogNames.hpp, LogLine::names) is
+//   masked whole, whatever the line's words and the name's characters are:
+//   there is no list of the lines' labels to keep in step.
+// - From the first path without a mark to the line's end the text is left
+//   out: nothing says where a path with spaces ends.
+// - The known names are masked as whole words wherever a line has them
+//   without a mark (a message of the model, a browser row's path). One that
+//   is also an ordinary word of the log ("Open", "Body 2") only in quotes,
+//   so that the log stays readable; a project's also after the line's label.
+class LogMasker {
 public:
-  explicit DesignZipLogMasker(const QStringList& files, const QStringList& projects = {});
-  QString maskMessage(const QString& message) const;
+  LogMasker(KnownNames known, const std::vector<mcp::LogLine>& lines);
+  QString maskLine(const mcp::LogLine& line) const;
 
 private:
   QRegularExpression m_files;
-  QRegularExpression m_tabNames;
+  QRegularExpression m_designs;
+  QRegularExpression m_quotedDesigns;
+  QRegularExpression m_components;
+  QRegularExpression m_quotedComponents;
   QRegularExpression m_projects;
+  QRegularExpression m_projectsAfterLabel;
 };
 
-// The project's name in a line `Project: <kind> <name> at <folder>` the
-// application logs as a project opens ("local", "cloud", "no versions",
-// "MitCad Cloud"); empty for other lines.
-QString loggedProjectName(const QString& message);
+// The log's lines as a report has them: masked by LogMasker, formatted
+// (mcp::formatLogLine), then `mask` over the whole.
+QString maskedLog(const std::vector<mcp::LogLine>& lines, const KnownNames& known, const MaskContext& context);
 
 // ---------------------------------------------------------------------------
 // Crash reports (written by CrashHandler.cpp)
@@ -80,12 +108,21 @@ struct CrashReport {
   qint64 time = 0;   // seconds since 1970
   QString signal;    // "SIGSEGV", "EXCEPTION_ACCESS_VIOLATION", ...
   QString address;
+  bool sentFromOutside = false; // another process sent the signal (mitcad#6836)
   QString message;   // a panic's or an uncaught exception's
+  QString display;   // the run's display platform (crash::setDisplay); empty: not written
+  QString browser;   // the web browser component's state (crash::setBrowser); empty: not written
   QStringList stack; // as written: a frame per line
   QStringList actions;
 };
 
 CrashReport parseCrashReport(const QByteArray& text);
+
+// The report's What happened, a line each: what ended the process
+// (`process`: its name for people), when, its message, and how many
+// `earlier` crashes are not reported. A process another program ended
+// (sentFromOutside) did not crash: it says so.
+QStringList crashWhatHappened(const CrashReport& crash, const QString& process, int earlier);
 
 // One frame of a stack as the handlers write it: glibc's backtrace_symbols
 // (`/p/libX.so(symbol+0x1a) [0x7f..]`, `/p/mitcad(+0x1234) [0x55..]`),
@@ -268,5 +305,87 @@ QString cloudKind(const QString& kind);
 // window's ratio, not its screen's: with fractional scaling a screen can
 // report the next whole number while the window draws at the fraction.
 QString windowDiagnosticsLine(const QString& layout, int width, int height, double devicePixelRatio);
+// The diagnostics' Display platform line (mitcad#4344): which platform Qt
+// ran on and why (native Wayland, X11 through XWayland and its OpenGL
+// integration). A crash report's (`crash`) is the line the crashed run
+// wrote in its report (`recorded`, CrashReport::display); without one,
+// this run's (`current`, displayPlatformLine()) said to be this run's.
+// Empty where neither is known (Windows, macOS).
+QString displayPlatformDiagnosticsLine(const QString& current, bool crash, const QString& recorded);
+
+// ---------------------------------------------------------------------------
+// The imported file (mitcad#4670)
+
+// The file the open design was imported from, for Send Feedback's
+// "The imported file": its path ("" for a design not made by an import)
+// and whether that import had errors (importHadErrors), which turns the
+// design and the imported file on when the form opens.
+//
+// An assembly's import read other files too (mitcad#7096): `files`, each
+// with its path as the assembly names it, and how many it did not find.
+struct ImportedPart {
+  QString path;
+  QString saved;
+};
+struct ImportedFile {
+  QString path;
+  bool errors = false;
+  QList<ImportedPart> files{};
+  int missing = 0;
+};
+
+// The other files an import read, from its answer: its report's `files`
+// with their `path` (an .iam, .sldasm or .asm assembly's), and those
+// without one, which it did not find. Nothing for an import of one file.
+void setImportedFiles(ImportedFile& imported, const QJsonObject& result);
+
+// The files of an imported assembly on the disk now, the assembly itself
+// among them, each once: how many, their size together, and how many are
+// left out (missing at the import or gone since).
+struct ImportedFilesNow {
+  int files = 0;
+  qint64 bytes = 0;
+  int leftOut = 0;
+};
+ImportedFilesNow importedFilesNow(const ImportedFile& imported);
+// "667 files, 233 MB", with ", 2 missing" when some are left out.
+QString importedFilesText(const ImportedFilesNow& now);
+
+// Whether an import's answer (import_file, or the import process's result
+// of an .f3d, .ipt, FreeCAD or other design) says it went wrong in part:
+// it stopped early (its design's `stopped`, the rest as the file's
+// bodies), the verdict of the result or of a design is `error` (a row of
+// its Import Report is an error), or a notice is at the level `error`.
+// Warnings alone are no errors.
+bool importHadErrors(const QJsonObject& result);
+
+// The name of the imported file in the design's zip: under
+// `mitcad-report/imported/`, its own file name.
+QString importedFileZipName(const QString& path);
+
+// ---------------------------------------------------------------------------
+// A crash inside the web browser component's runtime (mitcad#5139)
+
+// Whether a crash's stack has a frame of CEF's library (libcef.dll on
+// Windows, libcef.so on Linux, "Chromium Embedded Framework" on macOS):
+// a check of Chromium's ends the process there, and CEF's log has its
+// message.
+bool crashInBrowserRuntime(const QStringList& stack);
+
+// The lines of CEF's log a crash report carries, from the log's last whole
+// lines (`tail`, the caller reads them): the last `count` lines with text, each on
+// one line, without Chromium's prefix and cut to 200 characters; the newest
+// fatal line before them ("FATAL", a failed check) goes first.
+QStringList browserLogTail(const QByteArray& tail, int count = 8);
+
+// The diagnostics' lines of the browser of a crashed run: its state as the
+// run recorded it (CrashReport::browser, the parts of
+// browserdiag::diagnosticsLines joined by " | "), and for a crash in CEF's
+// library the end of CEF's log (`logTail`, the file's last whole lines;
+// `logChanged` the seconds since 1970 of its last change, 0 when there is
+// no log), unless the log changed more than a minute after the crash (a
+// later run's). Empty when the crash recorded no browser and was not in
+// CEF's library.
+QStringList crashBrowserDiagnostics(const CrashReport& crash, const QByteArray& logTail, qint64 logChanged);
 
 } // namespace mitcad::report

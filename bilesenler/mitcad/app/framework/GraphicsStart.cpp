@@ -2,6 +2,10 @@
 // The graphics check at start on Linux (mitcad#2292): see GraphicsStart.hpp.
 #include "framework/GraphicsStart.hpp"
 #include "framework/ViewRendererChoice.hpp"
+#include "framework/ProgramFile.hpp"
+#include "framework/OutsideProgram.hpp"
+#include "framework/GraphicsEnvironment.hpp"
+#include "framework/X11WindowSurface.hpp"
 
 // EGL's headers without Xlib's, whose macros (None, Bool, Status) clash
 // with Qt's names (as in OcctViewer.cpp).
@@ -12,22 +16,23 @@
 #include <EGL/eglext.h>
 
 #include <QByteArray>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QtGui/qguiapplication_platform.h>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QProcessEnvironment>
 #include <QWindow>
 #include <QtGlobal>
 #include <QtGui/qopenglcontext_platform.h>
 #include <QtLogging>
 
-#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace mitcad {
@@ -198,6 +203,8 @@ std::unique_ptr<ViewEglContext> ViewEglContext::make(const QSurfaceFormat& forma
     // An EGL device that says it is a software renderer
     // (EGL_MESA_device_software), known before a context is made.
     bool knownSoftware = false;
+    // The kernel's name of an EGL device's card ("card1"), where it has one.
+    QString card{};
   };
   std::vector<Candidate> candidates;
   candidates.push_back({QStringLiteral("the default display"), eglGetDisplay(EGL_DEFAULT_DISPLAY), false});
@@ -221,9 +228,21 @@ std::unique_ptr<ViewEglContext> ViewEglContext::make(const QSurfaceFormat& forma
           const EGLDeviceEXT device = devices[static_cast<std::size_t>(index)];
           const char* deviceExtensions =
               queryDeviceString != nullptr ? queryDeviceString(device, EGL_EXTENSIONS) : nullptr;
-          candidates.push_back({QStringLiteral("EGL device %1 of %2").arg(index + 1).arg(listed),
-                                getPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, device, nullptr),
-                                hasExtension(deviceExtensions, "EGL_MESA_device_software")});
+          const bool software = hasExtension(deviceExtensions, "EGL_MESA_device_software");
+          // Named by its card's device file where it has one, so that a
+          // failure says which card's device failed (mitcad#3155: Mesa
+          // lists a device for the NVIDIA card too, which it cannot drive).
+          const char* file = queryDeviceString != nullptr && hasExtension(deviceExtensions, "EGL_EXT_device_drm")
+                                 ? queryDeviceString(device, EGL_DRM_DEVICE_FILE_EXT)
+                                 : nullptr;
+          QString name = QStringLiteral("EGL device %1 of %2").arg(index + 1).arg(listed);
+          if (file != nullptr && file[0] != '\0') {
+            name += QStringLiteral(" (%1)").arg(QString::fromLocal8Bit(file));
+          } else if (software) {
+            name += QStringLiteral(" (software)");
+          }
+          candidates.push_back({name, getPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, device, nullptr), software,
+                                file != nullptr ? QFileInfo(QString::fromLocal8Bit(file)).fileName() : QString()});
         }
       }
     }
@@ -234,18 +253,20 @@ std::unique_ptr<ViewEglContext> ViewEglContext::make(const QSurfaceFormat& forma
   }
 
   // A graphics card's renderer wins over a software one; the first
-  // graphics card ends the search (ViewRendererChoice.hpp). The startup
+  // graphics card ends the search, or the one that the launch asks for with
+  // a render offload (mitcad#8180, ViewRendererChoice.hpp). The startup
   // check and the viewport (OcctViewer) both choose here, in the same
   // order, so they name the same renderer.
-  ViewRendererChoice choice;
+  const RenderOffload offload = launchRenderOffload();
+  ViewRendererChoice choice(offload);
   std::unique_ptr<ViewEglContext> kept;
-  QString keptSoftware; // "the default display: llvmpipe (...)" while a software one is kept
-  QStringList passedSoftware;
+  QString keptOn; // "the default display: llvmpipe (...)" while one is kept
+  QStringList passed;
   QStringList failures;
   for (std::size_t index = 0; index < candidates.size(); ++index) {
     const Candidate& candidate = candidates[index];
     if (candidate.knownSoftware && choice.skipsSoftware()) {
-      passedSoftware << QStringLiteral("%1: a software device, not tried").arg(candidate.name);
+      passed << QStringLiteral("%1: a software device, not tried").arg(candidate.name);
       continue;
     }
     const auto fail = [&](const QString& what) {
@@ -329,15 +350,16 @@ std::unique_ptr<ViewEglContext> ViewEglContext::make(const QSurfaceFormat& forma
     const auto getString = reinterpret_cast<GlGetString>(eglGetProcAddress("glGetString"));
     const QString version = currentGlString(getString, GL_VERSION);
     const QString renderer = currentGlString(getString, GL_RENDERER);
+    const QString vendor = currentGlString(getString, GL_VENDOR);
     made->doneCurrent();
     if (version.isEmpty()) {
       failures << QStringLiteral("%1: the driver answers no GL version").arg(candidate.name);
       continue;
     }
-    const ViewRendererChoice::Offer offer = choice.offer(static_cast<int>(index), renderer);
+    const ViewRendererChoice::Offer offer = choice.offer(static_cast<int>(index), renderer, vendor, candidate.card);
     const QString renderedOn = QStringLiteral("%1: %2").arg(candidate.name, renderer);
     if (offer == ViewRendererChoice::Offer::Discard) {
-      passedSoftware << renderedOn;
+      passed << renderedOn;
       continue;
     }
     const QString eglVersion = eglString(eglDisplay, EGL_VERSION);
@@ -345,30 +367,59 @@ std::unique_ptr<ViewEglContext> ViewEglContext::make(const QSurfaceFormat& forma
     const QString drawsOn = surfaceless ? QStringLiteral("without a surface") : QStringLiteral("on a 1x1 pbuffer");
     made->m_description = QStringLiteral("GL %1 on %2 through EGL %3, %4 (%5, %6)")
                               .arg(version, renderer, eglVersion, eglVendor, candidate.name, drawsOn);
+    made->m_software = choice.software();
+    // A graphics card in place of a software renderer kept before it.
+    if (kept != nullptr && kept->m_software) {
+      made->m_description += QStringLiteral("; chosen over the software renderer of %1").arg(keptOn);
+    }
     if (offer == ViewRendererChoice::Offer::Keep) {
-      keptSoftware = renderedOn;
+      keptOn = renderedOn;
       kept = std::move(made);
       continue;
     }
-    // A graphics card: in place of a software renderer kept before it.
-    if (!keptSoftware.isEmpty()) {
-      made->m_description += QStringLiteral("; chosen over the software renderer of %1").arg(keptSoftware);
+    if (offload.asked()) {
+      made->m_description +=
+          QStringLiteral("; chosen by the launch's render offload (%1)").arg(offload.variables);
+      if (kept != nullptr && !kept->m_software) {
+        made->m_description += QStringLiteral(" over %1").arg(keptOn);
+      }
     }
     return made;
   }
   if (kept != nullptr) {
     // Only software renderers: the first of them, and why no other display
-    // gave a graphics card.
-    QStringList others = passedSoftware;
-    others << failures;
-    if (!others.isEmpty()) {
-      kept->m_description += QStringLiteral("; a software renderer, as no other EGL display gave a graphics card (%1)")
-                                 .arg(others.join(QStringLiteral("; ")));
+    // gave a graphics card. Or the first graphics card, and why not the one
+    // that the launch asks for.
+    const QStringList others = passed + failures;
+    const QString why = others.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(others.join(QStringLiteral("; ")));
+    if (!kept->m_software) {
+      kept->m_description += QStringLiteral("; no EGL display gave the graphics card of the launch's render offload, %1%2")
+                                 .arg(offload.variables, why);
+    } else if (!others.isEmpty()) {
+      kept->m_description +=
+          QStringLiteral("; a software renderer, as no other EGL display gave a graphics card%1").arg(why);
     }
     return kept;
   }
   problem = failures.isEmpty() ? QStringLiteral("EGL offers no display") : failures.join(QStringLiteral("; "));
   return nullptr;
+}
+
+RenderOffload launchRenderOffload() {
+  static const RenderOffload offload = [] {
+    // As the user set them: MitCad sets QT_XCB_GL_INTEGRATION itself.
+    const QProcessEnvironment user = userEnvironment();
+    OffloadLaunch launch;
+    launch.nvOffload = user.value(QStringLiteral("__NV_PRIME_RENDER_OFFLOAD"));
+    launch.nvProvider = user.value(QStringLiteral("__NV_PRIME_RENDER_OFFLOAD_PROVIDER"));
+    launch.glxVendor = user.value(QStringLiteral("__GLX_VENDOR_LIBRARY_NAME"));
+    launch.driPrime = user.value(QStringLiteral("DRI_PRIME"));
+    launch.alwaysSoftware = user.value(QStringLiteral("LIBGL_ALWAYS_SOFTWARE"));
+    launch.eglVendorFiles = user.value(QStringLiteral("__EGL_VENDOR_LIBRARY_FILENAMES"));
+    launch.xcbGlIntegration = user.value(QStringLiteral("QT_XCB_GL_INTEGRATION"));
+    return renderOffload(launch, graphicsCards(QStringLiteral("/sys/class/drm")));
+  }();
+  return offload;
 }
 
 ViewEglContext::~ViewEglContext() {
@@ -410,8 +461,9 @@ namespace {
 
 // Why a window cannot draw with `format`, empty when it can; then `drawn`
 // says on what. With Qt on GLX, also why the 3D view's own EGL context
-// cannot be made.
-QString checkFormat(const QSurfaceFormat& format, bool forceFailure, bool forceViewFailure, QString& drawn) {
+// cannot be made. `windowRenderer`: GraphicsStart's.
+QString checkFormat(const QSurfaceFormat& format, bool forceFailure, bool forceViewFailure, QString& drawn,
+                    QString& windowRenderer) {
   CapturedMessages captured;
   QOpenGLContext* share = QOpenGLContext::globalShareContext();
   if (share != nullptr && !share->isValid()) {
@@ -478,6 +530,13 @@ QString checkFormat(const QSurfaceFormat& format, bool forceFailure, bool forceV
                        eglVendor != nullptr ? QString::fromLatin1(eglVendor) : QStringLiteral("?"));
   }
   drawn = QStringLiteral("GL %1 on %2 through %3").arg(version, renderer, through);
+  if (egl != nullptr && onX11) {
+    windowRenderer = renderer;
+    if (x11WindowIdsWidened()) {
+      drawn += QStringLiteral("; the window's id given to EGL as a 64-bit Window, for the launch's render offload (%1)")
+                   .arg(launchRenderOffload().variables);
+    }
+  }
   context.doneCurrent();
   if (egl == nullptr) {
     // Qt on GLX: OCCT draws in the view's own EGL context (ViewEglContext),
@@ -515,7 +574,7 @@ GraphicsStart startGraphics(const QList<QSurfaceFormat>& formats, bool forceFail
       useFormat(format);
     }
     QString drawn;
-    const QString problem = checkFormat(format, forceFailure, forceViewFailure, drawn);
+    const QString problem = checkFormat(format, forceFailure, forceViewFailure, drawn, start.windowRenderer);
     if (problem.isEmpty()) {
       start.format = format;
       start.log << QStringLiteral("Graphics check: the window draws with %1: %2").arg(formatText(format), drawn);
@@ -539,26 +598,46 @@ QString startAgainWithGraphicsFallback(std::vector<std::string> arguments, const
   if (arguments.empty()) {
     return QStringLiteral("no command line");
   }
-  qputenv("QT_QPA_PLATFORM", fallback.platform.toLocal8Bit());
+  setOwnVariable("QT_QPA_PLATFORM", fallback.platform.toLocal8Bit());
   // Native Wayland leaves Qt's X11 integration as it was, for a later
   // start on X11.
   if (!fallback.xcbGlIntegration.isEmpty()) {
-    qputenv("QT_XCB_GL_INTEGRATION", fallback.xcbGlIntegration.toLocal8Bit());
+    setOwnVariable("QT_XCB_GL_INTEGRATION", fallback.xcbGlIntegration.toLocal8Bit());
   }
-  qputenv(kGraphicsFallbackVariable, note.toUtf8());
-  qputenv(kGraphicsRestartsVariable, QByteArray::number(restarts + 1));
-  qputenv(kGraphicsTriedVariable, tried.join(QLatin1Char(',')).toUtf8());
-  std::vector<char*> argv;
-  argv.reserve(arguments.size() + 1);
-  for (std::string& argument : arguments) {
-    argv.push_back(argument.data());
-  }
-  argv.push_back(nullptr);
+  setOwnVariable(kGraphicsFallbackVariable, note.toUtf8());
+  setOwnVariable(kGraphicsRestartsVariable, QByteArray::number(restarts + 1));
+  setOwnVariable(kGraphicsTriedVariable, tried.join(QLatin1Char(',')).toUtf8());
   std::fflush(nullptr);
   // The same process (an AppImage's runtime waits for it, so its mount
   // stays), no window shown yet, nothing of the user's opened.
-  ::execv("/proc/self/exe", argv.data());
-  return QString::fromLocal8Bit(std::strerror(errno));
+  return startProgramAgain(std::move(arguments));
+}
+
+QString graphicsCardFound(const GraphicsCardStart& start, const QSurfaceFormat& format, QStringList& log) {
+  if (!looksForGraphicsCard(start)) {
+    return QString();
+  }
+  QString problem;
+  const std::unique_ptr<ViewEglContext> view = ViewEglContext::make(format, problem);
+  if (!startsAgainForGraphicsCard(start, view != nullptr, view != nullptr && view->software())) {
+    log << QStringLiteral("Graphics check: the 3D view stays on the window's software renderer %1: %2")
+               .arg(start.windowRenderer,
+                    view != nullptr ? view->description() : QStringLiteral("no other EGL display draws (%1)").arg(problem));
+    return QString();
+  }
+  return QStringLiteral("the window draws on the software renderer %1, and a graphics card answers, chosen over it for "
+                        "the 3D view: %2")
+      .arg(start.windowRenderer, view->description());
+}
+
+QString qtEglVendor() {
+  QOpenGLContext* share = QOpenGLContext::globalShareContext();
+  auto* egl = share != nullptr ? share->nativeInterface<QNativeInterface::QEGLContext>() : nullptr;
+  if (egl == nullptr || egl->display() == EGL_NO_DISPLAY) {
+    return QString();
+  }
+  const char* vendor = eglQueryString(egl->display(), EGL_VENDOR);
+  return vendor != nullptr ? QString::fromLatin1(vendor) : QString();
 }
 
 } // namespace mitcad

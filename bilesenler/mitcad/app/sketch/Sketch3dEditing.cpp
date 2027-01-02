@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Editing a 3D sketch in its editing context (mitcad#1526): relations and
 // dimensions added from the selection, a dimension's value, driven state
-// and removal, Fix and Unfix, Detach, Attach and Replace Reference by a
+// and removal, Fix and Unfix, Construction (X) of the selected curves
+// (mitcad#5957), Detach, Attach and Replace Reference by a
 // source picked in the view, Delete naming what goes with a point still
 // used, and dragging a point, a curve or a fit-point spline's tangent
 // handle on a chosen plane or axis through the place grabbed: previewed
@@ -27,7 +28,9 @@
 #include <QtLogging>
 
 #include "../OcctViewer.hpp"
+#include "../framework/ModelMessages.hpp"
 #include "../framework/UserText.hpp"
+#include "KeepSelection.hpp"
 #include "SketchController.hpp"
 
 namespace mitcad::sketch {
@@ -114,6 +117,8 @@ EditSelection Sketch3dController::editSelection() const {
       out.curves << item.name;
     }
   }
+  // The control polygon segments picked in the view (mitcad#4706).
+  out.segments = pickedSegments();
   return out;
 }
 
@@ -137,7 +142,7 @@ bool Sketch3dController::runEdit(const QJsonArray& commands, const QString& labe
   if (commands.isEmpty()) {
     return false;
   }
-  const int depth = undoDepth();
+  const UndoSteps steps = undoSteps();
   QStringList made;
   QStringList kept;
   for (const QJsonValue& next : commands) {
@@ -145,11 +150,7 @@ bool Sketch3dController::runEdit(const QJsonArray& commands, const QString& labe
     QJsonObject result;
     if (!m_host.runCommand(next.toObject(), &result)) {
       // Nothing of the edit stays.
-      for (int guard = 0; guard <= commands.size() && undoDepth() > depth; ++guard) {
-        if (!m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("undo")}})) {
-          break;
-        }
-      }
+      steps.rollBack();
       toolLog(QStringLiteral("3D sketch edit %1: refused by the model; nothing kept").arg(log));
       m_host.refreshScene();
       return false;
@@ -168,14 +169,10 @@ bool Sketch3dController::runEdit(const QJsonArray& commands, const QString& labe
     }
     if (result.contains(QStringLiteral("user_parameters"))) {
       // In plain words (mitcad#1612).
-      kept << shownTexts(result, QStringLiteral("notes"), QStringLiteral("note_messages"));
+      kept << mitcad::modelMessages(shownTexts(result, QStringLiteral("notes"), QStringLiteral("note_messages")));
     }
   }
-  if (undoDepth() > depth + 1) {
-    m_host.runCommand({{QStringLiteral("cmd"), QStringLiteral("merge_undo")},
-                       {QStringLiteral("depth"), depth},
-                       {QStringLiteral("label"), label}});
-  }
+  steps.merge(label);
   toolLog(QStringLiteral("3D sketch edit %1: done%2")
               .arg(log, made.isEmpty() ? QString() : QStringLiteral(", made %1").arg(made.join(QLatin1Char(' ')))));
   m_host.refreshScene();
@@ -238,6 +235,46 @@ bool Sketch3dController::applyAutoDimension() {
 }
 
 bool Sketch3dController::toggleFix() { return applyRelation(fixToggle(m_model, editSelection())); }
+
+bool Sketch3dController::toggleConstruction() {
+  if (!isActive()) {
+    return false;
+  }
+  // The selected curves of this sketch; none while a tool runs, whose
+  // Construction box the mode is (mitcad#5957).
+  const QStringList curves = toolActive() ? QStringList() : editSelection().curves;
+  if (curves.isEmpty()) {
+    setConstruction(!m_construction);
+    // The 2D sketch's words (constructionModeHint).
+    const QString hint = m_hooks.constructionModeHint ? m_hooks.constructionModeHint(m_construction) : QString();
+    m_host.showHint(hint);
+    toolLog(QStringLiteral("3D sketch Construction hint: %1").arg(hint));
+    return true;
+  }
+  bool allConstruction = true;
+  for (const QString& id : curves) {
+    const Sketch3dCurve* curve = m_model.curve(id);
+    allConstruction = allConstruction && curve != nullptr && curve->construction;
+  }
+  const bool construction = !allConstruction;
+  setEditNotice(QString());
+  if (!runEdit({QJsonObject{{QStringLiteral("cmd"), QStringLiteral("sketch3d.set_construction")},
+                            {QStringLiteral("sketch"), m_uid},
+                            {QStringLiteral("curves"), QJsonArray::fromStringList(curves)},
+                            {QStringLiteral("construction"), construction}}},
+               QStringLiteral("Construction in %1").arg(m_model.name),
+               QStringLiteral("construction %1 %2")
+                   .arg(construction ? QStringLiteral("on") : QStringLiteral("off"), curves.join(QLatin1Char(' '))))) {
+    return false; // the model's reason is shown
+  }
+  // Keep Selection off (mitcad#4537), as in the 2D sketch: the converted
+  // curves are no longer selected.
+  if (!keepSelectionAfterConstraint()) {
+    m_host.setSelection({});
+    toolLog(QStringLiteral("3D sketch Construction: the selection is cleared (Keep selection off)"));
+  }
+  return true;
+}
 
 bool Sketch3dController::setDimensionValue(const QString& id, const QString& text) {
   const Sketch3dItem* item = m_model.item(id);
@@ -671,6 +708,121 @@ bool Sketch3dController::grabAt(const QPointF& position) {
   return true;
 }
 
+QString Sketch3dController::segmentPick(const QPointF& position, bool* onSpline) const {
+  if (onSpline != nullptr) {
+    *onSpline = false;
+  }
+  if (!m_model.hasFrame || !m_model.solved || !m_pointerInView) {
+    return QString();
+  }
+  // The nearest segment within a curve's pick distance.
+  QString segment;
+  QString spline;
+  double along = kCurvePixels;
+  for (const Sketch3dCurve& curve : m_model.curves) {
+    for (const Sketch3dModel::Segment& s : m_model.segmentsOf(curve)) {
+      const auto [at, pixels] = nearestPlace({s.from, s.to}, position, [this](const Xyz& p) { return onScreen(p); });
+      (void)at;
+      if (pixels <= along) {
+        along = pixels;
+        segment = s.id();
+        spline = s.curve;
+      }
+    }
+  }
+  if (segment.isEmpty()) {
+    return segment;
+  }
+  // A handle's tip and a point stay the press's (grabAt).
+  for (const TangentHandle& handle : tangentHandles(m_model)) {
+    if (QLineF(onScreen(handle.tip), position).length() <= kGrabPixels) {
+      return QString();
+    }
+  }
+  for (const Sketch3dPoint& point : m_model.points) {
+    if (QLineF(onScreen(point.at), position).length() <= kGrabPixels) {
+      return QString();
+    }
+  }
+  // A curve nearer than the segment is the press's; the segment's own
+  // spline lying on it (within a pixel) takes the first click.
+  const auto pointAt = [this](const QString& id) -> std::optional<Xyz> {
+    const Sketch3dPoint* p = m_model.point(id);
+    return p != nullptr ? std::optional<Xyz>(p->at) : std::nullopt;
+  };
+  double own = 1e300;
+  for (const Sketch3dCurve& curve : m_model.curves) {
+    const std::vector<Xyz> samples =
+        curveSamples(curve, curve.json.value(QStringLiteral("geometry")).toObject(), pointAt);
+    const double pixels =
+        nearestPlace(samples, position, [this](const Xyz& p) { return onScreen(p); }).second;
+    if (curve.id == spline) {
+      own = pixels;
+    } else if (pixels + 0.5 < along) {
+      return QString();
+    }
+  }
+  if (own + 0.5 < along) {
+    return QString();
+  }
+  if (std::abs(own - along) <= 1.0) {
+    if (onSpline != nullptr) {
+      *onSpline = true;
+    }
+    const auto selection = m_host.selection();
+    const bool splineSelected =
+        std::any_of(selection.begin(), selection.end(), [this, &spline](const SelectionItem& i) {
+          return i.owner == m_uid && i.kind == SelectKind::SketchCurve && i.name == spline;
+        });
+    if (!splineSelected && !m_segments.contains(segment)) {
+      return QString();
+    }
+  }
+  return segment;
+}
+
+bool Sketch3dController::pressSegment(const QPointF& position, Qt::KeyboardModifiers modifiers) {
+  bool onSpline = false;
+  const QString segment = segmentPick(position, &onSpline);
+  if (segment.isEmpty()) {
+    return false;
+  }
+  const bool adding = (modifiers & (Qt::ControlModifier | Qt::ShiftModifier)) != 0;
+  if (!adding && onSpline && m_segments.contains(segment)) {
+    // A second click on the picked segment where it lies on its spline:
+    // the spline again.
+    const QString spline = m_model.segment(segment)->curve;
+    m_segments.clear();
+    m_host.setSelection({SelectionItem{SelectKind::SketchCurve, m_uid, spline, QString()}});
+    toolLog(QStringLiteral("3D sketch segment picked: none, %1 selected instead").arg(spline));
+  } else if (adding) {
+    if (m_segments.contains(segment)) {
+      m_segments.removeAll(segment);
+    } else {
+      m_segments << segment;
+    }
+    toolLog(QStringLiteral("3D sketch segment picked: %1").arg(m_segments.join(QStringLiteral(", "))));
+  } else {
+    m_segments = QStringList{segment};
+    m_host.setSelection({});
+    toolLog(QStringLiteral("3D sketch segment picked: %1").arg(segment));
+  }
+  m_segmentPressed = true;
+  updateOverlay();
+  emit changed();
+  return true;
+}
+
+QStringList Sketch3dController::pickedSegments() const {
+  QStringList out;
+  for (const QString& id : m_segments) {
+    if (m_model.segment(id)) {
+      out << id;
+    }
+  }
+  return out;
+}
+
 void Sketch3dController::dragTo(const QPointF& position) {
   const auto ray = rayAt(position);
   const std::optional<Xyz> at = ray ? placePoint(*ray, m_drag.grabbed, m_dragPlace) : std::nullopt;
@@ -899,7 +1051,20 @@ bool Sketch3dController::editMouse(QEvent* event) {
       return (e->buttons() & Qt::LeftButton) != 0;
     }
     if (!m_drag.pressed) {
-      return false;
+      // The control polygon segment a press would pick (mitcad#4706),
+      // drawn in the hover's color; the view hovers as before.
+      if (e->buttons() == Qt::NoButton) {
+        m_pointer = e->position();
+        const QString segment = segmentPick(e->position());
+        if (segment != m_hoverSegment) {
+          m_hoverSegment = segment;
+          if (!segment.isEmpty()) {
+            toolLog(QStringLiteral("3D sketch segment hover: %1").arg(segment));
+          }
+          updateOverlay();
+        }
+      }
+      return m_segmentPressed;
     }
     if (!m_drag.active && QLineF(e->position(), m_drag.pressAt).length() > kDragClickPixels) {
       m_drag.active = true;
@@ -924,8 +1089,21 @@ bool Sketch3dController::editMouse(QEvent* event) {
       updateSourcePick();
       return true; // taken on release
     }
+    // A control polygon segment (mitcad#4706): picked, also added to the
+    // picked ones with Ctrl or Shift. A plain press on anything else ends
+    // the segments' pick, as the view's own selection is made again.
+    m_pointer = e->position();
+    if (pressSegment(e->position(), e->modifiers())) {
+      return true;
+    }
     if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) != 0) {
       return false; // adds to the selection, as the view does
+    }
+    if (!m_segments.isEmpty()) {
+      m_segments.clear();
+      toolLog(QStringLiteral("3D sketch segment picked: none"));
+      updateOverlay();
+      emit changed();
     }
     if (grabAt(e->position())) {
       m_drag.modifiers = e->modifiers();
@@ -937,6 +1115,10 @@ bool Sketch3dController::editMouse(QEvent* event) {
     auto* e = static_cast<QMouseEvent*>(event);
     if (e->button() != Qt::LeftButton) {
       return false;
+    }
+    if (m_segmentPressed) {
+      m_segmentPressed = false; // the segment's press (mitcad#4706)
+      return true;
     }
     if (m_sourcePick != SourcePick::None) {
       m_pointer = e->position();

@@ -31,6 +31,7 @@
 #include "BrowserBackground.hpp"
 #include "BrowserController.hpp"
 #include "BrowserPreferences.hpp"
+#include "DesignFolds.hpp"
 #include "TimelineWidget.hpp"
 
 namespace mitcad {
@@ -50,7 +51,12 @@ void MainWindow::followTimelinePresentation() {
     // from the Browser would move the list under the pointer, and the next
     // move would pick another boundary. Held at once at the press; let go
     // queued, after the drag's end is handled (BrowserController follows
-    // markerDragFinished queued), unless another drag began meanwhile.
+    // markerDragFinished queued), unless another drag began meanwhile. A
+    // click on a row holds it for a double-click's second press
+    // (mitcad#7652). Let go by a watched timer, not a queued connection: the
+    // tests' sync took the places for settled between the end of the click's
+    // hold and the queued call, and a click went to where the list had been
+    // (W-838).
     TimelineWidget* timeline = m_controller->timeline();
     connect(timeline, &TimelineWidget::listMarkerHeld, m_floating, [floating = m_floating](bool held) {
       if (held) {
@@ -60,11 +66,15 @@ void MainWindow::followTimelinePresentation() {
     connect(
         timeline, &TimelineWidget::listMarkerHeld, m_floating,
         [floating = m_floating, list = QPointer<TimelineWidget>(timeline)](bool held) {
-          if (!held && (list == nullptr || !list->listMarkerDragging())) {
-            floating->holdLeftColumn(false);
+          if (held) {
+            return;
           }
-        },
-        Qt::QueuedConnection);
+          TestSync::singleShot(0, floating, [floating, list] {
+            if (list == nullptr || !list->listMarkerDragging()) {
+              floating->holdLeftColumn(false);
+            }
+          });
+        });
     applyTimelinePresentation();
     return;
   }
@@ -108,6 +118,7 @@ void MainWindow::applyTimelinePresentation() {
       card->setTitle(tr("Timeline"));
       card->setCollapsible(true);
       card->setContentMargins(QMargins(6, 0, 6, 8));
+      restoreCardCollapsed(card, kTimelineListCardCollapsedKey, QStringLiteral("Timeline")); // mitcad#6572
       FloatingLayout::Sizing sizing;
       const int remembered = savedBrowserCardWidth();
       sizing.width = remembered > 0 ? remembered : kBrowserCardWidth;
@@ -115,14 +126,14 @@ void MainWindow::applyTimelinePresentation() {
       // As wide as the Browser's card (its width follows its rows or the
       // user's drag).
       if (auto* browser = findChild<GlassCard*>(QStringLiteral("browserDock"))) {
-        sizing.widthFor = [browser = QPointer<GlassCard>(browser)](int) {
+        sizing.widthFor = [browser = QPointer<GlassCard>(browser)](int, int) {
           return browser != nullptr && browser->isShown() ? browser->slot().width() : 0;
         };
       }
       m_floating->setCardAnchor(card, FloatingLayout::Anchor::TopLeft, sizing);
     } else if (moved) {
-      // The bottom bar again.
-      card->setCollapsed(false);
+      // The bottom bar again, opened; the list's card stays remembered as
+      // it was (keepCardCollapsed).
       card->setCollapsible(false);
       card->setTitle(QString());
       card->setCapsule(true);
@@ -131,7 +142,7 @@ void MainWindow::applyTimelinePresentation() {
     }
     panel = list ? QStringLiteral("history list under the Browser") : QStringLiteral("strip at the bottom");
     if (moved) {
-      sizeTimelinePlace(m_sketch->isActive());
+      sizeTimelinePlace(m_sketch->isActive() && sketchStepsReplaceTimeline()); // mitcad#5214
     }
   } else if (m_floating == nullptr) {
     auto* dock = findChild<QDockWidget*>(QStringLiteral("timelineDock"), Qt::FindDirectChildrenOnly);

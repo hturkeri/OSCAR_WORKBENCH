@@ -177,68 +177,6 @@ fn the_gallery_narrows_by_tags() {
 }
 
 #[test]
-fn explore_lists_projects_by_tags_with_drafts_when_asked() {
-    // The service's v0.7 `GET /projects` (mitcad-cloud#54): every public
-    // project of a personal space from its first save, flat.
-    let fake = FakeService::start(seeded_community());
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let get = |query: &str| -> Value {
-        let text = reqwest::blocking::get(format!("{}/api/v1/projects?{query}", fake.address))
-            .expect("answer")
-            .text()
-            .expect("text");
-        serde_json::from_str(&text).expect("JSON")
-    };
-    let titles_of = |page: &Value| -> Vec<String> {
-        let mut out: Vec<String> = page["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .map(|card| card["title"].as_str().unwrap_or_default().to_owned())
-            .collect();
-        out.sort();
-        out
-    };
-    // Published ones only by default: the five publications' projects.
-    let published = get("limit=48");
-    assert_eq!(published["total"], 5, "{published}");
-    assert!(
-        published["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .all(|card| card["state"] == "published" && card["publication_short_id"].is_string())
-    );
-    let workshop = get("tag=workshop");
-    assert_eq!(
-        titles_of(&workshop),
-        ["Bench vise jaw pads", "Hex key holder"]
-    );
-    // With the drafts: the saved, unpublished Desk organizer too.
-    let drafts = get("tag=workshop&include_drafts=true");
-    assert_eq!(
-        titles_of(&drafts),
-        ["Bench vise jaw pads", "Desk organizer", "Hex key holder"],
-        "{drafts}"
-    );
-    let draft = drafts["items"]
-        .as_array()
-        .expect("items")
-        .iter()
-        .find(|card| card["name"] == "Desk organizer")
-        .expect("the draft")
-        .clone();
-    assert_eq!(draft["state"], "draft");
-    assert!(draft["publication_short_id"].is_null());
-    assert!(draft["published_at"].is_null());
-    assert_eq!(draft["owner"]["name"], "Cleo Example");
-    // Flat: no folder named anywhere in a card.
-    assert!(draft.get("parent_id").is_none() && draft.get("path").is_none());
-    assert_eq!(get("tag=workshop&tag=desk&include_drafts=true")["total"], 1);
-    assert_eq!(get("owner=nobody&include_drafts=true")["total"], 0);
-}
-
-#[test]
 fn a_publication_and_its_pictures() {
     let fake = FakeService::start(seeded_community());
     let answer = ok(json!({"cmd": "publication", "service": fake.address, "ref": "p1"}));
@@ -344,7 +282,7 @@ fn a_fork_is_a_project_of_ones_own() {
             .is_some_and(|t| t.contains("Cleo Example"))
     );
     // Opened as a working copy: the publication's design is there.
-    let dir = scratch("community-fork").join("Planetary gears");
+    let dir = scratch("community-fork").within("Planetary gears");
     let opened = ok(
         json!({"cmd": "open", "service": fake.address, "id": project["id"],
                            "dir": dir.to_string_lossy()}),

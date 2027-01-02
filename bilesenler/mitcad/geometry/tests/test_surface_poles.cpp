@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Edit Surface and Rebuild Surface: a face's control net read, moved and
+// Edit Surface and Refit Surface: a face's control net read, moved and
 // refitted. The results are measured here on their own: points of the new
 // face projected onto the old surface, points of the old borders onto the
 // new ones, normals and mean curvatures at the borders.
@@ -452,8 +452,8 @@ void test_the_nets_of_swept_and_offset_faces() {
     // Only the offset one had to be approached, which is told.
     CHECK(lifted->infos().empty() == (i != 1));
     // The row across stays, so does the face there.
-    const g::RebuiltSurface higher =
-        g::rebuild_surface(*sheets[i], "", {}, BorderHold::Free, {});
+    const g::RefittedSurface higher =
+        g::refit_surface(*sheets[i], "", {}, BorderHold::Free, {});
     CHECK(higher.exact);
     const double off = distance(face_of(*higher.body), face_of(*sheets[i]), 25);
     std::printf("%s face: net %d by %d, told %.2e mm off, measured %.2e mm\n",
@@ -726,7 +726,7 @@ g::NetFit net_fit(int u_degree, int v_degree, int u_spans, int v_spans) {
 
 void test_raising_the_degree_is_exact() {
   const g::ShapePtr sheet = wave_sheet();
-  const g::RebuiltSurface raised = g::rebuild_surface(*sheet, "", net_fit(5, 4, 0, 0), BorderHold::Free, 1e-6);
+  const g::RefittedSurface raised = g::refit_surface(*sheet, "", net_fit(5, 4, 0, 0), BorderHold::Free, 1e-6);
   check_usable(raised.body, "a face of raised degree");
   CHECK(raised.exact && raised.deviation == 0.0);
   const g::SurfacePoles net = g::surface_poles(*raised.body, "", {});
@@ -736,7 +736,7 @@ void test_raising_the_degree_is_exact() {
   // A tube too, with its weights.
   const occ::handle<Geom_Surface> cylinder = new Geom_CylindricalSurface(gp_Ax3(), 20.0);
   const g::ShapePtr tube = sheet_of(cylinder, 0.0, 2.0 * kPi, 0.0, 30.0);
-  const g::RebuiltSurface higher = g::rebuild_surface(*tube, "", net_fit(4, 3, 0, 3), BorderHold::G1, 1e-6);
+  const g::RefittedSurface higher = g::refit_surface(*tube, "", net_fit(4, 3, 0, 3), BorderHold::G1, 1e-6);
   check_usable(higher.body, "a tube of raised degree");
   CHECK(higher.exact);
   double round = 0.0;
@@ -748,7 +748,7 @@ void test_raising_the_degree_is_exact() {
   CHECK(round < 1e-9);
 }
 
-void check_deviation(const char* what, const g::Shape& was, const g::RebuiltSurface& is, double most) {
+void check_deviation(const char* what, const g::Shape& was, const g::RefittedSurface& is, double most) {
   const double measured = std::max(distance(face_of(*is.body), face_of(was), 60),
                                    border(face_of(*is.body), face_of(was), everywhere).gap);
   std::printf("%s: %d by %d control points, reported %.3e mm, measured %.3e mm\n", what, is.u_count, is.v_count,
@@ -764,7 +764,7 @@ void check_deviation(const char* what, const g::Shape& was, const g::RebuiltSurf
 void test_analytic_faces_are_refitted_without_weights() {
   const g::ShapePtr tube =
       sheet_of(new Geom_CylindricalSurface(gp_Ax3(), 20.0), 0.0, 2.0 * kPi, 0.0, 30.0);
-  const g::RebuiltSurface round = g::rebuild_surface(*tube, "", net_fit(3, 1, 16, 1), BorderHold::G1, {});
+  const g::RefittedSurface round = g::refit_surface(*tube, "", net_fit(3, 1, 16, 1), BorderHold::G1, {});
   check_deviation("cylinder", *tube, round, 1e-2);
   check_usable(round.body, "a refitted tube");
   const g::SurfacePoles net = g::surface_poles(*round.body, "", {});
@@ -775,11 +775,11 @@ void test_analytic_faces_are_refitted_without_weights() {
 
   // The same tube as a net with weights: its arcs run unevenly, so it takes
   // more patches, and fewer are refused.
-  const g::RebuiltSurface raised = g::rebuild_surface(*tube, "", net_fit(4, 3, 0, 2), BorderHold::Free, {});
+  const g::RefittedSurface raised = g::refit_surface(*tube, "", net_fit(4, 3, 0, 2), BorderHold::Free, {});
   CHECK(raised.exact);
-  CHECK(throws_with([&] { g::rebuild_surface(*raised.body, "", net_fit(3, 3, 16, 1), BorderHold::G1, {}); },
+  CHECK(throws_with([&] { g::refit_surface(*raised.body, "", net_fit(3, 3, 16, 1), BorderHold::G1, {}); },
                 "borders"));
-  const g::RebuiltSurface even = g::rebuild_surface(*raised.body, "", net_fit(3, 3, 64, 1), BorderHold::G1, {});
+  const g::RefittedSurface even = g::refit_surface(*raised.body, "", net_fit(3, 3, 64, 1), BorderHold::G1, {});
   check_deviation("cylinder with weights", *tube, even, 1e-3);
   const Border uneven = border(face_of(*tube), face_of(*even.body), everywhere);
   std::printf("its borders: %.2e mm, %.2e deg\n", uneven.gap, uneven.angle);
@@ -788,7 +788,7 @@ void test_analytic_faces_are_refitted_without_weights() {
 
   const g::ShapePtr patch =
       sheet_of(new Geom_SphericalSurface(gp_Ax3(), 25.0), 0.1, 1.3, -0.4, 0.8);
-  const g::RebuiltSurface ball = g::rebuild_surface(*patch, "", net_fit(4, 4, 2, 2), BorderHold::G1, 0.01);
+  const g::RefittedSurface ball = g::refit_surface(*patch, "", net_fit(4, 4, 2, 2), BorderHold::G1, 0.01);
   check_deviation("sphere patch", *patch, ball, 0.01);
   check_usable(ball.body, "a refitted sphere patch");
   const Border sides = border(face_of(*patch), face_of(*ball.body), everywhere);
@@ -796,54 +796,54 @@ void test_analytic_faces_are_refitted_without_weights() {
   CHECK(sides.gap <= kGap && sides.angle <= kAngle);
 
   const g::ShapePtr ring = sheet_of(new Geom_ToroidalSurface(gp_Ax3(), 30.0, 8.0), 0.0, 2.0 * kPi, 0.0, 2.0 * kPi);
-  const g::RebuiltSurface torus = g::rebuild_surface(*ring, "", net_fit(3, 3, 12, 12), BorderHold::Free, 0.05);
+  const g::RefittedSurface torus = g::refit_surface(*ring, "", net_fit(3, 3, 12, 12), BorderHold::Free, 0.05);
   check_deviation("torus", *ring, torus, 0.05);
   CHECK(valid(*torus.body) && free_edges(*torus.body) == 0);
 
   const g::ShapePtr cone = sheet_of(new Geom_ConicalSurface(gp_Ax3(), 0.4, 15.0), 0.2, 2.0, 0.0, 30.0);
-  const g::RebuiltSurface fitted = g::rebuild_surface(*cone, "", net_fit(5, 1, 2, 1), BorderHold::G0, 0.01);
+  const g::RefittedSurface fitted = g::refit_surface(*cone, "", net_fit(5, 1, 2, 1), BorderHold::G0, 0.01);
   check_deviation("cone", *cone, fitted, 0.01);
   check_usable(fitted.body, "a refitted cone");
   CHECK(border(face_of(*cone), face_of(*fitted.body), everywhere).gap <= kGap);
 
   // A plane is held by any net.
   const g::ShapePtr flat = sheet_of(new Geom_Plane(gp_Ax3()), 0.0, 30.0, 0.0, 20.0);
-  const g::RebuiltSurface level = g::rebuild_surface(*flat, "", net_fit(3, 2, 4, 2), BorderHold::G1, 1e-6);
+  const g::RefittedSurface level = g::refit_surface(*flat, "", net_fit(3, 2, 4, 2), BorderHold::G1, 1e-6);
   CHECK(level.exact && level.u_count == 7 && level.v_count == 4);
   CHECK(distance(face_of(*level.body), face_of(*flat)) < 1e-9);
 }
 
 void test_a_freeform_face_is_refitted_within_a_tolerance_or_refused() {
   const g::ShapePtr sheet = wave_sheet();
-  const g::RebuiltSurface free = g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, {});
+  const g::RefittedSurface free = g::refit_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, {});
   check_deviation("wave with one patch", *sheet, free, 3.0);
   check_usable(free.body, "a wave with one patch");
   CHECK(free.u_count == 4 && free.v_count == 4);
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, 0.001); },
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::Free, 0.001); },
                     "more than the tolerance of 0.001 mm"));
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::G0, {}); },
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", net_fit(3, 3, 1, 1), BorderHold::G0, {}); },
                     "would leave its borders"));
   // More patches than its own split them: the same surface.
-  const g::RebuiltSurface split = g::rebuild_surface(*sheet, "", net_fit(0, 0, 11, 7), BorderHold::G2, 1e-6);
+  const g::RefittedSurface split = g::refit_surface(*sheet, "", net_fit(0, 0, 11, 7), BorderHold::G2, 1e-6);
   CHECK(split.exact && split.u_count == 14 && split.v_count == 10);
   const double same = distance(face_of(*split.body), face_of(*sheet));
   std::printf("wave split into 11 by 7 patches: %.2e mm\n", same);
   CHECK(same < 1e-9);
   // Enough patches of a lower degree keep the borders with their tangents.
   const g::ShapePtr swell = swell_sheet();
-  const g::RebuiltSurface kept = g::rebuild_surface(*swell, "", net_fit(4, 4, 6, 5), BorderHold::G1, 0.01);
+  const g::RefittedSurface kept = g::refit_surface(*swell, "", net_fit(4, 4, 6, 5), BorderHold::G1, 0.01);
   check_deviation("swell with 6 by 5 patches", *swell, kept, 0.01);
   check_usable(kept.body, "a swell with 6 by 5 patches");
   const Border sides = border(face_of(*swell), face_of(*kept.body), everywhere);
   std::printf("its borders: %.2e mm, %.2e deg\n", sides.gap, sides.angle);
   CHECK(sides.gap <= kGap && sides.angle <= kAngle);
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(10, 0, 0, 0), BorderHold::Free, {}); }, "degree"));
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", net_fit(0, 0, 101, 0), BorderHold::Free, {}); }, "patches"));
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", net_fit(10, 0, 0, 0), BorderHold::Free, {}); }, "degree"));
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", net_fit(0, 0, 101, 0), BorderHold::Free, {}); }, "patches"));
 }
 
 void test_a_trimmed_and_a_joined_face_are_refitted() {
   const g::ShapePtr sheet = trimmed_wave();
-  const g::RebuiltSurface fine = g::rebuild_surface(*sheet, "", net_fit(4, 4, 6, 5), BorderHold::Free, 0.05);
+  const g::RefittedSurface fine = g::refit_surface(*sheet, "", net_fit(4, 4, 6, 5), BorderHold::Free, 0.05);
   check_usable(fine.body, "a refitted trimmed face");
   CHECK(free_edges(*fine.body) == 5);
   const double off = distance(face_of(*fine.body), face_of(*sheet), 50);
@@ -853,7 +853,7 @@ void test_a_trimmed_and_a_joined_face_are_refitted() {
   CHECK(sides.gap <= 0.1);
   // Fewer patches fit it: its trims lie on the new surface, at the same
   // places of it.
-  const g::RebuiltSurface fewer = g::rebuild_surface(*sheet, "", net_fit(3, 3, 2, 2), BorderHold::Free, 1.0);
+  const g::RefittedSurface fewer = g::refit_surface(*sheet, "", net_fit(3, 3, 2, 2), BorderHold::Free, 1.0);
   check_usable(fewer.body, "a trimmed face with fewer patches");
   CHECK(!fewer.exact && free_edges(*fewer.body) == 5);
   double edges_off = 0.0;
@@ -872,10 +872,10 @@ void test_a_trimmed_and_a_joined_face_are_refitted() {
   // A joined face: refused where the shared edge would open, kept where
   // the borders hold.
   const g::ShapePtr pair = two_halves();
-  CHECK(throws_with([&] { g::rebuild_surface(*pair, "F3:side(c1)", net_fit(2, 2, 1, 1), BorderHold::Free, {}); },
+  CHECK(throws_with([&] { g::refit_surface(*pair, "F3:side(c1)", net_fit(2, 2, 1, 1), BorderHold::Free, {}); },
                     "would come off a face joined to it"));
-  const g::RebuiltSurface kept =
-      g::rebuild_surface(*pair, "F3:side(c1)", net_fit(5, 5, 8, 8), BorderHold::G1, 0.01);
+  const g::RefittedSurface kept =
+      g::refit_surface(*pair, "F3:side(c1)", net_fit(5, 5, 8, 8), BorderHold::G1, 0.01);
   check_usable(kept.body, "a refitted joined face");
   CHECK(kept.body->face_count() == 2 && free_edges(*kept.body) == 6);
 }
@@ -900,7 +900,7 @@ void test_a_reversed_face_keeps_its_side() {
   const g::ShapePtr edited = g::edit_surface(*tube, "", edit_of(*tube, {move(0, 1, gp_Vec(3, 0, 0))}));
   CHECK(valid(*edited));
   CHECK(edited->face(0).Orientation() == TopAbs_REVERSED);
-  const g::RebuiltSurface fitted = g::rebuild_surface(*tube, "", net_fit(3, 1, 16, 1), BorderHold::G0, 0.01);
+  const g::RefittedSurface fitted = g::refit_surface(*tube, "", net_fit(3, 1, 16, 1), BorderHold::G0, 0.01);
   CHECK(valid(*fitted.body));
   CHECK(fitted.body->face(0).Orientation() == TopAbs_REVERSED);
   check_usable(fitted.body, "a refitted reversed tube");
@@ -993,19 +993,19 @@ void test_a_narrow_ridge_is_not_overlooked() {
       1.0e-7);
   const g::ShapePtr sheet = sheet_of({ridged});
   const g::NetFit fit = net_fit(3, 3, 5, 1);
-  const g::RebuiltSurface free = g::rebuild_surface(*sheet, "", fit, BorderHold::Free, {});
+  const g::RefittedSurface free = g::refit_surface(*sheet, "", fit, BorderHold::Free, {});
   const double height = BRep_Tool::Surface(ridged)->Value(at, 0.5).Z();
   const double peak = beside(face_of(*free.body), gp_Pnt(1000 * at, 500, height)).gap;
   std::printf("ridge %.3f mm high: reported %.3f mm, its peak %.3f mm off\n", height, free.deviation, peak);
   CHECK(height > 1.3 && peak > 1.2);
   CHECK(free.deviation >= peak - 1e-6 && free.deviation <= height + 0.05);
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", fit, BorderHold::Free, 0.01); }, "more than the tolerance"));
-  CHECK(throws_with([&] { g::rebuild_surface(*sheet, "", fit, BorderHold::G0, {}); }, "would leave its borders"));
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", fit, BorderHold::Free, 0.01); }, "more than the tolerance"));
+  CHECK(throws_with([&] { g::refit_surface(*sheet, "", fit, BorderHold::G0, {}); }, "would leave its borders"));
   // Joined to a face along it, it would come off that face.
   const auto other = std::make_shared<g::Shape>(next, std::vector<g::Shape::NamedFace>{{next, {"F3:side(c1)"}}});
   const g::ShapePtr pair = g::stitch({sheet.get(), other.get()}, 0.001);
   CHECK(free_edges(*pair) == 6);
-  CHECK(throws_with([&] { g::rebuild_surface(*pair, "F2:side(c1)", fit, BorderHold::Free, {}); },
+  CHECK(throws_with([&] { g::refit_surface(*pair, "F2:side(c1)", fit, BorderHold::Free, {}); },
                     "would come off a face joined to it"));
 }
 
@@ -1036,7 +1036,7 @@ void test_a_round_face_with_a_hole_is_edited_and_raised() {
   const occ::handle<Geom_Surface> cylinder = new Geom_CylindricalSurface(gp_Ax3(), 20.0);
   for (const double middle : {0.9, 1.5, 1.9}) {
     const g::ShapePtr sheet = trimmed_sheet(cylinder, {0.3, 2.8, 0.0, 30.0}, gp_Pnt2d(middle, 13.0), 0.5);
-    const g::RebuiltSurface raised = g::rebuild_surface(*sheet, "", net_fit(3, 3, 0, 0), BorderHold::G2, 1e-6);
+    const g::RefittedSurface raised = g::refit_surface(*sheet, "", net_fit(3, 3, 0, 0), BorderHold::G2, 1e-6);
     CHECK(raised.exact && valid(*raised.body) && free_edges(*raised.body) == 5);
     const g::SurfacePoles net = g::surface_poles(*sheet, "", {});
     const g::ShapePtr edited = g::edit_surface(
@@ -1058,7 +1058,7 @@ void test_a_raised_round_face_keeps_its_edges() {
     for (const double turn : {0.5, 0.75, 0.31, 1.0}) {
       const g::ShapePtr arc =
           sheet_of(new Geom_CylindricalSurface(gp_Ax3(), radius), 0.0, 2.0 * kPi * turn, 0.0, radius);
-      const g::RebuiltSurface raised = g::rebuild_surface(*arc, "", net_fit(3, 0, 0, 0), BorderHold::G0, 1e-6);
+      const g::RefittedSurface raised = g::refit_surface(*arc, "", net_fit(3, 0, 0, 0), BorderHold::G0, 1e-6);
       const Kept kept = kept_edges(*raised.body);
       std::printf("arc of %.0f degrees, radius %g mm, raised: edges %.2e mm off\n", 360 * turn, radius, kept.gap);
       CHECK(raised.exact && valid(*raised.body));
@@ -1085,7 +1085,7 @@ void test_the_trimmed_edges_are_what_is_kept() {
   BRepLib::SameParameter(face, 1.0e-7);
   const g::ShapePtr disc = sheet_of({face});
   for (const BorderHold hold : {BorderHold::G0, BorderHold::G1, BorderHold::G2}) {
-    CHECK(throws_with([&] { g::rebuild_surface(*disc, "", net_fit(3, 3, 3, 3), hold, {}); }, "borders"));
+    CHECK(throws_with([&] { g::refit_surface(*disc, "", net_fit(3, 3, 3, 3), hold, {}); }, "borders"));
   }
   g::BorderHolds sides{};
   sides[g::kUStart] = BorderHold::G2;
@@ -1156,8 +1156,8 @@ void test_a_face_without_area_or_folded_is_refused() {
 void test_a_net_of_other_patches_is_not_taken_for_the_old() {
   // Two patches of degree 3 and one of degree 4: five control points.
   const g::ShapePtr flat = sheet_of(new Geom_Plane(gp_Ax3()), 0.0, 30.0, 0.0, 20.0);
-  const g::RebuiltSurface cubic = g::rebuild_surface(*flat, "", net_fit(3, 3, 2, 1), BorderHold::Free, {});
-  const g::RebuiltSurface quartic = g::rebuild_surface(*flat, "", net_fit(4, 3, 1, 1), BorderHold::Free, {});
+  const g::RefittedSurface cubic = g::refit_surface(*flat, "", net_fit(3, 3, 2, 1), BorderHold::Free, {});
+  const g::RefittedSurface quartic = g::refit_surface(*flat, "", net_fit(4, 3, 1, 1), BorderHold::Free, {});
   g::SurfaceEdit edit = edit_of(*cubic.body, {move(2, 1, gp_Vec(0, 0, 3))});
   edit.u_degree = 3;
   edit.v_degree = 3;
@@ -1223,8 +1223,8 @@ void test_a_side_in_one_point_keeps_its_tangents() {
   for (const g::ShapePtr& sheet : {octant, wedge}) {
     for (const int degree : {3, 4, 5}) {
       for (const int spans : {16, 20, 31}) {
-        const g::RebuiltSurface made =
-            g::rebuild_surface(*sheet, "", net_fit(degree, degree, spans, spans), BorderHold::G1, {});
+        const g::RefittedSurface made =
+            g::refit_surface(*sheet, "", net_fit(degree, degree, spans, spans), BorderHold::G1, {});
         CHECK(valid(*made.body) && made.deviation < 1e-3);
         // Beside the pole, against the sphere's own normal.
         const occ::handle<Geom_Surface> on = BRep_Tool::Surface(face_of(*made.body));
@@ -1264,7 +1264,7 @@ void test_a_tube_with_a_hole_is_refitted_at_any_size() {
       const BRepAdaptor_Surface on(TopoDS::Face(f.Current()));
       if (on.GetType() == GeomAbs_Cylinder && std::abs(on.Cylinder().Radius() - 20.0) < 1e-9) {
         const g::ShapePtr tube = sheet_of({TopoDS::Face(BRepBuilderAPI_Copy(f.Current()).Shape())});
-        const g::RebuiltSurface made = g::rebuild_surface(*tube, "", net_fit(3, 3, c.u, c.v), BorderHold::Free, {});
+        const g::RefittedSurface made = g::refit_surface(*tube, "", net_fit(3, 3, c.u, c.v), BorderHold::Free, {});
         const Kept kept = kept_edges(*made.body);
         std::printf("tube with a hole of %.0f mm: edges %.2e mm off, %.2e mm above their tolerance\n", c.hole, kept.gap,
                     kept.above);

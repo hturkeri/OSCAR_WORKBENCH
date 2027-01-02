@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/files/FileDialogs.cpp app/framework/NoticeLevel.cpp app/framework/TestDriver.cpp
 # check-all sources: core/import-base/src/report_status.rs core/import-replay/src/report.rs core/ffi/src/lib.rs
-# check-all sources: core/ffi/src/ipt_import.rs core/ffi/src/iam_import.rs core/ipt core/tests
+# check-all sources: core/ffi-imports/src/ipt_import.rs core/ffi-imports/src/iam_import.rs core/ipt core/tests
 # check-all sources: tools/ui-scripts/import-report-status.mitcad-ui tools/ui-scripts/import-report-status-iam.mitcad-ui
 # check-all sources: tools/ui-scripts/import-report-fits.mitcad-ui app/files/F3dImport.cpp app/files/ImportItemProgress.cpp
 # The Import Report's status on every row and its one-line verdict
 # (mitcad#1893) through the real UI, the shared input scripts
 # tools/ui-scripts/import-report-status.mitcad-ui and
-# import-report-status-iam.mitcad-ui (also run by
-# tools/ui-windows-import-report-status-test.ps1 and
-# tools/ui-macos-import-report-status-test.sh), on the in-tree test files
-# test_exchange writes:
+# import-report-status-iam.mitcad-ui, on the in-tree test files test_exchange
+# writes:
 #   1. --open of designed.ipt (--write-ipt-design: a sketch and an
 #      extrusion making the cube the file stores): the verdict says
 #      everything came in, every row is OK, no warnings; the filter shows
@@ -32,9 +30,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 test_exchange=${UI_TEST_EXCHANGE:-$(cd "$(dirname "$UI_APP")/.." && pwd)/core/test_exchange}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-import-report-status.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-import-report-status.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 
 # wait_driver what: waits for the driver's run of the application to end.
 wait_driver() {

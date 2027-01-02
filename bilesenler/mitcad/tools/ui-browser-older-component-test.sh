@@ -27,9 +27,8 @@ root=$(cd "$here/.." && pwd)
 build=$(cd "$(dirname "$UI_APP")/.." && pwd)
 cli=${UI_CLI:-$build/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-browser-older-component.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-browser-older-component.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 
 abi=$(sed -n 's/.*constexpr int kComponentBrowserAbi = \([0-9]*\);.*/\1/p' "$root/app/webbrowser/ComponentBrowserHost.hpp")
 [ -n "$abi" ] && [ "$abi" -gt 1 ] || { ui_fail "no interface above 1 in ComponentBrowserHost.hpp ('$abi')"; exit 1; }

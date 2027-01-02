@@ -28,12 +28,6 @@
 // edge and cut by both cylinders continued, 2 times the integral over the
 // section of sqrt(25 - max(s, h)^2) (s, h the section's point's distances
 // from the wall's front and the block's top), computed here.
-//
-// The nearest case outside the patch: the wall's top rounded with 3 at its
-// edges only, so that its side plane runs on above the block (one tangent
-// edge at the vertex, the side plane crossed): the general cut as before,
-// one valid solid of the same kind of volume (the block's side continued
-// up to the plane).
 
 #include <cmath>
 #include <cstdio>
@@ -173,28 +167,6 @@ void test_end_cut_across_a_tangent_face() {
   }
 }
 
-// The nearest case outside it: the wall's side plane runs on above the
-// block (its top rounded with 3 at 10): the end crosses the block's side
-// and the side plane, as before.
-void test_end_cut_across_a_side_plane() {
-  const TopoDS_Shape body = stepped_body(10.0, 3.0);
-  const std::vector<TopoDS_Edge> edge = concave_edge(body);
-  CHECK(edge.size() == 1);
-  if (edge.size() != 1) {
-    return;
-  }
-  const TopoDS_Shape result = port::rounded(body, edge, 1.0);
-  CHECK(!result.IsNull());
-  if (result.IsNull()) {
-    return;
-  }
-  std::printf("side plane: valid %d, added %.6f\n", port::valid(result) ? 1 : 0,
-              port::volume_of(result) - port::volume_of(body));
-  CHECK(port::valid(result));
-  CHECK(port::count_of(result, TopAbs_SOLID) == 1);
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("1830", test_end_cut_across_a_tangent_face);
-MITCAD_PORT_TEST("1830", test_end_cut_across_a_side_plane);

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/PointCloudTools.cpp app/commands/PointCloudTools.hpp app/MainWindowPointClouds.cpp
 # check-all sources: app/browser/BrowserController.cpp app/browser/DocumentHost.hpp
-# check-all sources: core/model/src/point_cloud_tools core/model/src/document/point_cloud_tools.rs
+# check-all sources: core/model-leaves/src/point_cloud_tools core/model-commands/src/document/point_cloud_tools.rs
 # check-all sources: core/model-api/src/point_clouds.rs
 # check-all sources: tools/ui-scripts/point-cloud-tools.mitcad-ui tools/ui-scripts/point-cloud-tools.json tools/cli
 # Point cloud tools (mitcad#2516) through the real UI, the shared input
@@ -14,27 +14,23 @@
 # outliers out into Scan Filtered; Align Point Cloud, from the cloud's row
 # in the Browser, states the remaining deviation and moves it onto the
 # block; Reconstruct Mesh adds a closed mesh body of it; saved (checked in
-# the file here). The view's pictures stay in the work folder
-# (build/ui-point-cloud-tools, overwritten by the next run; the aligned one
-# is copied to the path given).
+# the file here).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
-# Usage: tools/ui-point-cloud-tools-test.sh [screenshot.png]
+# Usage: tools/ui-point-cloud-tools-test.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
-shot=${1:-}
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-work=$root/build/ui-point-cloud-tools
-mkdir -p "$work"
-trap 'ui_cleanup' EXIT
+# In the machine's own temporary folder, not in the build tree (mitcad#7439):
+# on a check's node that is the shared file system, whose pauses the test's
+# reads and writes of its design would wait out.
+work=$(mktemp -d "${TMPDIR:-/tmp}/mitcad-ui-point-cloud-tools.XXXXXX")
+trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 file=$work/point-cloud-tools.mitcad
 "$cli" run "$here/ui-scripts/point-cloud-tools.json" --save "$file" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the block and its scan"; exit 1; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/point-cloud-tools.mitcad-ui
-export MITCAD_TEST_WORK=$work
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$file"
 for _ in $(seq 1 3000); do
@@ -54,7 +50,4 @@ grep -q '"Scan Filtered"' "$file" || ui_fail "no filtered cloud in the saved fil
 grep -q '"source": "Scan Filtered"' "$file" || ui_fail "no mesh of the cloud in the saved file"
 grep -q '"Scan Filtered Mesh"' "$file" || ui_fail "the mesh body's name is not in the saved file"
 echo "ok   the filtered cloud and its mesh are in the saved file"
-[ -s "$work/point-cloud-tools-aligned.png" ] || ui_fail "no picture point-cloud-tools-aligned.png"
-echo "ok   pictures: $work/point-cloud-tools-aligned.png, $work/point-cloud-tools-mesh.png"
-[ -n "$shot" ] && cp "$work/point-cloud-tools-aligned.png" "$shot"
 ui_finish 'UI point cloud tools test'

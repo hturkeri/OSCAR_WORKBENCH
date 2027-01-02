@@ -55,6 +55,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QMenu>
 #include <QMenuBar>
@@ -71,7 +72,12 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
+#include <QRectF>
+#include <QStringList>
+#include <QStyle>
 #include <QStyleHints>
+#include <QStyleOptionComboBox>
+#include <QStyleOptionMenuItem>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
@@ -79,7 +85,9 @@
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QTextCursor>
 #include <QTextDocument>
+#include <QTextEdit>
 #include <QWheelEvent>
 #include <QWidget>
 #include <QWindow>
@@ -102,6 +110,7 @@
 #include "../sketch/SketchTool.hpp"
 #include "../browser/TimelineWidget.hpp"
 #include "GlassCard.hpp"
+#include "MessageLog.hpp"
 #include "Ribbon.hpp"
 #include "TestSync.hpp"
 #include "HangWatchdog.hpp"
@@ -112,6 +121,7 @@
 #include "ComputeProgress.hpp"
 #include "Theme.hpp"
 #include "TreeItemDelegate.hpp"
+#include "WindowStyle.hpp"
 #include "mitcad/geometry/geometry.hpp"
 #include "mitcad/io/mesh.hpp"
 
@@ -164,17 +174,25 @@ WidgetColor mostCommonColor(QWidget* top, QWidget* widget, const QString& widget
 }
 
 const TestDriver::StepSpec kStepSpecs[] = {
-    {"test-status-message", 2, 2, TestDriver::kInputOfMain},
+    // A status message at a level; with more texts, a message with details
+    // (mitcad#5787, as a send's warnings, mitcad#4397): its history row's
+    // Details… opens Test Details, the message first, then those lines
+    // under Warnings (logged `Test details: <line>`).
+    {"test-status-message", 2, -1, TestDriver::kInputOfMain},
     {"expect-input-text", 2, 2, TestDriver::kIdle},
     // A Qt choice's shown option (mitcad#1868: a remembered choice).
     {"expect-choice-text", 2, 2, TestDriver::kIdle},
     {"reveal-widget", 1, 1, TestDriver::kInputOfMain},
+    // The same in the window focus-dialog chose (mitcad#5577).
+    {"dialog-reveal-widget", 1, 1, TestDriver::kInputOfTarget},
     {"focus-widget", 1, 1, TestDriver::kInputOfTarget},
     {"wheel-widget", 2, 2, TestDriver::kInputOfTarget},
     {"expect-clear-of-cube", 1, 1, TestDriver::kIdle},
     // The cube nested beside the toolbar panel's groups or below the rows
     // (mitcad#2872), optionally at the view's right edge.
     {"expect-cube-corner", 1, 2, TestDriver::kIdle},
+    // The orientation cube's corner shown or hidden (mitcad#5428).
+    {"expect-cube-shown", 1, 1, TestDriver::kIdle},
     {"expect-widget-property", 3, 3, TestDriver::kIdle},
     {"expect-widgets-disjoint", 2, 2, TestDriver::kIdle},
     {"expect-no-qt-popup", 0, 0, TestDriver::kIdle},
@@ -199,7 +217,122 @@ const TestDriver::StepSpec kStepSpecs[] = {
     // Named widgets shown one below another in the order given, such as a
     // command's rows (mitcad#3729: Sheet Walls right below Operation).
     {"expect-widgets-in-order", 2, -1, TestDriver::kIdle},
+    // A text field's text and selection, and the widget with the keyboard
+    // (mitcad#4641: kept through a design switch).
+    {"expect-text-selection", 3, 3, TestDriver::kIdle},
+    {"expect-focus-widget", 1, 1, TestDriver::kIdle},
+    // Two named widgets level (mitcad#5437): their tops, or the first's
+    // middle on the second's first line of text.
+    {"expect-widgets-level", 3, 3, TestDriver::kIdle},
+    // The accent in the palettes and a menu's highlighted row (mitcad#5565).
+    {"expect-accent-highlight", 0, 0, TestDriver::kIdle},
+    // A named widget's property, as expect-widget-property reads it, kept
+    // in a variable (mitcad#5596: a panel row's width before other rows
+    // come and go), and no shown widget by a name (the rows a panel leaves
+    // out), waiting a few seconds for one to go.
+    {"capture-widget-property", 3, 3, TestDriver::kIdle},
+    {"expect-no-widget", 1, 1, TestDriver::kIdle},
+    // No text of a named widget and of those in it, their tooltips and their
+    // drop-downs' choices included, matches (mitcad#7164).
+    {"expect-texts-without", 2, 2, TestDriver::kIdle},
+    // The object the system's input method talks to (mitcad#5556: Command
+    // Search's field while it is open).
+    {"expect-input-focus", 1, 1, TestDriver::kIdle},
+    // Named widgets in one column (mitcad#5567): their left edges, right
+    // edges or both at one x.
+    {"expect-widgets-edges", 3, -1, TestDriver::kIdle},
+    // A drop-down's shown option readable on its field, in the theme's text
+    // colour (mitcad#5716: Extrude's drop-downs in the dark theme).
+    {"expect-choice-readable", 2, 2, TestDriver::kIdle},
+    // The window focus-dialog chose moved as a user drags it by its title
+    // bar (mitcad#6043: Parameters onto a second screen): its frame's
+    // top-left corner x and y from the top-left corner of the main window's
+    // screen's available area, also onto another screen.
+    {"dialog-move", 2, 2, TestDriver::kInputOfTarget},
+    // A widget with the keyboard shows it with a ring in the accent
+    // (mitcad#6317: a card's settings button).
+    {"expect-focus-ring", 1, 1, TestDriver::kIdle},
 };
+
+// A menu whose rows' style options a step can make (expect-accent-highlight).
+class ProbeMenu : public QMenu {
+public:
+  using QMenu::initStyleOption;
+};
+
+// The largest difference of two colours' channels.
+int channelDistance(const QColor& a, const QColor& b) {
+  return std::max({std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue())});
+}
+
+// expect-accent-highlight's menu row (mitcad#5565): `menu`'s row `row`
+// highlighted, drawn by the menu's style with the menu's palette, against
+// the accent's band (paintRowBand, inset as IconSizeStyle insets a pop-up
+// row) drawn on the same background. Empty when it is the band: the menu's
+// colour at both edges, the band's right of the text and at its rounded
+// corner; else what differs. `seen`: the colours compared.
+QString menuRowBandProblem(ProbeMenu& menu, QAction* row, QString& seen) {
+  menu.adjustSize();
+  QStyleOptionMenuItem option;
+  menu.initStyleOption(&option, row);
+  option.rect = menu.actionGeometry(row);
+  option.state |= QStyle::State_Selected | QStyle::State_Enabled | QStyle::State_Active;
+  const QRect rect = option.rect;
+  if (rect.width() <= 40 || rect.height() <= 8) {
+    return QStringLiteral("the menu's row is only %1x%2").arg(rect.width()).arg(rect.height());
+  }
+  const QColor background = option.palette.color(QPalette::Window);
+  const QSize size(std::max(menu.width(), rect.right() + 1), std::max(menu.height(), rect.bottom() + 1));
+  QImage drawn(size, QImage::Format_ARGB32_Premultiplied);
+  drawn.fill(background);
+  {
+    QPainter painter(&drawn);
+    menu.style()->drawControl(QStyle::CE_MenuItem, &option, &painter, &menu);
+  }
+  QImage band(size, QImage::Format_ARGB32_Premultiplied);
+  band.fill(background);
+  {
+    QPainter painter(&band);
+    paintRowBand(&painter, QRectF(rect.left() + panel::kRowInset, rect.top() + 1,
+                                  std::max(0, rect.width() - 2 * panel::kRowInset), rect.height() - 2));
+  }
+  const int mid = rect.center().y();
+  const QPoint inside(rect.right() - 6, mid);
+  const QPoint corner(rect.left() + panel::kRowInset, rect.top() + 1);
+  seen = QStringLiteral("row %1x%2, band %3 (wanted %4), corner %5 (wanted %6), edges %7 and %8 on %9, highlight %10")
+             .arg(rect.width())
+             .arg(rect.height())
+             .arg(drawn.pixelColor(inside).name(), band.pixelColor(inside).name(), drawn.pixelColor(corner).name(),
+                  band.pixelColor(corner).name(), drawn.pixelColor(rect.left(), mid).name(),
+                  drawn.pixelColor(rect.right(), mid).name(), background.name(),
+                  option.palette.color(QPalette::Highlight).name());
+  if (channelDistance(drawn.pixelColor(inside), band.pixelColor(inside)) > 8) {
+    return QStringLiteral("the highlighted row is not the accent's band");
+  }
+  if (channelDistance(drawn.pixelColor(corner), band.pixelColor(corner)) > 8) {
+    return QStringLiteral("the band's corner is not rounded as the accent's band");
+  }
+  if (channelDistance(drawn.pixelColor(rect.left(), mid), background) > 2 ||
+      channelDistance(drawn.pixelColor(rect.right(), mid), background) > 2) {
+    return QStringLiteral("the band reaches the menu's edges");
+  }
+  return QString();
+}
+
+// A widget's property as expect-widget-property and capture-widget-property
+// give it: a size as WxH (an item view's iconSize, mitcad#1610); an icon as
+// none or set (a dialog button's, mitcad#5569); others as QVariant gives
+// them as text.
+QString widgetPropertyText(const QVariant& value) {
+  if (value.typeId() == QMetaType::QSize) {
+    const QSize size = value.toSize();
+    return QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
+  }
+  if (value.typeId() == QMetaType::QIcon) {
+    return value.value<QIcon>().isNull() ? QStringLiteral("none") : QStringLiteral("set");
+  }
+  return value.toString();
+}
 
 } // namespace
 
@@ -226,6 +359,16 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       QWidget* window = m_main.data();
       const auto* input = window ? window->findChild<QLineEdit*>(id) : nullptr;
       if (input == nullptr && window != nullptr) {
+        // A field with a slider before it (InputDef::withSlider): the
+        // row's name is on the line holding both.
+        if (const auto* line = window->findChild<QWidget*>(id)) {
+          input = line->findChild<QLineEdit*>();
+        }
+      }
+      if (input) {
+        m_waitDetail = QStringLiteral("shown '%1'").arg(input->text());
+      }
+      if (input == nullptr && window != nullptr) {
         // A text box of several lines (mitcad#2029): its lines joined by \n.
         if (const auto* lines = window->findChild<QPlainTextEdit*>(id)) {
           m_waitDetail = QStringLiteral("shown '%1'").arg(lines->toPlainText());
@@ -246,6 +389,13 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       const QComboBox* combo = qobject_cast<QComboBox*>(field);
       if (!combo && field) { combo = field->findChild<QComboBox*>(); }
       if (combo) { m_waitDetail = QStringLiteral("shown '%1'").arg(combo->currentText()); }
+      if (!combo && field && field->property("currentText").isValid()) {
+        // A row of icon buttons (InputDef::choiceIcons, mitcad#4784): the
+        // pressed button's label, which the panel keeps on the row.
+        const QString shown = field->property("currentText").toString();
+        m_waitDetail = QStringLiteral("pressed '%1'").arg(shown);
+        return re.match(shown).hasMatch();
+      }
       return combo && re.match(combo->currentText()).hasMatch();
     }, 6, QStringLiteral("choice %1 did not show %2").arg(a.at(0), a.at(1)));
   } else if (name == QLatin1String("test-status-message")) {
@@ -261,7 +411,17 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       return;
     }
     const NoticeLevel level = static_cast<NoticeLevel>(levels.indexOf(a.at(0)));
-    window->showStatus(a.at(1), level);
+    if (a.size() > 2) {
+      // Synthetic details (mitcad#5787): no send or slicer needed.
+      MessageDetails details;
+      details.window = QStringLiteral("Test Details");
+      details.log = QStringLiteral("Test details");
+      details.title = a.at(1);
+      details.sections.append({QStringLiteral("Warnings"), a.mid(2)});
+      window->showDetailedStatus(a.at(1), level, details);
+    } else {
+      window->showStatus(a.at(1), level);
+    }
   } else if (name == QLatin1String("collapse-card")) {
     auto* card = m_main->findChild<GlassCard*>(a.at(0));
     if (!card || (a.at(1) != QLatin1String("true") && a.at(1) != QLatin1String("false"))) {
@@ -460,7 +620,10 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
   } else if (name == QLatin1String("expect-clear-of-cube")) {
     // expect-clear-of-cube <object-name>: wait until that visible widget
     // (a floating card) lies clear of the orientation cube's corner
-    // (mitcad#2071: below a larger cube without a window resize).
+    // (mitcad#2071: below a larger cube without a window resize); at the
+    // corner's default place also clear of the axis triad's letters X, Y
+    // and Z as the camera shows them (mitcad#5669: the X letter under the
+    // card on the upper right).
     const QString widgetName = a.at(0);
     whenReady(
         [this, widgetName] {
@@ -483,10 +646,97 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
                              .arg(cube.y())
                              .arg(cube.width())
                              .arg(cube.height());
-          return !card.intersects(cube);
+          QStringList under;
+          if (view.cubePlace().isDefault()) {
+            for (const auto& [letter, box] : view.cubeAxisLetterBoxes()) {
+              if (QRectF(card).intersects(box)) {
+                under << QStringLiteral("%1 at %2,%3").arg(letter).arg(box.x(), 0, 'f', 0).arg(box.bottom(), 0, 'f', 0);
+              }
+            }
+          }
+          if (!under.isEmpty()) {
+            m_waitDetail += QStringLiteral(", the axis letters under it: %1").arg(under.join(QStringLiteral(", ")));
+          }
+          return !card.intersects(cube) && under.isEmpty();
         },
         6, QStringLiteral("%1 is not clear of the orientation cube").arg(widgetName),
         [this] { qDebug().noquote() << QStringLiteral("TestDriver: clear of the cube: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-cube-shown")) {
+    // expect-cube-shown true|false (mitcad#5428): wait until the main
+    // window's orientation cube is shown or hidden as Show the orientation
+    // cube says. Hidden: no part of its corner (Home button, arrows, Pan
+    // and Zoom, handle) is shown, its area is empty, and the middle of the
+    // square it would take and the Home button's place neither pick the
+    // cube nor are covered (a click there reaches the model). Shown: the
+    // area is the corner's square again, with the Home button and the Pan
+    // and Zoom controls in it.
+    const QString wantedText = a.at(0);
+    if (wantedText != QLatin1String("true") && wantedText != QLatin1String("false")) {
+      fail(line, QStringLiteral("expect-cube-shown true|false"));
+      return;
+    }
+    const bool wanted = wantedText == QLatin1String("true");
+    whenReady(
+        [this, wanted] {
+          auto* main = qobject_cast<MainWindow*>(m_main.data());
+          if (main == nullptr) {
+            m_waitDetail = QStringLiteral("no main window");
+            return false;
+          }
+          OcctViewer& view = main->viewer();
+          const QRect area = view.overlayCubeArea();
+          const QRect square = view.cubePlacement().square;
+          QStringList shownParts;
+          for (const QString& part :
+               {QStringLiteral("viewHome"), QStringLiteral("orientationCubeHandle"),
+                QStringLiteral("orientationCubePan"), QStringLiteral("orientationCubeZoom"),
+                QStringLiteral("orientationCube_up"), QStringLiteral("orientationCube_down"),
+                QStringLiteral("orientationCube_left"), QStringLiteral("orientationCube_right"),
+                QStringLiteral("orientationCube_cw"), QStringLiteral("orientationCube_ccw")}) {
+            QWidget* widget = namedWidget(&view, part);
+            if (widget != nullptr && widget->isVisible()) {
+              shownParts << part;
+            }
+          }
+          bool ok = view.cubeShown() == wanted;
+          QString detail = QStringLiteral("cube %1, area %2,%3 %4x%5, corner %6,%7 %8x%9, shown parts: %10")
+                               .arg(view.cubeShown() ? QStringLiteral("shown") : QStringLiteral("hidden"))
+                               .arg(area.x())
+                               .arg(area.y())
+                               .arg(area.width())
+                               .arg(area.height())
+                               .arg(square.x())
+                               .arg(square.y())
+                               .arg(square.width())
+                               .arg(square.height())
+                               .arg(shownParts.isEmpty() ? QStringLiteral("none") : shownParts.join(QLatin1Char(' ')));
+          if (wanted) {
+            QWidget* home = namedWidget(&view, QStringLiteral("viewHome"));
+            ok = ok && area == square && home != nullptr && home->isVisible() &&
+                 area.contains(home->geometry()) && shownParts.contains(QStringLiteral("orientationCubePan")) &&
+                 shownParts.contains(QStringLiteral("orientationCubeZoom"));
+          } else {
+            ok = ok && area.isEmpty() && view.movedCubeArea().isEmpty() && shownParts.isEmpty();
+            if (ok) {
+              // Where the cube and its Home button would be.
+              QWidget* home = namedWidget(&view, QStringLiteral("viewHome"));
+              std::vector<QPointF> places{QPointF(square.center())};
+              if (home != nullptr) {
+                places.emplace_back(QRectF(home->geometry()).center());
+              }
+              for (const QPointF& place : places) {
+                if (view.isOnOrientationCube(place) || view.isCovered(place)) {
+                  ok = false;
+                  detail += QStringLiteral(", %1,%2 still taken").arg(place.x()).arg(place.y());
+                }
+              }
+            }
+          }
+          m_waitDetail = detail;
+          return ok;
+        },
+        6, wanted ? QStringLiteral("the orientation cube is not shown") : QStringLiteral("the orientation cube is not hidden"),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: orientation cube: %1").arg(m_waitDetail); });
   } else if (name == QLatin1String("expect-cube-corner")) {
     // expect-cube-corner nested|below (mitcad#2872, mitcad#3093): wait
     // until the orientation cube's corner is nested in the toolbar panel's
@@ -563,13 +813,7 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
     // it, mitcad#3803), or a widget in it.
     QObject* widget = window != nullptr && window->objectName() == a.at(0) ? window : namedWidget(window, a.at(0));
     const QVariant value = widget ? widget->property(a.at(1).toUtf8().constData()) : QVariant();
-    // A size as WxH (an item view's iconSize, mitcad#1610); others as
-    // QVariant gives them as text.
-    QString text = value.toString();
-    if (value.typeId() == QMetaType::QSize) {
-      const QSize size = value.toSize();
-      text = QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
-    }
+    const QString text = widgetPropertyText(value);
     if (!value.isValid() || text != a.at(2)) {
       fail(line, QStringLiteral("widget %1.%2 is '%3', expected '%4'").arg(a.at(0), a.at(1), text, a.at(2)));
     }
@@ -652,18 +896,23 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       }
       return true;
     }, 6, QStringLiteral("a window matching '%1' remains visible").arg(a.at(0)));
-  } else if (name == QLatin1String("reveal-widget")) {
+  } else if (name == QLatin1String("reveal-widget") || name == QLatin1String("dialog-reveal-widget")) {
     // A control can be visible in Qt yet clipped by a floating card's
     // scroll viewport. Reveal the identified control before a script
     // waits for its current place, without clicking a stale coordinate.
-    whenReady([this, a] {
+    // dialog-reveal-widget: in the window focus-dialog chose, such as a
+    // dialog's form scrolled to its lower sections for a picture
+    // (mitcad#5577).
+    const QPointer<QWidget> scope =
+        name == QLatin1String("dialog-reveal-widget") ? targetWindow() : static_cast<QWidget*>(m_main.data());
+    whenReady([this, a, scope] {
       // Revealing is not input: a disabled relation still has a place in
       // the palette. Only subsequent input requires an enabled control.
-      QWidget* widget = namedWidget(m_main.data(), a.at(0));
+      QWidget* widget = namedWidget(scope.data(), a.at(0));
       if (widget == nullptr || !widget->isVisible()) {
         QStringList candidates;
-        if (!m_main.isNull()) {
-          for (QWidget* candidate : m_main->findChildren<QWidget*>(a.at(0))) {
+        if (!scope.isNull()) {
+          for (QWidget* candidate : scope->findChildren<QWidget*>(a.at(0))) {
             candidates << QStringLiteral("%1 visible=%2 enabled=%3")
                               .arg(QString::fromLatin1(candidate->metaObject()->className()))
                               .arg(candidate->isVisible()).arg(candidate->isEnabled());
@@ -744,12 +993,17 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       }
     }
     const QPoint center = widget->rect().center();
-    if (!widget->visibleRegion().contains(center)) {
+    // The child under the pointer gets the wheel, and is what must be in
+    // view: visibleRegion() leaves out what opaque children cover, so a
+    // list's own viewport made the list's centre count as hidden
+    // (mitcad#6793).
+    QWidget* target = widget->childAt(center);
+    if (target == nullptr) target = widget;
+    if (!target->visibleRegion().contains(target->mapFrom(widget, center))) {
       fail(line, QStringLiteral("the center of '%1' is out of view").arg(a.at(0)));
       return;
     }
-    QWidget* target = widget->childAt(center);
-    sendWheelTo(target != nullptr ? target : widget, widget->mapToGlobal(center), notches, Qt::NoModifier);
+    sendWheelTo(target, widget->mapToGlobal(center), notches, Qt::NoModifier);
   } else if (name == QLatin1String("dialog-resize")) {
     double width = 0;
     double height = 0;
@@ -835,19 +1089,39 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
     }
     if (drag) {
       // Grabbed at the handle's middle, or with Space at the corner's
-      // middle; moved by as much as the square must move to the place. Both
-      // measured when the drag begins, not when its line is read: the free
-      // area can change in between (a hint fading frees the message band's
-      // row and moves a corner placed at the bottom, 0.82.0-rc2 on Windows).
+      // middle; moved by as much as the square must move to the place. The
+      // start is measured when the drag begins, not when its line is read,
+      // and the end again at each move and at the release: the free area can
+      // change in between (a hint fading frees the message band's row and
+      // moves a corner placed at the bottom, 0.82.0-rc2 on Windows) and
+      // during the drag, which then ended a band's row above the bottom
+      // (mitcad#7184).
       struct CubeDrag {
         QPoint from;
-        QPoint to;
+        QRect square;
         int steps = 8;
+        int pressedLine = 0;
       };
       const auto points = std::make_shared<CubeDrag>();
+      const auto end = [this, points, wanted] {
+        auto* main = qobject_cast<MainWindow*>(m_main.data());
+        if (main == nullptr) {
+          return points->from;
+        }
+        const QRect target = cubeSquareAt(wanted, main->viewer().cubeRoom(), points->square.width());
+        return points->from + (target.topLeft() - points->square.topLeft());
+      };
+      // A place logged while the corner is held is one it only passes, which
+      // the script's next click would take (mitcad#7184).
+      const auto expectNoPlaces = [this, points, line] {
+        static const QRegularExpression places(QStringLiteral("^Orientation cube places:$"));
+        if (findLine(places, points->pressedLine) >= 0) {
+          fail(line, QStringLiteral("the orientation cube's places were logged while it was dragged"));
+        }
+      };
       const bool space = option == QLatin1String("space");
       const KeyPress spaceKey{Qt::Key_Space, Qt::NoModifier, QStringLiteral(" ")};
-      queue([this, points, space, wanted] {
+      queue([this, points, space] {
         auto* main = qobject_cast<MainWindow*>(m_main.data());
         QWidget* shownTop = topWindow();
         if (main == nullptr || shownTop == nullptr) {
@@ -856,9 +1130,8 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
         OcctViewer& view = main->viewer();
         const QRect square = view.overlayCubeArea();
         const QPoint grab = space ? square.center() : view.cubeHandle()->geometry().center();
-        const QRect target = cubeSquareAt(wanted, view.cubeRoom(), square.width());
+        points->square = square;
         points->from = shownTop->mapFromGlobal(view.mapToGlobal(grab));
-        points->to = points->from + (target.topLeft() - square.topLeft());
         sendMouse(QEvent::MouseMove, points->from, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
       });
       queue([] {}); // the handle shows for the pointer over the corner
@@ -867,20 +1140,27 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
       }
       queue([this, points] {
         sendMouse(QEvent::MouseButtonPress, points->from, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        points->pressedLine = lineCount();
       });
       for (int i = 1; i <= points->steps; ++i) {
-        queue([this, points, i] {
-          const QPoint at = points->from + (points->to - points->from) * i / points->steps;
+        queue([this, points, end, i] {
+          const QPoint at = points->from + (end() - points->from) * i / points->steps;
           sendMouse(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         });
       }
       if (cancel) {
         const KeyPress escape{Qt::Key_Escape, Qt::NoModifier, QString()};
-        queue([this, escape] { sendKeyHalf(escape, true); });
+        queue([this, escape, expectNoPlaces] {
+          expectNoPlaces();
+          sendKeyHalf(escape, true);
+        });
         queue([this, escape] { sendKeyHalf(escape, false); });
       }
-      queue([this, points] {
-        sendMouse(QEvent::MouseButtonRelease, points->to, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+      queue([this, end, expectNoPlaces, cancel] {
+        if (!cancel) {
+          expectNoPlaces();
+        }
+        sendMouse(QEvent::MouseButtonRelease, end(), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
       });
       if (space) {
         queue([this, spaceKey] { sendKeyHalf(spaceKey, false); });
@@ -977,6 +1257,445 @@ void TestDriver::runWidgetStep(const QString& name, const QStringList& a, int li
         },
         5, QStringLiteral("the widgets are not shown one below another in the order %1").arg(names.join(QStringLiteral(", "))),
         [this] { qDebug().noquote() << QStringLiteral("TestDriver: widgets in order: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-text-selection")) {
+    // A named text field's whole text and its selected part, exactly
+    // (mitcad#4641: kept through a design switch): a line edit, or a text
+    // box of several lines (its lines joined by \n), as the field has them
+    // with or without the keyboard.
+    const QString widgetName = a.at(0);
+    const QString text = a.at(1);
+    const QString selected = a.at(2);
+    whenReady(
+        [this, widgetName, text, selected] {
+          QWidget* field = namedWidget(targetWindow(), widgetName);
+          QString shown;
+          QString part;
+          if (auto* edit = qobject_cast<QLineEdit*>(field)) {
+            shown = edit->text();
+            part = edit->selectedText();
+          } else if (auto* lines = qobject_cast<QPlainTextEdit*>(field)) {
+            shown = lines->toPlainText();
+            part = lines->textCursor().selectedText();
+            part.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+          } else if (auto* rich = qobject_cast<QTextEdit*>(field)) {
+            // The in-place editor of drafting texts (mitcad#6765).
+            shown = rich->toPlainText();
+            part = rich->textCursor().selectedText();
+            part.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+          } else {
+            m_waitDetail = QStringLiteral("no single text field %1").arg(widgetName);
+            return false;
+          }
+          m_waitDetail = QStringLiteral("text '%1', selected '%2'").arg(shown, part);
+          return shown == text && part == selected;
+        },
+        5, QStringLiteral("field %1 does not have the text '%2' with '%3' selected").arg(widgetName, text, selected));
+  } else if (name == QLatin1String("expect-focus-widget")) {
+    // The widget with the keyboard, by its name (mitcad#4641: back in the
+    // field after a canceled design switch).
+    const QString widgetName = a.at(0);
+    whenReady(
+        [this, widgetName] {
+          const QWidget* focus = QApplication::focusWidget();
+          m_waitDetail = focus != nullptr ? QStringLiteral("%1 '%2'")
+                                                .arg(QString::fromLatin1(focus->metaObject()->className()), focus->objectName())
+                                          : QStringLiteral("none");
+          return focus != nullptr && focus->objectName() == widgetName;
+        },
+        5, QStringLiteral("the keyboard is not in %1").arg(widgetName));
+  } else if (name == QLatin1String("expect-widgets-level")) {
+    // Two named widgets shown level in the window (mitcad#5437, GitHub
+    // mitcad/Mitcad#1735), within a pixel, as the layout settles: `top`,
+    // their tops (a list of picks and its ✕); `first-line`, the first's
+    // middle and the middle of the second's first line of text, from the
+    // top of its text in its font (a check box and its wrapped text; a
+    // field and its label, whose text a form's row centers in the label's
+    // height, mitcad#6089).
+    const QString firstName = a.at(0);
+    const QString secondName = a.at(1);
+    const QString mode = a.at(2);
+    if (mode != QLatin1String("top") && mode != QLatin1String("first-line")) {
+      fail(line, QStringLiteral("expect-widgets-level takes top or first-line, not '%1'").arg(mode));
+      return;
+    }
+    whenReady(
+        [this, firstName, secondName, mode] {
+          auto* first = qobject_cast<QWidget*>(namedWidget(targetWindow(), firstName));
+          auto* second = qobject_cast<QWidget*>(namedWidget(targetWindow(), secondName));
+          if (first == nullptr || second == nullptr || !first->isVisible() || !second->isVisible()) {
+            m_waitDetail = QStringLiteral("%1 and %2 are not both shown").arg(firstName, secondName);
+            return false;
+          }
+          const int firstTop = first->mapToGlobal(QPoint()).y();
+          const int secondTop = second->mapToGlobal(QPoint()).y();
+          int at = firstTop;
+          int wanted = secondTop;
+          if (mode == QLatin1String("first-line")) {
+            at = firstTop + first->height() / 2;
+            const QRect contents = second->contentsRect();
+            const int line = second->fontMetrics().height();
+            int above = 0; // the room over a label's text
+            if (const auto* label = qobject_cast<QLabel*>(second); label != nullptr) {
+              const int text = (label->hasHeightForWidth() ? label->heightForWidth(label->width())
+                                                           : label->sizeHint().height()) -
+                               (label->height() - contents.height());
+              const int spare = std::max(0, contents.height() - text);
+              above = label->alignment().testFlag(Qt::AlignVCenter)  ? spare / 2
+                      : label->alignment().testFlag(Qt::AlignBottom) ? spare
+                                                                     : 0;
+            }
+            wanted = secondTop + contents.top() + above + line / 2;
+          }
+          m_waitDetail = QStringLiteral("%1 at %2 (%3 high), %4 at %5 (%6 high): %7 against %8")
+                             .arg(firstName)
+                             .arg(firstTop)
+                             .arg(first->height())
+                             .arg(secondName)
+                             .arg(secondTop)
+                             .arg(second->height())
+                             .arg(at)
+                             .arg(wanted);
+          return std::abs(at - wanted) <= 1;
+        },
+        5, QStringLiteral("%1 and %2 are not level (%3)").arg(firstName, secondName, mode),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: widgets level: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-widgets-edges")) {
+    // Named widgets shown in one column of the window (mitcad#5567: a tool
+    // card's own fields and its options form's controls), within a pixel,
+    // as the layout settles: `left`, their left edges at one x; `right`,
+    // their right edges; `both`, both.
+    const QString mode = a.at(0);
+    if (mode != QLatin1String("left") && mode != QLatin1String("right") && mode != QLatin1String("both")) {
+      fail(line, QStringLiteral("expect-widgets-edges takes left, right or both, not '%1'").arg(mode));
+      return;
+    }
+    const QStringList names = a.mid(1);
+    if (names.size() < 2) {
+      fail(line, QStringLiteral("expect-widgets-edges <left|right|both> <widget> <widget>..."));
+      return;
+    }
+    whenReady(
+        [this, names, mode] {
+          QStringList seen;
+          int leftMost = std::numeric_limits<int>::max();
+          int leftLeast = std::numeric_limits<int>::min();
+          int rightMost = std::numeric_limits<int>::max();
+          int rightLeast = std::numeric_limits<int>::min();
+          for (const QString& widgetName : names) {
+            auto* widget = qobject_cast<QWidget*>(namedWidget(targetWindow(), widgetName));
+            if (widget == nullptr || !widget->isVisible()) {
+              m_waitDetail = QStringLiteral("%1 is not shown").arg(widgetName);
+              return false;
+            }
+            const int left = widget->mapToGlobal(QPoint()).x();
+            const int right = left + widget->width();
+            leftMost = std::min(leftMost, left);
+            leftLeast = std::max(leftLeast, left);
+            rightMost = std::min(rightMost, right);
+            rightLeast = std::max(rightLeast, right);
+            seen << QStringLiteral("%1 from %2 to %3").arg(widgetName).arg(left).arg(right);
+          }
+          m_waitDetail = seen.join(QStringLiteral(", "));
+          const bool lefts = leftLeast - leftMost <= 1;
+          const bool rights = rightLeast - rightMost <= 1;
+          if (mode == QLatin1String("left")) {
+            return lefts;
+          }
+          return mode == QLatin1String("right") ? rights : lefts && rights;
+        },
+        5, QStringLiteral("%1 do not share their %2 edges").arg(names.join(QStringLiteral(", ")), mode),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: widgets edges: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-accent-highlight")) {
+    // The accent whatever the platform's highlight is (mitcad#5565): the
+    // application's palette and the palettes a menu, a text field, a text
+    // box and a list get (Qt's GTK theme gives them palettes of their own),
+    // and a menu's highlighted row as the accent's band.
+    whenReady(
+        [this] {
+          ProbeMenu menu;
+          menu.addAction(QStringLiteral("Sketch"));
+          QAction* row = menu.addAction(QStringLiteral("Extrude"));
+          QStringList palettes;
+          QString problem;
+#ifndef Q_OS_MACOS
+          const QLineEdit field;
+          const QPlainTextEdit box;
+          const QListWidget list;
+          const std::pair<QString, QPalette> shown[] = {{QStringLiteral("application"), QApplication::palette()},
+                                                        {QStringLiteral("menu"), menu.palette()},
+                                                        {QStringLiteral("text field"), field.palette()},
+                                                        {QStringLiteral("text box"), box.palette()},
+                                                        {QStringLiteral("list"), list.palette()}};
+          for (const auto& [where, palette] : shown) {
+            palettes << QStringLiteral("%1 %2").arg(where, palette.color(QPalette::Highlight).name());
+            const QString wrong = accentHighlightProblem(palette);
+            if (problem.isEmpty() && !wrong.isEmpty()) {
+              problem = QStringLiteral("the %1's palette: %2").arg(where, wrong);
+            }
+          }
+#endif
+          QString seen;
+          const QString band = menuRowBandProblem(menu, row, seen);
+          if (problem.isEmpty()) {
+            problem = band;
+          }
+          m_waitDetail = QStringLiteral("%1; menu %2%3")
+                             .arg(palettes.isEmpty() ? QStringLiteral("palettes the system's (macOS)")
+                                                     : palettes.join(QStringLiteral(", ")),
+                                  seen, problem.isEmpty() ? QString() : QStringLiteral("; ") + problem);
+          return problem.isEmpty();
+        },
+        5, QStringLiteral("the palettes or a menu's highlighted row are not in the accent"),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: accent highlight: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("capture-widget-property")) {
+    // capture-widget-property <variable> <object-name> <property>
+    // (mitcad#5596): the named widget's property in the window the steps
+    // are aimed at, as expect-widget-property compares it.
+    QWidget* window = targetWindow();
+    QObject* widget = window != nullptr && window->objectName() == a.at(1) ? window : namedWidget(window, a.at(1));
+    const QVariant value = widget ? widget->property(a.at(2).toUtf8().constData()) : QVariant();
+    if (!value.isValid()) {
+      fail(line, QStringLiteral("widget %1 has no property %2 to capture").arg(a.at(1), a.at(2)));
+      return;
+    }
+    const QString text = widgetPropertyText(value);
+    m_vars.insert(a.at(0), text);
+    qDebug().noquote() << QStringLiteral("TestDriver: captured %1 = %2 (%3.%4)").arg(a.at(0), text, a.at(1), a.at(2));
+  } else if (name == QLatin1String("expect-no-widget")) {
+    // expect-no-widget <object-name> (mitcad#5596): no widget by that name
+    // shown in the window the steps are aimed at, such as a panel's rows
+    // that are left out until another row is set.
+    const QString widgetName = a.at(0);
+    whenReady(
+        [this, widgetName] {
+          QWidget* window = targetWindow();
+          if (window == nullptr) {
+            m_waitDetail = QStringLiteral("no window");
+            return false;
+          }
+          int shown = 0;
+          for (const QWidget* candidate : window->findChildren<QWidget*>(widgetName)) {
+            if (candidate->isVisible()) {
+              ++shown;
+            }
+          }
+          m_waitDetail = QStringLiteral("%1 shown: %2").arg(widgetName).arg(shown);
+          return shown == 0;
+        },
+        5, QStringLiteral("%1 is shown").arg(widgetName),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: no widget: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-texts-without")) {
+    // expect-texts-without <object-name> <regex> (mitcad#7164): the texts,
+    // the tooltips and the drop-downs' choices of a shown widget and of every
+    // widget in it, also of the rows hidden now, have no match.
+    QRegularExpression re;
+    if (!regex(a.at(1), re)) return;
+    QWidget* root = namedWidget(targetWindow(), a.at(0));
+    if (root == nullptr || !root->isVisible()) {
+      fail(line, QStringLiteral("no widget %1 is shown").arg(a.at(0)));
+      return;
+    }
+    QList<QWidget*> widgets = root->findChildren<QWidget*>();
+    widgets.prepend(root);
+    int read = 0;
+    for (const QWidget* widget : std::as_const(widgets)) {
+      QStringList texts{widget->toolTip()};
+      for (const char* property : {"text", "title", "placeholderText"}) {
+        texts << widget->property(property).toString();
+      }
+      if (const auto* choices = qobject_cast<const QComboBox*>(widget)) {
+        for (int i = 0; i < choices->count(); ++i) {
+          texts << choices->itemText(i) << choices->itemData(i, Qt::ToolTipRole).toString();
+        }
+      }
+      for (const QString& text : std::as_const(texts)) {
+        read += text.isEmpty() ? 0 : 1;
+        if (re.match(text).hasMatch()) {
+          fail(line, QStringLiteral("%1 says '%2'").arg(widget->objectName(), text));
+          return;
+        }
+      }
+    }
+    if (read == 0) {
+      fail(line, QStringLiteral("%1 has no text").arg(a.at(0)));
+      return;
+    }
+    qDebug().noquote() << QStringLiteral("TestDriver: %1 texts of %2 without '%3'")
+                              .arg(QString::number(read), a.at(0), a.at(1));
+  } else if (name == QLatin1String("expect-input-focus")) {
+    // The object the system's input method talks to, by its name
+    // (mitcad#5556): QGuiApplication::focusObject(), the focus object of
+    // the focused window. A popup's field has the keys through Qt's grab
+    // without it (expect-focus-widget); the input method follows only this.
+    const QString widgetName = a.at(0);
+    whenReady(
+        [this, widgetName] {
+          const QObject* object = QGuiApplication::focusObject();
+          const QWindow* window = QGuiApplication::focusWindow();
+          const auto named = [](const QObject* value) {
+            return value != nullptr ? QStringLiteral("%1 '%2'")
+                                          .arg(QString::fromLatin1(value->metaObject()->className()), value->objectName())
+                                    : QStringLiteral("none");
+          };
+          m_waitDetail = QStringLiteral("focus object %1, focus window %2").arg(named(object), named(window));
+          return object != nullptr && object->objectName() == widgetName;
+        },
+        5, QStringLiteral("the system's input method does not follow %1").arg(widgetName),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: input focus: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("expect-choice-readable")) {
+    // A drop-down's shown option readable on its field as its window draws
+    // it (mitcad#5716): in the field's text area (the style's edit field,
+    // without the frame and the arrow) the most common colour is the
+    // field's background and the pixel of the most contrast to it the
+    // text. The text at least <ratio>:1 against the background (WCAG), and
+    // the theme's text color: within antialiasing of the Text, ButtonText
+    // or WindowText the application's palette gives a drop-down, not a
+    // colour of its own that stays when the theme changes.
+    bool number = false;
+    const double wanted = a.at(1).toDouble(&number);
+    if (!number || wanted < 1.0) {
+      fail(line, QStringLiteral("expect-choice-readable <object-name> <contrast ratio, at least 1>"));
+      return;
+    }
+    const QString widgetName = a.at(0);
+    whenReady(
+        [this, widgetName, wanted] {
+          QWidget* top = topWindow();
+          auto* combo = qobject_cast<QComboBox*>(namedWidget(m_main.data(), widgetName));
+          if (top == nullptr || combo == nullptr || !combo->isVisible()) {
+            m_waitDetail = QStringLiteral("no visible drop-down %1").arg(widgetName);
+            return false;
+          }
+          QStyleOptionComboBox option;
+          option.initFrom(combo);
+          option.editable = combo->isEditable();
+          option.frame = combo->hasFrame();
+          option.currentText = combo->currentText();
+          const QRect field =
+              combo->style()
+                  ->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo)
+                  .adjusted(1, 1, -1, -1);
+          const QRect area =
+              QRect(top->mapFromGlobal(combo->mapToGlobal(field.topLeft())), field.size()).intersected(top->rect());
+          const QImage shot =
+              area.isEmpty() ? QImage() : top->grab(area).toImage().convertToFormat(QImage::Format_RGB32);
+          if (shot.isNull()) {
+            m_waitDetail = QStringLiteral("%1 has no text area in its window").arg(widgetName);
+            return false;
+          }
+          QHash<QRgb, int> counts;
+          QRgb background = 0;
+          int most = 0;
+          for (int y = 0; y < shot.height(); ++y) {
+            for (int x = 0; x < shot.width(); ++x) {
+              const QRgb rgb = shot.pixel(x, y);
+              if (const int count = ++counts[rgb]; count > most) {
+                most = count;
+                background = rgb;
+              }
+            }
+          }
+          const QColor back(background);
+          QColor text = back;
+          double contrast = 1.0;
+          for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+            const QColor seen(it.key());
+            if (const double ratio = contrastRatio(seen, back); ratio > contrast) {
+              contrast = ratio;
+              text = seen;
+            }
+          }
+          // The theme's colours for a drop-down's text: the class palette
+          // the application gives it, not the widget's own.
+          const QPalette theme = QApplication::palette(combo);
+          int off = std::numeric_limits<int>::max();
+          QString role;
+          const std::array<std::pair<QPalette::ColorRole, const char*>, 3> roles{
+              {{QPalette::Text, "Text"}, {QPalette::ButtonText, "ButtonText"}, {QPalette::WindowText, "WindowText"}}};
+          for (const auto& [colorRole, roleName] : roles) {
+            const QColor themed = theme.color(QPalette::Active, colorRole);
+            if (const int distance = channelDistance(text, themed); distance < off) {
+              off = distance;
+              role = QStringLiteral("%1 %2").arg(QString::fromLatin1(roleName), themed.name());
+            }
+          }
+          // A text pixel within this of the theme's colour: a glyph's
+          // antialiased stem may not cover a whole pixel.
+          constexpr int kAntialiasing = 64;
+          m_waitDetail = QStringLiteral("%1 '%2': text %3 on %4, %5:1 (at least %6:1), the theme's %7, off by %8")
+                             .arg(widgetName, combo->currentText(), text.name(), back.name())
+                             .arg(contrast, 0, 'f', 1)
+                             .arg(wanted, 0, 'f', 1)
+                             .arg(role)
+                             .arg(off);
+          return contrast >= wanted && off <= kAntialiasing;
+        },
+        6, QStringLiteral("the shown option of %1 is not readable in the theme's text color").arg(a.at(0)),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: choice readable: %1").arg(m_waitDetail); });
+  } else if (name == QLatin1String("dialog-move")) {
+    double x = 0;
+    double y = 0;
+    QWidget* window = targetWindow();
+    if (!window || window == m_main.data() || !m_main || m_main->screen() == nullptr || !toNumber(a.at(0), x) ||
+        !toNumber(a.at(1), y) || std::abs(x) > 10000 || std::abs(y) > 10000) {
+      fail(line, QStringLiteral("dialog-move requires a focused dialog, a main window and offsets -10000..10000"));
+      return;
+    }
+    const QPoint place = m_main->screen()->availableGeometry().topLeft() + QPoint(qRound(x), qRound(y));
+    window->move(place);
+    qDebug().noquote() << QStringLiteral("TestDriver: dialog moved to %1,%2").arg(place.x()).arg(place.y());
+    m_notBefore = std::max(m_notBefore, m_clock.elapsed() + 300);
+  } else if (name == QLatin1String("expect-focus-ring")) {
+    // The ring of the widget with the keyboard as its window draws it
+    // (mitcad#6317): at the middle of each edge, within 3 px of it, a pixel
+    // of the accent. What is behind the ring is read just inside its
+    // top-left corner, clear of the ring and of an icon in the middle.
+    const QString widgetName = a.at(0);
+    whenReady(
+        [this, widgetName] {
+          const QWidget* widget = namedWidget(m_main.data(), widgetName);
+          if (widget == nullptr || !widget->isVisible()) {
+            m_waitDetail = QStringLiteral("no visible widget %1").arg(widgetName);
+            return false;
+          }
+          if (!widget->hasFocus()) {
+            m_waitDetail = QStringLiteral("%1 does not have the keyboard").arg(widgetName);
+            return false;
+          }
+          QWidget* window = widget->window();
+          const QRect area(widget->mapTo(window, QPoint(0, 0)), widget->size());
+          const QImage shot = window->grab(area).toImage().convertToFormat(QImage::Format_RGB32);
+          if (shot.width() < 12 || shot.height() < 12) {
+            m_waitDetail = QStringLiteral("%1 is only %2x%3").arg(widgetName).arg(shot.width()).arg(shot.height());
+            return false;
+          }
+          const QColor accent = accentColor(surfacePalette(widget));
+          const int deep = std::max(1, qRound(3.0 * shot.devicePixelRatio()));
+          const int inside = std::min({qRound(5.0 * shot.devicePixelRatio()), shot.width() / 2, shot.height() / 2});
+          const QColor background = shot.pixelColor(inside, inside);
+          const QPoint middle = shot.rect().center();
+          // The worst edge's nearest pixel to the accent.
+          int off = 0;
+          for (int edge = 0; edge < 4; ++edge) {
+            int nearest = std::numeric_limits<int>::max();
+            for (int i = 0; i < deep; ++i) {
+              const QPoint at = edge == 0   ? QPoint(middle.x(), i)
+                                : edge == 1 ? QPoint(middle.x(), shot.height() - 1 - i)
+                                : edge == 2 ? QPoint(i, middle.y())
+                                            : QPoint(shot.width() - 1 - i, middle.y());
+              nearest = std::min(nearest, channelDistance(shot.pixelColor(at), accent));
+            }
+            off = std::max(off, nearest);
+          }
+          const double contrast = contrastRatio(accent, background);
+          m_waitDetail = QStringLiteral("%1: accent %2 on %3, %4:1 (at least 3:1), off by %5 at the worst edge")
+                             .arg(widgetName, accent.name(), background.name())
+                             .arg(contrast, 0, 'f', 1)
+                             .arg(off);
+          return off <= 24 && contrast >= 3.0;
+        },
+        6, QStringLiteral("%1 shows no focus ring").arg(widgetName),
+        [this] { qDebug().noquote() << QStringLiteral("TestDriver: focus ring: %1").arg(m_waitDetail); });
   }
 }
 

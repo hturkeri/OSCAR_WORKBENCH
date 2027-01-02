@@ -28,6 +28,8 @@
 #include "../commands/CommandSupport.hpp"
 #include "../framework/Command.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../mcp/LogNames.hpp"
+#include "CamPanelTabs.hpp"
 #include "CamToolpaths.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
@@ -162,8 +164,9 @@ QJsonObject routerFields(const CommandState& state, QString* why, QString* input
   }
   op.insert(QStringLiteral("kind"),
             QJsonObject{{QStringLiteral("type"), kRouterEdgeType}, {QStringLiteral("feature"), feature}});
-  // Left at the Router Edge's bit, a new operation's tool is the model's
-  // choice; an edit keeps the tool it has.
+  // Left at the Router Edge's bit, the tool of a new operation and of one
+  // edited into another setup is the model's choice; an edit in its own
+  // setup keeps the tool it has.
   const QString tool = state.choice(QStringLiteral("tool"));
   if (!tool.isEmpty() && tool != kItsBit) {
     op.insert(QStringLiteral("tool"), tool.toInt());
@@ -243,15 +246,16 @@ CommandDef MainWindow::camRouterEdgeCommand() {
   };
   const auto fromDefaults = [](const CommandState&, const CommandContext&) { return QString(); };
   def.inputs = {
-      choiceInput(QStringLiteral("setup"), tr("Setup"), {}, QString())
+      choiceInput(QStringLiteral("setup"), tr("Setup"), {}, QString()).withoutMakeDefault()
           .withChoices([](const CommandState& state) { return millSetups(camData(state)); })
           .withOnChange(setupChanged)
           .withTooltip(tr("A setup on a router the operation belongs to")),
       textInput(QStringLiteral("name"), tr("Name")).withTooltip(tr("Empty: the kind and a number")),
-      choiceInput(QStringLiteral("router_edge"), tr("Router Edge"), {}, QString())
+      // One of this design's: no Make Default (mitcad#6332).
+      choiceInput(QStringLiteral("router_edge"), tr("Router Edge"), {}, QString()).withoutMakeDefault()
           .withChoices([this](const CommandState&) { return camRouterEdges(); })
           .withTooltip(tr("The Router Edge whose cut is milled: its edges or path, its depth and its bit")),
-      choiceInput(QStringLiteral("tool"), tr("Tool"), {}, kItsBit)
+      choiceInput(QStringLiteral("tool"), tr("Tool"), {}, kItsBit).withoutMakeDefault()
           .withChoices([](const CommandState& state) {
             return routerTools(camData(state), state.choice(QStringLiteral("setup")).toInt());
           })
@@ -259,7 +263,7 @@ CommandDef MainWindow::camRouterEdgeCommand() {
       valueInput(QStringLiteral("step_down"), tr("Step Down"), ValueKind::Length, QString())
           .withHeading(tr("Passes"))
           .withAuto(fromDefaults)
-          .withTooltip(tr("The deepest pass; empty: the whole depth at once (a dovetail bit always in one pass)")),
+          .withTooltip(tr("The deepest pass; empty: the whole depth at once, as a dovetail bit always cuts it")),
       valueInput(QStringLiteral("clearance"), tr("Clearance Height"), ValueKind::Length, QString())
           .withHeading(tr("Heights"))
           .withAuto(fromDefaults)
@@ -280,10 +284,12 @@ CommandDef MainWindow::camRouterEdgeCommand() {
       choiceInput(QStringLiteral("spindle"), tr("Spindle"),
                   {{QStringLiteral("cw"), QStringLiteral("Clockwise")},
                    {QStringLiteral("ccw"), QStringLiteral("Counterclockwise")}},
-                  QStringLiteral("cw")),
+                  QStringLiteral("cw"))
+          .withTooltip(tr("Which way the spindle turns while the operation cuts")),
       choiceInput(QStringLiteral("coolant"), tr("Coolant"),
                   {{QStringLiteral("off"), QStringLiteral("Off")}, {QStringLiteral("flood"), QStringLiteral("Flood")}},
-                  QStringLiteral("off")),
+                  QStringLiteral("off"))
+          .withTooltip(tr("Flood: coolant on the cut while it cuts. Off: none")),
   };
   def.init = [this](CommandState& state, const CommandContext&) {
     state.setObject(QStringLiteral("cam"), camPanelData());
@@ -351,6 +357,7 @@ CommandDef MainWindow::camRouterEdgeCommand() {
     m_camEditedOperation = 0;
     drawCamScene();
   };
+  cam::tabRouterEdgePanel(def);
   return def;
 }
 
@@ -366,10 +373,16 @@ bool MainWindow::acceptCamRouterEdge(const CommandState& state) {
   const QJsonObject edited = state.object(QStringLiteral("edited"));
   if (!edited.isEmpty()) {
     const int id = idOf(edited);
-    if (!runModelCommand({{QStringLiteral("cmd"), QStringLiteral("cam_operation_edit")},
-                          {QStringLiteral("operation"), id},
-                          {QStringLiteral("changes"), fields}})) {
-      qInfo().noquote() << QStringLiteral("CAM operation refused: %1").arg(m_lastError);
+    QJsonObject edit{{QStringLiteral("cmd"), QStringLiteral("cam_operation_edit")},
+                     {QStringLiteral("operation"), id},
+                     {QStringLiteral("changes"), fields}};
+    // Into another setup (last there) when one was chosen, in the same
+    // command: the tool is that setup's machine's (mitcad#6642).
+    if (setup != edited.value(QStringLiteral("setup_id")).toInt()) {
+      edit.insert(QStringLiteral("setup"), setup);
+    }
+    if (!runModelCommand(edit)) {
+      qInfo().noquote() << QStringLiteral("CAM operation refused: %1").arg(logname::text(m_lastError));
       return false;
     }
     m_camCurrentSetup = setup;
@@ -382,7 +395,7 @@ bool MainWindow::acceptCamRouterEdge(const CommandState& state) {
                         {QStringLiteral("setup"), setup},
                         {QStringLiteral("operation"), fields}},
                        &result)) {
-    qInfo().noquote() << QStringLiteral("CAM operation refused: %1").arg(m_lastError);
+    qInfo().noquote() << QStringLiteral("CAM operation refused: %1").arg(logname::text(m_lastError));
     return false;
   }
   m_camCurrentSetup = setup;

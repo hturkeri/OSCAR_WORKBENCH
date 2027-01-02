@@ -23,9 +23,10 @@
 #   6. Saved: the wrapper checks the file with cut-linked-assembly-check.json
 #      (the three cuts on plate:1, 3362.920 mm3 shown) and the part's file as
 #      it was written.
-# Run by tools/ui-cut-linked-assembly-test.sh (Linux),
-# tools/ui-windows-cut-linked-assembly-test.ps1 (Windows) and
-# tools/ui-macos-cut-linked-assembly-test.sh (macOS).
+#   7. plate:1's row selected, the command Open Linked Design (mitcad#6574)
+#      opens plate.mitcad in a tab of its own and says that it opens without
+#      the cuts made here.
+# Run by tools/ui-cut-linked-assembly-test.sh (Linux).
 wait-idle
 window-resize 1400 990
 command view.fit
@@ -44,7 +45,7 @@ type-in '^Panel Extrude input distance at ' '50'
 wait-log '^Preview Extrude: ' 30
 mark
 click-logged '^Panel Extrude input operation at '
-key Home Down Down Return
+key Home Down Down Down Return
 expect-ever 'Extrude: (automatic )?Operation = Cut'
 wait-log '^Cut target C1@O1: machinable here, unchecked, intersects' 30
 # Nothing else to cut yet: the automatic scope leaves the linked block out,
@@ -74,6 +75,8 @@ mark
 command edit.undo
 wait-log '^Undo: Add Extrude'
 wait-idle
+expect-undo-depth ${start} 0
+expect-no-log '^Browser machined '
 mark
 command edit.redo
 wait-log '^Browser machined Root/plate:1$' 20
@@ -96,7 +99,7 @@ wait-log '^Preview Revolve: ' 30
 wait-idle
 mark
 click-logged '^Panel Revolve input operation at '
-key Home Down Down Return
+key Home Down Down Down Return
 expect-ever 'Revolve: Operation = Cut'
 wait-log '^Cut target C1@O1: machinable here, unchecked, intersects' 30
 expect-log '^Preview Revolve: failed: No eligible components intersect the cut'
@@ -135,8 +138,12 @@ wait-idle
 mark
 click-logged '^Cut target check C1@O1 at '
 wait-log '^Cut target C1@O1: [a-z ]+, unchecked, ' 30
-wait-log '^Cut target check C1@O1 at '
 wait-idle
+# With nothing checked the panel shows a message, which scrolls its page: the
+# list is brought into its view again before the second click.
+reveal-widget cut_targets_list
+wait-idle
+wait-log '^Cut target check C1@O1 at '
 mark
 click-logged '^Cut target check C1@O1 at '
 wait-log '^Cut target C1@O1: eligible, checked, intersects, machined here$' 30
@@ -152,4 +159,15 @@ expect-model-bodies 1 4000
 mark
 command file.save
 wait-log '^Saved .*holder[.]mitcad$'
+
+# 7. Open Linked Design of the machined occurrence, by the command.
+mark
+click-logged '^Browser Root/plate:1 at '
+wait-log '^Selected: 1 component \[component C1 in O1\]$'
+command assemble.open_linked_design
+wait-log '^Open Linked Design of machined C1$'
+wait-log '^Message band: hint plate opens as its own design, without the cuts this assembly machines it with[.]$'
+wait-log '^Open Linked Design: .*/plate[.]mitcad$'
+wait-idle
+expect-document-windows 2
 expect-never 'TestDriver: FAIL'

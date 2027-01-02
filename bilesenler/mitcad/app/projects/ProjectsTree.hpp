@@ -3,13 +3,14 @@
 
 // What the Projects panel lists (mitcad#145): the projects known on this
 // computer and those in the projects folder, each with its folders and
-// designs as the core's `project_tree` gives them (commands.md,
+// designs as the core's `project_tree` gives them (reference/documents.md,
 // "Projects"). A project is its repository's root: nothing groups the
 // projects (mitcad#173). The trees are read on a thread of their own
 // (readProjects); the panel turns the answer into rows (projectRows) on
 // the UI thread.
 
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -95,6 +96,11 @@ struct ProjectRow {
   // working copy in its cloud group, on its project's row.
   QString cloudSpaceId;
   QString cloudProjectId;
+  // Where an entry renamed since the read stands in the lists until the next
+  // read: under the name it had (its path now -> that name). A click made
+  // while it was renamed comes afterwards and hits it (mitcad#8188;
+  // moveEntry, ProjectBrowserData.hpp).
+  QHash<QString, QString> placedAs;
 };
 
 // What the panel lists, read with the core (no network, no writes): the
@@ -108,6 +114,11 @@ QJsonObject readProjects(const QStringList& known, const QString& projectsFolder
 
 // The rows of readProjects' answer.
 QVector<ProjectRow> projectRows(const QJsonObject& answer);
+
+// How long each project of readProjects' answer took to read (`read_ms`)
+// and what of it was read anew, for the log: "<folder> project_tree <n> ms,
+// presets <n> ms, unchanged | <folder> …, <n> files read, history read".
+QString readTimesText(const QJsonObject& answer);
 
 // A project's default name in the panel: a Cloud project's repository
 // address without the scheme (repositoryAddressOf), else the folder's name.
@@ -140,6 +151,13 @@ inline QString lastPart(const QString& path) { return path.section(QLatin1Char('
 // `name` inside `folder` ("" is the project's top level).
 inline QString joinPath(const QString& folder, const QString& name) {
   return folder.isEmpty() ? name : QStringLiteral("%1/%2").arg(folder, name);
+}
+// Whether what is at `from` (a design, another file, or with `isFolder` a
+// folder) can move into `folder` of its own project: not where it is
+// already, and a folder neither into itself nor below itself. The rule of a
+// drop in the Projects panel and on the Start page (mitcad#7844).
+inline bool movesInto(const QString& from, bool isFolder, const QString& folder) {
+  return dirOf(from) != folder && !(isFolder && (folder == from || folder.startsWith(from + QLatin1Char('/'))));
 }
 
 } // namespace mitcad

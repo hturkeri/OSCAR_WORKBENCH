@@ -30,6 +30,14 @@ QStringList noticeMessages(const QJsonObject& result, const QString& level) {
   return messages;
 }
 
+QStringList previewMessages(const QJsonObject& report) {
+  QStringList messages = noticeMessages(report, QStringLiteral("warning"));
+  if (messages.isEmpty()) {
+    messages = report.value(QStringLiteral("warnings")).toVariant().toStringList();
+  }
+  return messages + noticeMessages(report, QStringLiteral("info"));
+}
+
 QString placesText(const QJsonArray& places) {
   QStringList parts;
   for (const QJsonValue& value : places) {
@@ -75,6 +83,14 @@ QString placesText(const QJsonArray& places) {
       parts << QStringLiteral("joint %1").arg(place.value(QStringLiteral("feature")).toString());
       continue;
     }
+    if (kind == QStringLiteral("sketch")) {
+      // A whole sketch, where an occurrence places it (mitcad#4947: the
+      // pointer over its Browser row).
+      const QString occurrence = place.value(QStringLiteral("occurrence")).toString();
+      parts << QStringLiteral("sketch %1%2").arg(place.value(QStringLiteral("sketch")).toString(),
+                                                 occurrence.isEmpty() ? QString() : QStringLiteral(" at ") + occurrence);
+      continue;
+    }
     // A face's, an edge's or a vertex's body; a region's sketch (mitcad#1334).
     const QString body = place.value(QStringLiteral("body")).toString();
     const QString owner = body.isEmpty() ? place.value(QStringLiteral("sketch")).toString() : body;
@@ -91,6 +107,26 @@ QString noticeHoverText(const QString& source, const QJsonArray& places, int dra
   }
   const QString count = drawn < 0 ? QStringLiteral("drawn when the job ends") : QStringLiteral("%1 drawn").arg(drawn);
   return QStringLiteral("%1: %2 (%3)").arg(source, placesText(places), count);
+}
+
+QJsonArray placesInOccurrence(const QJsonArray& places, const QString& occurrence) {
+  if (occurrence.isEmpty()) {
+    return places;
+  }
+  QJsonArray placed;
+  for (const QJsonValue& value : places) {
+    QJsonObject place = value.toObject();
+    const QString kind = place.value(QStringLiteral("kind")).toString();
+    const bool numbers =
+        kind == QStringLiteral("point") || kind == QStringLiteral("segment") || kind == QStringLiteral("box");
+    if (numbers && place.value(QStringLiteral("occurrence")).toString().isEmpty()) {
+      place.insert(QStringLiteral("occurrence"), occurrence);
+      placed.append(place);
+    } else {
+      placed.append(value);
+    }
+  }
+  return placed;
 }
 
 } // namespace mitcad

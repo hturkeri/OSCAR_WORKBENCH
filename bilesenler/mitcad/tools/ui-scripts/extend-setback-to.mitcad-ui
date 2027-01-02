@@ -20,9 +20,7 @@
 #      design as it was.
 #   6. Saved (tools/ui-scripts/extend-setback-to-check.json checks the
 #      file; extend-setback-to-reopen.mitcad-ui opens it again).
-# Run by tools/ui-extend-setback-to-test.sh (Linux),
-# tools/ui-windows-extend-setback-to-test.ps1 (Windows) and
-# tools/ui-macos-extend-setback-to-test.sh (macOS).
+# Run by tools/ui-extend-setback-to-test.sh (Linux).
 expect-ever 'View area' 60
 wait-idle 60
 command view.fit
@@ -37,7 +35,7 @@ wait-log '^Command Extend started' 30
 wait-idle
 click-pick 'edge F2[.]b0/[{]"at":\[20,0,20\],'
 wait-log '^Extend Edges: 1 edge ' 20
-wait-log '^Preview Extend: ok' 60
+wait-log '^Preview Extend: not built: Type a distance[.]$' 60
 wait-idle 60
 wait-log '^Panel Extend input whole_opening at ' 20
 mark
@@ -70,7 +68,7 @@ wait-log '^Command Extend started' 30
 wait-idle
 click-pick 'edge F2[.]b0/[{]"at":\[20,0,0\],'
 wait-log '^Extend Edges: 1 edge ' 20
-wait-log '^Preview Extend: ok' 60
+wait-log '^Preview Extend: not built: Type a distance[.]$' 60
 wait-idle 60
 wait-log '^Panel Extend input whole_opening at ' 20
 mark
@@ -82,7 +80,7 @@ mark
 qt-choice input_extent 'To Object'
 wait-log '^Extend: Extent = To Object$' 10
 # The empty Object input is taken at once and asked for.
-wait-log '^Message band: hint Extend: select object[.]' 30
+wait-log '^Message band: hint Extend: select Object[.]' 30
 wait-idle 60
 expect-ever '^Panel Extend input to at (?!.*[(]hidden[)])' 20
 expect-widget-property commandOk enabled false
@@ -116,7 +114,7 @@ click-logged '^Panel Extend input to at '
 expect-ever '^Sketch entity F3/c1 at ' 20
 click-logged '^Sketch entity F3/c1 at '
 wait-log '^Extend Object: nothing$' 20
-wait-log '^Message band: hint Extend: select object[.]' 30
+wait-log '^Message band: hint Extend: select Object[.]' 30
 wait-idle 60
 expect-widget-property commandOk enabled false
 mark

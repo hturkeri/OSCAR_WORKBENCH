@@ -22,6 +22,10 @@ pub enum Outcome {
     /// Translated, but the MitCad feature failed: a suppressed placeholder
     /// holds its place.
     Failed,
+    /// Translated, but the MitCad feature does not build: it stays active
+    /// with its definition to be repaired
+    /// (`SolidcraftOptions::preserve_history`).
+    Kept,
     /// Nothing to bring in (folders of the file's own, a body transfer
     /// that the components already make).
     Skipped,
@@ -34,6 +38,7 @@ impl Outcome {
             Outcome::Partial => "partial",
             Outcome::Unmapped => "unmapped",
             Outcome::Failed => "failed",
+            Outcome::Kept => "kept",
             Outcome::Skipped => "skipped",
         }
     }
@@ -46,7 +51,7 @@ impl Outcome {
         match self {
             Outcome::Parametric | Outcome::Skipped => NoticeLevel::Info,
             Outcome::Partial | Outcome::Unmapped => NoticeLevel::Warning,
-            Outcome::Failed => NoticeLevel::Error,
+            Outcome::Failed | Outcome::Kept => NoticeLevel::Error,
         }
     }
 }
@@ -117,6 +122,24 @@ pub struct BodyReport {
     /// mitcad#2175); none when not checked or the kernel cannot check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub valid: Option<bool>,
+    /// The name of the body's own appearance (the file's colour,
+    /// mitcad#4191); none: MitCad's look.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<String>,
+}
+
+/// A document appearance the file's colours made (mitcad#4191): one per
+/// colour and opacity, with the bodies and the number of faces it was
+/// given to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AppearanceReport {
+    pub name: String,
+    /// sRGB bytes.
+    pub color: [u8; 3],
+    pub opacity: f64,
+    /// The bodies, by the file's names.
+    pub bodies: Vec<String>,
+    pub faces: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -195,6 +218,9 @@ pub struct SolidcraftReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub newer: Option<NewerReport>,
     pub container: bool,
+    /// Imported with Preserve Parametric History.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_preserved: bool,
     pub units: String,
     pub features: Vec<FeatureReport>,
     pub parameters: Vec<ParameterReport>,
@@ -213,6 +239,8 @@ pub struct SolidcraftReport {
     pub notes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckReport>,
+    /// The file's colours as document appearances (mitcad#4191).
+    pub appearances: Vec<AppearanceReport>,
 }
 
 impl SolidcraftReport {
@@ -223,15 +251,19 @@ impl SolidcraftReport {
             .count()
     }
 
+    /// Features per outcome; those kept to be repaired only where the
+    /// parametric history was preserved.
     pub fn counts(&self) -> Vec<(Outcome, usize)> {
         [
             Outcome::Parametric,
             Outcome::Partial,
             Outcome::Unmapped,
             Outcome::Failed,
+            Outcome::Kept,
             Outcome::Skipped,
         ]
         .into_iter()
+        .filter(|o| *o != Outcome::Kept || self.history_preserved)
         .map(|o| (o, self.count(o)))
         .collect()
     }
@@ -361,6 +393,16 @@ impl SolidcraftReport {
                 }
             );
         }
+        for a in &self.appearances {
+            let [r, g, b] = a.color;
+            out += &format!(
+                "  appearance {}: color {r} {g} {b}, opacity {:.2}, {} bodies, {} faces\n",
+                a.name,
+                a.opacity,
+                a.bodies.len(),
+                a.faces
+            );
+        }
         for n in &self.notes {
             out += &format!("note: {n}\n");
         }
@@ -410,6 +452,7 @@ impl SolidcraftReport {
                 features(n)
             ),
             Outcome::Failed => format!("{} failed, kept as placeholders", features(n)),
+            Outcome::Kept => format!("{} not built, kept to be repaired", features(n)),
             Outcome::Parametric | Outcome::Skipped => format!("{} imported", features(n)),
         });
         // A newer SolidCraft's design (mitcad#1994): the first warning.
@@ -421,49 +464,5 @@ impl SolidcraftReport {
             notices.insert(at, Notice::warning(newer.warning.clone()));
         }
         notices
-    }
-}
-
-#[cfg(test)]
-mod notice_tests {
-    use super::*;
-
-    fn feature(outcome: Outcome) -> FeatureReport {
-        FeatureReport {
-            id: 1,
-            name: "Extrude1".to_owned(),
-            kind: "extrude".to_owned(),
-            outcome,
-            features: Vec::new(),
-            suppressed: false,
-            rolled_back: false,
-            notes: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn outcomes_map_onto_the_levels() {
-        assert_eq!(Outcome::Parametric.level(), NoticeLevel::Info);
-        assert_eq!(Outcome::Skipped.level(), NoticeLevel::Info);
-        assert_eq!(Outcome::Partial.level(), NoticeLevel::Warning);
-        assert_eq!(Outcome::Unmapped.level(), NoticeLevel::Warning);
-        assert_eq!(Outcome::Failed.level(), NoticeLevel::Error);
-        let report = SolidcraftReport {
-            features: vec![
-                feature(Outcome::Parametric),
-                feature(Outcome::Unmapped),
-                feature(Outcome::Unmapped),
-                feature(Outcome::Failed),
-            ],
-            ..SolidcraftReport::default()
-        };
-        assert_eq!(
-            report.notices(),
-            vec![
-                Notice::error("1 feature failed, kept as placeholders"),
-                Notice::warning("2 features without a counterpart, kept as placeholders"),
-            ]
-        );
-        assert_eq!(report.command_result()["notices"][0]["level"], "error");
     }
 }

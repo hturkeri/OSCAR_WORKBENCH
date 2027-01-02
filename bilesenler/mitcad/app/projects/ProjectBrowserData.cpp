@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QSet>
 
+#include "../mcp/LogNames.hpp"
 #include "ProjectRowText.hpp"
 
 namespace mitcad {
@@ -38,6 +39,17 @@ BrowserEntry designEntry(const ProjectRow& project, const QString& key, const Pr
   entry.name = designDisplayName(design.path);
   entry.design = design;
   return entry;
+}
+
+// The path an entry is sorted by: its own, with the names that entries
+// renamed since the read had (ProjectRow::placedAs).
+QString placePath(const ProjectRow& project, QString path) {
+  for (auto it = project.placedAs.cbegin(); it != project.placedAs.cend(); ++it) {
+    if (path == it.key() || path.startsWith(it.key() + QLatin1Char('/'))) {
+      return joinPath(dirOf(it.key()), it.value()) + path.mid(it.key().size());
+    }
+  }
+  return path;
 }
 
 } // namespace
@@ -94,6 +106,40 @@ const ProjectRow* findProject(const QVector<ProjectRow>& projects, const QString
   return nullptr;
 }
 
+bool moveEntry(ProjectRow& project, const QString& from, const QString& to) {
+  const QString below = from + QLatin1Char('/');
+  bool listed = false;
+  const auto move = [&](QString& path) {
+    if (path == from || path.startsWith(below)) {
+      path = to + path.mid(from.size());
+      listed = true;
+    }
+  };
+  for (QString& folder : project.folders) {
+    move(folder);
+  }
+  for (ProjectDesignRow& design : project.designs) {
+    move(design.path);
+  }
+  for (ProjectFileRow& file : project.files) {
+    move(file.path);
+  }
+  if (!listed) {
+    return false;
+  }
+  // Renamed twice before a read: still under its first name.
+  const QString place = project.placedAs.value(from, lastPart(from));
+  QHash<QString, QString> placed;
+  for (auto it = project.placedAs.cbegin(); it != project.placedAs.cend(); ++it) {
+    QString path = it.key();
+    move(path);
+    placed.insert(path, it.value());
+  }
+  placed.insert(to, place);
+  project.placedAs = placed;
+  return true;
+}
+
 QStringList allFolders(const ProjectRow& project) {
   QSet<QString> seen;
   QStringList folders;
@@ -111,7 +157,9 @@ QStringList allFolders(const ProjectRow& project) {
   for (const ProjectDesignRow& design : project.designs) {
     add(dirOf(design.path));
   }
-  std::sort(folders.begin(), folders.end(), byName);
+  std::sort(folders.begin(), folders.end(), [&project](const QString& a, const QString& b) {
+    return byName(placePath(project, a), placePath(project, b));
+  });
   return folders;
 }
 
@@ -122,8 +170,8 @@ QStringList subFolders(const ProjectRow& project, const QString& folder) {
       inside << each;
     }
   }
-  std::sort(inside.begin(), inside.end(), [](const QString& a, const QString& b) {
-    return byName(lastPart(a), lastPart(b));
+  std::sort(inside.begin(), inside.end(), [&project](const QString& a, const QString& b) {
+    return byName(lastPart(placePath(project, a)), lastPart(placePath(project, b)));
   });
   return inside;
 }
@@ -151,8 +199,9 @@ QVector<BrowserEntry> folderContents(const ProjectRow& project, const QString& p
       designs << designEntry(project, projectKey, design);
     }
   }
-  std::sort(designs.begin(), designs.end(),
-            [](const BrowserEntry& a, const BrowserEntry& b) { return byName(a.name, b.name); });
+  std::sort(designs.begin(), designs.end(), [&project](const BrowserEntry& a, const BrowserEntry& b) {
+    return byName(designDisplayName(placePath(project, a.path)), designDisplayName(placePath(project, b.path)));
+  });
   entries << designs;
   // Other files (mitcad#2204), after the designs.
   QVector<BrowserEntry> files;
@@ -169,8 +218,9 @@ QVector<BrowserEntry> folderContents(const ProjectRow& project, const QString& p
       files << entry;
     }
   }
-  std::sort(files.begin(), files.end(),
-            [](const BrowserEntry& a, const BrowserEntry& b) { return byName(a.name, b.name); });
+  std::sort(files.begin(), files.end(), [&project](const BrowserEntry& a, const BrowserEntry& b) {
+    return byName(lastPart(placePath(project, a.path)), lastPart(placePath(project, b.path)));
+  });
   entries << files;
   return entries;
 }
@@ -193,8 +243,9 @@ QVector<BrowserEntry> searchDesigns(const QVector<ProjectRow>& projects, const Q
         inProject << designEntry(project, key, design);
       }
     }
-    std::sort(inProject.begin(), inProject.end(),
-              [](const BrowserEntry& a, const BrowserEntry& b) { return byName(a.path, b.path); });
+    std::sort(inProject.begin(), inProject.end(), [&project](const BrowserEntry& a, const BrowserEntry& b) {
+      return byName(placePath(project, a.path), placePath(project, b.path));
+    });
     found << inProject;
   }
   // The projects are in their listed order (browsableProjects: by name).
@@ -223,12 +274,12 @@ BrowserPlace placeUp(const BrowserPlace& place) { return {place.root, dirOf(plac
 
 QString entryWords(const BrowserEntry& entry) {
   if (entry.kind == BrowserEntry::Kind::Folder) {
-    return entry.name + QLatin1Char('/');
+    return logname::file(entry.name) + QLatin1Char('/');
   }
   if (entry.kind == BrowserEntry::Kind::File) {
-    return QStringLiteral("%1 file, %2").arg(entry.name, fileMarks(entry.file).words);
+    return QStringLiteral("%1 file, %2").arg(logname::file(entry.name), fileMarks(entry.file).words);
   }
-  return QStringLiteral("%1 %2").arg(lastPart(entry.path), designMarks(entry.design).words);
+  return QStringLiteral("%1 %2").arg(logname::file(lastPart(entry.path)), designMarks(entry.design).words);
 }
 
 } // namespace mitcad

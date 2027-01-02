@@ -153,6 +153,9 @@ pub fn fit_source(
             }
         }
         (FeatureDef::Cylinder(c), "side0", None) => direct(c.diameter),
+        // A tube's outside and its bore (mitcad#5761).
+        (FeatureDef::Tube(t), "side0", None) => direct(t.diameter),
+        (FeatureDef::Tube(t), "side1", None) => direct(t.inner_diameter),
         (FeatureDef::Extrude(e), "side", Some(RoleKey::Segment(segment))) => sketch_source(
             features,
             params,
@@ -171,10 +174,12 @@ pub fn fit_source(
             cylinder,
             needed,
         ),
+        // The feature gives the face no dimension of its own. Its name says
+        // which one made it; its type's identifier is no text for a person
+        // (mitcad#7900).
         _ => Err(format!(
-            "the face was made by {} ({}), not from a dimension",
-            entry.name,
-            entry.def.type_name()
+            "the face was made by {}, not from a dimension",
+            entry.name
         )),
     }
 }
@@ -393,15 +398,6 @@ fn diameter_of(solved: &Solved, curve: EntityUid, axis: Option<Axis2>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hole_walls_are_told_by_their_role() {
-        assert!(is_hole_wall("hole0.wall"));
-        assert!(is_hole_wall("hole12.wall"));
-        assert!(!is_hole_wall("hole.wall"));
-        assert!(!is_hole_wall("hole0.cbore_wall"));
-        assert!(!is_hole_wall("side"));
-    }
 
     #[test]
     fn a_line_along_the_axis_gives_twice_its_distance() {

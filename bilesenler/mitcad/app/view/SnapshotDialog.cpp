@@ -71,7 +71,11 @@ std::optional<SnapshotChoice> askSnapshot(QWidget* parent, const QString& path, 
   auto* fileRow = new QHBoxLayout;
   fileRow->addWidget(file, 1);
   fileRow->addWidget(browse);
-  form->addRow(QObject::tr("&File:"), fileRow);
+  // Rows whose field is a layout get no buddy from the form: their & would
+  // show (mitcad#4886).
+  auto* fileLabel = new QLabel(QObject::tr("&File:"));
+  fileLabel->setBuddy(file);
+  form->addRow(fileLabel, fileRow);
 
   auto* size = new QComboBox;
   const QSize twice = snapshotSize(QStringLiteral("2x"), 0, view);
@@ -89,9 +93,11 @@ std::optional<SnapshotChoice> askSnapshot(QWidget* parent, const QString& path, 
   auto* widthRow = new QHBoxLayout;
   widthRow->addWidget(width);
   widthRow->addWidget(height, 1);
-  form->addRow(QObject::tr("&Width:"), widthRow);
+  auto* widthLabel = new QLabel(QObject::tr("&Width:"));
+  widthLabel->setBuddy(width);
+  form->addRow(widthLabel, widthRow);
   auto* transparent = new QCheckBox(QObject::tr("&Transparent background"));
-  transparent->setToolTip(QObject::tr("Only the bodies and the annotations: the background left out (PNG)"));
+  transparent->setToolTip(QObject::tr("Only the bodies and the annotations, without the background, as a PNG"));
   transparent->setChecked(store.value(kGroup + QStringLiteral("transparent"), false).toBool());
   form->addRow(QString(), transparent);
   // The annotations drawn over it (mitcad#702): every shown one, none, or

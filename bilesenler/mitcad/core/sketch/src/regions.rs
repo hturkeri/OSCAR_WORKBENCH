@@ -2,7 +2,9 @@
 //! Profile regions: the bounded faces of the planar arrangement of the
 //! sketch's profile curves (the profiles).
 //!
-//! 1. Every pair of curves is intersected (`intersect.rs`); curves are cut
+//! 1. Every pair of curves whose bounds come near each other is intersected
+//!    (`intersect.rs`; the pairs found by a sweep along x, mitcad#4885);
+//!    curves are cut
 //!    at the intersections and their own ends. Points closer than the
 //!    tolerance are one vertex; overlapping pieces are kept once, as are
 //!    closed curves on each other that nothing cuts (a circle drawn twice).
@@ -10,11 +12,12 @@
 //!    same face on both sides) bound nothing and are dropped, repeatedly.
 //!    Pieces of one curve that meet only each other join again.
 //! 3. Half-edges are sorted around each vertex by direction, ties (touching
-//!    curves) by curvature, and faces are traced keeping the face on the
-//!    left. A counter-clockwise cycle bounds a face; a clockwise one is the
-//!    outside of a connected part, which becomes a hole of the smallest face
-//!    of another part around it. A cycle through a vertex twice is split
-//!    there into loops.
+//!    curves, also those that cross back within the tolerance, mitcad#7298)
+//!    by curvature, and faces are traced keeping the face on the left. A
+//!    counter-clockwise cycle bounds a face; a clockwise one is the outside
+//!    of a connected part, which becomes a hole of the smallest face of
+//!    another part around it. A cycle through a vertex twice is split there
+//!    into loops.
 //! 4. A segment is named by its curve and the other curves at its ends, in
 //!    the curve's direction (`c3[c2,c4]`, `c3[c2+c5,c4]`, `-` for none),
 //!    with `#k` along the curve for repeats; a curve that is a loop by
@@ -28,6 +31,7 @@ use super::geometry::{
     scale, sub,
 };
 use super::intersect::intersections_with_contact;
+use crate::ids::EntityUid;
 use crate::profile::{ProfileLoop, ProfileRegion, ProfileSegment, SegmentGeometry};
 use crate::topo::{CurveId, RegionKey, SegmentKey};
 
@@ -65,6 +69,11 @@ pub struct RegionCurve {
     /// profile segment on it is made of the pieces, so that its faces
     /// follow them. Empty for an ordinary curve.
     pub parts: Vec<Curve2>,
+    /// How many of the pieces make each profile edge, in order (a text's
+    /// stored edges, mitcad#2930): a segment over all the pieces of one is
+    /// one curve of them ([`crate::text::edge_curve`]), one face. Empty: an
+    /// edge per piece.
+    pub edges: Vec<usize>,
 }
 
 impl RegionCurve {
@@ -73,7 +82,36 @@ impl RegionCurve {
             uid: uid.into(),
             curve,
             parts: Vec::new(),
+            edges: Vec::new(),
         }
+    }
+
+    /// The edge of [`RegionCurve::edges`] of several pieces that piece `k`
+    /// (of the pieces, modulo their count) is in: its first piece, its
+    /// piece count, its curve, and whether that curve's parameters run
+    /// from 0 to the piece count, piece by piece as the composite curve's
+    /// do (mitcad#5497: then a cut inside the edge is a piece of that
+    /// curve; quadratic pieces that continue each other tangentially make
+    /// a curve over other parameters). None for an edge of one piece.
+    fn edge_at(&self, k: usize) -> Option<(usize, usize, Curve2, bool)> {
+        let m = self.parts.len();
+        if self.edges.iter().sum::<usize>() != m || m == 0 {
+            return None;
+        }
+        let k = k % m;
+        let mut first = 0;
+        for &n in &self.edges {
+            if k < first + n {
+                let curve = (n > 1)
+                    .then(|| super::text::edge_curve(&self.parts[first..first + n]))
+                    .flatten()?;
+                let (lo, hi) = curve.domain();
+                let along = lo.abs() <= 1e-12 && (hi - n as f64).abs() <= 1e-9;
+                return Some((first, n, curve, along));
+            }
+            first += n;
+        }
+        None
     }
 
     /// The profile geometry of the piece `[t0, t1]` (for a closed curve
@@ -94,6 +132,24 @@ impl RegionCurve {
             if t - k > 1.0 - eps {
                 k += 1.0;
             }
+            // An edge of several pieces: one curve of them, whole or the
+            // part of it within [t0, t1] (mitcad#5497: a letter of the
+            // file's own outlines cut inside one of its edges by the circle
+            // it stands on is one piece there, as the file's edge is).
+            if let Some((first, n, edge, along)) = self.edge_at(k as usize) {
+                let base = k - ((k as usize) % m - first) as f64;
+                let (a, b) = ((t - base).max(0.0), (t1 - base).min(n as f64));
+                let whole = a <= eps && b >= n as f64 - eps;
+                if whole || along {
+                    if whole {
+                        out.push(edge.whole());
+                    } else if b - a > eps {
+                        out.extend(edge.piece(a, b));
+                    }
+                    t = base + b;
+                    continue;
+                }
+            }
             let end = (k + 1.0).min(t1);
             let part = &self.parts[(k as usize) % m];
             let (a, b) = ((t - k).max(0.0), (end - k).min(1.0));
@@ -106,6 +162,33 @@ impl RegionCurve {
             }
             t = end;
         }
+        // A cut a hair's breadth past a joint of the pieces (mitcad#5497: a
+        // text's letter crossed by a circle where the file's own outline
+        // has a joint) leaves a sliver of the piece beyond the joint, which
+        // the profile face's healing drops as too small and then refuses
+        // the face for its changed edges: the next piece runs on to the cut
+        // instead.
+        if out.len() > 1 && (t0 - t0.round()).abs() > eps {
+            let start = movable_ends(&out[0]).map(|(start, _)| start);
+            if let Some(start) = start
+                && piece_length(&out[0]).is_some_and(|l| l <= RESOLUTION)
+                && movable_ends(&out[1]).is_some()
+            {
+                out.remove(0);
+                move_end(&mut out[0], true, start);
+            }
+        }
+        if out.len() > 1 && (t1 - t1.round()).abs() > eps {
+            let last = out.len() - 1;
+            let end = movable_ends(&out[last]).map(|(_, end)| end);
+            if let Some(end) = end
+                && piece_length(&out[last]).is_some_and(|l| l <= RESOLUTION)
+                && movable_ends(&out[last - 1]).is_some()
+            {
+                out.pop();
+                move_end(&mut out[last - 1], false, end);
+            }
+        }
         out
     }
 
@@ -113,8 +196,10 @@ impl RegionCurve {
     pub fn whole(&self) -> Vec<SegmentGeometry> {
         if self.parts.is_empty() {
             vec![self.curve.whole()]
-        } else {
+        } else if self.edges.is_empty() {
             self.parts.iter().map(Curve2::whole).collect()
+        } else {
+            self.geometry(0.0, self.parts.len() as f64)
         }
     }
 }
@@ -180,20 +265,147 @@ pub fn regions_and_layout(curves: &[RegionCurve]) -> (Vec<Region>, Layout) {
     if curves.is_empty() {
         return (Vec::new(), Layout::default());
     }
+    let bounds: Vec<(P2, P2)> = curves.iter().map(|c| c.curve.bounds()).collect();
+    let parts = far_apart(&bounds);
+    if parts.len() < 2 {
+        return arranged(curves, bounds);
+    }
+    side_by_side(
+        parts
+            .iter()
+            .map(|part| {
+                let own: Vec<RegionCurve> = part.iter().map(|&i| curves[i].clone()).collect();
+                arranged(&own, part.iter().map(|&i| bounds[i]).collect())
+            })
+            .collect(),
+    )
+}
+
+/// The box round all of `bounds`.
+fn whole_box(bounds: &[(P2, P2)]) -> (P2, P2) {
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
-    let bounds: Vec<(P2, P2)> = curves.iter().map(|c| c.curve.bounds()).collect();
-    for (lo, hi) in &bounds {
+    for (lo, hi) in bounds {
         for k in 0..2 {
             min[k] = min[k].min(lo[k]);
             max[k] = max[k].max(hi[k]);
         }
     }
+    (min, max)
+}
+
+/// The regions of curves with one tolerance, by how far they reach.
+fn arranged(curves: &[RegionCurve], bounds: Vec<(P2, P2)>) -> (Vec<Region>, Layout) {
+    let (min, max) = whole_box(&bounds);
     let size = dist(min, max).max(1.0);
-    let tol = (1e-9 * size).max(FLOOR);
+    // (Far from the origin no finer than the coordinates themselves.)
+    let away = [min, max]
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, v| m.max(v.abs()));
+    let tol = (1e-9 * size).max(FLOOR).max(1e-14 * away);
     let mut arrangement = Arrangement::new(curves, bounds, tol);
-    arrangement.clean();
-    arrangement.regions()
+    // The open ends before the first piece is dropped (mitcad#5753): the
+    // pruning works inwards from them, and what it drops later ends at
+    // joins, not at open ends.
+    let open_ends = arrangement.open_ends();
+    // The ends that meet something, while every curve still has its pieces
+    // (mitcad#7657).
+    let end_joins = arrangement.end_joins();
+    let loop_breaks = arrangement.clean();
+    let (regions, mut layout) = arrangement.regions();
+    layout.open_ends = open_ends;
+    layout.end_joins = end_joins;
+    layout.loop_breaks = loop_breaks;
+    (regions, layout)
+}
+
+/// From this extent on (mm) a sketch's curves are looked at in groups that
+/// lie apart ([`far_apart`]): the arrangement's tolerance, a share of the
+/// extent, is a micrometre there.
+const APART_EXTENT: f64 = 1e6;
+
+/// The curves (by index, in their order) in groups whose boxes lie apart,
+/// for a sketch over a kilometre across (mitcad#6194: an imported sketch
+/// with a drawing's texts 3400 km from the profile, whose sides of 19 mm
+/// a tolerance of 3.4 mm took for one another). Curves in boxes apart
+/// neither meet nor lie inside one another, so each group's regions are
+/// found alone, with the tolerance of its own extent. Boxes nearer than a
+/// thousand tolerances of the whole sketch stay together; one group for any
+/// other sketch.
+fn far_apart(bounds: &[(P2, P2)]) -> Vec<Vec<usize>> {
+    let (min, max) = whole_box(bounds);
+    let size = dist(min, max);
+    if !size.is_finite() || size <= APART_EXTENT {
+        return vec![(0..bounds.len()).collect()];
+    }
+    let gap = 1e-6 * size;
+    let near = |a: &(P2, P2), b: &(P2, P2)| {
+        (0..2).all(|k| a.0[k] <= b.1[k] + gap && b.0[k] <= a.1[k] + gap)
+    };
+    let mut groups: Vec<((P2, P2), Vec<usize>)> = Vec::new();
+    for (i, own) in bounds.iter().enumerate() {
+        // The new curve with every group it is near; the grown box can
+        // reach further groups.
+        let mut joined = (*own, vec![i]);
+        while let Some(k) = groups.iter().position(|(at, _)| near(at, &joined.0)) {
+            let (at, members) = groups.swap_remove(k);
+            joined.0 = whole_box(&[at, joined.0]);
+            joined.1.extend(members);
+        }
+        groups.push(joined);
+    }
+    let mut parts: Vec<Vec<usize>> = groups
+        .into_iter()
+        .map(|(_, mut members)| {
+            members.sort_unstable();
+            members
+        })
+        .collect();
+    parts.sort_unstable();
+    parts
+}
+
+/// The regions and layouts of groups of curves apart from each other
+/// ([`far_apart`]) as those of one sketch.
+fn side_by_side(parts: Vec<(Vec<Region>, Layout)>) -> (Vec<Region>, Layout) {
+    let mut regions: Vec<(usize, usize, Region)> = Vec::new();
+    let mut layouts = Vec::new();
+    for (part, (own, layout)) in parts.into_iter().enumerate() {
+        regions.extend(own.into_iter().enumerate().map(|(i, r)| (part, i, r)));
+        layouts.push(layout);
+    }
+    regions.sort_by(|a, b| a.2.profile.key.cmp(&b.2.profile.key));
+    let places: BTreeMap<(usize, usize), usize> = regions
+        .iter()
+        .enumerate()
+        .map(|(place, (part, i, _))| ((*part, *i), place))
+        .collect();
+    let mut whole = Layout::default();
+    for (part, layout) in layouts.into_iter().enumerate() {
+        let (vertices, edges) = (whole.curves_at.len(), whole.edges.len());
+        whole.curves_at.extend(layout.curves_at);
+        whole
+            .edges
+            .extend(layout.edges.into_iter().map(|e| LayoutEdge {
+                ends: e.ends.map(|(a, b)| (a + vertices, b + vertices)),
+                next: e.next.map(|n| n + edges),
+                sides: e.sides.map(|side| {
+                    side.map(|s| LayoutSide {
+                        region: places[&(part, s.region)],
+                        outer: s.outer,
+                    })
+                }),
+                ..e
+            }));
+        whole.aliases.extend(layout.aliases);
+        whole.crossings.extend(layout.crossings);
+        whole.automatic.extend(layout.automatic);
+        whole.open_ends.extend(layout.open_ends);
+        whole.end_joins.extend(layout.end_joins);
+        whole.loop_breaks.extend(layout.loop_breaks);
+    }
+    (regions.into_iter().map(|(_, _, r)| r).collect(), whole)
 }
 
 /// Regions bounded by the sketch and its supporting face. Face edges
@@ -322,12 +534,41 @@ pub fn own_area_regions(own: &[RegionCurve], automatic: &[RegionCurve]) -> OwnAr
     // Which curves are automatic, so that the outline set can leave the
     // face's leftover out (mitcad#2903).
     layout.automatic = automatic.iter().map(|c| c.uid.clone()).collect();
+    // The open ends among all the curves (mitcad#5753): a line that ends on
+    // the face's edge closes a region with it and has no open end there.
+    // Only the user's own curves have open ends to show: an open end of the
+    // outline projected when the sketch was made is not the user's to join.
+    let automatic_ids = &layout.automatic;
+    layout
+        .open_ends
+        .retain(|end| !automatic_ids.contains(&end.curve));
+    layout.end_joins.retain_mut(|join| {
+        join.ends
+            .retain(|end| !automatic_ids.contains(&CurveId::Curve(end.curve)));
+        !join.ends.is_empty()
+    });
+    layout.loop_breaks.retain_mut(|found| {
+        found.curves.retain(|curve| !automatic_ids.contains(curve));
+        !found.curves.is_empty()
+    });
     // The own area each piece lies in. The arrangement of all the curves
     // refines that of the own curves, so a piece lies in one area or in
     // none, and a point deep inside it tells which.
+    //
+    // A piece bounded as an area is (the same outer loop of the same own
+    // curves, with no automatic boundary at its corners) is that area,
+    // whatever the sampled outlines say (mitcad#5975): the outlines sample
+    // an arc every 5 degrees, so a chord of a circle of 49 mm lies up to
+    // 0.04 mm inside it, and a triangle of 3e-9 mm² between an arc and two
+    // lines that meet 9e-5 mm outside it lay inside the sampled outline of
+    // the area beyond a circle 0.00018 mm larger. Taken for a piece of that
+    // area, the triangle was no region at all, and no profile could take it.
     let within: Vec<Option<usize>> = pieces
         .iter()
         .map(|piece| {
+            if let Ok(a) = areas.binary_search_by(|a| a.profile.key.cmp(&piece.profile.key)) {
+                return Some(a);
+            }
             let p = deep_point(&piece.outline, &piece.holes, piece.centroid)?;
             areas.iter().position(|a| {
                 polygon_contains(&a.outline, p) && !a.holes.iter().any(|h| polygon_contains(h, p))
@@ -470,6 +711,99 @@ pub(crate) fn deep_point(outline: &[P2], holes: &[Vec<P2>], centroid: P2) -> Opt
 }
 
 /// Whether `t` is an end of an open curve.
+/// Calls `each` with the pairs of curves (lower index first, each pair
+/// once) whose bounds come within
+/// `reach` of each other (spline bounds are their control polygons, which
+/// contain them), found by a sweep along x (mitcad#4885): the curves by the
+/// low end of their bounds, each against those that start before its high
+/// end. A curve with bounds that are not finite is compared with every
+/// other, as when every pair was compared.
+pub(crate) fn for_near_pairs(bounds: &[(P2, P2)], reach: f64, mut each: impl FnMut(usize, usize)) {
+    let finite = |b: &(P2, P2)| b.0.iter().chain(&b.1).all(|v| v.is_finite());
+    let apart = |a: (P2, P2), b: (P2, P2)| {
+        a.0[0] > b.1[0] + reach
+            || b.0[0] > a.1[0] + reach
+            || a.0[1] > b.1[1] + reach
+            || b.0[1] > a.1[1] + reach
+    };
+    let (mut order, odd): (Vec<usize>, Vec<usize>) =
+        (0..bounds.len()).partition(|&i| finite(&bounds[i]));
+    order.sort_by(|&a, &b| bounds[a].0[0].total_cmp(&bounds[b].0[0]));
+    for (k, &i) in order.iter().enumerate() {
+        let a = bounds[i];
+        for &j in &order[k + 1..] {
+            let b = bounds[j];
+            // The later ones start farther along x still.
+            if b.0[0] > a.1[0] + reach {
+                break;
+            }
+            if !apart(a, b) {
+                each(i.min(j), i.max(j));
+            }
+        }
+    }
+    for &i in &odd {
+        for j in 0..bounds.len() {
+            if j != i && !(odd.contains(&j) && j < i) && !apart(bounds[i], bounds[j]) {
+                each(i.min(j), i.max(j));
+            }
+        }
+    }
+}
+
+/// The start and end of a profile piece whose ends are points of its own
+/// (a line's, a clamped spline's first and last poles), which can be
+/// moved onto another point without changing the rest of it; None for a
+/// round curve, whose ends lie where its angles put them.
+fn movable_ends(g: &SegmentGeometry) -> Option<(P2, P2)> {
+    match g {
+        SegmentGeometry::Line { start, end } => Some((*start, *end)),
+        SegmentGeometry::BSpline {
+            degree,
+            poles,
+            multiplicities,
+            periodic: false,
+            ..
+        } if poles.len() >= 2
+            && multiplicities.first() == Some(&(*degree + 1))
+            && multiplicities.last() == Some(&(*degree + 1)) =>
+        {
+            Some((poles[0], poles[poles.len() - 1]))
+        }
+        _ => None,
+    }
+}
+
+/// Moves the start (or the end) of a piece of [`movable_ends`] to `p`.
+fn move_end(g: &mut SegmentGeometry, at_start: bool, p: P2) {
+    match g {
+        SegmentGeometry::Line { start, end } => {
+            if at_start {
+                *start = p;
+            } else {
+                *end = p;
+            }
+        }
+        SegmentGeometry::BSpline { poles, .. } if !poles.is_empty() => {
+            let i = if at_start { 0 } else { poles.len() - 1 };
+            poles[i] = p;
+        }
+        _ => {}
+    }
+}
+
+/// The length of a line, or of a spline's control polygon (no shorter
+/// than the spline); None for another piece.
+fn piece_length(g: &SegmentGeometry) -> Option<f64> {
+    match g {
+        SegmentGeometry::Line { start, end } => Some(dist(*start, *end)),
+        SegmentGeometry::BSpline { poles, .. } => {
+            Some(poles.windows(2).map(|w| dist(w[0], w[1])).sum())
+        }
+        _ => None,
+    }
+}
+
 fn is_end(curve: &Curve2, t: f64) -> bool {
     if curve.is_closed() {
         return false;
@@ -502,40 +836,48 @@ impl<'a> Arrangement<'a> {
         // A curve's end meets another curve within the designs' resolution
         // (`RESOLUTION`), and no closer than the arrangement's tolerance.
         let contact = tol.max(RESOLUTION);
-        for i in 0..n {
-            for j in i + 1..n {
-                let (a, b) = (bounds[i], bounds[j]);
-                // Spline bounds are their control polygons, which contain them.
-                if a.0[0] > b.1[0] + reach
-                    || b.0[0] > a.1[0] + reach
-                    || a.0[1] > b.1[1] + reach
-                    || b.0[1] > a.1[1] + reach
-                {
-                    continue;
-                }
-                let (ci, cj) = (&curves[i].curve, &curves[j].curve);
-                for hit in intersections_with_contact(ci, cj, tol, contact) {
-                    let (end_i, end_j) = (is_end(ci, hit.ta), is_end(cj, hit.tb));
-                    // The exact end point of whichever curve ends there.
-                    let point = if end_i {
-                        ci.point(hit.ta)
-                    } else if end_j {
-                        cj.point(hit.tb)
-                    } else {
-                        hit.point
-                    };
-                    splits[i].push(Split {
+        // The cuts each pair of curves whose bounds come within reach makes,
+        // each noted with the other curve (mitcad#4885: the pairs are found
+        // by a sweep along x: trying every pair grows with the square of the
+        // curves, 200 million pairs for a drawing of 20 000 polyline
+        // segments).
+        let mut found: Vec<Vec<(usize, Split)>> = vec![Vec::new(); n];
+        for_near_pairs(&bounds, reach, |i, j| {
+            let (ci, cj) = (&curves[i].curve, &curves[j].curve);
+            for hit in intersections_with_contact(ci, cj, tol, contact) {
+                let (end_i, end_j) = (is_end(ci, hit.ta), is_end(cj, hit.tb));
+                // The exact end point of whichever curve ends there.
+                let point = if end_i {
+                    ci.point(hit.ta)
+                } else if end_j {
+                    cj.point(hit.tb)
+                } else {
+                    hit.point
+                };
+                found[i].push((
+                    j,
+                    Split {
                         t: ci.wrap(hit.ta),
                         point,
                         end: end_i || end_j,
-                    });
-                    splits[j].push(Split {
+                    },
+                ));
+                found[j].push((
+                    i,
+                    Split {
                         t: cj.wrap(hit.tb),
                         point,
                         end: end_i || end_j,
-                    });
-                }
+                    },
+                ));
             }
+        });
+        // In the order of the other curves, as when every pair was tried in
+        // turn: the vertices and pieces come out the same (the sort is
+        // stable, so one pair's cuts keep their order).
+        for (list, mut cuts) in splits.iter_mut().zip(found) {
+            cuts.sort_by_key(|(other, _)| *other);
+            list.extend(cuts.into_iter().map(|(_, split)| split));
         }
 
         // Vertices: split points closer than the tolerance are one.
@@ -747,7 +1089,9 @@ impl<'a> Arrangement<'a> {
                 {
                     // A coincident stored curve keeps its identity. Of
                     // other overlapping curves prefer the spline (a
-                    // projected edge) and then the lower curve id.
+                    // projected edge), of two lines turned apart the one
+                    // that goes on past the piece (`goes_on_as`), and then
+                    // the lower curve id.
                     let (ue, uf) = (
                         &self.curves[self.edges[e].curve].uid,
                         &self.curves[self.edges[f].curve].uid,
@@ -757,6 +1101,10 @@ impl<'a> Arrangement<'a> {
                         ue.is_face_edge()
                     } else if spline(e) != spline(f) {
                         spline(f)
+                    } else if self.goes_on_as(e, f) {
+                        true
+                    } else if self.goes_on_as(f, e) {
+                        false
                     } else {
                         uf < ue
                     };
@@ -935,6 +1283,35 @@ impl<'a> Arrangement<'a> {
             .collect()
     }
 
+    /// Whether the piece `e` is a whole line that lies on a piece of a longer
+    /// line `f` turned from it (mitcad#6087): continued over the longer
+    /// line's length, the short one leaves it by more than [`RESOLUTION`].
+    /// The piece is then the longer line's, which goes on past it. A line
+    /// 0.0002 mm long, left over between a line's end and the circle it was
+    /// to reach, lay on the start of a line of 7 mm turned 1.3e-4 rad from
+    /// it: with the piece named after the short line, a side built on it had
+    /// the short line's direction, which was the line's it continues, and the
+    /// two sides were one face where the longer line's own side is a face
+    /// apart. Lines meant to coincide (turned by their positions' rounding
+    /// alone) stay with the lower curve id.
+    fn goes_on_as(&self, e: usize, f: usize) -> bool {
+        let (Curve2::Line { a, b }, Curve2::Line { a: c, b: d }) = (self.curve(e), self.curve(f))
+        else {
+            return false;
+        };
+        let whole = |x: usize, start: P2, end: P2| {
+            let reach = 10.0 * self.tol;
+            dist(self.eval(x, self.edges[x].t0)[0], start) <= reach
+                && dist(self.eval(x, self.edges[x].t1)[0], end) <= reach
+        };
+        if !whole(e, *a, *b) || whole(f, *c, *d) {
+            return false;
+        }
+        let (short, long) = (sub(*b, *a), sub(*d, *c));
+        let length = norm(short);
+        length > 0.0 && cross(short, long).abs() / length > RESOLUTION
+    }
+
     /// Whether two pieces with the same ends run along each other: points
     /// along the one lie within a micron (1000 tolerances: a spline that
     /// stands for an edge deviates that much from it) of the other, on its own
@@ -999,23 +1376,113 @@ impl<'a> Arrangement<'a> {
         degree
     }
 
-    /// Removes pieces with a free end, repeatedly.
-    fn drop_dangling(&mut self) {
-        loop {
-            let degree = self.degrees();
-            let mut changed = false;
-            for edge in self.edges.iter_mut().filter(|e| e.alive) {
-                if [edge.v0, edge.v1]
-                    .into_iter()
-                    .flatten()
-                    .any(|v| degree[v] < 2)
-                {
-                    edge.alive = false;
-                    changed = true;
+    /// The vertices that one live piece ends at and nothing else meets
+    /// (mitcad#5753), found before [`Arrangement::drop_dangling`] drops any:
+    /// the curves' own ends that no other curve or piece reaches within the
+    /// arrangement's tolerances, so the same joins as the profiles. Only the
+    /// ends of the sketch's own curves (not a glyph's contour, not a face's
+    /// edge), in the order of the pieces.
+    fn open_ends(&self) -> Vec<OpenEnd> {
+        let degree = self.degrees();
+        let mut ends = Vec::new();
+        for edge in self.edges.iter().filter(|e| e.alive) {
+            let uid = &self.curves[edge.curve].uid;
+            if uid.entity().is_none() {
+                continue;
+            }
+            for v in [edge.v0, edge.v1].into_iter().flatten() {
+                if degree[v] == 1 {
+                    ends.push(OpenEnd {
+                        curve: uid.clone(),
+                        point: self.vertices[v],
+                    });
                 }
             }
-            if !changed {
-                break;
+        }
+        ends
+    }
+
+    /// The vertices where an end of one of the sketch's own curves meets
+    /// something (mitcad#7657): every end that [`Arrangement::open_ends`]
+    /// does not list, with all the curves there. Found before any piece is
+    /// dropped, while the pieces lie curve by curve and along each curve; a
+    /// piece left out for another's that it repeats still tells that its
+    /// curve is there. In the order of the vertices.
+    fn end_joins(&self) -> Vec<EndJoin> {
+        let degree = self.degrees();
+        let mut curves_at: Vec<Vec<usize>> = vec![Vec::new(); self.vertices.len()];
+        let mut ends_at: Vec<Vec<CurveEnd>> = vec![Vec::new(); self.vertices.len()];
+        for pieces in self.edges.chunk_by(|a, b| a.curve == b.curve) {
+            let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+                continue;
+            };
+            let curve = first.curve;
+            for v in pieces.iter().flat_map(|e| [e.v0, e.v1]).flatten() {
+                if curves_at[v].last() != Some(&curve) {
+                    curves_at[v].push(curve);
+                }
+            }
+            let own = &self.curves[curve];
+            let Some(uid) = own.uid.entity().filter(|_| !own.curve.is_closed()) else {
+                continue;
+            };
+            for (v, start) in [(first.v0, true), (last.v1, false)] {
+                if let Some(v) = v {
+                    ends_at[v].push(CurveEnd { curve: uid, start });
+                }
+            }
+        }
+        ends_at
+            .into_iter()
+            .enumerate()
+            .filter(|(v, ends)| !ends.is_empty() && degree[*v] > 1)
+            .map(|(v, ends)| {
+                let mut curves: Vec<CurveId> = curves_at[v]
+                    .iter()
+                    .map(|&c| self.curves[c].uid.clone())
+                    .collect();
+                curves.sort();
+                EndJoin {
+                    point: self.vertices[v],
+                    curves,
+                    ends,
+                }
+            })
+            .collect()
+    }
+
+    /// Removes pieces with a free end, repeatedly.
+    ///
+    /// From the free ends inwards, each piece once (mitcad#4885): a pass
+    /// over every piece for each piece an open chain loses made an open
+    /// polyline of thousands of segments take thousands of passes. What
+    /// is left is the same: the pieces whose ends all meet another piece.
+    fn drop_dangling(&mut self) {
+        let mut degree = self.degrees();
+        let mut at: Vec<Vec<usize>> = vec![Vec::new(); self.vertices.len()];
+        for (e, edge) in self.edges.iter().enumerate() {
+            if edge.alive {
+                for v in [edge.v0, edge.v1].into_iter().flatten() {
+                    at[v].push(e);
+                }
+            }
+        }
+        let mut free: Vec<usize> = (0..self.vertices.len())
+            .filter(|&v| degree[v] < 2 && !at[v].is_empty())
+            .collect();
+        while let Some(v) = free.pop() {
+            for &e in &at[v] {
+                let edge = &mut self.edges[e];
+                if !edge.alive {
+                    continue;
+                }
+                edge.alive = false;
+                for w in [edge.v0, edge.v1].into_iter().flatten() {
+                    degree[w] -= 1;
+                    if degree[w] == 1 {
+                        free.push(w);
+                    }
+                }
             }
         }
     }
@@ -1101,9 +1568,10 @@ impl<'a> Arrangement<'a> {
                     }
                     _ => {}
                 }
-                if joined {
-                    break;
-                }
+                // On to the next vertex (mitcad#4885: the scan started
+                // again from the first vertex after each join). A join
+                // changes the count of pieces at no other vertex, nor
+                // whether two pieces there join, so the joins are the same.
             }
             if !joined {
                 break;
@@ -1136,6 +1604,44 @@ impl<'a> Arrangement<'a> {
         .expect("a vertex")
     }
 
+    /// The point and derivatives of an edge's curve at the edge's end `t`,
+    /// from which it runs forwards (`sign` 1) or backwards (-1).
+    ///
+    /// At a knot of a spline the derivatives are those of the edge's own
+    /// side: a composite curve's pieces meet at corners there (a QR code's
+    /// contours touching at a corner, mitcad#473). They are taken at the
+    /// knot itself (mitcad#7298): a billionth of the domain along the
+    /// spline the direction has turned by the curvature times the speed,
+    /// more than the 1e-9 rad within which [`Arrangement::sorted_around`]
+    /// takes two directions as equal when the spline bends much for the
+    /// length of its first control segment, so that two curves tangent to
+    /// each other there were sorted the wrong way round.
+    fn eval_leaving(&self, e: usize, t: f64, sign: f64) -> [P2; 3] {
+        let Curve2::Nurbs(n) = self.curve(e) else {
+            return self.eval(e, t);
+        };
+        let (lo, hi) = n.domain();
+        let eps = 1e-12 * (hi - lo).max(1.0);
+        let wrapped = if t > hi { lo + (t - hi) } else { t };
+        let Some(&knot) = n.knots.iter().find(|k| (**k - wrapped).abs() <= eps) else {
+            return self.eval(e, t);
+        };
+        // (Across a closed spline's seam from the other end of the domain.)
+        let at = if sign > 0.0 {
+            n.eval(if knot >= hi { lo } else { knot })
+        } else {
+            n.eval_before(if knot <= lo { hi } else { knot })
+        };
+        let (min, max) = self.bounds[self.edges[e].curve];
+        if norm(at[1]) * (hi - lo) > 1e-9 * dist(min, max) {
+            at
+        } else {
+            // No direction at the knot itself (control points in one
+            // place): that of the curve a little way on.
+            self.eval(e, t + sign * 1e-9 * (hi - lo))
+        }
+    }
+
     /// Direction and signed curvature leaving the origin.
     fn leaving(&self, h: usize) -> (P2, f64) {
         let edge = &self.edges[h / 2];
@@ -1144,26 +1650,7 @@ impl<'a> Arrangement<'a> {
         } else {
             (edge.t1, -1.0)
         };
-        // At a knot of a spline the derivatives are those of the edge's own
-        // side: a composite curve's pieces meet at corners there (a QR
-        // code's contours touching at a corner, mitcad#473).
-        let t = match self.curve(h / 2) {
-            Curve2::Nurbs(n) => {
-                let (lo, hi) = n.domain();
-                let wrapped = if t > hi { lo + (t - hi) } else { t };
-                let at_knot = n
-                    .knots
-                    .iter()
-                    .any(|k| (k - wrapped).abs() <= 1e-12 * (hi - lo).max(1.0));
-                if at_knot {
-                    t + sign * 1e-9 * (hi - lo)
-                } else {
-                    t
-                }
-            }
-            _ => t,
-        };
-        let [_, d1, d2] = self.eval(h / 2, t);
+        let [_, d1, d2] = self.eval_leaving(h / 2, t, sign);
         let d1 = scale(d1, sign);
         let speed = norm(d1);
         let curvature = if speed > 0.0 {
@@ -1241,10 +1728,14 @@ impl<'a> Arrangement<'a> {
                 item.0 = (item.0 - cut).rem_euclid(TAU);
             }
             keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // Equal directions (touching curves) order by curvature.
+            // Equal directions (touching curves) order by curvature, and so
+            // do directions so near that the curves cross back within the
+            // vertex (`crosses_back`).
             let mut groups: Vec<f64> = Vec::with_capacity(n);
             for i in 0..n {
-                let same = i > 0 && (keyed[i].0 - keyed[i - 1].0).abs() <= 1e-9;
+                let same = i > 0
+                    && ((keyed[i].0 - keyed[i - 1].0).abs() <= 1e-9
+                        || self.crosses_back(keyed[i - 1], keyed[i]));
                 groups.push(if same { groups[i - 1] } else { keyed[i].0 });
             }
             let mut order: Vec<usize> = (0..n).collect();
@@ -1258,6 +1749,48 @@ impl<'a> Arrangement<'a> {
             sorted_at.insert(v, list);
         }
         sorted_at
+    }
+
+    /// Whether the half-edge `a` lies left of its neighbour `b` a little way
+    /// from their vertex although `b` leaves it further left (each its
+    /// angle about the vertex, its curvature and the half-edge;
+    /// mitcad#7298): their directions differ by a hair (a tangent join
+    /// solved or stored with that error), and `a` bends towards `b` and
+    /// crosses it `2 δ / Δk` away, `δ` the angle and `Δk` the difference in
+    /// curvature. Between, the curves are at most `δ² / 2Δk` apart; within
+    /// the tolerance the intersections take that stretch as the one point
+    /// where the curves touch, so the pieces have no vertex at the crossing
+    /// and run on in the order they have beyond it, that of their
+    /// curvatures. Looked at twice as far as the crossing, on the pieces
+    /// themselves.
+    fn crosses_back(&self, a: (f64, f64, usize), b: (f64, f64, usize)) -> bool {
+        let (angle, bend) = (b.0 - a.0, a.1 - b.1);
+        // (A NaN curvature, of a piece with no direction, is no crossing.)
+        let near = bend > 0.0 && angle * angle <= 2.0 * self.tol * bend;
+        if !near {
+            return false;
+        }
+        let reach = 4.0 * angle / bend;
+        // The parameter that far along a half-edge, None beyond its end.
+        let along = |h: usize| {
+            let edge = &self.edges[h / 2];
+            let (t, sign) = if h.is_multiple_of(2) {
+                (edge.t0, 1.0)
+            } else {
+                (edge.t1, -1.0)
+            };
+            let step = reach / norm(self.eval_leaving(h / 2, t, sign)[1]);
+            (step <= edge.t1 - edge.t0).then_some((t + sign * step, sign))
+        };
+        let (Some((ta, sign)), Some((tb, _))) = (along(a.2), along(b.2)) else {
+            return false;
+        };
+        let p = self.eval(b.2 / 2, tb)[0];
+        let curve = self.curve(a.2 / 2);
+        let (lo, hi) = curve.domain();
+        let hint = if ta > hi { lo + (ta - hi) } else { ta };
+        let [q, d, _] = curve.eval(curve.closest_near(p, hint).0);
+        sign * cross(d, sub(p, q)) < 0.0
     }
 
     /// The points where two of the sketch's own curves cross through each
@@ -1318,15 +1851,125 @@ impl<'a> Arrangement<'a> {
         cycles
     }
 
+    /// The part of the arrangement each vertex is in (vertices joined by
+    /// live edges), named by its lowest vertex.
+    fn parts(&self) -> Vec<usize> {
+        fn find(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut parent: Vec<usize> = (0..self.vertices.len()).collect();
+        for edge in self.edges.iter().filter(|e| e.alive) {
+            if let (Some(a), Some(b)) = (edge.v0, edge.v1) {
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                if ra != rb {
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        (0..parent.len()).map(|v| find(&mut parent, v)).collect()
+    }
+
+    /// Where loops are lost although nothing is open (mitcad#7298): `cycles`
+    /// are the live edges' ([`Arrangement::cycles`]). Curves in a plane have
+    /// `V - E + F = 2` in each connected part (Euler); a part with fewer
+    /// faces has the pieces about some vertex in an order no drawing has,
+    /// and the faces that run together there bound no region. The order
+    /// goes wrong where pieces leave a vertex in nearly the same direction,
+    /// so those vertices of the part are given; when it has none, every
+    /// vertex where more than two pieces meet. Each with the sketch's own
+    /// curves that meet so.
+    fn loop_breaks(&self, cycles: &[Vec<usize>]) -> Vec<(usize, LoopBreak)> {
+        /// The angle (radians) between nearly the same directions.
+        const NEAR: f64 = 1e-3;
+        /// Vertices with the curves that meet there.
+        type Joins = Vec<(usize, Vec<CurveId>)>;
+
+        let part = self.parts();
+        // Vertices and faces less edges of each part.
+        let mut euler: BTreeMap<usize, i64> = BTreeMap::new();
+        for (v, _) in self.degrees().iter().enumerate().filter(|(_, d)| **d > 0) {
+            *euler.entry(part[v]).or_default() += 1;
+        }
+        for v in self.edges.iter().filter(|e| e.alive).filter_map(|e| e.v0) {
+            *euler.entry(part[v]).or_default() -= 1;
+        }
+        for cycle in cycles {
+            *euler.entry(part[self.origin(cycle[0])]).or_default() += 1;
+        }
+        if euler.values().all(|n| *n == 2) {
+            return Vec::new();
+        }
+        let own = |halves: &[usize]| -> Vec<CurveId> {
+            let mut curves: Vec<CurveId> = halves
+                .iter()
+                .map(|h| &self.curves[self.edges[h / 2].curve].uid)
+                .filter(|uid| uid.entity().is_some())
+                .cloned()
+                .collect();
+            curves.sort_unstable();
+            curves.dedup();
+            curves
+        };
+        // The nearly tangent joins and the other joins of each lost part.
+        let mut joins: BTreeMap<usize, [Joins; 2]> = BTreeMap::new();
+        for (v, list) in self.sorted_around() {
+            if euler[&part[v]] == 2 || list.len() < 3 {
+                continue;
+            }
+            let leaving: Vec<P2> = list.iter().map(|&h| self.leaving(h).0).collect();
+            let mut near: Vec<usize> = Vec::new();
+            for i in 0..list.len() {
+                let k = (i + 1) % list.len();
+                let (a, b) = (leaving[i], leaving[k]);
+                if cross(a, b).atan2(dot(a, b)).abs() <= NEAR {
+                    near.extend([list[i], list[k]]);
+                }
+            }
+            let found = joins.entry(part[v]).or_default();
+            if near.is_empty() {
+                found[1].push((v, own(&list)));
+            } else {
+                found[0].push((v, own(&near)));
+            }
+        }
+        joins
+            .into_values()
+            .flat_map(|[near, other]| if near.is_empty() { other } else { near })
+            .filter(|(_, curves)| !curves.is_empty())
+            .map(|(v, curves)| {
+                let point = self.vertices[v];
+                (v, LoopBreak { curves, point })
+            })
+            .collect()
+    }
+
     /// Drops dangling pieces and bridges until none are left, then joins
-    /// pieces.
-    fn clean(&mut self) {
+    /// pieces. Returns where loops were lost on the way
+    /// ([`Arrangement::loop_breaks`]).
+    fn clean(&mut self) -> Vec<LoopBreak> {
+        let mut breaks: BTreeMap<usize, LoopBreak> = BTreeMap::new();
         loop {
             self.drop_dangling();
+            // A piece with both its half-edges in one cycle (each half-edge's
+            // cycle noted, mitcad#4885: looking for the twin along the cycle
+            // took the square of its length, 10^8 steps for a contour of
+            // 10 000 segments).
             let mut bridges = Vec::new();
-            for cycle in self.cycles() {
-                for &h in &cycle {
-                    if h.is_multiple_of(2) && cycle.contains(&(h + 1)) {
+            let mut cycle_of = vec![usize::MAX; 2 * self.edges.len()];
+            let cycles = self.cycles();
+            for (v, found) in self.loop_breaks(&cycles) {
+                breaks.entry(v).or_insert(found);
+            }
+            for (k, cycle) in cycles.iter().enumerate() {
+                for &h in cycle {
+                    cycle_of[h] = k;
+                }
+                for &h in cycle {
+                    if h.is_multiple_of(2) && cycle_of[h + 1] == k {
                         bridges.push(h / 2);
                     }
                 }
@@ -1339,6 +1982,7 @@ impl<'a> Arrangement<'a> {
             }
         }
         self.join_pieces();
+        breaks.into_values().collect()
     }
 
     /// The key of every live edge.
@@ -1495,13 +2139,25 @@ impl<'a> Arrangement<'a> {
     fn split_cycle(&self, cycle: &[usize]) -> Vec<Vec<usize>> {
         let mut loops = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
+        // Where in the stack each vertex is first the start of a half-edge
+        // (mitcad#4885: searching the stack for it took the square of the
+        // cycle's length).
+        let mut starts: HashMap<usize, usize> = HashMap::new();
         for &h in cycle {
+            starts.entry(self.origin(h)).or_insert(stack.len());
             stack.push(h);
             // The loop closes when this half-edge ends where an earlier one
             // in the stack started.
             let end = self.origin(h ^ 1);
-            if let Some(i) = stack.iter().position(|&s| self.origin(s) == end) {
-                loops.push(stack.split_off(i));
+            if let Some(&i) = starts.get(&end) {
+                let closed = stack.split_off(i);
+                for (k, &s) in closed.iter().enumerate() {
+                    let v = self.origin(s);
+                    if starts.get(&v) == Some(&(i + k)) {
+                        starts.remove(&v);
+                    }
+                }
+                loops.push(closed);
             }
         }
         if !stack.is_empty() {
@@ -1544,28 +2200,12 @@ impl<'a> Arrangement<'a> {
             component: usize,
         }
         let mut loops: Vec<Loop> = Vec::new();
-        // Components: vertices joined by edges.
-        let mut parent: Vec<usize> = (0..self.vertices.len()).collect();
-        fn find(parent: &mut [usize], mut i: usize) -> usize {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        }
-        for edge in self.edges.iter().filter(|e| e.alive) {
-            if let (Some(a), Some(b)) = (edge.v0, edge.v1) {
-                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                if ra != rb {
-                    parent[ra.max(rb)] = ra.min(rb);
-                }
-            }
-        }
+        let part = self.parts();
         // A face's cycle may touch itself where a hole meets its boundary:
         // the largest part is the outer loop, the others are holes.
         let mut faces: Vec<(usize, Vec<usize>)> = Vec::new();
         for cycle in self.cycles() {
-            let component = find(&mut parent, self.origin(cycle[0]));
+            let component = part[self.origin(cycle[0])];
             let whole = self.outline(&cycle);
             let positive = polygon_area(&whole) > 0.0;
             let mut parts: Vec<Loop> = self
@@ -1716,7 +2356,9 @@ impl<'a> Arrangement<'a> {
                     .get(&f)
                     .map(|h| h.iter().map(|&i| &loops[i]).collect())
                     .unwrap_or_default();
-                inner.sort_by_key(|l| {
+                // Each hole's name made once, not at every comparison
+                // (mitcad#4885).
+                inner.sort_by_cached_key(|l| {
                     RegionKey::new(l.segments.iter().map(|s| s.key.clone()))
                         .map(|k| k.to_string())
                         .unwrap_or_default()
@@ -1821,6 +2463,9 @@ impl<'a> Arrangement<'a> {
             aliases: self.aliases(),
             crossings: self.crossings(side),
             automatic: BTreeSet::new(),
+            open_ends: Vec::new(),
+            end_joins: Vec::new(),
+            loop_breaks: Vec::new(),
         }
     }
 }
@@ -1848,6 +2493,61 @@ pub struct Layout {
     /// leftover, which the outline set leaves out while the own curves
     /// bound an area (mitcad#2903). Empty for other sketches.
     automatic: BTreeSet<CurveId>,
+    /// The open ends of the sketch's curves (mitcad#5753,
+    /// [`Layout::open_ends`]).
+    open_ends: Vec<OpenEnd>,
+    /// Where the ends of the sketch's curves meet something (mitcad#7657,
+    /// [`Layout::end_joins`]).
+    end_joins: Vec<EndJoin>,
+    /// Where closed loops bound no region (mitcad#7298,
+    /// [`Layout::loop_breaks`]).
+    loop_breaks: Vec<LoopBreak>,
+}
+
+/// An end of a sketch curve that no other profile curve meets
+/// (mitcad#5753): sketch mode's Show Open Ends marks it, as a join that is
+/// missing and keeps a region from closing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenEnd {
+    /// The curve that ends there.
+    pub curve: CurveId,
+    /// Where (sketch coordinates): the curve's own end point.
+    pub point: P2,
+}
+
+/// An end of one of the sketch's own curves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurveEnd {
+    pub curve: EntityUid,
+    /// Its start, else its end.
+    pub start: bool,
+}
+
+/// A place where at least one end of the sketch's curves meets something
+/// (mitcad#7657): what the regions take as joined, whether or not the
+/// sketch holds it together
+/// ([`touching_ends`](crate::touching_ends::touching_ends)).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndJoin {
+    /// Where (sketch coordinates).
+    pub point: P2,
+    /// Every curve that ends there or passes through, sorted, each once.
+    pub curves: Vec<CurveId>,
+    /// The ends of the sketch's own curves there, at least one; a curve
+    /// whose two ends meet has both.
+    pub ends: Vec<CurveEnd>,
+}
+
+/// A join at which a closed loop with no open end is lost to the regions
+/// (mitcad#7298): sketch mode's Show Open Ends marks it too, so that a
+/// missing profile never stands beside no mark at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopBreak {
+    /// The sketch's curves that meet there in nearly the same direction, or
+    /// all that meet there when none do; sorted, at least one.
+    pub curves: Vec<CurveId>,
+    /// Where (sketch coordinates).
+    pub point: P2,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1897,11 +2597,73 @@ impl Layout {
         &self.crossings
     }
 
+    /// The open ends of the sketch's curves (mitcad#5753): each vertex of
+    /// the profiles' arrangement, before any dangling piece is dropped,
+    /// that exactly one piece of a profile curve ends at. The same cuts,
+    /// overlaps and tolerances as the regions: a line within the contact
+    /// tolerance of another curve meets it, a T-junction's stem meets the
+    /// bar, a line on a face sketch meets the face's edges. Construction
+    /// curves and points take no part; closed curves have no ends; an
+    /// automatic boundary of a face sketch has none to show. Empty when
+    /// every end meets another.
+    pub fn open_ends(&self) -> &[OpenEnd] {
+        &self.open_ends
+    }
+
+    /// The places where the ends of the sketch's curves meet something
+    /// (mitcad#7657): every end that is not among [`Layout::open_ends`],
+    /// with the same cuts and tolerances. Like those without the ends of
+    /// automatic boundaries, which are still among the curves met.
+    pub fn end_joins(&self) -> &[EndJoin] {
+        &self.end_joins
+    }
+
+    /// The joins at which closed loops are lost although nothing is open
+    /// (mitcad#7298): the pieces about them could not be put in the order
+    /// they lie in, so that faces ran together and bound no region. Empty
+    /// for a sketch whose regions were all found.
+    pub fn loop_breaks(&self) -> &[LoopBreak] {
+        &self.loop_breaks
+    }
+
     /// Whether `curve` is an automatic boundary of a face sketch
     /// ([`own_area_regions`]): one of the face's own edges or a curve of
     /// the outline projected when the sketch was made (mitcad#2903).
     pub fn is_automatic(&self, curve: &CurveId) -> bool {
         curve.is_face_edge() || self.automatic.contains(curve)
+    }
+
+    /// The regions as like a key that traces no outline as the best
+    /// ([`best_matches`]), the curves the user drew counting first
+    /// (mitcad#4410): the most of the key's own curves on the region's
+    /// boundary (its holes' too), then the most curves in common at all,
+    /// for a key that names an automatic boundary ([`Layout::is_automatic`]). The supporting face's edges and its
+    /// projected outline move with the face, and a change of the face can
+    /// take them off the user's curves they cut: a piece of a circle across
+    /// the face's edge, its key naming that edge, then lies in the circle's
+    /// area, not in the face's leftover that now holds the edge and a piece
+    /// of the circle's rim.
+    pub fn best_matches<'a>(
+        &self,
+        regions: impl IntoIterator<Item = &'a Region>,
+        key: &RegionKey,
+    ) -> Vec<&'a Region> {
+        // A key of the user's curves alone is ranked as in any sketch.
+        let automatic = |c: &CurveId| self.is_automatic(c);
+        let ranked = key.segments().any(|s| automatic(&s.curve));
+        ranked_matches(
+            regions,
+            key,
+            ranked.then_some(&automatic as &dyn Fn(&CurveId) -> bool),
+        )
+    }
+
+    /// Whether `curve` is one of the curves the regions were found among,
+    /// the automatic boundaries of a face sketch included: a supporting
+    /// face's edge that lies wholly inside an area of the user's curves
+    /// bounds no region, yet the face still has it (mitcad#4410).
+    pub fn has_curve(&self, curve: &CurveId) -> bool {
+        self.automatic.contains(curve) || self.edges.iter().any(|e| &e.curve == curve)
     }
 
     /// `key` with each supporting face edge that a stored curve on it
@@ -2320,6 +3082,87 @@ impl Layout {
     }
 }
 
+/// The outline of the area that the regions with these keys make together
+/// (mitcad#5891), as a key [`Layout::pieces`] traces: the segments two of
+/// them share (the boundary between them) left out, and the pieces of one
+/// curve that met there joined into one piece, from where the first starts
+/// to where the second ends. A slot that a crossing curve cuts in two,
+/// both pieces picked: the slot's own outline, which still holds both
+/// pieces when a change takes the crossing curve to other sides of the slot
+/// and neither piece's own key traces an outline any longer.
+///
+/// None for fewer than two keys, a whole text's, keys that share no
+/// segment, or pieces of one curve that do not join one way: two that
+/// could join either way round (a circle cut in two), or one that could
+/// join more than one other.
+pub fn joined_outline(keys: &[&RegionKey]) -> Option<RegionKey> {
+    if keys.len() < 2 || keys.iter().any(|k| k.text().is_some()) {
+        return None;
+    }
+    let mut count: BTreeMap<&SegmentKey, usize> = BTreeMap::new();
+    for key in keys {
+        for segment in key.segments() {
+            *count.entry(segment).or_insert(0) += 1;
+        }
+    }
+    let between: BTreeSet<CurveId> = count
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(s, _)| s.curve.clone())
+        .collect();
+    if between.is_empty() {
+        return None;
+    }
+    let mut outline: Vec<SegmentKey> = count
+        .into_iter()
+        .filter(|(_, n)| *n == 1)
+        .map(|(s, _)| s.clone())
+        .collect();
+    // Joins where a piece ends on a curve between the regions and another
+    // piece of its curve starts there, until none is left.
+    loop {
+        let mut join: Option<(usize, usize)> = None;
+        for (i, first) in outline.iter().enumerate() {
+            let Some(ends) = &first.ends else {
+                continue;
+            };
+            if !ends.1.iter().any(|c| between.contains(c)) {
+                continue;
+            }
+            let mut next = outline.iter().enumerate().filter(|(j, second)| {
+                *j != i
+                    && second.curve == first.curve
+                    && second.ends.as_ref().is_some_and(|e| e.0 == ends.1)
+            });
+            let Some((j, _)) = next.next() else {
+                continue;
+            };
+            if next.next().is_some() {
+                return None;
+            }
+            join = Some((i, j));
+            break;
+        }
+        let Some((i, j)) = join else {
+            break;
+        };
+        let (first, second) = (&outline[i], &outline[j]);
+        let (Some(a), Some(b)) = (&first.ends, &second.ends) else {
+            return None;
+        };
+        // Round a whole curve: its ends cannot tell where it closes.
+        if a.0 == b.1 {
+            return None;
+        }
+        let joined = SegmentKey::with_ends(first.curve.clone(), a.0.clone(), b.1.clone());
+        let (low, high) = if i < j { (i, j) } else { (j, i) };
+        outline.swap_remove(high);
+        outline.swap_remove(low);
+        outline.push(joined);
+    }
+    RegionKey::new(outline)
+}
+
 /// The region a reference whose key no longer exists means: the one with
 /// the most curves in common with the key, then the most identical
 /// segments, then the fewest other curves, then the largest; None when no
@@ -2347,6 +3190,20 @@ pub fn best_matches<'a>(
     regions: impl IntoIterator<Item = &'a Region>,
     key: &RegionKey,
 ) -> Vec<&'a Region> {
+    ranked_matches(regions, key, None)
+}
+
+/// [`best_matches`], with `automatic` (the supporting face's edges and the
+/// outline projected when the sketch was made, [`Layout::is_automatic`])
+/// the curves the user drew ranked first (mitcad#4410): the most of the
+/// key's drawn curves on the region's boundary, its holes' too (a ring's
+/// key names its outer circle alone), then the likeness of
+/// [`best_matches`].
+fn ranked_matches<'a>(
+    regions: impl IntoIterator<Item = &'a Region>,
+    key: &RegionKey,
+    automatic: Option<&dyn Fn(&CurveId) -> bool>,
+) -> Vec<&'a Region> {
     let wanted: Vec<CurveId> = key.segments().map(|s| s.curve.clone()).collect();
     let wanted_segments: Vec<&SegmentKey> = key.segments().collect();
     let mut scored: Vec<_> = regions
@@ -2354,6 +3211,16 @@ pub fn best_matches<'a>(
         .map(|r| {
             let curves: Vec<CurveId> = r.profile.key.segments().map(|s| s.curve.clone()).collect();
             let common = curves.iter().filter(|c| wanted.contains(c)).count();
+            let drawn = automatic.map_or(0, |automatic| {
+                r.profile
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.segments)
+                    .map(|s| &s.key.curve)
+                    .filter(|c| wanted.contains(c) && !automatic(c))
+                    .collect::<BTreeSet<_>>()
+                    .len()
+            });
             let exact = r
                 .profile
                 .key
@@ -2361,9 +3228,9 @@ pub fn best_matches<'a>(
                 .filter(|s| wanted_segments.contains(s))
                 .count();
             let extra = curves.len() - common;
-            ((common, exact, std::cmp::Reverse(extra)), r)
+            ((drawn, common, exact, std::cmp::Reverse(extra)), r)
         })
-        .filter(|((common, ..), _)| *common > 0)
+        .filter(|((_, common, ..), _)| *common > 0)
         .collect();
     // Best first: the likeness, then the largest, then the first key.
     scored.sort_by(|a, b| {
@@ -2392,3 +3259,9 @@ fn segment_distance(a: P2, b: P2, p: P2) -> f64 {
     };
     dist(p, add(a, scale(ab, t)))
 }
+
+// Splines, arcs and lines tangent to each other at a shared end, sorted
+// round it the right way (mitcad#7298).
+#[cfg(test)]
+#[path = "tangent_ends_7298_tests.rs"]
+mod tangent_ends_7298_tests;

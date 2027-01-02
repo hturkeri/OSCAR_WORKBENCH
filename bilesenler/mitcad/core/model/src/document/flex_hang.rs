@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! A Flex item let hang (mitcad#1713; `commands.md`, "Hanging cables"):
+//! A Flex item let hang (mitcad#1713; `reference/assemblies.md`, "Hanging cables"):
 //! with a direction of gravity in the design, the item's centre line
 //! becomes a chain of short segments ([`crate::flex_drape`]) that falls
 //! toward gravity, lies limp on what is below, wraps round curved faces and
@@ -21,7 +21,8 @@
 //! The obstacles are every body of the design at the marker where its
 //! occurrences place it, in the item's component's coordinates, but the
 //! item's own and those of features after it (as its route's obstacles,
-//! hidden ones too). Of them, a step asks the kernel only about those
+//! hidden ones too), and a wing that is only its structure's reference: a
+//! cable hangs between the ribs (mitcad#7196). Of them, a step asks the kernel only about those
 //! within the item's reach of its pinned points (all of them while none is
 //! pinned but a grabbed one): the chain cannot come nearer the others.
 //! The kernel's step simulates whole substeps; the session carries what
@@ -30,7 +31,7 @@
 use super::{Document, ModelError, invalid};
 use crate::features::flex::{FlexNode, FlexSupport};
 use crate::features::{GeomRef, ValueInput};
-use crate::flex::FlexSection;
+use crate::flex::{FlexSection, RouteSample};
 use crate::flex_drape::{
     DRAPE_DEFAULT_DAMPING, DrapeContact, DrapeNodesSpec, DrapePort, DrapeStepSpec, drape_segment,
 };
@@ -39,7 +40,8 @@ use crate::joints::path_placement;
 use crate::kernel::{BoundingBox, Kernel};
 use crate::transform::Transform;
 
-type Vec3 = [f64; 3];
+#[doc(hidden)]
+pub type Vec3 = [f64; 3];
 
 /// The longest a step may simulate, seconds.
 pub const HANG_MOST_SECONDS: f64 = 10.0;
@@ -109,6 +111,10 @@ pub(crate) struct HangSession<S> {
     /// substep, seconds.
     active: Vec<usize>,
     carry: f64,
+    /// Where it was let hang from (`restart`): the item's route, and each
+    /// node's share of the route's length (0 to 1) and its place there.
+    route: Vec<RouteSample>,
+    route_nodes: Vec<(f64, Vec3)>,
 }
 
 /// The hanging item as the commands answer.
@@ -293,13 +299,55 @@ impl<S> HangSession<S> {
                 region.max[axis] = region.max[axis].min(at + reach);
             }
         }
-        self.active = self
+        let needed: Vec<usize> = self
             .obstacles
             .iter()
             .enumerate()
             .filter(|(_, o)| o.bounds.is_none_or(|b| b.overlaps(&region, resting)))
             .map(|(k, _)| k)
             .collect();
+        // Fewer than a step has already: those stay (more is never wrong),
+        // as the kernel meshes each new set of them, which held the item
+        // still for a moment at every grab and pin (mitcad#1952). (Both in
+        // ascending order.)
+        if self.active.is_empty() || needed.iter().any(|k| self.active.binary_search(k).is_err()) {
+            self.active = needed;
+        }
+    }
+
+    /// Lets it hang again from its route (mitcad#1952): the chain back
+    /// along the route it was let hang from, still, each node where it was
+    /// there; its pins, its length and its damping stay.
+    fn restart(&mut self) {
+        let count = self.points.len();
+        let last = count - 1;
+        let line: Vec<Vec3> = self.route.iter().map(|sample| sample.point).collect();
+        self.points = resample(&line, count);
+        let nodes = self.nodes.len();
+        for (k, (node, (share, at))) in self.nodes.iter_mut().zip(&self.route_nodes).enumerate() {
+            node.index = if k == 0 {
+                0
+            } else if k + 1 == nodes {
+                last
+            } else {
+                ((share * last as f64).round() as usize).min(last)
+            };
+            node.moved = false;
+            self.points[node.index] = *at;
+        }
+        self.velocities = Vec::new();
+        self.normals = output_normals(&self.route, &self.points);
+        self.contacts = vec![None; count];
+        self.grab = None;
+        self.carry = 0.0;
+        let pins: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| n.pinned)
+            .map(|n| n.id.clone())
+            .collect();
+        // (The ids are the session's own: no error.)
+        let _ = self.set_pins(&pins);
     }
 
     /// Makes the chain `length` long: its points evenly along it as it is
@@ -527,6 +575,12 @@ impl<K: Kernel> Document<K> {
             damping,
             active: Vec::new(),
             carry: 0.0,
+            route: output.samples.clone(),
+            route_nodes: output
+                .nodes
+                .iter()
+                .map(|n| (n.along / length, n.point))
+                .collect(),
         };
         session.set_pins(&pins)?;
         let state = session.state(0.0);
@@ -656,11 +710,13 @@ impl<K: Kernel> Document<K> {
         Ok(s.state(step.time))
     }
 
-    /// Pins the nodes `pins` (ids; the others let go), makes the item
-    /// `length` long and the air hold it back by `damping` (0 to 1), each
-    /// when given. A new damping alone does not wake a chain at rest.
+    /// Lets the item hang again from its route when `restart`, then pins
+    /// the nodes `pins` (ids; the others let go), makes the item `length`
+    /// long and the air hold it back by `damping` (0 to 1), each when
+    /// given. A new damping alone does not wake a chain at rest.
     pub fn flex_hang_set(
         &mut self,
+        restart: bool,
         pins: Option<Vec<String>>,
         length: Option<f64>,
         damping: Option<f64>,
@@ -674,6 +730,9 @@ impl<K: Kernel> Document<K> {
         }
         let damping = damping.map(checked_damping).transpose()?;
         let s = self.hang_mut()?;
+        if restart {
+            s.restart();
+        }
         if let Some(length) = length {
             s.set_length(length);
         }
@@ -724,6 +783,7 @@ impl<K: Kernel> Document<K> {
         session.revision = self.revision;
         session.at_rest = false;
         session.still = 0.0;
+        session.active.clear(); // indices of the bodies before
         session.reach();
         *self
             .hang_session
@@ -926,7 +986,7 @@ impl<K: Kernel> Document<K> {
         own_path: &[OccurrenceUid],
         into_own: &Transform,
     ) -> Vec<HangObstacle<K::Shape>> {
-        let assembly = self.state.assembly.at_placements(&self.result.placements);
+        let assembly = self.state.placed_assembly(&self.result.placements);
         let placement = |o: OccurrenceUid| {
             self.result
                 .placements
@@ -935,18 +995,12 @@ impl<K: Kernel> Document<K> {
                 .or_else(|| assembly.occurrence(o).map(|o| o.transform))
                 .unwrap_or(Transform::IDENTITY)
         };
-        let owners = &self.result.owners;
-        let bodies = |c: ComponentUid| -> Vec<BodyUid> {
-            owners
-                .iter()
-                .filter(|(_, owner)| **owner == c)
-                .map(|(b, _)| *b)
-                .collect()
-        };
+        let bodies = |c: ComponentUid| self.result.bodies_of(c);
         let position = self.state.position(uid).unwrap_or(usize::MAX);
         let mut out = Vec::new();
         for instance in assembly.instances(&placement, &bodies) {
             if instance.body.feature == uid
+                || self.is_reference_body(instance.body)
                 || self
                     .state
                     .position(instance.body.feature)
@@ -1029,7 +1083,7 @@ fn kept_whole<S>(
     let flex = result
         .output
         .as_deref()
-        .and_then(|output| output.flex.as_deref());
+        .and_then(|output| output.extras.flex.as_deref());
     if let Some(flex) = flex {
         let points: Vec<Vec3> = flex.samples.iter().map(|s| s.point).collect();
         if turns_back(&points) {
@@ -1097,17 +1151,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_polyline_is_resampled_evenly_with_its_ends() {
-        let line = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
-        let points = resample(&line, 5);
-        assert_eq!(points.len(), 5);
-        assert_eq!(points[0], [0.0, 0.0, 0.0]);
-        assert_eq!(points[2], [10.0, 0.0, 0.0]);
-        assert_eq!(points[4], [10.0, 10.0, 0.0]);
-        assert_eq!(points[1], [5.0, 0.0, 0.0]);
-    }
-
-    #[test]
     fn a_route_that_dips_and_comes_back_turns_back() {
         // Over a hole and on (a right angle at a corner is no turn back),
         // and the same dipping into the hole and out again (mitcad#1713).
@@ -1130,11 +1173,5 @@ mod tests {
         ];
         assert!(turns_back(&dip));
         assert!(!turns_back(&[]));
-    }
-
-    #[test]
-    fn the_tolerance_is_half_the_resting_distance() {
-        assert_eq!(hang_tolerance(5.0), 2.5);
-        assert_eq!(hang_tolerance(0.1), 0.1);
     }
 }

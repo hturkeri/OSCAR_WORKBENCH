@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The full-round plate built as a joined Circular Pattern of a quadrant,
 // shelled 2 mm inside with some or all of its four round ends open, Sharp
-// and Rounded (mitcad#3740, feedback report #1368; after mitcad#3599).
+// and Rounded (mitcad#3740 and mitcad#5510, feedback report #1368; after
+// mitcad#3599).
 //
 // The reported sequence: a quadrant 40 x 40 from the origin, 20 thick from
 // z = -10 (a symmetric Extrude of 10), less the cylinder of 30 about its
@@ -19,22 +20,22 @@
 // every arm, the picked ends open with a ring of wall 2 thick round them,
 // the other ends closed by a wall 2 thick, the top and the kept ends keeping
 // their names outside, nothing added outside the body, no note of a missing
-// wall, and the cavity (the body less the wall) the exact one within 1 %
-// (the plate 16 high from z = -8 less the corners' cylinders of 40 less the
-// tori (40, 8), less at each kept end the 2 mm next to it).
+// wall, and the cavity (the body less the wall) the exact one within 1e-5 of
+// it, 0.4 mm3 where a kept end's wall takes 403 (the plate 16 high from
+// z = -8 less the corners' cylinders of 40 less the tori (40, 8), less at
+// each kept end the 2 mm next to it).
 //
-// All four ends open builds, Sharp and Rounded. With an end kept it does
-// not yet (mitcad#3740, unsolved): a kept end meets the top and the bottom
-// only at a point, the tip of the cusp between two roundings, where the top
-// is tangent to both roundings and the end square to them. Its offset and
-// the top's cross along an edge the body does not have (0.1 mm long at a
-// 2 mm wall), which the geometry kernel's offset never builds: it
-// intersects the offsets of faces only along their common edges, and on
-// the end's offset that edge only touches the roundings' sections (the
-// OCCT lab case 3740-full-round-plate-kept-ends; the kernel alone fails
-// the same with sharp and rounded joins, also the closed offset the cavity
-// takes). Such a case is checked to refuse in words, without the faces'
-// names; once it builds, the full checks apply to it.
+// All four ends open builds, Sharp and Rounded. With an end kept, a kept
+// end meets the top and the bottom only at a point, the tip of the cusp
+// between two roundings, where the top is tangent to both roundings and
+// the end square to them. Its offset and the top's cross along an edge the
+// body does not have (0.1 mm long at a 2 mm wall), between the points where
+// the top's offset edges cross the end's offset; the roundings' sections
+// with the end's offset only touch it there. Sharp builds it (port patch
+// 3740, mitcad#3740) and Rounded too (port patch 5510, mitcad#5510: the arc
+// join): one, two beside each other, two opposite and three ends open, each
+// checked in full, both joins giving the same wall (every edge between
+// kept faces is smooth or convex).
 
 #include <cmath>
 #include <cstdio>
@@ -276,25 +277,14 @@ void check_case(const Shape& body, const std::vector<bool>& open_ends, bool roun
   CHECK(!top.empty());
   const bool all_open = open_ends == std::vector<bool>(4, true);
   ShapePtr result;
-  std::string refused;
   try {
     result = shell("F5", body, spec);
   } catch (const std::exception& error) {
-    refused = error.what();
-    std::fprintf(stderr, "%s: the shell failed: %s\n", what.c_str(), refused.c_str());
+    std::fprintf(stderr, "%s: the shell failed: %s\n", what.c_str(), error.what());
   }
-  if (!result && !all_open) {
-    // Unsolved (mitcad#3740): with an end kept, the geometry kernel's
-    // offset does not close the wall at the tips where the end meets the
-    // top and the bottom (Sharp and Rounded, and the cavity's closed
-    // offset alike). The shell refuses in words, without the faces' names;
-    // a shell that builds is checked in full below.
-    CHECK(!refused.empty());
-    CHECK(refused.find("F2") == std::string::npos && refused.find("F3") == std::string::npos &&
-          refused.find("F4") == std::string::npos && refused.find("F5") == std::string::npos);
-    std::printf("%s: refused (mitcad#3740, unsolved)\n", what.c_str());
-    return;
-  }
+  // Every case builds, Sharp (port patch 3740) and Rounded (port patch
+  // 5510) alike, with all four ends open as before.
+  std::printf("%s: %s\n", what.c_str(), all_open ? "all four open" : "ends kept");
   CHECK(result != nullptr);
   if (!result) {
     return;
@@ -345,7 +335,7 @@ void check_case(const Shape& body, const std::vector<bool>& open_ends, bool roun
   const double hollow = volume_of(body.occt()) - volume_of(wall);
   const double exact = exact_cavity(open_ends);
   std::printf("%s: hollow %.3f mm3, exact cavity %.3f mm3\n", what.c_str(), hollow, exact);
-  CHECK(std::abs(hollow - exact) < 0.01 * exact);
+  CHECK(std::abs(hollow - exact) < 1e-5 * exact);
   // The top and the kept ends keep their names outside the wall.
   CHECK(!result->find_faces(top).empty());
   for (const std::string& name : kept_names) {
@@ -361,11 +351,11 @@ void test_patterned_full_round_plate_shelled_with_ends_open() {
   }
   CHECK(BRepCheck_Analyzer(body->occt()).IsValid());
   CHECK(solids_of(body->occt()) == 1);
-  // The joined plate is the exact one within the fillet's 0.1 %.
+  // The joined plate is the exact one.
   const double exact = volume_of(exact_plate(-10, 20, 10));
   std::printf("the patterned plate: %d faces, %.3f mm3, exact %.3f mm3\n", body->face_count(),
               volume_of(body->occt()), exact);
-  CHECK(std::abs(volume_of(body->occt()) - exact) < 0.01 * exact);
+  CHECK(std::abs(volume_of(body->occt()) - exact) < 1e-5 * exact);
   for (int e = 0; e < 4; ++e) {
     std::printf("end %d: %zu planar faces\n", e, end_faces(*body, e).size());
   }

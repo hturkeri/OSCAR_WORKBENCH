@@ -34,9 +34,11 @@
 #include "commands/Commands.hpp"
 #include "commands/SheetProcess.hpp"
 #include "drawings/DrawingTools.hpp"
+#include "files/Print3d.hpp"
 #include "framework/CommandRegistry.hpp"
 #include "framework/CommandSession.hpp"
 #include "framework/Dialogs.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -216,7 +218,11 @@ void MainWindow::registerSheetActions() {
     }
     const QString body = sheet.value(QStringLiteral("body")).toString();
     const QString name = bodyName(body);
-    const QString suggested = QDir(dialogFolder(DialogGroup::Export)).filePath(name + QStringLiteral(".dxf"));
+    // "<design> - <body>" as a Flat Pattern's DXF (mitcad#5790).
+    const QString suggested =
+        QDir(dialogFolder(DialogGroup::Export)).filePath(designBodyFileBase(m_filePath, name) + QStringLiteral(".dxf"));
+    qInfo().noquote() << QStringLiteral("Export Die Line suggests %1")
+                             .arg(logname::file(QFileInfo(suggested).fileName()));
     const QString path = dialogSaveFileName(this, tr("Export Die Line"), suggested,
                                             tr("Die line for cutting tables (*.dxf);;Die line as PDF (*.pdf)"));
     if (path.isEmpty()) {
@@ -246,6 +252,9 @@ void MainWindow::registerSheetActions() {
     return cmd::processReason(*this, QStringLiteral("sheet.export_die_line"));
   };
   m_registry->add(dieLine);
+
+  // The sheet between flat and finished (mitcad#6759).
+  registerFoldingCommand();
 }
 
 void MainWindow::toggleFlatPattern(const QString& body) {
@@ -269,14 +278,6 @@ void MainWindow::toggleFlatPattern(const QString& body) {
 
 void MainWindow::exportFlatPattern(const QString& body) {
   const QString name = bodyName(body);
-  const QString suggested = QDir(dialogFolder(DialogGroup::Export)).filePath(name + QStringLiteral(".dxf"));
-  // In the design's length unit unless another is chosen (mitcad#1408).
-  QString unit = lengthUnit();
-  const QString path = dialogSaveDxf(this, tr("Export Flat Pattern"), suggested, unit);
-  if (path.isEmpty()) {
-    return;
-  }
-  rememberDialogFolder(DialogGroup::Export, path);
   // A pattern laid flat by triangulation (mitcad#2442): its fold lines on
   // the bend layers too, when asked for.
   bool approximate = false;
@@ -287,11 +288,27 @@ void MainWindow::exportFlatPattern(const QString& body) {
         approximate = sheet.value(QStringLiteral("flat_pattern"))
                           .toObject()
                           .value(QStringLiteral("approximation"))
-                          .isObject();
+                          .toObject()
+                          .value(QStringLiteral("method"))
+                          .toString() == QStringLiteral("triangulation");
       }
     }
   } catch (const std::exception&) {
   }
+  // "<design> - <body>" (mitcad#5484, mitcad#5790), the design's name once
+  // for a body named as the design; the body's name while the design has no
+  // file.
+  const QString suggested =
+      QDir(dialogFolder(DialogGroup::Export)).filePath(designBodyFileBase(m_filePath, name) + QStringLiteral(".dxf"));
+  qInfo().noquote() << QStringLiteral("Export Flat Pattern suggests %1")
+                           .arg(logname::file(QFileInfo(suggested).fileName()));
+  // In the design's length unit unless another is chosen (mitcad#1408).
+  QString unit = lengthUnit();
+  const QString path = dialogSaveDxf(this, tr("Export Flat Pattern"), suggested, unit);
+  if (path.isEmpty()) {
+    return;
+  }
+  rememberDialogFolder(DialogGroup::Export, path);
   const bool folds =
       approximate && sheetQuestion(this, tr("Export Flat Pattern"),
                                    tr("The flat pattern of %1 is laid flat by triangulation. Write the lines it "
@@ -305,7 +322,8 @@ void MainWindow::exportFlatPattern(const QString& body) {
                    {QStringLiteral("folds"), folds}},
                   &result)) {
     sheetWarning(this, tr("Export Flat Pattern"), tr("Could not export:\n%1").arg(m_lastError));
-    qInfo().noquote() << QStringLiteral("Export of the flat pattern of %1 refused: %2").arg(name, m_lastError);
+    qInfo().noquote() << QStringLiteral("Export of the flat pattern of %1 refused: %2")
+                             .arg(name, logname::text(m_lastError));
     return;
   }
   QStringList layers;
@@ -356,7 +374,7 @@ bool MainWindow::editSketchInCommand(const QString& commandId, const QString& in
                             .arg(added);
   // Once the panel's own action is over.
   const QPointer<CommandSession> session = m_session;
-  QTimer::singleShot(0, this, [this, session, input, sketch, added, name] {
+  afterEventWhenReadable(*this, this, [this, session, input, sketch, added, name] {
     if (!session || session.data() != m_session.data() || m_mode != Mode::Command) {
       qInfo().noquote() << QStringLiteral("%1: the sketch was not opened, the command ended").arg(name);
       return;
@@ -376,6 +394,41 @@ bool MainWindow::editSketchInCommand(const QString& commandId, const QString& in
       resumeSketchingCommand();
     }
     // The command's panel set aside for the sketch (mitcad#3253).
+    noteGuideTool(QStringLiteral("ended"));
+  });
+  return true;
+}
+
+// A loft section's sketch edited from its panel (mitcad#4669, Section
+// Sketches): as Edit Profile's, but the sketch is there already, so no model
+// command runs, no feature is added and no input changes.
+bool MainWindow::editSketchFromCommand(const QString& commandId, const QString& sketch) {
+  if (m_mode != Mode::Command || !m_session || m_session->def().id != commandId || m_session->suspended() ||
+      m_sketchingSession || sketch.isEmpty() || !sketchExists(sketch)) {
+    return false;
+  }
+  const QString name = m_session->def().name;
+  qDebug().noquote() << QStringLiteral("%1: editing sketch %2 (%3) from the command").arg(name, sketch,
+                                                                                          featureName(sketch));
+  const QPointer<CommandSession> session = m_session;
+  QTimer::singleShot(0, this, [this, session, sketch, name] {
+    if (!session || session.data() != m_session.data() || m_mode != Mode::Command) {
+      qInfo().noquote() << QStringLiteral("%1: the sketch was not opened, the command ended").arg(name);
+      return;
+    }
+    session->suspend();
+    m_sketchingSession = session;
+    m_sketchingPage = m_panelScroll;
+    m_sketchingInput.clear(); // the command's inputs stay as they are
+    m_sketchingSketch = sketch;
+    m_sketchingAdded = 0;
+    m_session = nullptr;
+    m_mode = Mode::Idle;
+    updateBrowserSketchCurves(SelectFilter());
+    editSketch(sketch);
+    if (m_mode != Mode::Sketch) {
+      resumeSketchingCommand();
+    }
     noteGuideTool(QStringLiteral("ended"));
   });
   return true;
@@ -405,7 +458,9 @@ void MainWindow::resumeSketchingCommand() {
     qInfo().noquote() << QStringLiteral("%1 set aside was cancelled: another command took over").arg(name);
     return;
   }
-  if (!sketchExists(m_sketchingSketch)) {
+  // (A sketch opened from the command, mitcad#4669, was neither made for
+  // it nor named by an input.)
+  if (!sketchExists(m_sketchingSketch) && !m_sketchingInput.isEmpty()) {
     // An undo in the sketch took its making back: the command no longer
     // names it, nor counts the features made for it.
     session->featuresInserted(-m_sketchingAdded, -1);
@@ -414,6 +469,7 @@ void MainWindow::resumeSketchingCommand() {
   }
   m_session = session;
   m_mode = Mode::Command;
+  updatePlaneNormals(); // a hovered construction plane's goes (mitcad#6564)
   if (page) {
     m_commandPages->setCurrentWidget(page);
   }

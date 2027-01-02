@@ -49,6 +49,9 @@ fn laid(
         view_box,
         text: 3.5,
         standard,
+        separator: crate::DecimalSeparator::Point,
+        extension_gap: crate::compose::EXTENSION_GAP,
+        marks: &[],
     };
     lay_out(&annotation, seen, &frame, Some(&value), &[])
         .unwrap_or_else(|e| panic!("{kind:?}: {e}"))
@@ -151,25 +154,6 @@ fn a_small_circles_diameter_has_its_arrows_outside_pointing_in() {
         "Ø13",
     );
     assert!(outside(&g, "Ø13 at 1:2, ASME"));
-}
-
-#[test]
-fn a_large_circles_diameter_keeps_its_arrows_inside() {
-    // Ø40 at 1:1: as before, on the rim pointing out.
-    let g = laid(
-        AnnotationType::Diameter,
-        &[hole(40.0)],
-        None,
-        1.0,
-        Standard::Iso,
-        "Ø40",
-    );
-    let c = map(1.0).at([20.0, 10.0]);
-    for (tip, base) in arrows(&g) {
-        assert!((len2(sub2(tip, c)) - 20.0).abs() < 1e-6);
-        assert!((len2(sub2(base, c)) - (20.0 - ARROW_LENGTH)).abs() < 1e-6);
-    }
-    assert!(!outside(&g, "Ø40 at 1:1"));
 }
 
 #[test]

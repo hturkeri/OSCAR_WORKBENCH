@@ -132,6 +132,13 @@ void shownTests() {
   CHECK(mitcad::lengthInUnit(15.0, QStringLiteral("cm")) == QStringLiteral("1.5 cm"));
   CHECK(mitcad::lengthInUnit(304.8, QStringLiteral("ft")) == QStringLiteral("1 ft"));
   CHECK(mitcad::lengthInUnit(5.0, QString()) == QStringLiteral("5 mm"));
+  // A turn in a message (mitcad#6065): never 0° from 0.01° on.
+  CHECK(mitcad::turnInDegrees(0.01) == QString::fromUtf8("0.01°"));
+  CHECK(mitcad::turnInDegrees(0.049) == QString::fromUtf8("0.05°"));
+  CHECK(mitcad::turnInDegrees(0.5) == QString::fromUtf8("0.5°"));
+  CHECK(mitcad::turnInDegrees(0.999) == QString::fromUtf8("1°"));
+  CHECK(mitcad::turnInDegrees(30.0) == QString::fromUtf8("30°"));
+  CHECK(mitcad::turnInDegrees(42.46) == QString::fromUtf8("42.5°"));
   CHECK(mitcad::areaInUnit(628.31853, QStringLiteral("mm")) == QString::fromUtf8("628.319 mm²"));
   CHECK(mitcad::areaInUnit(1290.32, QStringLiteral("in")) == QString::fromUtf8("2 in²"));
   CHECK(mitcad::areaInUnit(100.0, QStringLiteral("cm")) == QString::fromUtf8("1 cm²"));
@@ -270,7 +277,10 @@ void fractionalTests() {
   CHECK(mitcad::fractionalLengthText(std::nan(""), mitcad::LengthDisplay::FractionalInches).isEmpty());
   CHECK(mitcad::fractionalLengthText(1e300, mitcad::LengthDisplay::FeetInches).isEmpty());
 
-  // The model's names.
+  // The model's names, and back.
+  CHECK(mitcad::lengthDisplayName(mitcad::LengthDisplay::Decimal) == QStringLiteral("decimal"));
+  CHECK(mitcad::lengthDisplayName(mitcad::LengthDisplay::FractionalInches) == QStringLiteral("fractional_inches"));
+  CHECK(mitcad::lengthDisplayName(mitcad::LengthDisplay::FeetInches) == QStringLiteral("feet_inches"));
   for (const mitcad::LengthDisplay display : {mitcad::LengthDisplay::Decimal, mitcad::LengthDisplay::FractionalInches,
                                               mitcad::LengthDisplay::FeetInches}) {
     CHECK(mitcad::lengthDisplayFromName(mitcad::lengthDisplayName(display)) == display);

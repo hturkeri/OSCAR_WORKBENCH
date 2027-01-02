@@ -4,7 +4,7 @@
 # check-all sources: app/main.cpp app/view/ViewController.cpp app/files/StartPage.cpp app/browser app/framework/GlassCard.cpp
 # check-all sources: app/framework/TestDriver.cpp tools/ui-scripts/theme-preference.mitcad-ui
 # check-all sources: tools/ui-scripts/theme-first-frame.mitcad-ui
-# Preferences › Display › Theme (mitcad#1330, GitHub mitcad/Mitcad#151)
+# Preferences › Appearance › Theme (mitcad#1330, GitHub mitcad/Mitcad#151)
 # through the real UI, the shared input script
 # tools/ui-scripts/theme-preference.mitcad-ui (also run by
 # tools/ui-windows-theme-preference-test.ps1): on a light platform scheme,
@@ -30,7 +30,6 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/ui-test-lib.sh"
 trap 'ui_cleanup' EXIT
 unset GTK_THEME MITCAD_TEST_COLOR_SCHEME
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/theme-preference.mitcad-ui
 export MITCAD_START_PAGE=1
 CONF=$XDG_CONFIG_HOME/Mitcad/Mitcad.conf

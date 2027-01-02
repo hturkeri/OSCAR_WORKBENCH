@@ -34,6 +34,7 @@
 #include <QtLogging>
 
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/FloatingLayout.hpp"
 #include "../framework/GlassCard.hpp"
 #include "../framework/Icons.hpp"
@@ -85,27 +86,10 @@ QScrollArea* favoritesScroll(FavoriteParametersCard* content, bool transparent) 
   return scroll;
 }
 
-// A small flat button of the card's header (docs/ui-conventions.md,
-// "Icons": the close mark at 16, a header's other buttons at 18, on the
-// cards' 24 px flat button).
-QToolButton* headerButton(const QString& name, const QString& icon, int iconSize, const QString& tip) {
-  auto* button = new QToolButton;
-  button->setObjectName(name);
-  setFlatCardButton(button);
-  button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-  button->setIcon(themeIcon(icon));
-  button->setIconSize(uiIconSize(iconSize, iconSize));
-  button->setFixedSize(uiRoomSize(24), uiRoomSize(24));
-  button->setToolTip(tip);
-  button->setAccessibleName(tip);
-  button->setFocusPolicy(Qt::NoFocus);
-  return button;
-}
-
 // "<what> at x,y" (main window coordinates) when it moved, for UI tests.
 void logPlace(QWidget* widget, const QString& what) {
   new PlaceWatcher(widget, [widget, what, logged = QString()]() mutable {
-    if (!widget->isVisible()) {
+    if (!uiPlacesLogged() || !widget->isVisible()) {
       return;
     }
     const QPoint at = GlassCard::mapToHost(widget, widget->rect().center());
@@ -183,15 +167,15 @@ void MainWindow::addFavoriteParametersCard() {
   card->setObjectName(kPanelName);
   card->setTitle(tr("Published Parameters"));
   card->setCollapsible(true);
-  QToolButton* window = headerButton(QStringLiteral("favoriteParametersWindow"), QStringLiteral("parameters"), 18,
-                                     tr("Open the Parameters window"));
+  QToolButton* window = cardHeaderButton(QStringLiteral("favoriteParametersWindow"), QStringLiteral("parameters"), 18,
+                                         tr("Open the Parameters window"));
   connect(window, &QToolButton::clicked, this, [this] {
     qDebug().noquote() << QStringLiteral("Favorite parameters: the Parameters window from the header");
     trigger(QStringLiteral("solid.parameters"));
   });
   card->addHeaderWidget(window);
   QToolButton* close =
-      headerButton(QStringLiteral("favoriteParametersClose"), QStringLiteral("dismiss"), 16, tr("Hide the card"));
+      cardHeaderButton(QStringLiteral("favoriteParametersClose"), QStringLiteral("dismiss"), 16, tr("Hide the card"));
   connect(close, &QToolButton::clicked, this, [this] {
     qDebug().noquote() << QStringLiteral("Favorite parameters: closed by its button");
     setFavoriteParametersShown(false);
@@ -228,7 +212,7 @@ void MainWindow::addFavoriteParametersCard() {
   // two; mitcad#2691).
   m_floating->addCard(card, FloatingLayout::Anchor::TopLeft,
                       {250, [content] { return content->contentHeight(); }, 1.0, shown && !m_configurationShowsForm,
-                       [content](int) { return std::max(250, favoritesWidth(content) + 16); }});
+                       [content](int, int) { return std::max(250, favoritesWidth(content) + 16); }});
   m_floating->watchContent(content);
   connect(content, &FavoriteParametersCard::contentChanged, m_floating, &FloatingLayout::requestLayout);
   m_favoriteParametersContainer = card;
@@ -293,8 +277,8 @@ void MainWindow::dockFavoriteParametersPanel(QDockWidget* browserDock) {
     if (bar == nullptr || bar->findChild<QToolButton*>(QStringLiteral("favoriteParametersWindow")) != nullptr) {
       return;
     }
-    QToolButton* window = headerButton(QStringLiteral("favoriteParametersWindow"), QStringLiteral("parameters"), 14,
-                                       tr("Open the Parameters window"));
+    QToolButton* window = cardHeaderButton(QStringLiteral("favoriteParametersWindow"), QStringLiteral("parameters"), 14,
+                                           tr("Open the Parameters window"));
     connect(window, &QToolButton::clicked, this, [this] {
       qDebug().noquote() << QStringLiteral("Favorite parameters: the Parameters window from the header");
       trigger(QStringLiteral("solid.parameters"));
@@ -363,9 +347,9 @@ void MainWindow::applyFavoriteParametersShown() {
       // drawing): shown again with them.
       showDocksAgain({kPanelName});
     } else {
-      m_startHiddenDocks.removeAll(kPanelName);
-      m_renderHiddenDocks.removeAll(kPanelName);
-      m_drawingHiddenDocks.removeAll(kPanelName);
+      // Nor its design's tab or the active design's floating panels
+      // (mitcad#4494).
+      keepDockHidden(kPanelName);
       dock->hide();
     }
   }

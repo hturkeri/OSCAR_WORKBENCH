@@ -6,8 +6,7 @@
 # the layout grid in inches (mitcad#1210): Grid Settings' fixed spacing,
 # the automatic grid's inch series when zooming, and after the design set to
 # mm the metric grid and the fixed spacing kept.
-# Run by tools/ui-units-inch-test.sh (Linux) and
-# tools/ui-windows-units-inch-test.ps1 (Windows).
+# Run by tools/ui-units-inch-test.sh (Linux).
 wait-idle
 command view.fit
 # The opened design's body rows are expanded, so the sheet-rules row under
@@ -30,13 +29,12 @@ wait-log '^Panel Measure result Selection 1: planar face: Area = 2 in²'
 # The first pick's callout lies over F7's top in a small window (Windows):
 # dragged aside, as a press on it picks nothing.
 mark
-drag-from '^Measure readout callout pick at ' -300 0
-wait-log '^Measure readout callout pick dragged by '
+drag-from '^Measure readout callout pick1 at ' -300 0
+wait-log '^Measure readout callout pick1 dragged by '
 mark
 click-pick 'face F7[.]b0/F7:end[(]'
 wait-log '^Panel Measure result values: Distance = 1 in, Δx = 0 in, Δy = 0 in, Δz = 1 in, Minimum distance = 1[.]4142 in'
 expect-log 'distance 25[.]4'
-screenshot '${MITCAD_TEST_WORK}/units-inch-measure.png'
 key Escape
 expect-log '^Command Measure cancelled'
 

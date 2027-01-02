@@ -34,6 +34,7 @@
 #include "ProjectDialogs.hpp"
 #include "RecentDesigns.hpp"
 #include "RemoteTask.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -49,7 +50,7 @@ void MainWindow::openDocument(const QString& given) {
   // as Open always did; otherwise the design stays open and nothing is
   // asked.
   const bool replacing = m_windowManager == nullptr || GeneralSettings::load().openInCurrentWindow;
-  if (replacing && !maybeSave()) {
+  if (replacing && !maybeSaveBeforeOpen()) {
     return;
   }
   OpenPlacesOptions options;
@@ -94,7 +95,8 @@ void MainWindow::openDocument(const QString& given) {
     openFromComputer(choice->readOnly, true);
     return;
   case OpenPlacesChoice::Action::Project:
-    openProjectFolder(choice->root, false);
+    // Its designs on the Start page; one opens when chosen (mitcad#5750).
+    browseProjectFolder(choice->root);
     return;
   case OpenPlacesChoice::Action::Design:
     if (!m_filePath.isEmpty() && sameFolderPath(choice->path, m_filePath) && !choice->readOnly) {
@@ -112,7 +114,7 @@ void MainWindow::openDocument(const QString& given) {
       qInfo().noquote() << QStringLiteral("Open Project cancelled");
       return;
     }
-    openProjectFolder(folder, false);
+    browseProjectFolder(folder);
     return;
   }
   case OpenPlacesChoice::Action::Cloud:
@@ -137,6 +139,15 @@ bool MainWindow::saveAsPlace() {
     showHint(tr("Finish the current command before saving."));
     return false;
   }
+  // Edit in Place (mitcad#2321): the window's design is the linked source
+  // with the assembly around it, and Save writes the source; no place is
+  // offered for it (mitcad#4278).
+  if (m_inPlaceHolder) {
+    qInfo().noquote() << QStringLiteral("Save As: refused during Edit in Place of %1")
+                             .arg(logname::file(QFileInfo(m_inPlaceFile).fileName()));
+    showHint(tr("Finish Edit in Place first: Save writes %1.").arg(QFileInfo(m_inPlaceFile).fileName()));
+    return false;
+  }
   // A design of a project starts at A project (the project picker as Save
   // As had it, mitcad#176), any other at This computer.
   const std::pair<QString, QString> projectPlace = saveAsProjectPlace();
@@ -145,7 +156,7 @@ bool MainWindow::saveAsPlace() {
   options.cloudOn = m_cloud != nullptr && m_cloud->enabled() && !m_noDesign;
   options.name = documentName();
   const QString fileName = m_filePath.isEmpty() ? documentName() + QStringLiteral(".mitcad") : documentName();
-  options.path = QDir(dialogFolder(DialogGroup::Open)).filePath(fileName);
+  options.path = QDir(saveAsStartFolder()).filePath(fileName);
   options.icon = [](const QString& name) { return themeIcon(name); };
   const std::optional<SaveAsPlacesChoice> choice = askSaveAsPlace(this, options);
   if (!choice) {
@@ -155,9 +166,7 @@ bool MainWindow::saveAsPlace() {
   case SaveAsPlacesChoice::Action::File: {
     const QString path = choice->path;
     const QFileInfo info(path);
-    if (!QFileInfo(info.absolutePath()).isDir()) {
-      sheetWarning(this, tr("Save As"),
-                   tr("The folder %1 does not exist.").arg(QDir::toNativeSeparators(info.absolutePath())));
+    if (refuseMissingFolder(path)) {
       return false;
     }
     // Another file there is replaced only when the user says so, as the
@@ -190,6 +199,13 @@ bool MainWindow::saveAsPlace() {
 }
 
 bool MainWindow::saveAsToCloud() {
+  // Not the linked source with the assembly around it (mitcad#4278).
+  if (m_inPlaceHolder) {
+    qInfo().noquote() << QStringLiteral("Save As: refused during Edit in Place of %1")
+                             .arg(logname::file(QFileInfo(m_inPlaceFile).fileName()));
+    showHint(tr("Finish Edit in Place first: Save writes %1.").arg(QFileInfo(m_inPlaceFile).fileName()));
+    return false;
+  }
   if (m_cloud == nullptr || !m_cloud->enabled()) {
     showHint(tr("MitCad Cloud is off: turn it on in Preferences › MitCad Cloud."));
     return false;
@@ -213,10 +229,15 @@ bool MainWindow::saveAsToCloud() {
   }
   saveDesignPreview(staged, designPreviewImage());
   qInfo().noquote() << QStringLiteral("Save As: MitCad Cloud, %1 staged as %2")
-                           .arg(from.isEmpty() ? documentName() : from, QFileInfo(staged).fileName());
-  if (!showStartPublishCard(QDir::cleanPath(QFileInfo(staged).absoluteFilePath()), true, from)) {
+                           .arg(from.isEmpty() ? logname::design(documentName()) : from,
+                                logname::file(QFileInfo(staged).fileName()));
+  const StartRequest request =
+      showStartPublishCard(QDir::cleanPath(QFileInfo(staged).absoluteFilePath()), true, from);
+  if (request != StartRequest::Shown) {
     QDir(QFileInfo(staged).absolutePath()).removeRecursively();
-    showHint(tr("Save As to MitCad Cloud needs the Start page, which this window does not have."));
+    if (request == StartRequest::Unavailable) {
+      showHint(tr("Save As to MitCad Cloud needs the Start page, which this window does not have."));
+    }
     return false;
   }
   return true;

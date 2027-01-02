@@ -13,12 +13,14 @@
 #include <QFileInfo>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QtLogging>
 
 #include "../framework/Dialogs.hpp"
 #include "IamImport.hpp"
 #include "IamMissingFiles.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -33,6 +35,11 @@ void MainWindow::locateMissingFile(const QString& component) {
     if (c.uid == component) {
       saved = c.missingFile;
       componentName = c.name;
+      // A linked design's file renamed or moved (mitcad#7826).
+      if (saved.isEmpty() && !c.missingLinkFile.isEmpty()) {
+        locateMissingLink(component);
+        return;
+      }
       break;
     }
   }
@@ -42,16 +49,25 @@ void MainWindow::locateMissingFile(const QString& component) {
   }
   // The saved path's file name, with either separator whatever the system.
   const QString name = saved.section(QRegularExpression(QStringLiteral("[\\\\/]")), -1);
-  const bool assembly = name.endsWith(QStringLiteral(".iam"), Qt::CaseInsensitive);
+  const bool assembly = name.endsWith(QStringLiteral(".iam"), Qt::CaseInsensitive) ||
+                        name.endsWith(QStringLiteral(".sldasm"), Qt::CaseInsensitive) ||
+                        name.endsWith(QStringLiteral(".asm"), Qt::CaseInsensitive);
+  // Files of the missing one's own extension (.ipt and .iam, .sldprt and
+  // .sldasm, mitcad#2929, or .par, .psm and .asm, mitcad#6766), in both
+  // spellings.
+  const QString suffix = QFileInfo(name).suffix().toLower();
+  const QString patterns = suffix.isEmpty() ? QStringLiteral("*")
+                                            : QStringLiteral("*.%1 *.%2").arg(suffix, suffix.toUpper());
   // From the design's folder, else the folder searched last.
   QString start = m_filePath.isEmpty() ? QString() : QFileInfo(m_filePath).absolutePath();
   if (const QStringList folders = iamSearchFolders(QSettings()); start.isEmpty() && !folders.isEmpty()) {
     start = folders.first();
   }
-  qInfo().noquote() << QStringLiteral("Locate Missing File of %1: %2").arg(componentName, name);
+  qInfo().noquote() << QStringLiteral("Locate Missing File of %1: %2").arg(componentName, logname::file(name));
   const QString file =
       dialogChooseFile(this, tr("Locate %1").arg(name), start,
-                       assembly ? tr("Assemblies (*.iam)") : tr("Parts (*.ipt)"), tr("&Use"), tr("Cancel"));
+                       assembly ? tr("Assemblies (%1)").arg(patterns) : tr("Parts (%1)").arg(patterns), tr("&Use"),
+                       tr("Cancel"));
   if (file.isEmpty()) {
     qInfo().noquote() << QStringLiteral("Locate Missing File of %1 cancelled").arg(componentName);
     return;
@@ -61,8 +77,12 @@ void MainWindow::locateMissingFile(const QString& component) {
                             {QStringLiteral("path"), file},
                             {QStringLiteral("history"), iamPartsHistory(QSettings())}};
   QJsonObject result;
-  if (!runModelCommand(command, &result)) {
-    return; // the model's refusal is shown
+  {
+    // A refusal is about the file chosen (mitcad#7827).
+    const QScopedValueRollback<QStringList> about(m_commandFiles, QStringList{file});
+    if (!runModelCommand(command, &result)) {
+      return; // the model's refusal is shown
+    }
   }
   const bool renamed = result.value(QStringLiteral("renamed")).toBool();
   const int bodies = result.value(QStringLiteral("part")).toObject().value(QStringLiteral("bodies")).toInt();
@@ -72,7 +92,7 @@ void MainWindow::locateMissingFile(const QString& component) {
   qInfo().noquote() << QStringLiteral("Locate Missing File of %1: %2 %3 imported, %4 bodies, %5 occurrences placed%6; "
                                       "%7 of its files missing")
                            .arg(componentName, assembly ? QStringLiteral("assembly") : QStringLiteral("part"),
-                                QFileInfo(file).fileName())
+                                logname::file(QFileInfo(file).fileName()))
                            .arg(bodies)
                            .arg(placed)
                            .arg(renamed ? QStringLiteral(", another name") : QString())
@@ -84,7 +104,10 @@ void MainWindow::locateMissingFile(const QString& component) {
   if (missing > 0) {
     message += QLatin1Char(' ') + tr("%n of its files were not found.", nullptr, missing);
   }
-  showStatus(message, missing > 0 ? NoticeLevel::Warning : NoticeLevel::Information);
+  // The file it was filled from; with files of its own not found, those.
+  const QStringList gone = missingFilePaths(result, QFileInfo(file).absolutePath());
+  showFileStatus(message, missing > 0 ? NoticeLevel::Warning : NoticeLevel::Information,
+                 gone.isEmpty() ? QStringList{file} : gone);
 }
 
 } // namespace mitcad

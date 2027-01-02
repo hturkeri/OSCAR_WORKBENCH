@@ -8,8 +8,11 @@
 //! analyses (mitcad#2638, `accessibility_analyses.rs`), interference
 //! checks (mitcad#2664), thickness analyses (mitcad#2639,
 //! `thickness_analysis.rs`), curvature combs (mitcad#3636,
-//! `curvature_comb_analysis.rs`) and symmetry checks (mitcad#3867,
-//! `symmetry_analysis.rs`), listed in the
+//! `curvature_comb_analysis.rs`), symmetry checks (mitcad#3867,
+//! `symmetry_analysis.rs`), surface type analyses (mitcad#5960,
+//! `surface_type_analysis.rs`), tolerance stacks (mitcad#7237,
+//! `tolerance_stack.rs`) and manufacturing checks (mitcad#7292,
+//! `manufacturing_analysis.rs`), listed in the
 //! browser's Analysis folder and saved in the design file. They change no
 //! geometry: adding, editing, renaming, showing, hiding and deleting one is
 //! an undo step that recomputes nothing.
@@ -22,8 +25,10 @@
 //!
 //! At most one analysis is shown: showing one (adding it, or editing it
 //! shown) hides the others, so the bodies are cut by one plane. An
-//! interference check is not drawn in the view ([`AnalysisDef::is_drawn`]):
-//! it is never shown, and adding or editing it leaves the shown one shown.
+//! interference check, a tolerance stack and a manufacturing check are not
+//! drawn in the view
+//! ([`AnalysisDef::is_drawn`]): they are never shown, and adding or editing
+//! one leaves the shown one shown.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +36,7 @@ use serde_json::{Value, json};
 use super::{Document, ModelError, invalid};
 use crate::analysis;
 use crate::datum::{ANGULAR, DatumAxis, DatumPlane, OriginDatum, Vec3};
+use crate::exchange::Refinement;
 use crate::features::geom_ref::GeomRef;
 use crate::features::{OccurrencePath, is_false};
 use crate::ids::{BodyUid, ComponentUid};
@@ -107,14 +113,36 @@ pub enum AnalysisDef {
     Highlight(super::HighlightAnalysis),
     SectionCurvature(super::SectionCurvatureAnalysis),
     SurfaceDeviation(super::SurfaceDeviationAnalysis),
+    /// The faces of bodies, or faces picked, by the type of their surface
+    /// (mitcad#5960, `surface_type_analysis.rs`).
+    SurfaceType(super::SurfaceTypeAnalysis),
+    /// A chain of dimensions with their tolerances and the gap it leaves,
+    /// calculated whenever it is opened (mitcad#7237,
+    /// `tolerance_stack.rs`).
+    ToleranceStack(super::ToleranceStackAnalysis),
+    /// Whether the components of bodies can be made by their Manufacturing
+    /// Methods, run again whenever it is opened (mitcad#7292,
+    /// `manufacturing_analysis.rs`).
+    Manufacturing(super::ManufacturingAnalysis),
 }
 
 impl AnalysisDef {
     /// Whether the analysis is drawn in the view while it is shown: every
-    /// kind but an interference check (mitcad#2664), which is run when it
-    /// is opened and is never shown.
+    /// kind but an interference check (mitcad#2664), a tolerance stack
+    /// (mitcad#7237) and a manufacturing check (mitcad#7292), which are run
+    /// when they are opened and never shown.
     pub fn is_drawn(&self) -> bool {
-        !matches!(self, Self::Interference(_))
+        self.not_drawn().is_none()
+    }
+
+    /// What a kind that is not drawn says when it is asked to be shown.
+    fn not_drawn(&self) -> Option<&'static str> {
+        match self {
+            Self::Interference(_) => Some(NOT_DRAWN),
+            Self::ToleranceStack(_) => Some(STACK_NOT_DRAWN),
+            Self::Manufacturing(_) => Some(MANUFACTURING_NOT_DRAWN),
+            _ => None,
+        }
     }
 
     /// The first part of default names (`Section1`, `Print1`, `Draft1`).
@@ -138,6 +166,9 @@ impl AnalysisDef {
             Self::Highlight(_) => "Highlight",
             Self::SectionCurvature(_) => "SectionCurvature",
             Self::SurfaceDeviation(_) => "SurfaceDeviation",
+            Self::SurfaceType(_) => "SurfaceType",
+            Self::ToleranceStack(_) => "ToleranceStack",
+            Self::Manufacturing(_) => "Manufacturing",
         }
     }
 }
@@ -157,6 +188,32 @@ pub struct InterferenceAnalysis {
     /// The bodies checked against each other; none: every body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<InterferenceBody>,
+    /// Mating cosmetic threads are recognised (mitcad#6575): what they
+    /// overlap by design is no interference. On without it (checks kept
+    /// before it).
+    #[serde(default = "threads_on", skip_serializing_if = "is_on")]
+    pub threads: bool,
+    /// The motion it goes over (mitcad#7238, `checked_motion.rs`); none:
+    /// the bodies where the design shows them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<super::CheckedMotion>,
+    /// The least clearance wanted over the motion, mm: pairs that come
+    /// closer are listed too (0: collisions only).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clearance: f64,
+    /// What the check over the motion was made of when it was kept
+    /// ([`Document::checked_state`]): another text now says that the design
+    /// has changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<String>,
+}
+
+fn threads_on() -> bool {
+    true
+}
+
+fn is_on(threads: &bool) -> bool {
+    *threads
 }
 
 /// A body of an interference check (mitcad#2685): `"F2.b0"` in files and
@@ -241,7 +298,7 @@ impl InterferenceAnalysis {
     /// Why the settings cannot be kept, if they cannot (not the geometry):
     /// a body listed twice (also once by its uid and once at an
     /// occurrence), which would overlap itself.
-    fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         let twice = self
             .bodies
             .iter()
@@ -250,13 +307,38 @@ impl InterferenceAnalysis {
         if twice {
             return Err("the interference check lists a body more than once".to_owned());
         }
+        if !(self.clearance.is_finite() && self.clearance >= 0.0) {
+            return Err(CLEARANCE_WANTED.to_owned());
+        }
+        if self.motion.is_none() && (self.clearance > 0.0 || self.checked.is_some()) {
+            return Err("the least clearance wanted goes with a motion".to_owned());
+        }
+        if let Some(super::CheckedMotion::Joint(joint)) = &self.motion
+            && [joint.from, joint.to, joint.start]
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+        {
+            return Err("the range of the motion is not finite".to_owned());
+        }
         Ok(())
     }
 }
 
+/// What a least clearance wanted that cannot be used says.
+pub const CLEARANCE_WANTED: &str = "the least clearance wanted must be zero or more";
+
 /// What an interference check that is not drawn says when it is asked to
 /// be shown (mitcad#2664).
 const NOT_DRAWN: &str = "an interference check is not shown in the view: open it to run it";
+
+/// The same of a tolerance stack (mitcad#7237).
+const STACK_NOT_DRAWN: &str =
+    "a tolerance stack is drawn only while its panel is open: open it to calculate it";
+
+/// The same of a manufacturing check (mitcad#7292).
+const MANUFACTURING_NOT_DRAWN: &str =
+    "a manufacturing check is not shown in the view: open it to run it";
 
 /// A Minimum Distance analysis (mitcad#2519): the smallest distance between
 /// two selections, each one or more picks of bodies, faces, edges,
@@ -362,6 +444,16 @@ pub struct DraftAnalysis {
     /// The least draft a face needs, degrees, 0 to less than 90.
     #[serde(default = "default_draft_angle")]
     pub angle: f64,
+    /// How finely the bodies are meshed for the classes (mitcad#6673): a
+    /// preset, or a surface deviation (mm) and a normal deviation
+    /// (radians) of its own ([`check_draft_refinement`]). Medium, the mesh
+    /// every analysis had before it could be chosen, is not written.
+    #[serde(default, skip_serializing_if = "is_medium")]
+    pub refinement: Refinement,
+}
+
+fn is_medium(refinement: &Refinement) -> bool {
+    *refinement == Refinement::default()
 }
 
 impl DraftAnalysis {
@@ -370,8 +462,45 @@ impl DraftAnalysis {
         if self.bodies.is_empty() {
             return Err("the draft analysis needs a body".to_owned());
         }
-        check_draft_angle(self.angle)
+        check_draft_angle(self.angle)?;
+        check_draft_refinement(&self.refinement)
     }
+}
+
+/// The surface deviations a Draft Analysis' own refinement takes, mm, and
+/// its normal deviations, degrees (mitcad#6673): Save As Mesh's.
+pub const DRAFT_DEVIATIONS: (f64, f64) = (0.0001, 100.0);
+pub const DRAFT_NORMAL_DEVIATIONS: (f64, f64) = (0.5, 90.0);
+
+/// Why a refinement is not one a Draft Analysis takes (mitcad#6673): its own
+/// tolerances from [`DRAFT_DEVIATIONS`] and [`DRAFT_NORMAL_DEVIATIONS`], and
+/// nothing else of an exported mesh (its longest edge, a face's triangles).
+pub fn check_draft_refinement(refinement: &Refinement) -> Result<(), String> {
+    let Refinement::Custom(own) = refinement else {
+        return Ok(());
+    };
+    let (least, most) = DRAFT_DEVIATIONS;
+    if !(least..=most).contains(&own.deviation) {
+        return Err(format!(
+            "the surface deviation must be from {least} to {most} mm, got {}",
+            own.deviation
+        ));
+    }
+    // An angle given in degrees comes back from radians a rounding off.
+    let degrees = own.angle.to_degrees();
+    let (least, most) = DRAFT_NORMAL_DEVIATIONS;
+    if !(least - 1e-9..=most + 1e-9).contains(&degrees) {
+        return Err(format!(
+            "the normal deviation must be from {least} to {most} degrees, got {degrees}"
+        ));
+    }
+    if own.max_edge != 0.0 || own.face_triangles != 0 {
+        return Err(
+            "a draft analysis' refinement has a surface deviation and a normal deviation only"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// Why a draft angle (degrees) is not one: from 0 to less than 90.
@@ -881,6 +1010,18 @@ impl Analysis {
                     .check()
                     .map_err(|e| format!("{}: {e}", self.name))?;
             }
+            // mitcad#5960
+            AnalysisDef::SurfaceType(types) => {
+                types.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
+            // mitcad#7237
+            AnalysisDef::ToleranceStack(stack) => {
+                stack.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
+            // mitcad#7292
+            AnalysisDef::Manufacturing(check) => {
+                check.check().map_err(|e| format!("{}: {e}", self.name))?;
+            }
         }
         Ok(())
     }
@@ -1184,6 +1325,15 @@ impl<K: Kernel> Document<K> {
                             if let Err(error) = self.interference_check(interference) {
                                 value["error"] = json!(error);
                             }
+                            // Whether the design has changed since a check
+                            // over a motion was kept (mitcad#7238). Not
+                            // known of a design opened and not evaluated
+                            // yet, so not said of it (mitcad#7382).
+                            if let Some(before) = &interference.checked {
+                                let changed = self.recomputes > 0
+                                    && self.checked_state(interference).as_ref() != Some(before);
+                                value["changed"] = json!(changed);
+                            }
                         }
                         // The limits it uses (given, the Plastic Rules' or
                         // the defaults), or why a body is not there
@@ -1220,6 +1370,30 @@ impl<K: Kernel> Document<K> {
                             }
                             Err(error) => value["error"] = json!(error),
                         },
+                        // Why a body or a face is not there (mitcad#5960);
+                        // the classes are the `surface_type_analysis`
+                        // query's.
+                        AnalysisDef::SurfaceType(types) => {
+                            if let Err(error) = self.surface_type_targets(types) {
+                                value["error"] = json!(error);
+                            }
+                        }
+                        // Why a pick, an expression or the direction is not
+                        // there (mitcad#7237); the gap is the
+                        // `tolerance_stack` query's.
+                        AnalysisDef::ToleranceStack(stack) => {
+                            if let Err(error) = self.tolerance_stack_check(stack) {
+                                value["error"] = json!(error);
+                            }
+                        }
+                        // Why a body or the pull direction is not there
+                        // (mitcad#7292); its findings are the
+                        // `manufacturing_check` query's.
+                        AnalysisDef::Manufacturing(check) => {
+                            if let Err(error) = self.manufacturing_analysis_check(check) {
+                                value["error"] = json!(error);
+                            }
+                        }
                         // The lights' or the planes' direction at the
                         // marker, or why a body or it is not there.
                         AnalysisDef::Highlight(_) | AnalysisDef::SectionCurvature(_) => {
@@ -1315,6 +1489,21 @@ impl<K: Kernel> Document<K> {
                 self.surface_deviation_check(a)
                     .map_err(|e| invalid(format!("the surface deviation: {e}")))?;
             }
+            // mitcad#5960
+            AnalysisDef::SurfaceType(types) => {
+                self.surface_type_targets(types)
+                    .map_err(|e| invalid(format!("the surface type analysis: {e}")))?;
+            }
+            // mitcad#7237
+            AnalysisDef::ToleranceStack(stack) => {
+                self.tolerance_stack_check(stack)
+                    .map_err(|e| invalid(format!("the tolerance stack: {e}")))?;
+            }
+            // mitcad#7292
+            AnalysisDef::Manufacturing(check) => {
+                self.manufacturing_analysis_check(check)
+                    .map_err(|e| invalid(format!("the manufacturing check: {e}")))?;
+            }
         }
         Ok(())
     }
@@ -1337,7 +1526,14 @@ impl<K: Kernel> Document<K> {
             })
             .count();
         match gone {
-            0 => Ok(()),
+            // The joint or the study of its motion (mitcad#7238).
+            0 => match &def.motion {
+                Some(motion) => self
+                    .motion_range(motion)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+                None => Ok(()),
+            },
             1 => Err(
                 "one of its bodies is not in the design at the timeline marker: \
                  edit the check to choose its bodies again"
@@ -1565,9 +1761,10 @@ impl<K: Kernel> Document<K> {
     /// (the next free number). Returns the name.
     pub fn add_analysis(
         &mut self,
-        def: AnalysisDef,
+        mut def: AnalysisDef,
         name: Option<&str>,
     ) -> Result<String, ModelError> {
+        self.keep_motion_start(&mut def);
         let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => name.to_owned(),
             None => {
@@ -1602,6 +1799,16 @@ impl<K: Kernel> Document<K> {
         Ok(name)
     }
 
+    /// An interference check over a whole turn is kept with where the turn
+    /// begins (mitcad#7400).
+    fn keep_motion_start(&self, def: &mut AnalysisDef) {
+        if let AnalysisDef::Interference(check) = def
+            && let Some(motion) = &mut check.motion
+        {
+            *motion = self.kept_motion(motion);
+        }
+    }
+
     /// Changes an analysis' definition; `visible` shows (hiding the others)
     /// or hides it too. An interference check (mitcad#2664) stays not
     /// shown: showing it is refused in words. A change that changes nothing
@@ -1609,15 +1816,16 @@ impl<K: Kernel> Document<K> {
     pub fn edit_analysis(
         &mut self,
         name: &str,
-        def: AnalysisDef,
+        mut def: AnalysisDef,
         visible: Option<bool>,
     ) -> Result<(), ModelError> {
         let i = self.analysis_index(name)?;
+        self.keep_motion_start(&mut def);
         let old = &self.state.analyses[i];
         let visible = if def.is_drawn() {
             visible.unwrap_or(old.visible)
-        } else if visible == Some(true) {
-            return Err(invalid(NOT_DRAWN));
+        } else if let Some(why) = def.not_drawn().filter(|_| visible == Some(true)) {
+            return Err(invalid(why));
         } else {
             false
         };
@@ -1648,8 +1856,8 @@ impl<K: Kernel> Document<K> {
     /// refused in words, hiding it changes nothing.
     pub fn set_analysis_visible(&mut self, name: &str, visible: bool) -> Result<(), ModelError> {
         let i = self.analysis_index(name)?;
-        if visible && !self.state.analyses[i].def.is_drawn() {
-            return Err(invalid(NOT_DRAWN));
+        if visible && let Some(why) = self.state.analyses[i].def.not_drawn() {
+            return Err(invalid(why));
         }
         let others_shown = self
             .state
@@ -1686,6 +1894,39 @@ impl<K: Kernel> Document<K> {
             state.analyses[i].name = new_name;
             Ok((label, (), false))
         })
+    }
+
+    /// Copies an analysis (mitcad#7237), right after it and not shown: a
+    /// broken one too, to be mended in the copy. Without a name of its own
+    /// the copy is `<name> (2)`, `<name> (3)`, ... (the next free number).
+    /// Returns the copy's name.
+    pub fn duplicate_analysis(
+        &mut self,
+        name: &str,
+        new_name: Option<&str>,
+    ) -> Result<String, ModelError> {
+        let i = self.analysis_index(name)?;
+        let copy = match new_name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(new_name) => new_name.to_owned(),
+            None => (2..)
+                .map(|n| format!("{name} ({n})"))
+                .find(|name| self.analysis_index(name).is_err())
+                .expect("a free name"),
+        };
+        if self.analysis_index(&copy).is_ok() {
+            return Err(invalid(format!("an analysis {copy} exists")));
+        }
+        let analysis = Analysis {
+            name: copy.clone(),
+            visible: false,
+            def: self.state.analyses[i].def.clone(),
+        };
+        let label = format!("Duplicate {name}");
+        self.apply_with(|state| {
+            state.analyses.insert(i + 1, analysis);
+            Ok((label, (), false))
+        })?;
+        Ok(copy)
     }
 
     pub fn delete_analysis(&mut self, name: &str) -> Result<(), ModelError> {

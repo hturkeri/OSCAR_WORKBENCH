@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Surfaces that continue the faces beside their borders, on the mock
 //! kernel: the first and the last curve of each way of a `boundary_surface`
-//! network with a continuity, and a surface `loft`'s Tangent and Smooth ends
+//! network with a continuity (upstream's since 0.100), and a surface `loft`'s Tangent and Smooth ends
 //! at chains of a body's edges. What the kernel is asked for, what is
 //! refused in words, what a design file holds. The geometry is checked with
 //! OCCT by `geometry/tests/test_network_borders.cpp` and
@@ -211,12 +211,7 @@ fn a_networks_continuity_is_refused_in_words_where_it_does_not_fit() {
         &mut s.b.doc,
         json!({"cmd": "sketch3d.add_line", "sketch": spatial, "start": [0, 0, 30], "end": [60, 0, 30]}),
     );
-    let faced = s.edge(0, json!({"face": end, "continuity": "g1"}));
     let cases = [
-        (
-            network(&[faced.clone(), s.edge(2, json!({}))], &[]),
-            "only with crossing curves",
-        ),
         (
             network(
                 &[
@@ -226,7 +221,7 @@ fn a_networks_continuity_is_refused_in_words_where_it_does_not_fit() {
                 ],
                 &cross,
             ),
-            "only the first and the last curve of each way",
+            "only the first and the last curve of each way meet a face",
         ),
         (
             network(
@@ -236,7 +231,7 @@ fn a_networks_continuity_is_refused_in_words_where_it_does_not_fit() {
                     s.curve(1, json!({})),
                 ],
             ),
-            "a curvature only beside a body's edges",
+            "pick the face it meets",
         ),
         (
             network(
@@ -246,7 +241,7 @@ fn a_networks_continuity_is_refused_in_words_where_it_does_not_fit() {
                 ],
                 &cross,
             ),
-            "a planar sketch only",
+            "pick the face it meets",
         ),
     ];
     for (value, expected) in cases {
@@ -286,8 +281,10 @@ fn a_lofts_tangent_and_smooth_ends_continue_the_faces_beside_edge_sections() {
         )),
         "{spec}"
     );
+    // A Tangent end is upstream's (0.100): it takes the one face beside.
+    let wall = s.b.doc.body_shape(s.walls).unwrap().faces[0].to_string();
     assert!(
-        spec.contains(" end Tangent angle 0 weight 0.5 beside 0 edges, 1 openings"),
+        spec.contains(&format!(" end Tangent angle 0 weight 0.5 face {wall}")),
         "{spec}"
     );
     let feature = stored(&s.b.doc, uid);

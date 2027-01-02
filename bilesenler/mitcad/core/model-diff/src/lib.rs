@@ -34,11 +34,17 @@
 //!   are properties).
 //! - **Tables** (mitcad#667) by name: added, deleted, renamed, their
 //!   columns, and their rows (`row 3 (M5): dk 8.5 mm -> 8.7 mm`).
+//! - **CNC** (mitcad#7223, [`cam`]) by id: the setups with their
+//!   operations and toolpath patterns, the machines with their tools, the
+//!   nests, and the posts and holders the design keeps.
+//! - **Accepted overlaps** (mitcad#7242): added, deleted, and their note,
+//!   limits and what is accepted.
 //! - **Geometry** (optional, [`DesignDiff::add_geometry`]): the volume and
 //!   area of each body of two computed documents.
 //!
-//! The display state (the Origin folder, Isolate) is per user and not
-//! compared. Base features' B-rep data is compared by SHA-256, so the
+//! What is hidden or shown (mitcad#7679) is one line naming what of it
+//! changed (`display: the folders' eyes, View › Show`); Isolate is per user
+//! and not compared. Base features' B-rep data is compared by SHA-256, so the
 //! references of version 3 files need no store. Every change has a `text`
 //! for people; [`DesignDiff::to_text`] lists them by section.
 //!
@@ -46,6 +52,7 @@
 //! model uses it, so a change here recompiles only this crate and its
 //! users (`mitcad-vcs`, the C++ bridge, the tests).
 
+pub mod cam;
 mod text;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -62,7 +69,7 @@ use mitcad_model::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use mitcad_model::internal::file::load_state;
 use mitcad_model::kernel::Kernel;
 use mitcad_model::transform::Transform;
-use mitcad_model::{DocState, Document};
+use mitcad_model::{DisplayState, DocState, Document};
 
 /// How an item differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -311,7 +318,7 @@ pub struct DesignDiff {
     pub identical: bool,
     /// One line for people: `d3 20 mm -> 25 mm, +1 feature`.
     pub summary: String,
-    /// Units, the timeline marker, the active component.
+    /// Units, the timeline marker, the active component, the display.
     pub document: Vec<FieldChange>,
     pub parameters: Vec<ParameterChange>,
     /// In `to`'s timeline order, deleted features where they were.
@@ -340,6 +347,15 @@ pub struct DesignDiff {
     pub drawings: Vec<ItemChange>,
     /// The design's tables (mitcad#667), by name: their columns and rows.
     pub tables: Vec<ItemChange>,
+    /// The design's CAM (mitcad#7223); not written when nothing in it
+    /// differs.
+    #[serde(skip_serializing_if = "cam::CamDiff::is_empty")]
+    pub cam: cam::CamDiff,
+    /// The design's accepted overlaps (mitcad#7242), by the numbers they
+    /// have: their bodies, note, limits, volume and depth. Only there when
+    /// they differ.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accepted_overlaps: Vec<ItemChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geometry: Option<GeometryDiff>,
 }
@@ -386,6 +402,8 @@ pub fn diff_states(from: &DocState, to: &DocState) -> DesignDiff {
         annotations: annotation_changes(from, to),
         drawings: drawing_changes(from, to),
         tables: table_changes(from, to),
+        cam: cam::cam_changes(from, to, &renames),
+        accepted_overlaps: overlap_changes(from, to),
         ..DesignDiff::default()
     };
     diff.finish();
@@ -466,6 +484,8 @@ impl DesignDiff {
             && self.annotations.is_empty()
             && self.drawings.is_empty()
             && self.tables.is_empty()
+            && self.cam.is_empty()
+            && self.accepted_overlaps.is_empty()
             && self
                 .geometry
                 .as_ref()
@@ -885,7 +905,14 @@ struct Feature {
     component: ComponentUid,
     visible: Option<bool>,
     /// How large a construction plane or axis is drawn (mitcad#1748).
-    display_size: Option<f64>,
+    display_size: Option<mitcad_model::features::construction::DisplaySize>,
+    /// How far a construction plane's drawing is moved (mitcad#8084).
+    display_offset: Option<[f64; 2]>,
+    /// Drawn at a size on the screen (Keep Screen Size, mitcad#4634).
+    screen_size: bool,
+    /// The folder of the Sketches or Construction folder it is in
+    /// (mitcad#7754).
+    folder: Option<String>,
     /// Its definition in the file form without `type`: parameters by name
     /// (through `rename`), B-rep data by SHA-256 and size.
     def: Value,
@@ -928,6 +955,9 @@ fn features(state: &DocState, rename: &dyn Fn(String) -> String) -> Vec<Feature>
                 component: entry.component,
                 visible: state.feature_visibility.get(&entry.uid).copied(),
                 display_size: state.datum_display_sizes.get(&entry.uid).copied(),
+                display_offset: state.datum_display_offsets.get(&entry.uid).copied(),
+                screen_size: state.datum_screen_sizes.contains(&entry.uid),
+                folder: state.feature_folder(entry).map(str::to_owned),
                 def: value,
             }
         })
@@ -1022,6 +1052,23 @@ fn feature_changes(a: &Side, b: &Side, xs: &[Feature], ys: &[Feature]) -> Vec<Fe
                         json!(x.display_size),
                         json!(y.display_size),
                     ));
+                }
+                if x.display_offset != y.display_offset {
+                    fields.push(field_change(
+                        "display_offset",
+                        json!(x.display_offset),
+                        json!(y.display_offset),
+                    ));
+                }
+                if x.screen_size != y.screen_size {
+                    fields.push(field_change(
+                        "screen_size",
+                        json!(x.screen_size),
+                        json!(y.screen_size),
+                    ));
+                }
+                if x.folder != y.folder {
+                    fields.push(field_change("folder", json!(x.folder), json!(y.folder)));
                 }
                 let mut sketch = None;
                 if x.type_name != y.type_name {
@@ -1360,7 +1407,53 @@ fn document_changes(a: &DocState, b: &DocState) -> Vec<FieldChange> {
             ),
         });
     }
+    out.extend(display_change(&a.display, &b.display));
     out
+}
+
+/// What is hidden or shown (mitcad#7679), in one line that names what of it
+/// changed; Isolate, which is each user's own, left out.
+fn display_change(a: &DisplayState, b: &DisplayState) -> Option<FieldChange> {
+    let changed: Vec<&str> = [
+        ("the Origin folder", a.origin != b.origin),
+        ("Center of Mass", a.center_of_mass != b.center_of_mass),
+        ("View › Show", a.hidden != b.hidden || a.scoped != b.scoped),
+        ("the folders' eyes", a.folders != b.folders),
+        (
+            "Show Dimensions",
+            a.sketch_dimensions != b.sketch_dimensions,
+        ),
+        ("Selectable", a.unselectable != b.unselectable),
+        ("the joints' eyes", a.shown_joints != b.shown_joints),
+        (
+            "the components' Origin folders",
+            a.occurrence_origins != b.occurrence_origins,
+        ),
+        (
+            "where sketches were made",
+            a.sketch_places != b.sketch_places,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, differs)| *differs)
+    .map(|(what, _)| what)
+    .collect();
+    if changed.is_empty() {
+        return None;
+    }
+    let kept = |display: &DisplayState| {
+        let mut value = json!(display);
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("isolated");
+        }
+        value
+    };
+    Some(FieldChange {
+        field: "display".to_owned(),
+        from: kept(a),
+        to: kept(b),
+        text: format!("display: {}", changed.join(", ")),
+    })
 }
 
 /// Compares items by key: `from` and `to` in order with their names and
@@ -1438,13 +1531,14 @@ fn component_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
         );
         std::iter::once(root)
             .chain(assembly.components.iter().map(|c| {
-                (
-                    c.uid,
-                    c.name.clone(),
-                    json!({"name": c.name, "created_by": c.created_by, "link": c.link,
-                           "library": c.library, "policy": c.policy,
-                           "material": material(c.uid)}),
-                )
+                let mut value = json!({"name": c.name, "created_by": c.created_by,
+                                       "link": c.link, "library": c.library,
+                                       "policy": c.policy, "material": material(c.uid)});
+                // One of New Components' (mitcad#7513): its area.
+                if let Some(area) = c.created_for {
+                    value["created_for"] = json!(area);
+                }
+                (c.uid, c.name.clone(), value)
             }))
             .collect()
     };
@@ -1461,6 +1555,11 @@ fn material_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
                 let mut value = serde_json::to_value(material).expect("materials serialize");
                 if let Value::Object(fields) = &mut value {
                     fields.remove("id");
+                }
+                // What it cuts like by the name the windows show
+                // (mitcad#7215).
+                if let Some(group) = material.machining.and_then(|m| m.group) {
+                    value["machining"]["group"] = json!(group.label());
                 }
                 (material.id.clone(), material.name.clone(), value)
             })
@@ -1546,7 +1645,7 @@ fn body_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
                     .cloned()
                     .unwrap_or_else(|| uid.to_string());
                 let attributes = state.body_attributes.get(&uid).cloned().unwrap_or_default();
-                let value = json!({"name": name, "visible": attributes.visible,
+                let mut value = json!({"name": name, "visible": attributes.visible,
                                    "material": attributes.material,
                                    "appearance": attributes.appearance,
                                    "face_appearances": attributes.face_appearances,
@@ -1558,7 +1657,17 @@ fn body_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
                                    "material_expr": attributes.material_expr,
                                    "visible_when": attributes.visible_when,
                                    "face_appearance_exprs": attributes.face_appearance_exprs,
-                                   "transparent": attributes.transparent});
+                                   "transparent": attributes.transparent,
+                                   // A grain direction (mitcad#4366).
+                                   "grain": attributes.grain.map(|grain| grain.0)});
+                // The faces' filament materials (mitcad#5758), when set.
+                if !attributes.face_materials.is_empty() {
+                    value["face_materials"] = json!(attributes.face_materials);
+                }
+                // The relief in the 3D print (mitcad#6169), when set.
+                if let Some(print) = &attributes.print_appearance {
+                    value["print_appearance"] = json!(print);
+                }
                 (uid, name, value)
             })
             .collect()
@@ -1611,6 +1720,36 @@ fn analysis_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
                     fields.remove("name");
                 }
                 (analysis.name.clone(), analysis.name.clone(), value)
+            })
+            .collect()
+    };
+    item_changes(list(a), list(b), false, &|_, _| {})
+}
+
+/// Accepted overlaps (mitcad#7242), named by their two bodies.
+fn overlap_changes(a: &DocState, b: &DocState) -> Vec<ItemChange> {
+    let list = |state: &DocState| -> Vec<(u32, String, Value)> {
+        state
+            .accepted_overlaps
+            .iter()
+            .map(|overlap| {
+                let name = |side: usize| {
+                    state
+                        .body_names
+                        .get(&overlap.bodies[side].body)
+                        .filter(|name| !name.trim().is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| overlap.names[side].clone())
+                };
+                let value = json!({
+                    "bodies": overlap.bodies,
+                    "every": overlap.every,
+                    "note": overlap.note,
+                    "limits": overlap.limits,
+                    "volume": overlap.extent.volume,
+                    "depth": overlap.extent.depth,
+                });
+                (overlap.id, format!("{} / {}", name(0), name(1)), value)
             })
             .collect()
     };

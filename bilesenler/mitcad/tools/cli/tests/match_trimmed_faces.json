@@ -45,7 +45,7 @@
   {"expect": {"feature": "FairSurface1", "status": "ok"}},
   {"expect": {"query": {"query": "edge_continuity", "bodies": [{"body": "F3.b0"}], "samples": 101, "gap": 0.001, "angle": 0.05, "curvature": 1},
     "result": {"counts": {"none": 0, "g0": 0, "unmeasured": 7}}}},
-  {"cmd": "add_feature", "def": {"type": "thicken", "bodies": ["F3.b0"], "thickness": 0.5, "operation": "new_body"}},
+  {"cmd": "add_feature", "def": {"type": "thicken", "bodies": ["F3.b0"], "thickness": 0.4, "operation": "new_body"}},
   {"expect": {"feature": "Thicken1", "status": "ok"}},
 
   {"comment": "Refused in words: an open side to the closed rim; a part that runs backwards."},

@@ -4,11 +4,16 @@
 # MITCAD_LOG_UNTRANSLATED=1: it starts in the language, every menu of the
 # window is filled in it, and Qt's own file dialog (Import) opens with its
 # labels from Qt's catalogue of the language (qtbase_<code>.qm) and closes
-# again. tools/ui-language-start-<code>-test.sh (tools/ui-language-start-lib.sh),
-# tools/ui-windows-language-start-test.ps1 and tools/ui-macos-language-test.sh
-# check the language's code and read the "Untranslated:" and "Fallback:"
-# lines this logs (tools/ui-language-start-log.sh). The commands themselves
-# are walked once, in English (command-walk.mitcad-ui).
+# again. On Linux each language's test runs these steps before the
+# language's own (ui_language_start_run, tools/ui-language-lib.sh,
+# mitcad#6038: one start where a start test of its own took another; the
+# steps end with the main window in front and MitCad idle); so do
+# tools/ui-windows-language-test.ps1 and tools/ui-macos-language-test.sh.
+# They check the language's code and read the "Untranslated:" and "Fallback:"
+# lines this logs (tools/ui-language-start-log.sh); with
+# MITCAD_UNTRANSLATED_ALLOWED=1 (an integration branch's bundle, mitcad#1335)
+# the "Untranslated:" and "Fallback:" lines of MitCad's texts are notes. The
+# commands themselves are walked once, in English (command-walk.mitcad-ui).
 expect-ever '^Language: [a-zA-Z_]+ [(]--language[)]$' 30
 wait-idle
 

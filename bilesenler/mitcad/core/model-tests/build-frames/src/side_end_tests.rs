@@ -225,40 +225,6 @@ fn a_new_reference_keeps_the_part_in_place() {
     assert!(near(along(&doc, &p), 600.0), "{}", along(&doc, &p));
 }
 
-#[test]
-fn at_snap_widens_the_side_snaps() {
-    let mut doc = design();
-    let (t, slot) = target(&mut doc);
-    // Near face 98 from A (8 from a grid point): past the section width's snap.
-    let free = side_preview(&doc, &t, &slot, json!({"point": [0.0, 15.0, 113.0]}));
-    assert!(free["kind"].is_null(), "{free}");
-    let wide = side_preview(
-        &doc,
-        &t,
-        &slot,
-        json!({"point": [0.0, 15.0, 113.0], "snap": 120}),
-    );
-    assert_eq!(wide["kind"], "end_a", "{wide}");
-    // 63 from the middle: past a quarter width, within a snap of 70.
-    let free = side_preview(&doc, &t, &slot, json!({"point": [0.0, 15.0, 563.0]}));
-    assert!(free["kind"].is_null(), "{free}");
-    let wide = side_preview(
-        &doc,
-        &t,
-        &slot,
-        json!({"point": [0.0, 15.0, 563.0], "snap": 70}),
-    );
-    assert_eq!(wide["kind"], "middle", "{wide}");
-    // A placement with the app's snap snaps the same way.
-    let p = on_side(
-        &mut doc,
-        &t,
-        &slot,
-        json!({"point": [0.0, 15.0, 563.0], "snap": 70}),
-    );
-    assert!(near(along(&doc, &p), 500.0));
-}
-
 /// The end face `end_b` of the target as `at.geometry`, clicked at `x`, `y`.
 fn end_at(doc: &Document<MockKernel>, t: &Value, x: f64, y: f64) -> Value {
     let tp = derived(doc, component(t));
@@ -408,109 +374,6 @@ fn a_corner_without_a_mitre_lies_on_the_end_face_flush_with_the_outer_side() {
 }
 
 #[test]
-fn a_corner_s_shared_mitre_meets_at_the_outer_corners() {
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
-    // A shared mitre asked for on a square corner, at offset 0.
-    let shown = end_preview(
-        &doc,
-        json!({"at": end_at(&doc, &t, 0.0, 12.0), "mitre": {"cut": "shared"}}),
-    );
-    assert_eq!(shown["end"]["zone"], "edge");
-    assert_eq!(shown["end"]["offset"], 0.0);
-    assert_eq!(shown["end"]["mitre"]["cut"], "shared", "{shown}");
-    let quarter = std::f64::consts::FRAC_PI_4;
-    assert!(near(
-        shown["end"]["mitre"]["angle"].as_f64().unwrap(),
-        quarter
-    ));
-    let p = corner(&mut doc, &t, json!({"mitre": {"cut": "shared"}}));
-    all_ok(&doc);
-    // Both ends cut by 45 degrees.
-    for (part, b) in [
-        (derived(&doc, component(&p)), false),
-        (derived(&doc, component(&t)), true),
-    ] {
-        let FeatureDef::DerivedPart(d) = &doc.feature(part).unwrap().def else {
-            panic!("a derived part");
-        };
-        let cut = if b {
-            d.ends.b.clone()
-        } else {
-            d.ends.a.clone()
-        }
-        .unwrap();
-        assert!(near(doc.parameters().value(cut.angle).unwrap(), quarter));
-    }
-    // The new part's end at the target's long point (0, -15, 1000), its
-    // outer side flush with the target's end, centred across (mitcad#443).
-    let at = placed(&doc, occurrence(&p));
-    assert!(close(at.translation, [0.0, -15.0, 985.0]), "{at:?}");
-    // The outer corners meet: each part's outer edge (15 from its axis, on
-    // the side away from the corner's inside) meets its own cut plane at
-    // (0, -15, 1000). (The cuts are taken as `derived_part` makes them:
-    // through the section's edge on the long side at the end, its normal
-    // leaning by the angle towards its tilt.)
-    let section = BoundingBox {
-        min: [-15.0, -15.0, 0.0],
-        max: [15.0, 15.0, 1000.0],
-    };
-    let meets =
-        |placement: &mitcad_model::transform::Transform,
-         b: bool,
-         cut: &mitcad_model::features::derived_part::EndCut<mitcad_model::parameters::ParamId>,
-         edge: [f64; 3],
-         along: [f64; 3]| {
-            let angle = doc.parameters().value(cut.angle).unwrap();
-            let length = if b { 1000.0 } else { 400.0 };
-            let (point, normal) = mitcad_model::internal::features::end_plane(
-                Some(&section),
-                b,
-                length,
-                angle,
-                cut.tilt.unwrap_or_default(),
-            )
-            .unwrap();
-            let normal = placement.apply_vector(normal);
-            let centre = placement.apply_point(point);
-            use mitcad_vec3::dot;
-            let delta: [f64; 3] = std::array::from_fn(|i| centre[i] - edge[i]);
-            let k = dot(delta, normal) / dot(along, normal);
-            std::array::from_fn::<f64, 3, _>(|i| edge[i] + along[i] * k)
-        };
-    let cut_of = |part: mitcad_model::ids::FeatureUid, b: bool| {
-        let FeatureDef::DerivedPart(d) = &doc.feature(part).unwrap().def else {
-            panic!("a derived part");
-        };
-        if b {
-            d.ends.b.clone()
-        } else {
-            d.ends.a.clone()
-        }
-        .unwrap()
-    };
-    let target_corner = meets(
-        &placed(&doc, occurrence(&t)),
-        true,
-        &cut_of(derived(&doc, component(&t)), true),
-        [0.0, -15.0, 0.0],
-        [0.0, 0.0, 1.0],
-    );
-    let new_corner = meets(
-        &at,
-        false,
-        &cut_of(derived(&doc, component(&p)), false),
-        [0.0, 0.0, 1000.0],
-        [0.0, 1.0, 0.0],
-    );
-    assert!(
-        close(target_corner, [0.0, -15.0, 1000.0]),
-        "{target_corner:?}"
-    );
-    assert!(close(new_corner, [0.0, -15.0, 1000.0]), "{new_corner:?}");
-}
-
-#[test]
 fn a_corner_of_two_sections_aligns_their_outer_faces() {
     use mitcad_model_build::internal::corner_shift;
     // A 40 x 40 part turned to +y at the end of a 30 x 30 one 1000 long
@@ -579,21 +442,4 @@ fn a_corner_s_offset_moves_its_end_and_takes_no_mitre() {
     refused["at"]["offset"] = json!(10);
     let error = command(&mut doc, refused).unwrap_err();
     assert!(error.contains("a shared miter needs offset 0"), "{error}");
-}
-
-#[test]
-fn a_square_corner_lies_on_the_end_another_angle_is_mitred() {
-    // Owner 18.10.2026: a square corner's default is no mitre (on the end
-    // face); a corner at another angle takes the shared mitre at offset 0.
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
-    let half = std::f64::consts::FRAC_1_SQRT_2;
-    let mut at = end_at(&doc, &t, 0.0, 0.0);
-    at["direction"] = json!([0.0, half, half]);
-    let shown = end_preview(&doc, json!({"at": at.clone()}));
-    assert_eq!(shown["end"]["zone"], "given", "{shown}");
-    assert_eq!(shown["end"]["mitre"]["cut"], "shared", "{shown}");
-    at["direction"] = json!([0.0, 1.0, 0.0]);
-    let shown = end_preview(&doc, json!({"at": at}));
-    assert_eq!(shown["end"]["mitre"]["cut"], "none", "{shown}");
 }

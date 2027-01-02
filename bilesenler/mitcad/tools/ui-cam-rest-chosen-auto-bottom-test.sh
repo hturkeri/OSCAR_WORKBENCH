@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/MainWindowCam.cpp app/framework/CommandPanel.cpp app/framework/CommandSession.cpp
-# check-all sources: core/model/src/document/cam.rs core/model/src/document/cam core/model/src/cam
+# check-all sources: core/model-cam/src/document/cam.rs core/model-cam/src/document/cam core/model/src/cam core/model-cam/src/cam
 # check-all sources: tools/ui-scripts/cam-rest-chosen-auto-bottom.mitcad-ui
 # check-all sources: tools/ui-scripts/cam-rest-chosen-auto-bottom.json tools/cli/tests/cam_auto_bottom.json
 # A Chosen Operation rest without areas of its own (mitcad#2915, follow-up
@@ -21,10 +21,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-rest-chosen-auto-bottom.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-rest-chosen-auto-bottom.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-rest-chosen-auto-bottom.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/cli/tests/cam_auto_bottom.json" --save "$WORK/plate.mitcad" > "$WORK/cli.log" 2>&1 ||

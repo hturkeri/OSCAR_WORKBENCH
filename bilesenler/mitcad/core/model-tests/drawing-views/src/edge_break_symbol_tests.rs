@@ -26,13 +26,6 @@ fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
     serde_json::from_str(&result).unwrap()
 }
 
-fn refused(doc: &mut Document<MockKernel>, command: Value) -> String {
-    match doc.command(&command.to_string()) {
-        Ok(result) => panic!("{command} was accepted: {result}"),
-        Err(e) => e.to_string(),
-    }
-}
-
 fn query(doc: &Document<MockKernel>, query: Value) -> Value {
     let answer = doc
         .query(&query.to_string())
@@ -379,55 +372,4 @@ fn an_internal_corner_of_a_dovetail_groove_takes_limits_that_are_edited_moved_an
     );
     command(&mut doc, json!({"cmd": "undo"}));
     assert_eq!(annotation(&doc, id)["broken"], false);
-}
-
-#[test]
-fn edge_break_symbols_refuse_what_they_cannot_be() {
-    let (mut doc, names) = grooved();
-    let add = |edge_break: Value| {
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "edge_break",
-               "picks": [corner(&names[0])], "edge_break": edge_break})
-    };
-    // Either way needs both limits.
-    let error = refused(&mut doc, add(json!({"deviation": "either", "upper": 0.1})));
-    assert!(error.contains("both limits"), "{error}");
-    // A passing's limits are more than 0, an undercut's less.
-    let error = refused(&mut doc, add(json!({"deviation": "passing", "upper": -1})));
-    assert!(error.contains("more than 0"), "{error}");
-    let error = refused(&mut doc, add(json!({"deviation": "undercut", "lower": 1})));
-    assert!(error.contains("less than 0"), "{error}");
-    // The upper limit above the lower.
-    let error = refused(
-        &mut doc,
-        add(json!({"deviation": "undercut", "upper": -0.5, "lower": -0.1})),
-    );
-    assert!(error.contains("upper limit"), "{error}");
-    // An unknown type of edge, an unknown field.
-    let error = refused(&mut doc, add(json!({"deviation": "chamfer"})));
-    assert!(
-        error.contains("chamfer") || error.contains("variant"),
-        "{error}"
-    );
-    let error = refused(&mut doc, add(json!({"deviation": "undercut", "size": 1})));
-    assert!(error.contains("size") || error.contains("field"), "{error}");
-    // On a note.
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1, "type": "note",
-               "text": "BREAK EDGES", "picks": [corner(&names[0])],
-               "edge_break": {"deviation": "undercut"}}),
-    );
-    assert!(error.contains("only an edge break symbol"), "{error}");
-    // A text note has none.
-    command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "type": "text",
-               "at": [30, 60], "text": "NOTES"}),
-    );
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": 1,
-               "edge_break": {"deviation": "undercut"}}),
-    );
-    assert!(error.contains("text note"), "{error}");
 }

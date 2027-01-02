@@ -65,8 +65,8 @@ use super::bearing_sizes::short_number;
 use super::face_refs::{add_faces, check_faces, kernel_error};
 use super::mapping::map_params;
 use super::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, OccurrencePath, References,
-    is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo, FeatureOutput,
+    OccurrencePath, RecomputeRole, References, is_false,
 };
 use crate::ids::{BodyUid, EntityUid};
 use crate::kernel::{
@@ -173,6 +173,9 @@ pub struct MortiseTenonDef<P = ParamId> {
     /// Where `mortise_body` is placed, the same way.
     #[serde(default, skip_serializing_if = "OccurrencePath::is_empty")]
     pub mortise_occurrence: OccurrencePath,
+    /// The tool the sizes were taken from (mitcad#7226): for the panel only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutter: Option<super::CutterOrigin>,
 }
 
 impl<P> MortiseTenonDef<P> {
@@ -199,6 +202,7 @@ impl<P> MortiseTenonDef<P> {
             end_offset: option,
             body_occurrence: clone,
             mortise_occurrence: clone,
+            cutter: clone,
         }
     }
 
@@ -378,6 +382,24 @@ impl FeatureInfo for MortiseTenonDef {
         // The pieces of a mortise body that the mortise splits.
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body, self.mortise_body]).making_own_bodies()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
+
+    fn role(&self) -> RecomputeRole {
+        // Between parts placed in other components it changes their bodies
+        // (mitcad#2825).
+        if self.reaches_other_components() {
+            RecomputeRole::Barrier
+        } else {
+            RecomputeRole::Ahead
+        }
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for MortiseTenonDef {
@@ -504,6 +526,11 @@ impl<K: Kernel> Evaluate<K> for MortiseTenonDef {
             changes,
             owners,
             tool: Some(mortise),
+            // How deep the cutter goes for the deepest mortise.
+            extras: Extras {
+                cut_depth: lengths.iter().copied().reduce(f64::max).map(|l| l + c),
+                ..Extras::default()
+            },
             ..FeatureOutput::default()
         })
     }
@@ -547,6 +574,7 @@ pub(super) fn extrude<K: Kernel>(
                 walls: None,
             },
             side2: None,
+            direction_by_offset: false,
         })
         .map_err(kernel_error)
 }
@@ -560,8 +588,34 @@ pub(super) fn through_length<K: Kernel>(
     from: [f64; 3],
     z: [f64; 3],
 ) -> Result<Option<f64>, crate::kernel::KernelError> {
+    Ok(ways_out(kernel, body, from, z)?.last().copied())
+}
+
+/// The distances from `from` along `z` at which a line leaves the body's
+/// material, in order.
+pub(super) fn ways_out<K: Kernel>(
+    kernel: &K,
+    body: &K::Shape,
+    from: [f64; 3],
+    z: [f64; 3],
+) -> Result<Vec<f64>, crate::kernel::KernelError> {
+    Ok(ways_through(kernel, body, from, z)?
+        .into_iter()
+        .filter(|(length, enters)| !enters && *length > SLACK)
+        .map(|(length, _)| length)
+        .collect())
+}
+
+/// The distances from `from` along `z` at which a line crosses the body's
+/// faces, in order, and whether it enters the material there.
+pub(super) fn ways_through<K: Kernel>(
+    kernel: &K,
+    body: &K::Shape,
+    from: [f64; 3],
+    z: [f64; 3],
+) -> Result<Vec<(f64, bool)>, crate::kernel::KernelError> {
     let Some(bounds) = kernel.bounding_box(body)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let reach = bounds
         .corners()
@@ -570,11 +624,9 @@ pub(super) fn through_length<K: Kernel>(
         + 1.0;
     let crossings = kernel.segment_crossings(body, from, add(from, scale(z, reach)))?;
     Ok(crossings
-        .iter()
-        .rev()
-        .find(|(_, enters)| !enters)
-        .map(|(t, _)| t * reach)
-        .filter(|length| *length > SLACK))
+        .into_iter()
+        .map(|(t, enters)| (t * reach, enters))
+        .collect())
 }
 
 /// The end face in the tenon's axes: x along the width, y along the
@@ -1035,42 +1087,5 @@ mod tests {
             refused(across),
             "the tenon's offset takes it past the end face's edge (shoulders 5, 5, 13, -1 mm)"
         );
-    }
-
-    #[test]
-    fn rounded_rectangles_have_lines_and_quarter_arcs() {
-        let region = rectangle(11, 40.2, 8.2, 3.0, [0.0, 0.0]);
-        let segments = &region.loops[0].segments;
-        assert_eq!(segments.len(), 8);
-        assert_eq!(
-            segments[1].key,
-            SegmentKey::between(curve(12), curve(11), curve(13))
-        );
-        assert!(matches!(
-            segments[1].geometry,
-            SegmentGeometry::Arc { radius, .. } if radius == 3.0
-        ));
-        assert_eq!(
-            rectangle(1, 40.0, 8.0, 0.0, [0.0, 0.0]).loops[0]
-                .segments
-                .len(),
-            4
-        );
-    }
-
-    #[test]
-    fn sizes_are_checked() {
-        let mut s = sizes(40.0, 8.0, [0.0, 0.0]);
-        assert!(s.check(Corners::Square).is_ok());
-        s.radius = 4.2;
-        assert_eq!(
-            s.check(Corners::Rounded).unwrap_err(),
-            "the tool diameter (8.4 mm) must be smaller than the mortise's thickness (8.2 mm)"
-        );
-        s.radius = 3.0;
-        assert!(s.check(Corners::Rounded).is_ok());
-        assert!((s.tenon_radius() - 2.9).abs() < 1e-12);
-        s.clearance = -0.1;
-        assert!(s.check(Corners::Square).is_err());
     }
 }

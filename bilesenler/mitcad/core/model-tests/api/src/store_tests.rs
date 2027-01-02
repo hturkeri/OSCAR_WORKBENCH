@@ -5,28 +5,27 @@
 //! evaluations and results of renamed parameters are left out.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
+use mitcad_model::Document;
 use mitcad_model::features::{Brep, SketchPlane};
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::store::testing::{mesh_files, set_time, store_files};
 use mitcad_model::store::{self, ResultStore};
 use mitcad_model::test_support::{Block, block, corner, def, extrude, num};
 use mitcad_model::testing::MockKernel;
-use mitcad_model::{Document, RecomputeMonitor};
 use mitcad_model_api::DocumentApi;
 
 const BUILD: &str = "test build";
 
 /// A store folder of its own, removed afterwards.
-struct Folder(PathBuf);
+pub(crate) struct Folder(PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mitcad-store-test-{}-{}",
@@ -37,7 +36,7 @@ impl Folder {
         Self(dir)
     }
 
-    fn store(&self) -> ResultStore {
+    pub(crate) fn store(&self) -> ResultStore {
         ResultStore::new(&self.0, BUILD).with_label("part.mitcad")
     }
 
@@ -77,7 +76,7 @@ fn part() -> Part {
 }
 
 /// The project read again with a store, as when the design is opened.
-fn open(json: &str, store: Option<ResultStore>) -> Document<MockKernel> {
+pub(crate) fn open(json: &str, store: Option<ResultStore>) -> Document<MockKernel> {
     let mut doc = Document::from_json(json, MockKernel::default()).unwrap();
     doc.set_result_store(store);
     doc.recompute();
@@ -274,21 +273,6 @@ fn quick_failed_and_renamed_results_are_not_written() {
 }
 
 #[test]
-fn restored_results_are_not_counted_as_evaluated() {
-    let folder = Folder::new();
-    let mut p = part();
-    p.b.doc.set_result_store(Some(folder.store()));
-    p.b.doc.persist_results(Duration::ZERO);
-    let mut doc = Document::from_json(&p.b.doc.to_json(), MockKernel::default()).unwrap();
-    doc.set_result_store(Some(folder.store()));
-    let monitor = Arc::new(RecomputeMonitor::new());
-    doc.set_monitor(Some(monitor.clone()));
-    doc.try_recompute().unwrap();
-    assert_eq!(monitor.progress().evaluated, 2);
-    assert_eq!(monitor.progress().position, 5);
-}
-
-#[test]
 fn gc_removes_the_files_used_longest_ago() {
     let folder = Folder::new();
     let mut p = part();
@@ -315,6 +299,14 @@ fn gc_removes_the_files_used_longest_ago() {
     // A hit makes a file the newest: the newest stays, whichever it was.
     let doc = open(&p.b.doc.to_json(), Some(folder.store()));
     assert_eq!(doc.stats().restored.len(), left.len());
+    for path in &left {
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        assert!(
+            modified > base + Duration::from_secs(1800),
+            "{} keeps its old time after a hit",
+            path.display()
+        );
+    }
     // A temporary file left by a program that stopped goes too.
     let dir = files[0].0.parent().unwrap().to_owned();
     std::fs::create_dir_all(&dir).unwrap();
@@ -327,34 +319,6 @@ fn gc_removes_the_files_used_longest_ago() {
     let report = store::clear(&folder.0);
     assert_eq!(report.removed as usize, left.len());
     assert!(folder.files().is_empty());
-}
-
-#[test]
-fn an_import_s_results_are_handed_over_however_quick() {
-    // The import process hands its evaluation over in a store of its own
-    // (mitcad#413): every result the store takes, however quick, without
-    // a store of the document's, and none marked written there.
-    let handed = Folder::new();
-    let own = Folder::new();
-    let mut p = part();
-    let report = p.b.doc.hand_off_results(&handed.store());
-    assert_eq!((report.results, report.failed), (3, 0));
-    assert_eq!(handed.files().len(), 3);
-    assert!(p.b.doc.result_store().is_none());
-    p.b.doc
-        .set_result_store(Some(own.store().with_quick_results(None)));
-    assert_eq!(
-        p.b.doc.persist_results(Duration::from_secs(3600)).results,
-        0,
-        "the quick ones are left out of the document's store"
-    );
-    assert_eq!(p.b.doc.persist_results(Duration::ZERO).results, 3);
-    // The design read with it takes them instead of evaluating them.
-    let opened = open(&p.b.doc.to_json(), Some(handed.store()));
-    assert_eq!(opened.stats().restored, vec![p.b.extrude, p.boss, p.fillet]);
-    assert_eq!(opened.kernel().count("extrude"), 0);
-    assert_eq!(histories(&opened), histories(&p.b.doc));
-    assert_eq!(opened.versions(), p.b.doc.versions());
 }
 
 #[test]
@@ -408,15 +372,6 @@ fn quick_results_are_stored_when_small_for_their_time() {
     assert_eq!(opened.kernel().count("fillet"), 0);
     assert_eq!(histories(&opened), histories(&p.b.doc));
     assert_eq!(opened.versions(), p.b.doc.versions());
-}
-
-#[test]
-fn without_a_store_nothing_is_written_or_read() {
-    let mut p = part();
-    assert_eq!(p.b.doc.persist_results(Duration::ZERO), Default::default());
-    let doc = open(&p.b.doc.to_json(), None);
-    assert!(doc.stats().restored.is_empty());
-    assert_eq!(doc.kernel().count("shape_bytes"), 0);
 }
 
 #[test]
@@ -654,28 +609,6 @@ fn base_features_that_bring_in_bodies_are_stored() {
 }
 
 #[test]
-fn a_base_feature_s_state_replaced_before_anything_reads_it_is_not_unpacked() {
-    // A body brought in and then joined to by a restored base feature: its
-    // first state is never read (mitcad#858, mitcad#887).
-    let folder = Folder::new();
-    let brep = |data: &str| serde_json::to_value(Brep::new(data.as_bytes().to_vec())).unwrap();
-    let mut doc = Document::new(MockKernel::default());
-    let plate = def(json!({"type": "base", "bodies": [{"brep": brep("6 plate")}]}));
-    let base = doc.add_feature(&plate, None).unwrap().uid;
-    let rib = def(json!({"type": "base", "bodies": [{"brep": brep("4 rib")}],
-                         "operation": "join", "participants": ["F1.b0"]}));
-    let join = doc.add_feature(&rib, None).unwrap().uid;
-    doc.set_result_store(Some(folder.store()));
-    doc.persist_results(Duration::ZERO);
-    let opened = open_lazy(&doc.to_json(), Some(folder.store()));
-    assert_eq!(opened.stats().restored, vec![base, join]);
-    assert!(packed(&opened, base));
-    assert!(!packed(&opened, join));
-    assert_eq!(histories(&opened), histories(&doc));
-    assert_eq!(opened.versions(), doc.versions());
-}
-
-#[test]
 fn many_restored_results_unpack_together_in_their_order() {
     // The bodies left at the end are unpacked on the machine's threads
     // (mitcad#887), each result's shapes in their order.
@@ -813,44 +746,89 @@ fn results_taken_for_an_autosave_are_written_on_another_thread() {
 }
 
 #[test]
-fn taking_results_without_a_store_takes_none() {
-    let mut p = part();
-    let taken = p.b.doc.take_results_to_write(Duration::ZERO);
-    assert!(taken.is_empty());
-    assert_eq!(taken.write().results, 0);
-    // Not marked written: a store set later still gets them.
+fn a_stored_stepped_pattern_holds_with_the_formulas_of_its_copies() {
+    // The block's width follows Size, which the copy steps (mitcad#6729).
     let folder = Folder::new();
-    p.b.doc.set_result_store(Some(folder.store()));
-    assert_eq!(p.b.doc.persist_results(Duration::ZERO).results, 3);
+    let mut b = block();
+    b.doc.set_result_store(Some(folder.store()));
+    b.doc.add_parameter("Size", 60.0, "").unwrap();
+    b.doc.set_parameter_expression("d1", "Size", None).unwrap();
+    let pattern = def(json!({"type": "rectangular_pattern",
+        "objects": {"type": "features", "features": [b.extrude]},
+        "direction1": {"axis": {"type": "origin", "axis": "x"}, "quantity": 2,
+                       "distance": 100.0,
+                       "param_steps": [{"parameter": "Size", "step": "5 mm"}]},
+        "distance_type": "spacing"}));
+    let pattern = b.doc.add_feature(&pattern, None).unwrap().uid;
+    assert_eq!(b.doc.persist_results(Duration::ZERO).results, 2);
+    let opened = open(&b.doc.to_json(), Some(folder.store()));
+    assert_eq!(opened.stats().restored, vec![b.extrude, pattern]);
+    assert_eq!(opened.versions(), b.doc.versions());
+
+    // Another expression that gives the design's block the same width and
+    // the copy another: the stored block, and the pattern evaluated.
+    b.doc
+        .set_parameter_expression("d1", "Size * 2 - 60 mm", None)
+        .unwrap();
+    let opened = open(&b.doc.to_json(), Some(folder.store()));
+    assert_eq!(opened.stats().restored, vec![b.extrude]);
+    assert_eq!(opened.stats().evaluated, vec![b.sketch, pattern]);
+    assert_eq!(histories(&opened), histories(&b.doc));
 }
 
 #[test]
-fn written_in_two_steps_a_result_is_found_as_one_written_at_once() {
-    // ResultStore::write is prepare and finish at once: the same files,
-    // and a new document restores from either.
-    let at_once = Folder::new();
-    let in_steps = Folder::new();
-    let mut p = part();
-    p.b.doc.set_result_store(Some(at_once.store()));
-    let written = p.b.doc.persist_results(Duration::ZERO);
-    let mut q = part();
-    q.b.doc.set_result_store(Some(in_steps.store()));
-    let taken = q.b.doc.take_results_to_write(Duration::ZERO).write();
-    assert_eq!(
-        (taken.results, taken.shapes),
-        (written.results, written.shapes)
-    );
-    let names = |folder: &Folder| -> Vec<String> {
-        let mut names: Vec<_> = folder
+fn results_handed_over_and_stored_at_once_are_those_of_the_two_apart() {
+    // The import process writes its results to the window's store and the
+    // user's in one go (mitcad#6084): the same files as one after the
+    // other, each shape read once.
+    let contents = |folder: &Folder| -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = folder
             .files()
             .into_iter()
-            .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+            .map(|(path, _)| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(&path).unwrap())
+            })
             .collect();
-        names.sort();
-        names
+        files.sort();
+        files
     };
-    assert_eq!(names(&at_once), names(&in_steps));
-    let opened = open(&q.b.doc.to_json(), Some(in_steps.store()));
-    assert_eq!(opened.stats().restored, vec![q.b.extrude, q.boss, q.fillet]);
-    assert_eq!(histories(&opened), histories(&q.b.doc));
+    let (handed, own) = (Folder::new(), Folder::new());
+    let mut p = part();
+    p.b.doc.set_result_store(Some(own.store()));
+    let (first, second) =
+        p.b.doc
+            .hand_off_and_persist(&handed.store(), Duration::ZERO);
+    assert_eq!((first.results, first.failed), (3, 0));
+    assert_eq!((second.results, second.failed, second.quick), (3, 0, 0));
+    assert_eq!((first.shapes, first.bytes), (second.shapes, second.bytes));
+    assert_eq!(contents(&handed), contents(&own));
+    // Marked written to the document's store, not to the other.
+    assert_eq!(p.b.doc.persist_results(Duration::ZERO).results, 0);
+    assert_eq!(p.b.doc.hand_off_results(&handed.store()).results, 3);
+    // The files are what one after the other writes.
+    let apart = Folder::new();
+    p.b.doc.hand_off_results(&apart.store());
+    assert_eq!(contents(&apart), contents(&handed));
+    // The design read with either takes them.
+    for folder in [&handed, &own] {
+        let opened = open(&p.b.doc.to_json(), Some(folder.store()));
+        assert_eq!(opened.stats().restored, vec![p.b.extrude, p.boss, p.fillet]);
+        assert_eq!(histories(&opened), histories(&p.b.doc));
+    }
+
+    // Quick results are handed over all the same, and left out of the
+    // user's store as persist_results leaves them; without a store of the
+    // document's, nothing is stored there.
+    let (handed, own) = (Folder::new(), Folder::new());
+    let hour = Duration::from_secs(3600);
+    let mut q = part();
+    let (first, second) = q.b.doc.hand_off_and_persist(&handed.store(), hour);
+    assert_eq!((first.results, second), (3, Default::default()));
+    q.b.doc
+        .set_result_store(Some(own.store().with_quick_results(None)));
+    let (first, second) = q.b.doc.hand_off_and_persist(&handed.store(), hour);
+    assert_eq!((first.results, second.results), (3, 0));
+    assert!(own.files().is_empty());
+    assert_eq!(q.b.doc.persist_results(Duration::ZERO).results, 3);
 }

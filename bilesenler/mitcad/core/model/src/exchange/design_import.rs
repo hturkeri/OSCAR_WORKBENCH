@@ -84,7 +84,8 @@ impl<K: Kernel> Document<K> {
             imported.warnings.splice(0..0, notes);
             return Ok((ImportedFile::Base(imported), wrapper));
         }
-        let (file, wrapper, entries) = self.import_assembly(path, assembly, wrap)?;
+        let part_count = assembly.parts.len();
+        let (file, wrapper, made_parts) = self.import_assembly(path, assembly, wrap)?;
         let ImportedFile::Components {
             components,
             warnings,
@@ -110,10 +111,11 @@ impl<K: Kernel> Document<K> {
             notes.extend(imported.warnings.iter().cloned());
             Some(imported)
         };
-        let parts: Vec<Option<&Imported>> = entries
-            .iter()
-            .map(|entry| components[(*entry)?].feature.as_ref())
-            .collect();
+        // By part, what its component holds.
+        let mut parts: Vec<Option<&Imported>> = vec![None; part_count];
+        for (component, part) in components.iter().zip(made_parts) {
+            parts[part] = component.feature.as_ref();
+        }
         notes.extend(self.add_group_sets(&groups, loose.as_ref(), &parts));
         Ok((
             ImportedFile::Components {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/framework/CommandPanel.cpp app/framework/GlassCard.cpp app/framework/TestDriver.cpp
+# check-all sources: app/framework/TestSync.cpp app/framework/FloatingPanelWindow.cpp app/framework/CommandSession.cpp
 # check-all sources: app/MainWindow.cpp app/view/ViewController.cpp app/commands/ExtrudeCommands.cpp tools/cli
 # check-all sources: tools/ui-scripts/panel-first-field-keys.mitcad-ui tools/ui-scripts/panel-first-field-keys.json
 # check-all sources: tools/ui-scripts/panel-first-field-keys-floated.mitcad-ui
@@ -24,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-panel-first-field-keys.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-panel-first-field-keys.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 "$cli" run "$here/ui-scripts/panel-first-field-keys.json" --save "$work/panel-first-field-keys.mitcad" || exit 1
 ui_start_display
 
@@ -50,7 +51,17 @@ first_field_keys() {
   ui_expect_log 'TestDriver: done' 'the typed digits went to the field, not to the view, and the view keys work after OK'
 }
 
-first_field_keys "Floating" panel-first-field-keys.mitcad-ui --chrome=floating
-first_field_keys "Docked" panel-first-field-keys.mitcad-ui --chrome=docked
-first_field_keys "Docked, the Command panel floated" panel-first-field-keys-floated.mitcad-ui --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  first_field_keys "Floating" panel-first-field-keys.mitcad-ui --chrome=floating
+fi
+if ui_layout_part docked; then
+  first_field_keys "Docked" panel-first-field-keys.mitcad-ui --chrome=docked
+fi
+# The floated panel's window is activated by the app: its log says what the
+# X server did with the keyboard (TestInputTime, mitcad#4381).
+export MITCAD_LOG_X_FOCUS=1
+if ui_layout_part docked; then
+  first_field_keys "Docked, the Command panel floated" panel-first-field-keys-floated.mitcad-ui --chrome=docked
+fi
 ui_finish 'UI first value field keys'

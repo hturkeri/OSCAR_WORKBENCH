@@ -1,9 +1,16 @@
 # The built-in woods' and panels' textures
 
 The texture sets of the library's woods and panels (mitcad#2186,
-`src/appearance/wood_textures.rs`, commands.md "Built-in wood and panel
+`src/appearance/wood_textures.rs`, reference/app-and-agents.md "Built-in wood and panel
 textures"), shipped with MitCad as files and read at run time
 (mitcad#2218).
+
+These procedural sets stay the looks' textures until the design gets the
+look's real texture from the internet (mitcad#4092,
+`src/appearance/online_textures.rs`, reference/linked-designs.md "Library textures"): a
+CC0 set fetched by the application when the look is set and embedded in
+the design, which then shows it instead. Nothing of those sets is shipped
+here.
 
 - **Installed once:** the install rules copy this folder's `*.jpg` to
   `bin/textures` (Windows, `cmake/Packaging.cmake`),
@@ -36,8 +43,9 @@ textures"), shipped with MitCad as files and read at run time
 - **Licence:** MIT, as MitCad (`LICENSE`); the appearances' texture
   `source` says `{"id": "mitcad", "asset": "<id>", "resolution": "1k",
   "license": "MIT"}`.
-- **Size:** 1024 × 1024 pixels each, tileable; 42 files, 4,612,244
-  bytes (4.6 MB) in all. The packages grow by about as much, once: JPEG
+- **Size:** 1024 × 1024 pixels each, tileable; 45 files, 4,902,394
+  bytes (4.9 MB) in all (42 files, 4,612,244 bytes, before the beech of
+  mitcad#7578, which the figures below are of). The packages grow by about as much, once: JPEG
   data does not compress further (mitcad#2251: the 42 images alone in a
   squashfs with the AppImage's zstd and 128 KiB blocks take 4,567,040
   bytes; built into `mitcad` and `mitcad-cli`, as before mitcad#2218,
@@ -58,7 +66,8 @@ textures"), shipped with MitCad as files and read at run time
 
 | Appearance id | Files | One repeat |
 |---|---|---|
-| `wood_birch` | `wood_birch-color.jpg`, `-normal.jpg`, `-roughness.jpg` | 800 mm |
+| `wood_beech` | `wood_beech-color.jpg`, `-normal.jpg`, `-roughness.jpg` | 800 mm |
+| `wood_birch` | `wood_birch-*.jpg` | 800 mm |
 | `wood_cedar` | `wood_cedar-*.jpg` | 800 mm |
 | `wood_cherry` | `wood_cherry-*.jpg` | 800 mm |
 | `wood_douglas_fir` | `wood_douglas_fir-*.jpg` | 800 mm |

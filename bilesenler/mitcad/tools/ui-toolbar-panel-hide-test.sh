@@ -7,8 +7,7 @@
 # check-all sources: tools/ui-scripts/toolbar-panel-hide.mitcad-ui tools/ui-scripts/toolbar-panel-hide-restart.mitcad-ui
 # View › Toolbar Panel (mitcad#2426, GitHub mitcad/Mitcad#571) through the
 # real UI, in the Floating and the Docked layout, each with a fresh profile
-# and two starts of MitCad running the shared input scripts (also run by
-# tools/ui-windows-toolbar-panel-hide-test.ps1):
+# and two starts of MitCad running the shared input scripts:
 #   1. tools/ui-scripts/toolbar-panel-hide.mitcad-ui: Ctrl+F1 hides the
 #      panel (the view's room grows, the way back said once), a rest at the
 #      view's top edge reveals it over the view, a group's menu keeps it, a
@@ -28,7 +27,6 @@ set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/ui-test-lib.sh"
 trap 'ui_cleanup' EXIT
-export MITCAD_TEST_STEP_MS=100
 CONF=$UI_CONFIG/Mitcad/Mitcad.conf
 
 # run layout script name: one start of MitCad in the layout, running
@@ -53,6 +51,7 @@ run() {
 
 ui_start_display
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   # A fresh profile for each layout (the way back is said once per profile).
   mkdir -p "$(dirname "$CONF")"
   : > "$CONF"

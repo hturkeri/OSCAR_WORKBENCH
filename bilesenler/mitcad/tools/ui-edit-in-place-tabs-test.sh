@@ -22,9 +22,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-edit-in-place-tabs.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-edit-in-place-tabs.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 ui_start_display
 
 # run <script> <chrome> <width> <height>: the shared steps on fresh files,

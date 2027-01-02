@@ -21,6 +21,9 @@
 //   `insert_component` with the values as `parameters` and the row they
 //   match as `library.config`.
 
+#include <functional>
+#include <optional>
+
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -52,6 +55,8 @@ struct ComponentEdit {
   // The form query names the occurrence (the form has per-occurrence
   // fields, whose values are the occurrence's).
   bool askOccurrence = false;
+  // Modeled threads changed to this (mitcad#6716); none: as they are.
+  std::optional<bool> modeledThreads;
 };
 
 // Whether a query's answer is a failure, and its message: the runners
@@ -78,6 +83,11 @@ bool take(ComponentEdit& edit, const forms::Form& form, const QJsonObject& comma
 // form's row (insertConfig). True when `config` changed: the form is to be
 // read again.
 bool followRow(ComponentEdit& edit, const forms::Form& form);
+// The constants the design's rules moved (the form's `moves`) taken as the
+// values tried, so that OK sends what the form shows: a command refuses
+// values that no row of a closed table has together (mitcad#6281). A
+// formula stays, and an option without a value of its own.
+void takeMoves(ComponentEdit& edit, const QJsonObject& answer);
 // A binding edited (the form's fx): a formula binds the option, a constant
 // chooses it, empty drops its value (the row's holds).
 void bind(ComponentEdit& edit, const QString& option, const QString& expression);
@@ -88,7 +98,8 @@ QStringList perOccurrenceFields(const forms::Form& form);
 // The commands of what changed, to run as one undo step; empty when
 // nothing did. `set_component_parameters` (`component`, `parameters`: the
 // options whose expression changed, null for those dropped; `config` for
-// another row; `occurrence` when only this one of several changes), then
+// another row; `modeled_threads` when that changed; `occurrence` when only
+// this one of several changes), then
 // `set_occurrence_parameters` (`occurrence`, `parameters`) for the
 // per-occurrence options edited.
 QJsonArray commands(const ComponentEdit& edit);
@@ -135,7 +146,8 @@ int wholeRowsHeight(QList<int> bottoms, int rows, int formHeight, int margin, in
 // shown.
 struct LibraryEdit {
   // insert_component's `library` without `config`: {"id", "rev",
-  // "component"} (and `url`, which the form query leaves out).
+  // "component"} (and `url`, which the form query leaves out), and the
+  // "standard" askForm names the size by.
   QJsonObject library;
   QString config;     // the row chosen on the form; empty: the default
   QJsonObject values; // the values tried, as `configure` takes them
@@ -148,9 +160,32 @@ struct LibraryEdit {
 // read `double` as a parameter's name (mitcad#2778). Without it (the first
 // query, before a form is known) they go as they are.
 QJsonObject libraryFormQuery(const LibraryEdit& edit, const forms::Form* form = nullptr);
+// libraryFormQuery's answer by `query`, its size named by the standard that
+// `standardOf` gives for the row the values come to (mitcad#7833; empty: the
+// row's first): asked again when that is another one than before.
+QJsonObject askForm(LibraryEdit& edit, const forms::Form* form,
+                    const std::function<QJsonObject(const QJsonObject&)>& query,
+                    const std::function<QString(const QString& row)>& standardOf);
 // `configure` (a value, null drops it) and `apply_configuration` (the row,
 // its values: the values tried go). False for any other command.
 bool take(LibraryEdit& edit, const QJsonObject& command);
+// The values the design's rules moved taken as those tried, as for
+// ComponentEdit (mitcad#6281).
+void takeMoves(LibraryEdit& edit, const QJsonObject& answer);
+// The options an edit of the form sets by hand (`set`) and gives back to
+// the row (`reset`: a `configure` of null), mitcad#6920: those a `configure`
+// names, and for another row (`apply_configuration`) the row itself
+// (kRowByName, MountFrames.hpp) and every field whose value it changed.
+struct ByHand {
+  QStringList set;
+  QStringList reset;
+};
+ByHand byHand(const QJsonObject& command, const forms::Form& before, const forms::Form& after);
+// The size a hole chose (`mount_preview`'s `size`) taken as the form's: a
+// closed table's row as the row chosen, and the options that set the size
+// with their new values where they were tried, else (an open table) tried
+// now; the other values stay. True when that changed the edit.
+bool takeSize(LibraryEdit& edit, const forms::Form& form, const QJsonObject& size);
 // insert_component's `parameters`: the values tried as constant expressions
 // of their fields.
 QJsonObject insertParameters(const LibraryEdit& edit, const forms::Form& form);

@@ -64,13 +64,13 @@ fn cube() -> Vec<u8> {
 
 /// The part Sample with a 10 mm cube "Block" in its layer's colour and a
 /// body whose geometry is missing; two occurrences of the part Pin with the
-/// red cylinder of [`mitcad_xt::testfile`], its top green; the selections
+/// red cylinder of [`mitcad_scxt::testfile`], its top green; the selections
 /// "inlet" (the cube's top, the cylinder's top and an unknown object) and
 /// "block" (the cube).
 pub fn sample() -> Vec<u8> {
     let versions = format!("<versions><version><guid>{GUID}</guid></version></versions>");
     let document = DOCUMENT.replace("GUID", GUID);
-    let (cube, pin) = (cube(), mitcad_xt::testfile::cylinder(true));
+    let (cube, pin) = (cube(), mitcad_scxt::testfile::cylinder(true));
     let mut w = ArchiveWriter::new();
     for (name, data) in [
         (crate::document::DOCUMENT, document.as_bytes()),

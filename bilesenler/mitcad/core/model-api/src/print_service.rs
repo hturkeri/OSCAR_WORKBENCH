@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The `print_service_check` query (mitcad#2214, `commands.md`, "Print
+//! The `print_service_check` query (mitcad#2214, `reference/printing.md`, "Print
 //! service check"): which bodies of the design, or of the bodies and
 //! components chosen, a cloud print service may take. A library may say
 //! that its components are not for print services (the manifest's
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::ApiError;
 use super::physical_extent::{ComponentArg, PhysicalExtentOps};
+use super::wing_structures::WingStructuresOps;
 use mitcad_model::features::OccurrencePath;
 use mitcad_model::ids::{BodyUid, OccurrenceUid};
 use mitcad_model::kernel::Kernel;
@@ -102,14 +103,16 @@ pub(super) fn query<K: Kernel>(
         }
     }
     let message = message(printable.len(), not_printable.len(), &parts);
-    Ok(json!({
+    let mut result = json!({
         "printable": printable,
         "not_printable": not_printable,
         "bodies": bodies,
         "parts": parts,
         "components": scope.components,
         "message": message,
-    }))
+    });
+    doc.tell_left_out(&scope.left_out, &mut result);
+    Ok(result)
 }
 
 /// A non-printable part in words: `{"component", "component_name",

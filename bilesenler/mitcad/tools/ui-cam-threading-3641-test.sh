@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/cam/MainWindowCamTurning.cpp core/model/src/cam/threading.rs core/model/src/cam/mod.rs
-# check-all sources: core/model/src/document/cam/turning.rs core/model/src/document/cam.rs
-# check-all sources: core/model-api/src/threads.rs core/model-api/src/cam.rs tools/cli
+# check-all sources: app/cam/MainWindowCamTurning.cpp core/model-cam/src/cam/threading.rs core/model/src/cam/mod.rs
+# check-all sources: core/model-cam/src/document/cam/turning.rs core/model-cam/src/document/cam.rs
+# check-all sources: core/model/src/document/threads.rs core/model-api/src/threads.rs core/model-api/src/cam.rs tools/cli
 # check-all sources: tools/ui-scripts/cam-threading-3641.mitcad-ui tools/ui-scripts/cam-threading-3641.json
 # Insert Tip Radius on Turn Threading (mitcad#3641, GitHub
 # mitcad/Mitcad#1253, app/COMMANDS.md "Turn Threading from the thread table
@@ -23,9 +23,8 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-threading-3641.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-threading-3641.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-threading-3641.mitcad-ui
 ui_start_display
 
@@ -60,6 +59,11 @@ tip_radius() {
   fi
 }
 
-tip_radius "Floating" --chrome=floating
-tip_radius "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  tip_radius "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  tip_radius "Docked" --chrome=docked
+fi
 ui_finish "UI CAM threading: Insert Tip Radius in Threading's panel"

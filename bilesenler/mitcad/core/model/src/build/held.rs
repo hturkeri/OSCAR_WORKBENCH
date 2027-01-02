@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Drags leave BUILD's parts where they were placed (mitcad#2088;
-//! `commands.md`, "BUILD: drags and travel limits"). The joint BUILD places
+//! `reference/build.md`, "BUILD: drags and travel limits"). The joint BUILD places
 //! a part with keeps its driven values (its Offset, From and Rotate) under
 //! a drag: they change only through Placement (`build_edit`). So a frame
 //! stays put when something on it is dragged, and a drag of one of its
@@ -35,18 +35,12 @@ pub(crate) fn slides_on_mate(state: &DocState, component: ComponentUid) -> bool 
     if !matches!(joint.kind, JointKind::Slider | JointKind::Cylindrical) {
         return false;
     }
-    let row = record
-        .part
-        .and_then(|p| state.entry(p))
-        .and_then(|e| match &e.def {
-            FeatureDef::DerivedPart(d) => d.config.as_deref(),
-            _ => None,
-        });
+    let row = record.part.and_then(|p| state.part_row(p));
     record
         .source
         .and_then(|id| state.library_sources.get(id))
         .and_then(|s| s.build.as_ref())
-        .and_then(|b| BuildMeta::read_row(b, row).ok())
+        .and_then(|b| BuildMeta::read_row(b, row.as_deref()).ok())
         .and_then(|meta| meta.linear)
         .is_some_and(|linear| linear.mate.is_some())
 }

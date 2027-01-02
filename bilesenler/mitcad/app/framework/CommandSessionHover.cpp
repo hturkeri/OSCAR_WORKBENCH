@@ -5,8 +5,10 @@
 // under the mouse for a command that previews a click there (mitcad#417),
 // and the point of a chosen plane under the mouse anywhere in the view
 // (mitcad#1196), and a left drag the command takes on a plane of its own
-// with the lines it draws over the view meanwhile (mitcad#3997). The rest
-// of the session is in CommandSession.cpp.
+// with the lines it draws over the view meanwhile (mitcad#3997), and a drag
+// over the items under the pointer (mitcad#4145), which may pick more kinds
+// than the active input while it is held (mitcad#4413). The rest of the
+// session is in CommandSession.cpp.
 #include <exception>
 #include <optional>
 #include <utility>
@@ -15,6 +17,7 @@
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QtLogging>
 
 #include <BRep_Builder.hxx>
@@ -24,6 +27,7 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include "../mcp/LogNames.hpp"
 #include "CommandSession.hpp"
 #include "Json.hpp"
 #include "ManipulatorOverlay.hpp"
@@ -39,8 +43,12 @@ constexpr qint64 kSlowChainsMs = 1000;
 // own preview is computed (CommandDef::lightPreview, mitcad#1713).
 constexpr int kPointerRestMs = 350;
 // The pointer has rested this long: the light preview of a command whose
-// light preview is of the pointer alone (CommandDef::lightPreviewLive).
+// light preview is of the pointer alone, while it is not live
+// (CommandDef::lightPreviewLive).
 constexpr int kLightRestMs = 300;
+// A live one that finds the model taken, or calls that wait for it, asks
+// again this soon.
+constexpr int kLightAgainMs = 15;
 
 } // namespace
 
@@ -49,7 +57,19 @@ void CommandSession::hovered(const SelectionItem& item) {
     return;
   }
   m_hovered = item;
-  updateHoverChain();
+  // The chain and the command's own markers read the model: a hover queued
+  // as a job began waits for it, the last one only (mitcad#6114).
+  const bool held = m_host.modelHeld();
+  if (held && !m_hoverWaits) {
+    m_hoverWaits = true;
+    m_host.whenIdle(this, [this] {
+      m_hoverWaits = false;
+      hovered(m_hovered);
+    });
+  }
+  if (!held || !item.isValid()) {
+    updateHoverChain(); // off the bodies it only takes the chain away
+  }
   // Another item under the pointer, or none: the provisional marker of the
   // one before goes; the next move over this one asks for its own
   // (hoverMoved, with where the pointer is on it).
@@ -58,7 +78,7 @@ void CommandSession::hovered(const SelectionItem& item) {
   }
   // What the command shows for the hover (mitcad#375: BUILD's junctions
   // of the profile under the mouse): its markers again.
-  if (m_def.hover && m_def.hover(item, m_state, m_host)) {
+  if (!held && m_def.hover && m_def.hover(item, m_state, m_host)) {
     updateManipulators();
   }
   // Off the bodies: no point under the mouse for hoverPreview.
@@ -69,6 +89,36 @@ void CommandSession::hovered(const SelectionItem& item) {
 
 void CommandSession::hoverMoved(const SelectionItem& item) {
   updateHoverMarker(item);
+  // What is there may depend on where on it the pointer is (mitcad#7845: an
+  // end's treatment near that end).
+  if (const InputDef* input = activeInput(); !m_done && input != nullptr && input->wholeThings && item.isValid()) {
+    m_hovered = item;
+    showWholeThing(*input, item);
+  }
+  // A live light preview ends where the pointer stopped: the last item
+  // under it once the model is idle, as pointerMoved does (mitcad#1952: the
+  // route under way is of a place the pointer has left).
+  if (!m_done && !m_commitRequested && m_def.hoverPreview && m_def.lightPreviewLive && m_host.modelBusy()) {
+    m_hoverLater = item;
+    if (!m_hoverLaterWaits) {
+      m_hoverLaterWaits = true;
+      m_host.whenIdle(this, [this] {
+        m_hoverLaterWaits = false;
+        if (m_done) {
+          return;
+        }
+        hoverMoved(m_hoverLater);
+        // The view picks nothing while a job runs and forgets what it had
+        // detected as one starts, so no item here may only mean that: the
+        // view picks again where the pointer rests, which sends no move
+        // (mitcad#6235: no route to the item under it).
+        if (!m_hoverLater.isValid() && !m_commitRequested && m_pointer) {
+          m_host.viewer().pickHoverAgain(*m_pointer);
+        }
+      });
+    }
+    return;
+  }
   // A move while the model computes or the view turns is left out: the
   // next one comes soon enough.
   // Nor once OK waits for the model (resumePendingCommit): the item ends
@@ -93,6 +143,20 @@ void CommandSession::updateHoverMarker(const SelectionItem& item) {
   if (over && (m_host.modelBusy() || m_host.viewer().isNavigating())) {
     return; // the next move asks again (the input and the command may query the model)
   }
+  if (!over) {
+    m_hoverAskedItem = SelectionItem();
+    m_hoverAskedInput.clear();
+  } else if (m_def.hoverMarkerByItem) {
+    // A marker of the item alone (mitcad#4350): one question per item the
+    // pointer comes onto, none at the moves over it. A click that picked
+    // it cleared its marker (picked), which stays gone while the pointer
+    // stays on it.
+    if (item == m_hoverAskedItem && m_active == m_hoverAskedInput) {
+      return;
+    }
+    m_hoverAskedItem = item;
+    m_hoverAskedInput = m_active;
+  }
   std::optional<PreviewMarker> marker;
   if (over && acceptsNow(input, item) && referable(item).has_value()) {
     try {
@@ -109,7 +173,8 @@ void CommandSession::updateHoverMarker(const SelectionItem& item) {
     return;
   }
   if (marker && m_hoverMarker && marker->input == m_hoverMarker->input && marker->label == m_hoverMarker->label &&
-      marker->point.IsEqual(m_hoverMarker->point, 1e-9) && item == m_hoverMarkerItem) {
+      marker->refused == m_hoverMarker->refused && marker->point.IsEqual(m_hoverMarker->point, 1e-9) &&
+      item == m_hoverMarkerItem) {
     return; // the same end: nothing to draw again
   }
   m_hoverMarker = marker;
@@ -131,6 +196,7 @@ void CommandSession::pointerMoved(std::optional<QPointF> position) {
     return;
   }
   m_pointer = position;
+  m_hoverAskedAtRest = false;
   if (m_host.viewer().isNavigating() || m_commitRequested) {
     return; // the next move comes soon enough; after OK, none is wanted
   }
@@ -178,7 +244,7 @@ void CommandSession::updateViewZones() {
 // mitcad#3997): the view holds a left press the command takes, and passes
 // its moves and its release here instead of selecting.
 void CommandSession::hookPlaneDrag() {
-  if (!m_def.dragPlane || !m_def.planeDragged) {
+  if ((!m_def.dragPlane || !m_def.planeDragged) && !m_def.itemDragged) {
     return;
   }
   OcctViewer& viewer = m_host.viewer();
@@ -194,9 +260,13 @@ void CommandSession::hookPlaneDrag() {
 bool CommandSession::planeDragPressed(const QPointF& position) {
   m_planeDragFrom.reset();
   m_planeDragPlane.reset();
+  m_itemDragHeld = false;
   if (m_done || m_suspended || m_cancelRequested || m_committing || m_commitRequested ||
       (m_presenter && !m_presenter->inputEnabled(m_active))) {
     return false;
+  }
+  if (m_def.itemDragged && !m_def.dragPlane) {
+    return itemDragPressed(position);
   }
   const std::optional<gp_Ax3> plane = m_def.dragPlane(m_state);
   if (!plane) {
@@ -212,6 +282,10 @@ bool CommandSession::planeDragPressed(const QPointF& position) {
 }
 
 void CommandSession::planeDragMoved(const QPointF& position) {
+  if (m_itemDragHeld) {
+    itemDragMoved(position);
+    return;
+  }
   if (m_done || !m_planeDragFrom || !m_planeDragPlane) {
     return;
   }
@@ -223,6 +297,13 @@ void CommandSession::planeDragMoved(const QPointF& position) {
 }
 
 void CommandSession::planeDragReleased(const QPointF& position) {
+  if (m_itemDragHeld) {
+    m_itemDragHeld = false;
+    const SelectionItem under = itemUnder(position);
+    narrowItemDrag();
+    finishItemDrag(under);
+    return;
+  }
   if (!m_planeDragFrom || !m_planeDragPlane) {
     return;
   }
@@ -260,7 +341,107 @@ void CommandSession::finishPlaneDrag(const gp_Pnt& from, const gp_Pnt& to) {
   inputsChanged();
 }
 
+// A drag over the items under the pointer (CommandDef::itemDragged,
+// mitcad#4145): the same hook of the view as a drag on the command's plane.
+SelectionItem CommandSession::itemUnder(const QPointF& position) {
+  return m_host.viewer().itemAt(position).value_or(SelectionItem());
+}
+
+bool CommandSession::itemDragPressed(const QPointF& position) {
+  m_itemDragKindsAsked = false;
+  if (!m_def.itemDragged(itemUnder(position), PlaneDragPhase::Pressed, m_state, m_host)) {
+    return false;
+  }
+  m_itemDragHeld = true;
+  return true;
+}
+
+// The view also picks the kinds the drag asks for (CommandDef::itemDragKinds,
+// mitcad#4413) from its first move on: a press and release without a move
+// stays the click it was, picked as the input picks.
+void CommandSession::widenItemDrag() {
+  if (m_itemDragKindsAsked) {
+    return;
+  }
+  m_itemDragKindsAsked = true;
+  const InputDef* input = activeInput();
+  if (!m_def.itemDragKinds || input == nullptr || input->type != InputDef::Type::Selection) {
+    return;
+  }
+  const SelectFilter extra = m_def.itemDragKinds(m_state);
+  if (!extra) {
+    return;
+  }
+  const SelectFilter own = activeKinds(input);
+  m_host.viewer().setPickFilter(own | extra, [this, input, own, extra](const SelectionItem& item) {
+    if (own.testFlag(item.kind) && acceptsNow(input, item) && isReferable(item)) {
+      return true;
+    }
+    return extra.testFlag(item.kind) && isReferable(item) &&
+           (!m_def.itemDragTakes || m_def.itemDragTakes(item, m_state));
+  });
+  m_itemDragWidened = true;
+}
+
+void CommandSession::narrowItemDrag() {
+  m_itemDragKindsAsked = false;
+  if (!m_itemDragWidened) {
+    return;
+  }
+  m_itemDragWidened = false;
+  if (const InputDef* input = activeInput(); input != nullptr && !m_done) {
+    applyPickFilter(input);
+  }
+}
+
+void CommandSession::itemDragMoved(const QPointF& position) {
+  if (m_done) {
+    return;
+  }
+  widenItemDrag();
+  // No model question here: the command changes its state from the item
+  // under the pointer, the preview follows (throttled) and the markers are
+  // drawn again where the model is free for them.
+  if (!m_def.itemDragged(itemUnder(position), PlaneDragPhase::Moved, m_state, m_host)) {
+    return;
+  }
+  if (!m_host.modelBusy()) {
+    updateManipulators();
+  }
+  pointerPreview();
+}
+
+void CommandSession::finishItemDrag(const SelectionItem& under) {
+  if (m_done) {
+    return;
+  }
+  if (m_host.modelBusy()) {
+    inputAction([this, under] { finishItemDrag(under); });
+    return;
+  }
+  ++m_generation;
+  if (!m_def.itemDragged(under, PlaneDragPhase::Finished, m_state, m_host)) {
+    updateManipulators();
+    return;
+  }
+  qDebug().noquote() << QStringLiteral("%1: the drag over the view taken").arg(m_def.name);
+  if (m_presenter) {
+    m_presenter->refresh(m_state);
+  }
+  updateHighlights();
+  inputsChanged();
+}
+
 void CommandSession::planeDragCancelled() {
+  if (m_itemDragHeld) {
+    m_itemDragHeld = false;
+    narrowItemDrag();
+    if (!m_done) {
+      m_def.itemDragged(SelectionItem(), PlaneDragPhase::Cancelled, m_state, m_host);
+      updateManipulators();
+    }
+    return;
+  }
   const bool held = m_planeDragFrom.has_value();
   const gp_Pnt from = m_planeDragFrom.value_or(gp_Pnt());
   m_planeDragFrom.reset();
@@ -282,23 +463,28 @@ void CommandSession::pointerPreview() {
   }
   if (m_def.lightPreviewLive) {
     // Of the pointer alone (owner 14.11.2026): the feature's preview stays;
-    // what costs nothing now, the route at once when live, else once the
-    // pointer rests (each move starts the wait again).
+    // what costs nothing now, the light preview at once when live, else once
+    // the pointer rests (each move starts the wait again). Calls that wait
+    // for the model (a click) come before it.
     if (m_def.lightPreviewMoved) {
       m_def.lightPreviewMoved(m_state, m_host);
     }
     m_lightRestTimer.stop();
-    if (m_def.lightPreviewLive(m_state, m_host) && !m_host.modelBusy() && !m_asyncPending) {
-      runLightPreview();
-    } else {
+    if (!m_def.lightPreviewLive(m_state, m_host)) {
       m_lightRestTimer.start(kLightRestMs);
       updateManipulators();
+    } else if (m_host.modelBusy() || m_asyncPending || m_host.idleCallsWaiting()) {
+      m_lightRestTimer.start(kLightAgainMs);
+      updateManipulators();
+    } else {
+      runLightPreview();
     }
     return;
   }
   // The feature's own preview once the pointer rests: each move starts
   // the wait again.
   m_refineTimer.stop();
+  m_previewPauses = false;
   m_previewTimer.start(kPointerRestMs);
   if (m_host.modelBusy() || m_asyncPending) {
     return; // the next move, or the rest, shows it
@@ -312,6 +498,15 @@ void CommandSession::pointerPreview() {
   runLightPreview();
 }
 
+void CommandSession::askHoverAtRest() {
+  if (m_hoverAskedAtRest || !m_pointer || !m_def.hoverPreview || !m_def.cursorPlane ||
+      !m_def.cursorPlane(m_state)) {
+    return; // asked since the last move, or the command knows the item
+  }
+  m_hoverAskedAtRest = true;
+  m_host.viewer().pickHoverAgain(*m_pointer);
+}
+
 void CommandSession::runLightPreview() {
   const Built built = m_def.lightPreview(m_state, m_host);
   bool ok = false;
@@ -321,6 +516,19 @@ void CommandSession::runLightPreview() {
                                                           {QStringLiteral("uid"), m_editUid},
                                                           {QStringLiteral("def"), built.def}}
                                             : addFeatureCommand(built);
+    if (m_def.lightPreviewLive && m_host.asynchronousPreviews()) {
+      // It follows the pointer (mitcad#1952): computed beside the view,
+      // which goes on; what is drawn stays until its answer.
+      m_lightPending = true;
+      if (m_host.modelPreviewAsync(compactJson(command), m_def.name, this,
+                                   [this](const CommandHost::AsyncResult& result) { lightPreviewDone(result); })) {
+        updateManipulators();
+        return;
+      }
+      m_lightPending = false;
+      m_lightRestTimer.start(kLightAgainMs); // the model was taken meanwhile
+      return;
+    }
     try {
       m_host.modelPreview(compactJson(command), m_def.name);
       ok = true;
@@ -341,6 +549,36 @@ void CommandSession::runLightPreview() {
   updateManipulators();
 }
 
+void CommandSession::lightPreviewDone(const CommandHost::AsyncResult& result) {
+  m_lightPending = false;
+  if (m_done) {
+    return;
+  }
+  // Dropped for something newer (dropLightPreview), or OK or Cancel came:
+  // what is drawn stays as it is.
+  const bool wanted = !result.cancelled && !m_cancelRequested && !m_committing && !m_commitRequested && !m_suspended;
+  if (wanted && m_def.lightPreviewShown) {
+    m_def.lightPreviewShown(result.succeeded(), result.error, m_state, m_host);
+  }
+  if (result.succeeded()) {
+    try {
+      m_host.clearModelPreview(); // the command has read it
+    } catch (const std::exception&) {
+      // Nothing was held then.
+    }
+  }
+  if (wanted) {
+    updateManipulators();
+  }
+}
+
+void CommandSession::dropLightPreview() {
+  m_lightRestTimer.stop();
+  if (m_lightPending) {
+    m_host.cancelModelJob(); // its completion comes to lightPreviewDone
+  }
+}
+
 // The view reports a click twice, here and by `picked` after it, both with
 // the click's number; each is queued, and either may wait for the model
 // (mitcad#1713: a click while the pointer's preview computed was taken by
@@ -352,6 +590,9 @@ void CommandSession::clickedAt(const QPointF& position, Qt::KeyboardModifiers mo
   if (m_done || !m_def.cursorPlane || !m_def.cursorPlaneClicked) {
     return;
   }
+  if (commitCameBefore(click)) {
+    return; // OK was pressed first (mitcad#7012)
+  }
   if (m_host.modelBusy()) {
     inputAction([this, position, modifiers, click, items] { clickedAt(position, modifiers, click, items); });
     return;
@@ -359,11 +600,30 @@ void CommandSession::clickedAt(const QPointF& position, Qt::KeyboardModifiers mo
   if (click != 0 && click == m_clickTaken) {
     return; // its pick took it
   }
+  ++m_takingInputs;
+  const auto taken = qScopeGuard([this] { inputTaken(); });
+  const InputDef* input = activeInput();
+  // What the pick input takes under the click is its pick, also when the
+  // click itself picked nothing (the view's detection is cleared while the
+  // preview under a resting pointer is computed). Asked before the plane:
+  // the frame that takes the click reports it before the hover it cleared,
+  // so that the command may still know the item under the pointer and have
+  // no plane, and `picked`, with nothing picked, refused the item as if the
+  // input did not take it (mitcad#6235: Flex's second node lost with
+  // "select Route").
+  if (input != nullptr && items.isEmpty()) {
+    if (const std::optional<SelectionItem> item = m_host.viewer().itemAtKeys(position, modifiers);
+        item && item->at && acceptsNow(input, *item)) {
+      qDebug().noquote() << QStringLiteral("%1: the click on %2 is its pick").arg(m_def.name, item->logDescription());
+      m_clickTaken = click;
+      picked(Selection{*item}, modifiers, false);
+      return;
+    }
+  }
   const std::optional<gp_Ax3> plane = m_def.cursorPlane(m_state);
   if (!plane) {
     return; // the pick input takes the click as usual
   }
-  const InputDef* input = activeInput();
   // A command whose plane is only for clicks off the model (Flex's free
   // nodes, mitcad#1713): what the click itself picked, if the input takes
   // it, is the click's, which `picked` takes (the hover that would have
@@ -374,18 +634,6 @@ void CommandSession::clickedAt(const QPointF& position, Qt::KeyboardModifiers mo
         qDebug().noquote() << QStringLiteral("%1: the click picked %2").arg(m_def.name, item.logDescription());
         return;
       }
-    }
-  }
-  // What the pick input takes under the click is its pick, also when the
-  // click itself picked nothing (the view's detection is cleared while the
-  // preview under a resting pointer is computed).
-  if (input != nullptr && items.isEmpty()) {
-    if (const std::optional<SelectionItem> item = m_host.viewer().itemAt(position);
-        item && item->at && acceptsNow(input, *item)) {
-      qDebug().noquote() << QStringLiteral("%1: the click on %2 is its pick").arg(m_def.name, item->logDescription());
-      m_clickTaken = click;
-      picked(Selection{*item}, modifiers, false);
-      return;
     }
   }
   const std::optional<gp_Pnt> point = m_host.viewer().planePoint(position, *plane);
@@ -406,7 +654,7 @@ void CommandSession::clickedAt(const QPointF& position, Qt::KeyboardModifiers mo
   // Shift + click: the point and OK in one, as on a pick input that places
   // (InputDef::shiftClickApplies, mitcad#451). Not where Shift is the live
   // light preview's (CommandDef::lightPreviewLive, Flex: owner 14.11.2026).
-  if (modifiers.testFlag(Qt::ShiftModifier) && !modifiers.testFlag(Qt::ControlModifier) && !m_done &&
+  if (wholePickSelectionKeys(modifiers).testFlag(Qt::ShiftModifier) && !modifiers.testFlag(Qt::ControlModifier) && !m_done &&
       !m_def.lightPreviewLive) {
     qDebug().noquote() << QStringLiteral("%1: Shift+click on the plane places at once").arg(m_def.name);
     commit();
@@ -461,7 +709,7 @@ QStringList CommandSession::hoverChain(const SelectionItem& item) {
       qWarning().noquote() << QStringLiteral("Tangent chains of %1 (%2) failed after %3 ms: %4")
                                   .arg(item.owner, what)
                                   .arg(timer.elapsed())
-                                  .arg(QString::fromUtf8(error.what()));
+                                  .arg(logname::text(QString::fromUtf8(error.what())));
       chains.clear();
     }
     known = m_chains.insert(key, chains);
@@ -475,6 +723,10 @@ void CommandSession::updateHoverChain() {
   }
   const InputDef* input = activeInput();
   const SelectionItem& item = m_hovered;
+  if (input != nullptr && input->wholeThings) {
+    showWholeThing(*input, item); // mitcad#7845
+    return;
+  }
   // A free edge with Whole Opening on (mitcad#1955): the hover shows the
   // whole opening a click takes, the edge under the pointer the view's own.
   if (input != nullptr && isFreeEdge(item) && input->takesWholeOpenings(m_state)) {
@@ -483,7 +735,7 @@ void CommandSession::updateHoverChain() {
     if (key != m_chainKey) {
       m_chainKey = key;
       m_chainShape = m_host.itemShape(whole);
-      m_host.viewer().setHoverChain(m_chainShape);
+      m_host.viewer().setHoverChain(m_chainShape, item);
     }
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
     if (!m_chainShape.IsNull()) {
@@ -525,7 +777,7 @@ void CommandSession::updateHoverChain() {
       }
       m_chainShape = compound;
     }
-    m_host.viewer().setHoverChain(m_chainShape);
+    m_host.viewer().setHoverChain(m_chainShape, item);
   }
   // For UI tests: how many edges or faces the hover shows.
   const QString line =

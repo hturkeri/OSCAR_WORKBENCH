@@ -12,9 +12,13 @@
 #include <QJsonParseError>
 #include <QJsonValue>
 #include <QMetaType>
+#include <QSet>
 #include <QSettings>
 #include <QVariant>
 #include <QtLogging>
+
+#include "../mcp/LogNames.hpp"
+#include "Unfinished.hpp"
 
 namespace mitcad {
 namespace {
@@ -28,6 +32,20 @@ int s_loadCount = 0;
 QString shownPath(const QString& place) { return QStringList(place.split(QLatin1Char('/'))).join(QStringLiteral(" › ")); }
 
 bool parseEntries(const QJsonValue& value, std::vector<LayoutEntry>* entries, const QString& where, QString* error);
+
+// An entry's `space` (mitcad#6208): "model", "sheet" or none.
+bool parseSpace(const QJsonObject& object, LayoutEntry* entry, const QString& where, QString* error) {
+  const QJsonValue value = object.value(QStringLiteral("space"));
+  if (value.isUndefined()) {
+    return true;
+  }
+  entry->space = value.toString();
+  if (entry->space != LayoutEntry::kModelSpace && entry->space != LayoutEntry::kSheetSpace) {
+    *error = QStringLiteral("the space of %1 in %2 is neither model nor sheet").arg(entry->id, where);
+    return false;
+  }
+  return true;
+}
 
 bool parseEntry(const QJsonValue& value, LayoutEntry* entry, const QString& where, QString* error) {
   if (value.isString()) {
@@ -52,7 +70,8 @@ bool parseEntry(const QJsonValue& value, LayoutEntry* entry, const QString& wher
     }
     *entry = LayoutEntry::command(id, object.value(QStringLiteral("button")).toBool());
     entry->repeat = object.value(QStringLiteral("repeat")).toBool();
-    return true;
+    entry->during = object.value(QStringLiteral("while")).toString();
+    return parseSpace(object, entry, where, error);
   }
   if (object.contains(QStringLiteral("submenu"))) {
     entry->kind = LayoutEntry::Kind::Submenu;
@@ -62,7 +81,8 @@ bool parseEntry(const QJsonValue& value, LayoutEntry* entry, const QString& wher
       *error = QStringLiteral("a submenu without a key in %1").arg(where);
       return false;
     }
-    return parseEntries(object.value(QStringLiteral("entries")), &entry->entries, where + QLatin1Char('/') + entry->id,
+    return parseSpace(object, entry, where, error) &&
+           parseEntries(object.value(QStringLiteral("entries")), &entry->entries, where + QLatin1Char('/') + entry->id,
                         error);
   }
   if (object.contains(QStringLiteral("extra"))) {
@@ -72,7 +92,7 @@ bool parseEntry(const QJsonValue& value, LayoutEntry* entry, const QString& wher
       *error = QStringLiteral("an extra without a key in %1").arg(where);
       return false;
     }
-    return true;
+    return parseSpace(object, entry, where, error);
   }
   *error = QStringLiteral("an entry of %1 is no command, submenu or extra").arg(where);
   return false;
@@ -104,11 +124,17 @@ QJsonArray entriesJson(const std::vector<LayoutEntry>& entries) {
 }
 
 QJsonValue entryJson(const LayoutEntry& entry) {
+  const auto withSpace = [&entry](QJsonObject object) {
+    if (!entry.space.isEmpty()) {
+      object.insert(QStringLiteral("space"), entry.space);
+    }
+    return object;
+  };
   switch (entry.kind) {
   case LayoutEntry::Kind::Separator:
     return kSeparator;
   case LayoutEntry::Kind::Command: {
-    if (!entry.button && !entry.repeat) {
+    if (!entry.button && !entry.repeat && entry.during.isEmpty() && entry.space.isEmpty()) {
       return entry.id;
     }
     QJsonObject object{{QStringLiteral("command"), entry.id}};
@@ -118,17 +144,20 @@ QJsonValue entryJson(const LayoutEntry& entry) {
     if (entry.repeat) {
       object.insert(QStringLiteral("repeat"), true);
     }
-    return object;
+    if (!entry.during.isEmpty()) {
+      object.insert(QStringLiteral("while"), entry.during);
+    }
+    return withSpace(object);
   }
   case LayoutEntry::Kind::Extra:
-    return QJsonObject{{QStringLiteral("extra"), entry.id}};
+    return withSpace(QJsonObject{{QStringLiteral("extra"), entry.id}});
   case LayoutEntry::Kind::Submenu: {
     QJsonObject object{{QStringLiteral("submenu"), entry.id}};
     if (!entry.icon.isEmpty()) {
       object.insert(QStringLiteral("icon"), entry.icon);
     }
     object.insert(QStringLiteral("entries"), entriesJson(entry.entries));
-    return object;
+    return withSpace(object);
   }
   }
   return QJsonValue();
@@ -156,6 +185,12 @@ QString renamedTabPlace(const QString& place) {
   }
   if (place.startsWith(oldKey + QLatin1Char('/'))) {
     return newKey + place.mid(oldKey.size());
+  }
+  // The Simulate tab became the Simulate workspace's tabs, one per study
+  // type (mitcad#5712): a place of its groups is the Static tab's.
+  static const QString simulate = QStringLiteral("SIMULATE/");
+  if (place.startsWith(simulate)) {
+    return QStringLiteral("SIMULATE_STATIC/") + place.mid(simulate.size());
   }
   return place;
 }
@@ -202,6 +237,20 @@ void collectPlacesOf(const std::vector<LayoutEntry>& entries, const QString& pla
   }
 }
 
+// The same for every command at once: `place` added to each one's list.
+void collectPlacesOfAll(const std::vector<LayoutEntry>& entries, const QString& place, bool repeats,
+                        QHash<QString, QStringList>* places) {
+  QSet<QString> here;
+  for (const LayoutEntry& entry : entries) {
+    if (entry.kind == LayoutEntry::Kind::Command && entry.repeat == repeats && !here.contains(entry.id)) {
+      here.insert(entry.id);
+      (*places)[entry.id].append(place);
+    } else if (entry.kind == LayoutEntry::Kind::Submenu) {
+      collectPlacesOfAll(entry.entries, place + QLatin1Char('/') + entry.id, repeats, places);
+    }
+  }
+}
+
 // Whether the entries hold the command; `repeats`: also as a repeat.
 bool containsCommand(const std::vector<LayoutEntry>& entries, const QString& id, bool repeats) {
   for (const LayoutEntry& entry : entries) {
@@ -211,6 +260,21 @@ bool containsCommand(const std::vector<LayoutEntry>& entries, const QString& id,
     }
   }
   return false;
+}
+
+// The commands of the entries that have no home yet, at home in `place`;
+// `repeats`: also those that are only a repeat there.
+void collectHomes(const std::vector<LayoutEntry>& entries, const LayoutPlace& place, bool repeats,
+                  QHash<QString, LayoutPlace>* homes) {
+  for (const LayoutEntry& entry : entries) {
+    if (entry.kind == LayoutEntry::Kind::Command && (repeats || !entry.repeat)) {
+      if (!homes->contains(entry.id)) {
+        homes->insert(entry.id, place);
+      }
+    } else if (entry.kind == LayoutEntry::Kind::Submenu) {
+      collectHomes(entry.entries, place, repeats, homes);
+    }
+  }
 }
 
 void collectCommands(const std::vector<LayoutEntry>& entries, QStringList* ids) {
@@ -264,6 +328,65 @@ std::vector<LayoutEntry> resolvedEntries(const std::vector<LayoutEntry>& entries
   return kept;
 }
 
+// The entries shown in a drawing's `space` (mitcad#6208): those of the
+// other space left out, a submenu with its entries.
+std::vector<LayoutEntry> entriesOfSpace(const std::vector<LayoutEntry>& entries, const QString& space) {
+  std::vector<LayoutEntry> kept;
+  for (const LayoutEntry& entry : entries) {
+    if (!entry.space.isEmpty() && entry.space != space) {
+      continue;
+    }
+    kept.push_back(entry);
+    if (entry.kind == LayoutEntry::Kind::Submenu) {
+      kept.back().entries = entriesOfSpace(entry.entries, space);
+    }
+  }
+  return kept;
+}
+
+// Whether the entries show anything: more than separators.
+bool showsAnything(const std::vector<LayoutEntry>& entries) {
+  return std::any_of(entries.begin(), entries.end(),
+                     [](const LayoutEntry& entry) { return entry.kind != LayoutEntry::Kind::Separator; });
+}
+
+// The entries without the commands `ids`, and without a submenu that has
+// nothing else (mitcad#7161).
+std::vector<LayoutEntry> entriesWithout(const std::vector<LayoutEntry>& entries, const QStringList& ids) {
+  std::vector<LayoutEntry> kept;
+  for (const LayoutEntry& entry : entries) {
+    if (entry.kind == LayoutEntry::Kind::Command && ids.contains(entry.id)) {
+      continue;
+    }
+    LayoutEntry one = entry;
+    if (entry.kind == LayoutEntry::Kind::Submenu) {
+      one.entries = entriesWithout(entry.entries, ids);
+      if (showsAnything(entry.entries) && !showsAnything(one.entries)) {
+        continue;
+      }
+    }
+    kept.push_back(std::move(one));
+  }
+  return kept;
+}
+
+// The space of the command's entry among `entries` (its own, else its
+// submenu's `around`); false when they do not hold it as `repeats` says.
+bool findSpace(const std::vector<LayoutEntry>& entries, const QString& id, bool repeats, const QString& around,
+               QString* space) {
+  for (const LayoutEntry& entry : entries) {
+    const QString here = entry.space.isEmpty() ? around : entry.space;
+    if (entry.kind == LayoutEntry::Kind::Command && entry.id == id && (repeats || !entry.repeat)) {
+      *space = here;
+      return true;
+    }
+    if (entry.kind == LayoutEntry::Kind::Submenu && findSpace(entry.entries, id, repeats, here, space)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 int commandIndex(const std::vector<LayoutEntry>& entries, const QString& id) {
   for (std::size_t i = 0; i < entries.size(); ++i) {
     if (entries[i].kind == LayoutEntry::Kind::Command && entries[i].id == id) {
@@ -290,6 +413,9 @@ QString opName(LayoutChange::Op op) {
 }
 
 } // namespace
+
+const QString LayoutEntry::kModelSpace = QStringLiteral("model");
+const QString LayoutEntry::kSheetSpace = QStringLiteral("sheet");
 
 LayoutEntry LayoutEntry::command(const QString& id, bool button) {
   LayoutEntry entry;
@@ -335,6 +461,7 @@ CommandLayout CommandLayout::fromJson(const QJsonObject& json, QString* error) {
         problem = QStringLiteral("a group of %1 without a key").arg(tab.key);
         return fail();
       }
+      group.keep = groupObject.value(QStringLiteral("keep")).toBool();
       if (!parseEntries(groupObject.value(QStringLiteral("entries")), &group.entries,
                         tab.key + QLatin1Char('/') + group.key, &problem)) {
         return fail();
@@ -368,8 +495,12 @@ QJsonObject CommandLayout::toJson() const {
   for (const LayoutTab& tab : tabs) {
     QJsonArray groupArray;
     for (const LayoutGroup& group : tab.groups) {
-      groupArray.append(QJsonObject{{QStringLiteral("group"), group.key},
-                                    {QStringLiteral("entries"), entriesJson(group.entries)}});
+      QJsonObject groupObject{{QStringLiteral("group"), group.key},
+                              {QStringLiteral("entries"), entriesJson(group.entries)}};
+      if (group.keep) {
+        groupObject.insert(QStringLiteral("keep"), true);
+      }
+      groupArray.append(groupObject);
     }
     tabArray.append(QJsonObject{{QStringLiteral("tab"), tab.key}, {QStringLiteral("groups"), groupArray}});
   }
@@ -442,6 +573,36 @@ const std::vector<LayoutEntry>* CommandLayout::entries(const QString& place) con
   return const_cast<CommandLayout*>(this)->entries(place);
 }
 
+CommandLayout CommandLayout::forSpace(const QString& space) const {
+  CommandLayout layout = *this;
+  for (LayoutTab& tab : layout.tabs) {
+    for (LayoutGroup& group : tab.groups) {
+      group.entries = entriesOfSpace(group.entries, space);
+    }
+  }
+  return layout;
+}
+
+QString CommandLayout::spaceOf(const QString& id) const {
+  for (const bool repeats : {false, true}) {
+    for (const LayoutTab& tab : tabs) {
+      for (const LayoutGroup& group : tab.groups) {
+        QString space;
+        if (findSpace(group.entries, id, repeats, QString(), &space)) {
+          return space;
+        }
+      }
+    }
+  }
+  return QString();
+}
+
+QString CommandLayout::duringAt(const QString& place, const QString& id) const {
+  const std::vector<LayoutEntry>* found = entries(commandPlace(place, id));
+  const int index = found != nullptr ? commandIndex(*found, id) : -1;
+  return index >= 0 ? (*found)[static_cast<std::size_t>(index)].during : QString();
+}
+
 QStringList CommandLayout::places() const {
   QStringList places;
   for (const LayoutTab& tab : tabs) {
@@ -473,6 +634,19 @@ LayoutPlace CommandLayout::home(const QString& id) const {
   return LayoutPlace();
 }
 
+QHash<QString, LayoutPlace> CommandLayout::homes() const {
+  // In home's order.
+  QHash<QString, LayoutPlace> homes;
+  for (const bool repeats : {false, true}) {
+    for (const LayoutTab& tab : tabs) {
+      for (const LayoutGroup& group : tab.groups) {
+        collectHomes(group.entries, LayoutPlace{tab.key, group.key}, repeats, &homes);
+      }
+    }
+  }
+  return homes;
+}
+
 QStringList CommandLayout::placesOf(const QString& id) const {
   // The tabs' places where it is no repeat first, so that the home (as
   // home() finds it) leads, then its repeats, then the menus.
@@ -487,6 +661,24 @@ QStringList CommandLayout::placesOf(const QString& id) const {
   for (const bool repeats : {false, true}) {
     for (const LayoutEntry& menu : menus) {
       collectPlacesOf(menu.entries, kMenuPrefix + QLatin1Char('/') + menu.id, id, repeats, &places);
+    }
+  }
+  return places;
+}
+
+QHash<QString, QStringList> CommandLayout::placesOfAll() const {
+  // In placesOf's order.
+  QHash<QString, QStringList> places;
+  for (const bool repeats : {false, true}) {
+    for (const LayoutTab& tab : tabs) {
+      for (const LayoutGroup& group : tab.groups) {
+        collectPlacesOfAll(group.entries, tab.key + QLatin1Char('/') + group.key, repeats, &places);
+      }
+    }
+  }
+  for (const bool repeats : {false, true}) {
+    for (const LayoutEntry& menu : menus) {
+      collectPlacesOfAll(menu.entries, kMenuPrefix + QLatin1Char('/') + menu.id, repeats, &places);
     }
   }
   return places;
@@ -636,14 +828,29 @@ LayoutUserLayer LayoutUserLayer::fromJson(const QJsonObject& json, QString* erro
     tab = renamedTabPlace(tab);
   }
   layer.hiddenTabs.removeDuplicates();
-  // The Make tab hidden before it became the Make workspace's three tabs
-  // (the owner, 18.11.2026): all three hidden. Its pins go to their
+  // The Make tab hidden before it became the Make workspace's tabs (the
+  // owner, 18.11.2026): all of them hidden. Its pins go to their
   // commands' tabs (ToolbarPins); its other changes name places that are
   // gone and are left out with the layout's log line.
   if (layer.hiddenTabs.removeAll(QStringLiteral("MAKE")) > 0) {
-    for (const QString& tab : {QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_CNC")}) {
+    for (const QString& tab : {QStringLiteral("MAKE_PRINT"), QStringLiteral("MAKE_LASER"), QStringLiteral("MAKE_SAW"),
+                               QStringLiteral("MAKE_CNC")}) {
       if (!layer.hiddenTabs.contains(tab)) {
         layer.hiddenTabs.append(tab);
+      }
+    }
+  }
+  // The Simulate tab hidden before it became the Simulate workspace's tabs
+  // (mitcad#5712): every study type's tab hidden.
+  if (layer.hiddenTabs.removeAll(QStringLiteral("SIMULATE")) > 0) {
+    for (const char* tab : {"SIMULATE_STATIC", "SIMULATE_MODAL", "SIMULATE_BUCKLING", "SIMULATE_THERMAL",
+                            "SIMULATE_THERMAL_STRESS", "SIMULATE_NONLINEAR", "SIMULATE_TOPOLOGY",
+                            "SIMULATE_PRINT_STRENGTH", "SIMULATE_AERODYNAMICS", "SIMULATE_PROPELLER",
+                            "SIMULATE_WIND_TURBINE", "SIMULATE_FAN", "SIMULATE_PUMP", "SIMULATE_AIRFLOW", "SIMULATE_FATIGUE", "SIMULATE_DROP",
+                            "SIMULATE_VIBRATION", "SIMULATE_LOUDSPEAKER"}) {
+      const QString key = QString::fromLatin1(tab);
+      if (!layer.hiddenTabs.contains(key)) {
+        layer.hiddenTabs.append(key);
       }
     }
   }
@@ -853,13 +1060,20 @@ void LayoutUserLayer::setGroupHidden(const QString& place, bool hidden) {
   }
 }
 
+namespace {
+
+// Whether Reset Toolbar of `tab` drops the change: one of a place on the
+// tab ("SOLID/CREATE", its submenus) or a move of one of the tab's groups.
+bool tabChange(const LayoutChange& change, const QString& tab, const QString& prefix) {
+  return change.place.startsWith(prefix) || (change.op == LayoutChange::Op::Group && change.place == tab);
+}
+
+} // namespace
+
 void LayoutUserLayer::resetTab(const QString& tab) {
   const QString prefix = tab + QLatin1Char('/');
   changes.erase(std::remove_if(changes.begin(), changes.end(),
-                               [&prefix, &tab](const LayoutChange& change) {
-                                 return change.place.startsWith(prefix) ||
-                                        (change.op == LayoutChange::Op::Group && change.place == tab);
-                               }),
+                               [&prefix, &tab](const LayoutChange& change) { return tabChange(change, tab, prefix); }),
                 changes.end());
   pins.remove(tab);
   hiddenGroups.removeIf([&prefix](const QString& place) { return place.startsWith(prefix); });
@@ -869,6 +1083,16 @@ void LayoutUserLayer::resetTab(const QString& tab) {
   for (auto it = buttonOrders.begin(); it != buttonOrders.end();) {
     it = it.key().startsWith(prefix) ? buttonOrders.erase(it) : std::next(it);
   }
+}
+
+bool LayoutUserLayer::tabChanged(const QString& tab) const {
+  const QString prefix = tab + QLatin1Char('/');
+  const auto onTab = [&prefix](const QString& place) { return place.startsWith(prefix); };
+  return pins.contains(tab) || std::any_of(hiddenGroups.cbegin(), hiddenGroups.cend(), onTab) ||
+         std::any_of(submenuButtons.keyBegin(), submenuButtons.keyEnd(), onTab) ||
+         std::any_of(buttonOrders.keyBegin(), buttonOrders.keyEnd(), onTab) ||
+         std::any_of(changes.begin(), changes.end(),
+                     [&prefix, &tab](const LayoutChange& change) { return tabChange(change, tab, prefix); });
 }
 
 namespace {
@@ -1166,6 +1390,356 @@ bool LayoutUserLayer::moveGroupToTab(const CommandLayout& defaults, const QStrin
   return true;
 }
 
+bool LayoutUserLayer::renameGroup(const CommandLayout& defaults, const QString& tab, const QString& from,
+                                  const QString& to) {
+  if (defaults.group(tab, to) == nullptr || defaults.group(tab, from) != nullptr) {
+    return false;
+  }
+  const QString oldPlace = tab + QLatin1Char('/') + from;
+  const QString newPlace = tab + QLatin1Char('/') + to;
+  // The place renamed when it is the group's or one of its submenus'.
+  const auto renamed = [&oldPlace, &newPlace](const QString& place) -> QString {
+    if (place == oldPlace || place.startsWith(oldPlace + QLatin1Char('/'))) {
+      return newPlace + place.mid(oldPlace.size());
+    }
+    return QString();
+  };
+  bool changed = false;
+  for (LayoutChange& change : changes) {
+    if (change.op == LayoutChange::Op::Group) {
+      if (change.place != tab) {
+        continue;
+      }
+      if (change.id == from) {
+        change.id = to;
+        changed = true;
+      }
+      if (change.after == from) {
+        change.after = to;
+        changed = true;
+      }
+      continue;
+    }
+    const QString place = renamed(change.place);
+    if (!place.isEmpty()) {
+      change.place = place;
+      changed = true;
+    }
+  }
+  for (QString& hidden : hiddenGroups) {
+    const QString place = renamed(hidden);
+    if (!place.isEmpty()) {
+      hidden = place;
+      changed = true;
+    }
+  }
+  hiddenGroups.removeDuplicates();
+  // The maps' keys renamed; a key the new name already has keeps its value.
+  const auto renameKeys = [&renamed, &changed](auto& map) {
+    const QStringList keys = map.keys();
+    for (const QString& key : keys) {
+      const QString place = renamed(key);
+      if (place.isEmpty()) {
+        continue;
+      }
+      const auto value = map.take(key);
+      if (!map.contains(place)) {
+        map.insert(place, value);
+      }
+      changed = true;
+    }
+  };
+  renameKeys(submenuButtons);
+  renameKeys(buttonOrders);
+  return changed;
+}
+
+bool LayoutUserLayer::moveCommandChanges(const CommandLayout& defaults, const QString& id, const QString& from,
+                                         const QString& to) {
+  if (defaults.commandPlace(to, id) != to || !defaults.commandPlace(from, id).isEmpty()) {
+    return false;
+  }
+  const auto added = [this, &id](const QString& place) {
+    return std::any_of(changes.begin(), changes.end(), [&id, &place](const LayoutChange& change) {
+      return change.op == LayoutChange::Op::Add && change.place == place && change.id == id;
+    });
+  };
+  // The user's own additions stay theirs: a command the user added back to
+  // `from` keeps its changes there, and the user's own move of the command
+  // into `to` (a hide at `from` and an add at `to`) stays as it is: its
+  // hide is moot once the default has the command at `to` too.
+  if (added(from)) {
+    return false;
+  }
+  const bool addedThere = added(to);
+  bool changed = false;
+  for (LayoutChange& change : changes) {
+    if (change.place != from || change.id != id) {
+      continue;
+    }
+    if (change.op == LayoutChange::Op::Button || (change.op == LayoutChange::Op::Hide && !addedThere)) {
+      change.place = to;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool LayoutUserLayer::migrateMeshTab(const CommandLayout& defaults) {
+  const QString meshTab = QStringLiteral("MESH");
+  const QString modify = QStringLiteral("SOLID/MODIFY");
+  const QString menu = QStringLiteral("SOLID/MODIFY/Mesh");
+  const QString convert = QStringLiteral("solid.convert_mesh");
+  const LayoutTab* mesh = defaults.tab(meshTab);
+  const std::vector<LayoutEntry>* menuEntries = defaults.entries(menu);
+  const std::vector<LayoutEntry>* modifyEntries = defaults.entries(modify);
+  if (mesh == nullptr || menuEntries == nullptr || modifyEntries == nullptr ||
+      commandIndex(*menuEntries, convert) < 0 || commandIndex(*modifyEntries, convert) >= 0) {
+    return false;
+  }
+  bool changed = false;
+  // Convert Mesh into Solid's Mesh menu: its changes follow it; an addition
+  // after it goes after the command before the menu (Wrap Body), where
+  // Convert Mesh stood.
+  QString beforeMenu;
+  for (const LayoutEntry& entry : *modifyEntries) {
+    if (entry.kind == LayoutEntry::Kind::Submenu && entry.id == QStringLiteral("Mesh")) {
+      break;
+    }
+    beforeMenu = entry.kind == LayoutEntry::Kind::Command ? entry.id : QString();
+  }
+  for (LayoutChange& change : changes) {
+    if (change.place != modify) {
+      continue;
+    }
+    if ((change.op == LayoutChange::Op::Hide || change.op == LayoutChange::Op::Button) && change.id == convert) {
+      change.place = menu;
+      changed = true;
+    } else if (change.op == LayoutChange::Op::Add && change.after == convert && !beforeMenu.isEmpty()) {
+      change.after = beforeMenu;
+      changed = true;
+    }
+  }
+  // The MESH group's place that holds a command; empty when none does.
+  const auto placeOnMesh = [&defaults, mesh, &meshTab](const QString& id) {
+    for (const LayoutGroup& group : mesh->groups) {
+      const QString place = defaults.commandPlace(meshTab + QLatin1Char('/') + group.key, id);
+      if (!place.isEmpty()) {
+        return place;
+      }
+    }
+    return QString();
+  };
+  const auto same = [](const LayoutChange& a, const LayoutChange& b) {
+    return a.op == b.op && a.place == b.place && a.id == b.id && a.after == b.after && a.on == b.on && a.ids == b.ids;
+  };
+  std::vector<LayoutChange> copies;
+  const auto copy = [this, &copies, &same](LayoutChange change) {
+    const auto equal = [&same, &change](const LayoutChange& other) { return same(other, change); };
+    if (std::none_of(changes.begin(), changes.end(), equal) && std::none_of(copies.begin(), copies.end(), equal)) {
+      copies.push_back(std::move(change));
+    }
+  };
+  for (const LayoutChange& change : changes) {
+    if (change.place != menu) {
+      continue;
+    }
+    switch (change.op) {
+    case LayoutChange::Op::Hide:
+    case LayoutChange::Op::Button: {
+      const QString place = placeOnMesh(change.id);
+      if (!place.isEmpty()) {
+        LayoutChange copied = change;
+        copied.place = place;
+        copy(std::move(copied));
+      }
+      break;
+    }
+    case LayoutChange::Op::Order:
+      // Of each group the commands it holds, in the menu's order.
+      for (const LayoutGroup& group : mesh->groups) {
+        QStringList ids;
+        for (const QString& id : change.ids) {
+          if (commandIndex(group.entries, id) >= 0) {
+            ids.append(id);
+          }
+        }
+        if (ids.size() > 1) {
+          LayoutChange copied = change;
+          copied.place = meshTab + QLatin1Char('/') + group.key;
+          copied.ids = ids;
+          copy(std::move(copied));
+        }
+      }
+      break;
+    case LayoutChange::Op::Add: {
+      LayoutChange copied = change;
+      copied.place = change.after.isEmpty() ? QString() : placeOnMesh(change.after);
+      if (copied.place.isEmpty()) {
+        copied.place = meshTab + QStringLiteral("/MODIFY");
+        copied.after.clear();
+      }
+      copy(std::move(copied));
+      break;
+    }
+    case LayoutChange::Op::Group:
+      break;
+    }
+  }
+  changed = changed || !copies.empty();
+  changes.insert(changes.end(), copies.begin(), copies.end());
+  // A mesh command pinned to the Solid tab stays in Solid › Modify, which
+  // still holds it in its Mesh menu.
+  const QString solid = QStringLiteral("SOLID");
+  if (pins.contains(solid)) {
+    QStringList kept = pins.value(solid);
+    for (QString& pin : kept) {
+      if (!pin.contains(QLatin1Char('@')) && defaults.home(pin).tab == meshTab &&
+          !defaults.commandPlace(modify, pin).isEmpty()) {
+        pin += QStringLiteral("@MODIFY");
+        changed = true;
+      }
+    }
+    pins.insert(solid, kept);
+  }
+  return changed;
+}
+
+bool LayoutUserLayer::moveCommandToGroup(const CommandLayout& defaults, const QString& tab, const QString& id,
+                                         const QString& from, const QString& to, const QString& before) {
+  using Op = LayoutChange::Op;
+  const QString oldPlace = tab + QLatin1Char('/') + from;
+  const QString newPlace = tab + QLatin1Char('/') + to;
+  if (defaults.commandPlace(newPlace, id) != newPlace || !defaults.commandPlace(oldPlace, id).isEmpty()) {
+    return false;
+  }
+  // What the user saw, their changes applied in turn: the command in `from`
+  // unless hidden there last (moved within the group it is hidden and added
+  // again), in `to` only when they had added it.
+  const bool ownButton = defaults.hasButton(newPlace, id);
+  bool added = false;
+  bool hidden = false;
+  bool button = false; // its button in `from`
+  for (const LayoutChange& change : changes) {
+    if (change.id != id) {
+      continue;
+    }
+    if (change.place == newPlace && (change.op == Op::Add || change.op == Op::Hide)) {
+      added = change.op == Op::Add;
+    } else if (change.place == oldPlace && (change.op == Op::Add || change.op == Op::Hide)) {
+      hidden = change.op == Op::Hide;
+    } else if (change.place == oldPlace && change.op == Op::Button) {
+      button = change.on;
+    }
+  }
+  bool changed = false;
+  std::vector<LayoutChange> kept;
+  kept.reserve(changes.size() + 1);
+  for (LayoutChange change : changes) {
+    if (change.op == Op::Group || (change.place != oldPlace && change.place != newPlace)) {
+      kept.push_back(std::move(change));
+      continue;
+    }
+    if (change.op == Op::Order) {
+      if (change.place == oldPlace && change.ids.removeAll(id) > 0) {
+        changed = true;
+        if (change.ids.size() < 2) {
+          continue; // an order of one command orders nothing
+        }
+      }
+      kept.push_back(std::move(change));
+      continue;
+    }
+    if (change.id != id) {
+      if (change.op == Op::Add && change.place == oldPlace && change.after == id) {
+        change.after = before;
+        changed = true;
+      }
+      kept.push_back(std::move(change));
+      continue;
+    }
+    // The button the user gave or took from their own addition in `to`.
+    if (change.op == Op::Button && change.place == newPlace && added) {
+      kept.push_back(std::move(change));
+      continue;
+    }
+    changed = true;
+  }
+  if (hidden && !added) {
+    LayoutChange hide;
+    hide.op = Op::Hide;
+    hide.place = newPlace;
+    hide.id = id;
+    kept.push_back(std::move(hide));
+  }
+  changes = std::move(kept);
+  if (button && !hidden && !ownButton) {
+    setButton(newPlace, id, true);
+  }
+  // The groups' button orders: `from`'s without it. In `to` its button takes
+  // its default place, or goes after the ones the user ordered.
+  if (buttonOrders.contains(oldPlace) && buttonOrders.value(oldPlace).contains(id)) {
+    QStringList keys = buttonOrders.value(oldPlace);
+    keys.removeAll(id);
+    setButtonOrder(oldPlace, keys);
+    changed = true;
+  }
+  // Its pin. The id alone names the command's one place on the tab: `from`
+  // unless the user had hidden it there. A pin beside a button of its own
+  // would show nothing, and come back once the user takes that button off.
+  if (!hidden && pins.contains(tab)) {
+    const QString pinned = id + QLatin1Char('@') + to;
+    QStringList list;
+    for (const QString& pin : pins.value(tab)) {
+      if (pin != id && pin != id + QLatin1Char('@') + from) {
+        list.append(pin);
+        continue;
+      }
+      changed = true;
+      if (!ownButton && !list.contains(pinned)) {
+        list.append(pinned);
+      }
+    }
+    list.removeDuplicates();
+    if (list.isEmpty()) {
+      pins.remove(tab);
+    } else {
+      pins.insert(tab, list);
+    }
+  }
+  return changed;
+}
+
+bool LayoutUserLayer::keepGroupOrder(const CommandLayout& defaults, const QString& tab, const QString& added) {
+  const LayoutTab* defaultTab = defaults.tab(tab);
+  if (defaultTab == nullptr || defaults.group(tab, added) == nullptr ||
+      std::none_of(changes.begin(), changes.end(), [&tab](const LayoutChange& change) {
+        return change.op == LayoutChange::Op::Group && change.place == tab;
+      })) {
+    return false;
+  }
+  QStringList defaultOrder;
+  for (const LayoutGroup& group : defaultTab->groups) {
+    defaultOrder << group.key;
+  }
+  // The earlier version's order with the user's moves applied in turn, as
+  // applied() does, then the new group after its neighbour.
+  QStringList order = defaultOrder;
+  order.removeAll(added);
+  for (const LayoutChange& change : changes) {
+    if (change.op != LayoutChange::Op::Group || change.place != tab || !order.contains(change.id) ||
+        change.after == change.id || (!change.after.isEmpty() && !order.contains(change.after))) {
+      continue;
+    }
+    order.removeAll(change.id);
+    order.insert(change.after.isEmpty() ? 0 : order.indexOf(change.after) + 1, change.id);
+  }
+  const qsizetype place = defaultOrder.indexOf(added);
+  order.insert(place > 0 ? order.indexOf(defaultOrder.at(place - 1)) + 1 : 0, added);
+  setGroupOrder(tab, order, defaultOrder);
+  return true;
+}
+
 CommandLayout LayoutUserLayer::applied(const CommandLayout& base) const {
   CommandLayout layout = base;
   for (const LayoutChange& change : changes) {
@@ -1218,7 +1792,13 @@ CommandLayout LayoutUserLayer::applied(const CommandLayout& base) const {
       }
       const int after = change.after.isEmpty() ? -1 : commandIndex(*entries, change.after);
       const auto at = after >= 0 ? entries->begin() + after + 1 : entries->end();
-      entries->insert(at, LayoutEntry::command(change.id));
+      LayoutEntry added = LayoutEntry::command(change.id);
+      // A command of one of a drawing's spaces (mitcad#6208) stays there
+      // in the group the user gave it too.
+      added.space = base.spaceOf(change.id);
+      // So does one shown only while something lasts (mitcad#6869).
+      added.during = base.duringAt(base.placesOf(change.id).value(0), change.id);
+      entries->insert(at, std::move(added));
       break;
     }
     case LayoutChange::Op::Button: {
@@ -1268,7 +1848,8 @@ QString oldFileMenuPlace(const QString& id) {
       {"file.close", ""},                {"file.save", ""},
       {"file.save_as", ""},              {"file.save_to_project", ""},
       {"file.save_version", ""},         {"file.version_history", ""},
-      {"file.design_properties", ""},    {"cloud.turn_on", ""},
+      {"file.design_properties", ""},    {"file.design_instructions", ""},
+      {"file.review_ai_content", ""},    {"cloud.turn_on", ""},
       {"file.import", ""},               {"file.export", ""},
       {"file.export_script", ""},        {"view.export_snapshot", ""},
       {"view.export_turntable", ""},
@@ -1435,9 +2016,10 @@ void CommandLayoutStore::load() {
     m_defaults = CommandLayout::fromJson(document.object(), &error);
     if (parse.error != QJsonParseError::NoError || !error.isEmpty()) {
       qWarning().noquote() << QStringLiteral("Layout: the default layout is malformed: %1")
-                                  .arg(parse.error != QJsonParseError::NoError ? parse.errorString() : error);
+                                  .arg(parse.error != QJsonParseError::NoError ? parse.errorString() : logname::text(error));
     }
   }
+  m_defaultHomes = m_defaults.homes();
   m_user = LayoutUserLayer();
   const QString stored = QSettings().value(settingsKey()).toString();
   m_stored = stored;
@@ -1459,16 +2041,20 @@ void CommandLayoutStore::load() {
       m_user = LayoutUserLayer();
       m_notice = tr("Your toolbar and menu layout could not be read, so the default layout is shown.");
       qWarning().noquote() << QStringLiteral("Layout: the user's layout is malformed (%1): the default is used")
-                                  .arg(error);
+                                  .arg(logname::text(error));
     } else if (m_user.version < LayoutUserLayer::kVersion) {
       readVersion = m_user.version;
       // A layer of an earlier File menu (mitcad#2628), once; a layer of 2
-      // may have it already, and stays as it is then.
-      const int moved = m_user.migrateFileMenu(m_defaults);
-      qInfo().noquote() << QStringLiteral("Layout: the user's layer moved to the File menu of version %1 (%2 changes "
-                                          "dropped or moved)")
-                               .arg(LayoutUserLayer::kVersion)
-                               .arg(moved);
+      // may have it already, and stays as it is then. A layer of 3 has it
+      // (its own additions of a command of the old File menu stay).
+      if (readVersion < 3) {
+        const int moved = m_user.migrateFileMenu(m_defaults);
+        qInfo().noquote() << QStringLiteral("Layout: the user's layer moved to the File menu of version %1 (%2 "
+                                            "changes dropped or moved)")
+                                 .arg(3)
+                                 .arg(moved);
+      }
+      m_user.version = LayoutUserLayer::kVersion;
       save();
     }
   }
@@ -1485,14 +2071,91 @@ void CommandLayoutStore::load() {
   if (groupMoved) {
     qInfo().noquote() << QStringLiteral("Layout: the user's changes of SOLID/ASSEMBLE also applied to ASSEMBLY/ASSEMBLE");
   }
-  if (pinsMoved || groupMoved) {
+  // The Build tab's PROFILE group renamed PLACE, with Mount Component moved
+  // into it from CONNECT (mitcad#4609): a layer saved before keeps its
+  // changes of both, once (neither does anything again: the default has
+  // no PROFILE group and no Mount Component in CONNECT).
+  const bool groupRenamed = m_user.renameGroup(m_defaults, QStringLiteral("BUILD"), QStringLiteral("PROFILE"),
+                                               QStringLiteral("PLACE"));
+  const bool mountMoved = m_user.moveCommandChanges(m_defaults, QStringLiteral("build.mount"),
+                                                    QStringLiteral("BUILD/CONNECT"), QStringLiteral("BUILD/PLACE"));
+  if (groupRenamed || mountMoved) {
+    qInfo().noquote() << QStringLiteral("Layout: the user's changes of BUILD/PROFILE applied to BUILD/PLACE");
+  }
+  // The Mesh tab (mitcad#5250): a layer of an earlier version keeps its
+  // changes of the Solid tab's Mesh menu and of Convert Mesh, and gives
+  // them to the Mesh tab, once.
+  const bool meshMoved = readVersion < 4 && m_user.migrateMeshTab(m_defaults);
+  if (meshMoved) {
+    qInfo().noquote() << QStringLiteral("Layout: the user's changes of SOLID/MODIFY/Mesh also applied to the MESH tab");
+  }
+  // Motion Study from the Assemble groups to the Inspect groups, and the
+  // Assembly tab's Inspect group itself (mitcad#7585): a layer of an earlier
+  // version keeps what the user did with the command and their order of the
+  // tab's groups, once. After the Assemble group's changes were copied to
+  // the Assembly tab (above), so that a layer of the first format has them
+  // on both tabs.
+  bool studyMoved = false;
+  if (readVersion < 5) {
+    for (const QString& tab : {QStringLiteral("ASSEMBLY"), QStringLiteral("SOLID")}) {
+      if (m_user.moveCommandToGroup(m_defaults, tab, QStringLiteral("assemble.motion_study"),
+                                    QStringLiteral("ASSEMBLE"), QStringLiteral("INSPECT"),
+                                    QStringLiteral("assemble.animate_joint"))) {
+        studyMoved = true;
+        qInfo().noquote() << QStringLiteral("Layout: the user's changes of assemble.motion_study in %1/ASSEMBLE "
+                                            "applied to %1/INSPECT")
+                                 .arg(tab);
+      }
+    }
+  }
+  const bool orderKept =
+      readVersion < 5 && m_user.keepGroupOrder(m_defaults, QStringLiteral("ASSEMBLY"), QStringLiteral("INSPECT"));
+  if (orderKept) {
+    qInfo().noquote() << QStringLiteral("Layout: the user's order of ASSEMBLY's groups kept with INSPECT");
+  }
+  if (pinsMoved || groupMoved || groupRenamed || mountMoved || meshMoved || studyMoved || orderKept) {
     save();
   }
   apply();
   qInfo().noquote() << QStringLiteral("Layout: loaded (%1 changes of the user's)").arg(static_cast<int>(m_user.changes.size()));
 }
 
-void CommandLayoutStore::apply() { m_layout = m_user.applied(m_defaults); }
+void CommandLayoutStore::apply() {
+  m_layout = m_user.applied(m_defaults);
+  // The unfinished features (mitcad#7998): their tabs whole, whose groups
+  // repeat other tabs' commands, and their commands.
+  m_layout.tabs.erase(std::remove_if(m_layout.tabs.begin(), m_layout.tabs.end(),
+                                     [](const LayoutTab& tab) { return unfinished::tabHidden(tab.key); }),
+                      m_layout.tabs.end());
+  const QStringList withheld = m_withheld + unfinished::hiddenCommands();
+  if (withheld.isEmpty()) {
+    return;
+  }
+  for (LayoutTab& tab : m_layout.tabs) {
+    // A group whose commands are all withheld goes too.
+    std::vector<LayoutGroup> kept;
+    for (LayoutGroup& group : tab.groups) {
+      const bool had = showsAnything(group.entries);
+      group.entries = entriesWithout(group.entries, withheld);
+      if (!had || showsAnything(group.entries)) {
+        kept.push_back(std::move(group));
+      }
+    }
+    tab.groups = std::move(kept);
+  }
+  m_layout.menus = entriesWithout(m_layout.menus, withheld);
+}
+
+void CommandLayoutStore::setWithheld(const QStringList& ids) {
+  if (ids == m_withheld) {
+    return;
+  }
+  m_withheld = ids;
+  apply();
+  qInfo().noquote() << QStringLiteral("Layout: withheld %1")
+                           .arg(ids.isEmpty() ? QStringLiteral("nothing") : ids.join(QStringLiteral(", ")));
+  emit changed();
+}
 
 void CommandLayoutStore::setUserLayer(const LayoutUserLayer& layer) {
   ++s_loadCount;
@@ -1528,6 +2191,6 @@ bool CommandLayoutStore::reloadIfChanged() {
 
 const CommandLayout& commandLayout() { return CommandLayoutStore::instance().layout(); }
 
-LayoutPlace defaultHome(const QString& id) { return CommandLayoutStore::instance().defaults().home(id); }
+LayoutPlace defaultHome(const QString& id) { return CommandLayoutStore::instance().defaultHome(id); }
 
 } // namespace mitcad

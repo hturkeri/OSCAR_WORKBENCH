@@ -43,7 +43,7 @@ foreach ($name in 'a', 'b', 'c') {
 $env:MITCAD_TEST_WORK = $work
 $env:MITCAD_TEST_STEP_MS = '100'
 
-# The two projects (as tools\ui-windows-open-from-project-test.ps1 makes them).
+# The two projects (as the Linux ui-open-from-project-test.sh makes them).
 $git = Get-Command git -ErrorAction SilentlyContinue
 $gitConfig = Join-Path $work 'gitconfig'
 Set-Content -Encoding ascii $gitConfig "[user]`n`tname = Windows Tester`n`temail = windows@example.invalid`n[init]`n`tdefaultBranch = main`n"
@@ -60,7 +60,7 @@ $shop = Join-Path $projects 'Shop'
 $team = Join-Path $projects 'Team'
 $design = Join-Path $PSScriptRoot 'ui-scripts/start-page.json'
 function Invoke-Cli([string[]]$Arguments) {
-  $output = & $Cli @Arguments 2>&1
+  $output = Ui-Run $Cli @Arguments
   if ($LASTEXITCODE -ne 0) { Ui-Fail "mitcad-cli $($Arguments -join ' '): $($output -join ' / ')" }
 }
 Invoke-Cli @('project', 'init', $shop, '--author', $author)
@@ -86,7 +86,7 @@ New-Item -ItemType Directory -Force (Join-Path $team 'bolts') | Out-Null
 $hex = Join-Path $team 'bolts\hex-bolt.mitcad'
 Invoke-Cli @('run', $design, '--save', $hex)
 Invoke-Cli @('version', 'save', $hex, '-m', 'Add the bolt', '--author', $author)
-# Team's display name on this computer (commands.md, "The display name"):
+# Team's display name on this computer (reference/documents.md, "The display name"):
 # written as the file it is kept in, since Windows PowerShell drops the
 # quotes of a JSON argument to a program.
 $local = Join-Path $team '.mitcad\local'

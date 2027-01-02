@@ -113,7 +113,7 @@ SurfacePoles surface_poles(const Shape& body, const std::string& face, const Sur
 // over flat, or not valid.
 ShapePtr edit_surface(const Shape& body, const std::string& face, const SurfaceEdit& edit);
 
-struct RebuiltSurface {
+struct RefittedSurface {
   ShapePtr body;
   double deviation = 0.0; // the largest distance of the rebuilt face, and of its edges, from the face's
   bool exact = false;     // only degrees raised and patches split: the same surface (within `deviation`
@@ -130,7 +130,7 @@ struct RebuiltSurface {
 // face farther than `tolerance` from the face as it was (when given),
 // borders that miss what they are to keep, and an edge that would come off
 // the face joined to it there.
-RebuiltSurface rebuild_surface(const Shape& body, const std::string& face, const NetFit& fit, BorderHold borders,
+RefittedSurface refit_surface(const Shape& body, const std::string& face, const NetFit& fit, BorderHold borders,
                                std::optional<double> tolerance);
 
 } // namespace mitcad::geometry

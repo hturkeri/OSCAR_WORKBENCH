@@ -8,9 +8,15 @@
 #include <QRegularExpression>
 #include <QtGlobal>
 
+#include <QFileInfo>
+
 #include <algorithm>
 #include <iterator>
 #include <utility>
+
+#ifdef __linux__
+#include <link.h>
+#endif
 
 namespace mitcad {
 
@@ -85,18 +91,27 @@ std::vector<GraphicsCard> graphicsCards(const QString& drmRoot) {
     const QString device = root.filePath(entry) + QStringLiteral("/device");
     QString vendorId = fileText(device + QStringLiteral("/vendor"));
     QString driver;
+    QString address;
+    QString ids;
     const QStringList uevent = fileText(device + QStringLiteral("/uevent")).split(QLatin1Char('\n'));
     for (const QString& line : uevent) {
       if (line.startsWith(QLatin1String("DRIVER="))) {
         driver = line.mid(7).trimmed();
-      } else if (vendorId.isEmpty() && line.startsWith(QLatin1String("PCI_ID="))) {
-        vendorId = QStringLiteral("0x") + line.mid(7).section(QLatin1Char(':'), 0, 0).trimmed();
+      } else if (line.startsWith(QLatin1String("PCI_SLOT_NAME="))) {
+        address = line.mid(14).trimmed();
+      } else if (line.startsWith(QLatin1String("PCI_ID="))) {
+        ids = line.mid(7).trimmed();
+        if (vendorId.isEmpty()) {
+          vendorId = QStringLiteral("0x") + ids.section(QLatin1Char(':'), 0, 0);
+        }
       }
     }
     GraphicsCard card;
     card.name = entry;
     card.vendor = vendorName(vendorId);
     card.driver = driver;
+    card.address = address;
+    card.ids = ids;
     card.bootDisplay = fileText(device + QStringLiteral("/boot_vga")) == QLatin1String("1");
     if (card.vendor.isEmpty() && card.driver.isEmpty()) {
       continue; // nothing to tell it by
@@ -151,6 +166,91 @@ QString graphicsEnvironmentDescription(const GraphicsEnvironment& environment) {
            environment.offload.isEmpty() ? QStringLiteral("none") : environment.offload.join(QStringLiteral(", ")),
            environment.scaling.isEmpty() ? QStringLiteral("Qt's from the screen")
                                          : environment.scaling.join(QStringLiteral(", ")));
+}
+
+QString nvidiaKernelModuleVersion(const QString& text) {
+  static const QRegularExpression bare(QStringLiteral("^(\\d+(?:\\.\\d+)+)$"));
+  static const QRegularExpression module(
+      QStringLiteral("Kernel Module(?:\\s+for\\s+\\S+)?\\s+(\\d+(?:\\.\\d+)+)(?:\\s|$)"));
+  const QString trimmed = text.trimmed();
+  QRegularExpressionMatch match = bare.match(trimmed);
+  if (match.hasMatch()) {
+    return match.captured(1);
+  }
+  match = module.match(trimmed);
+  return match.hasMatch() ? match.captured(1) : QString();
+}
+
+QString nvidiaLibraryVersion(const QString& path) {
+  // The driver's own OpenGL and EGL libraries: the version is the whole
+  // suffix after ".so.". Not the platform libraries that ship with it
+  // (libnvidia-egl-gbm.so.1.1.3, -egl-wayland, -egl-xcb), which carry
+  // versions of their own.
+  static const QRegularExpression library(
+      QStringLiteral("^lib(?:EGL_nvidia|GLX_nvidia|GLESv[12](?:_CM)?_nvidia|"
+                     "nvidia-(?:glcore|eglcore|glsi|tls|glvkspirv|gpucomp))\\.so\\.(\\d+\\.\\d+(?:\\.\\d+)*)$"));
+  const QRegularExpressionMatch match = library.match(QFileInfo(path).fileName());
+  return match.hasMatch() ? match.captured(1) : QString();
+}
+
+QString nvidiaDriverMismatch(const QString& kernelModule, const QStringList& libraryVersions) {
+  if (kernelModule.isEmpty()) {
+    return QString();
+  }
+  QStringList others;
+  for (const QString& version : libraryVersions) {
+    if (!version.isEmpty() && version != kernelModule && !others.contains(version)) {
+      others << version;
+    }
+  }
+  if (others.isEmpty()) {
+    return QString();
+  }
+  return QStringLiteral("NVIDIA's kernel module is %1, but its graphics libraries are %2: the driver was updated "
+                        "and the computer not restarted since, so the graphics card cannot draw (OpenGL uses the "
+                        "software renderer) until the computer restarts")
+      .arg(kernelModule, others.join(QStringLiteral(", ")));
+}
+
+#ifdef __linux__
+namespace {
+
+int collectNvidiaLibrary(struct dl_phdr_info* info, size_t, void* data) {
+  auto* versions = static_cast<QStringList*>(data);
+  if (info->dlpi_name == nullptr || info->dlpi_name[0] == '\0') {
+    return 0;
+  }
+  const QString name = QString::fromLocal8Bit(info->dlpi_name);
+  // A soname link ("libEGL_nvidia.so.0") names its version by the file it
+  // leads to.
+  QString version = nvidiaLibraryVersion(name);
+  if (version.isEmpty() && name.contains(QLatin1String("nvidia"))) {
+    version = nvidiaLibraryVersion(QFileInfo(name).canonicalFilePath());
+  }
+  if (!version.isEmpty() && !versions->contains(version)) {
+    *versions << version;
+  }
+  return 0;
+}
+
+} // namespace
+#endif
+
+QString currentNvidiaDriverMismatch() {
+#ifdef __linux__
+  QString module = nvidiaKernelModuleVersion(fileText(QStringLiteral("/sys/module/nvidia/version")));
+  if (module.isEmpty()) {
+    module = nvidiaKernelModuleVersion(fileText(QStringLiteral("/proc/driver/nvidia/version")));
+  }
+  if (module.isEmpty()) {
+    return QString();
+  }
+  QStringList versions;
+  dl_iterate_phdr(collectNvidiaLibrary, &versions);
+  return nvidiaDriverMismatch(module, versions);
+#else
+  return QString();
+#endif
 }
 
 } // namespace mitcad

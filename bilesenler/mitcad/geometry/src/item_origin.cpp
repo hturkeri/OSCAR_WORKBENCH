@@ -22,7 +22,11 @@
 #include <Precision.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
+#include <TopAbs_ShapeEnum.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -185,6 +189,54 @@ int nearest(const std::vector<std::pair<int, TopoDS_Shape>>& candidates, const g
   return best >= 0 && second - first > Precision::Confusion() ? best : -1;
 }
 
+// The face of the body before that `face` (a face of the result) lies on,
+// at a point inside it and at the ends, quarters and middle of its edges,
+// within the faces' tolerances; -1 for none or where two are as near. The
+// feature left the face in place, or cut it short, but named it anew: a
+// sheet body's result names the wall an Extrude cut (`F67:side(c9)`) by the
+// sheet's curve (`F3:sheet_side0(F67:sheet_curve(0))`, mitcad#7820). A face
+// the feature made (a rounding, a flange's wall) lies on none.
+int face_lying_on(const Shape& before, const TopoDS_Face& face) {
+  std::vector<std::pair<int, TopoDS_Shape>> candidates;
+  for (int f = 0; f < before.face_count(); ++f) {
+    candidates.emplace_back(f, before.face(f));
+  }
+  if (candidates.empty()) {
+    return -1;
+  }
+  const gp_Pnt inner = inner_point(face);
+  const int found = nearest(candidates, inner);
+  if (found < 0) {
+    return -1;
+  }
+  const TopoDS_Face& there = before.face(found);
+  const double own =
+      std::max({10.0 * Precision::Confusion(), BRep_Tool::Tolerance(face), BRep_Tool::Tolerance(there)});
+  const auto lies = [&there](const gp_Pnt& point, double tolerance) {
+    BRepExtrema_DistShapeShape distance(BRepBuilderAPI_MakeVertex(point).Vertex(), there);
+    return distance.IsDone() && distance.Value() <= tolerance;
+  };
+  if (!lies(inner, own)) {
+    return -1;
+  }
+  for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+    if (BRep_Tool::Degenerated(edge)) {
+      continue;
+    }
+    const BRepAdaptor_Curve curve(edge);
+    const double first = curve.FirstParameter();
+    const double length = curve.LastParameter() - first;
+    const double tolerance = std::max(own, BRep_Tool::Tolerance(edge));
+    for (const double at : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+      if (!lies(curve.Value(first + length * at), tolerance)) {
+        return -1;
+      }
+    }
+  }
+  return found;
+}
+
 // Faces are looked up by matching_faces, not find_faces: which face, not
 // the order of several, is asked, and the order measures every one.
 ItemOrigin face_origin(const Shape& before, const Shape* after, const std::string& name) {
@@ -198,6 +250,12 @@ ItemOrigin face_origin(const Shape& before, const Shape* after, const std::strin
   }
   const FaceBefore face = face_before(before, name);
   if (face.narrow.empty()) {
+    if (mine.size() == 1) {
+      const int found = face_lying_on(before, after->face(mine.front()));
+      if (found >= 0 && !before.face_names(found).empty()) {
+        return found_as(name, before.face_names(found).front());
+      }
+    }
     return origin_of(Kind::Made);
   }
   const std::vector<int> wide = before.matching_faces(face.wide);
@@ -228,11 +286,15 @@ ItemOrigin face_origin(const Shape& before, const Shape* after, const std::strin
 // one of their names (mitcad#3827: a plate's end face flush with a side of
 // the body it was joined to), so its edges are named between other faces
 // than on the body before.
-int edge_lying_on(const Shape& before, const std::vector<int>& faces, const TopoDS_Edge& edge) {
+// With `every_face`, every edge of the body before is a candidate
+// (edge_origin, mitcad#5463).
+int edge_lying_on(const Shape& before, const std::vector<int>& faces, const TopoDS_Edge& edge,
+                  const bool every_face = false) {
   std::vector<std::pair<int, TopoDS_Shape>> candidates;
   for (int e = 0; e < before.edge_count(); ++e) {
     const std::array<int, 2> sides = before.edge_faces(e);
-    if (std::any_of(faces.begin(), faces.end(), [&sides](int f) { return f == sides[0] || f == sides[1]; })) {
+    if (every_face ||
+        std::any_of(faces.begin(), faces.end(), [&sides](int f) { return f == sides[0] || f == sides[1]; })) {
       candidates.emplace_back(e, before.edge(e));
     }
   }
@@ -273,6 +335,22 @@ ItemOrigin edge_origin(const Shape& before, const Shape* after, const std::strin
   const FaceBefore a = face_before(before, parsed->faces[0]);
   const FaceBefore b = face_before(before, parsed->faces[1]);
   if (a.narrow.empty() || b.narrow.empty()) {
+    // A face beside it the body before does not have by name: the feature
+    // made it, or it named the body's faces anew. A sheet body's result
+    // names its walls by the sheet's curves (`F3:sheet_side0(F67:sheet_curve(0))`)
+    // where the body before has the cut's own names (`F67:side(c9[c12,c10])`),
+    // so over a Chamfer's preview every edge of the walls was taken as the
+    // preview's own and the next item the input takes, a face, was picked
+    // (mitcad#5463). An edge lying on an edge of the body before, at its
+    // ends, quarters and middle (edge_lying_on), is that edge, left in place
+    // or cut short; one the feature made (a chamfer's or a rounding's edge)
+    // lies on none.
+    if (mine.size() == 1) {
+      const int found = edge_lying_on(before, {}, after->edge(mine.front()), true);
+      if (found >= 0) {
+        return found_as(name, before.edge_name(found));
+      }
+    }
     return origin_of(Kind::Made);
   }
   // (Which edges, not their order: matching_edges.)
@@ -324,6 +402,20 @@ ItemOrigin vertex_origin(const Shape& before, const Shape* after, const std::str
   for (const std::string& face : parsed->faces) {
     const FaceBefore found = face_before(before, face);
     if (found.narrow.empty()) {
+      // A face named anew (face_lying_on): the vertex of the body before
+      // at the same place, which none the feature made is.
+      if (mine.size() == 1) {
+        const TopoDS_Vertex& vertex = after->vertex(mine.front());
+        const gp_Pnt at = BRep_Tool::Pnt(vertex);
+        for (int v = 0; v < before.vertex_count(); ++v) {
+          const TopoDS_Vertex& there = before.vertex(v);
+          const double tolerance =
+              std::max({10.0 * Precision::Confusion(), BRep_Tool::Tolerance(vertex), BRep_Tool::Tolerance(there)});
+          if (BRep_Tool::Pnt(there).Distance(at) <= tolerance && !before.vertex_name(v).empty()) {
+            return found_as(name, before.vertex_name(v));
+          }
+        }
+      }
       return origin_of(Kind::Made);
     }
     narrow_faces.push_back(found.narrow);

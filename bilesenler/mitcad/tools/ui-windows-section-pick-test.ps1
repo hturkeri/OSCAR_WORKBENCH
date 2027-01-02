@@ -92,9 +92,9 @@ Write-Host "--- Hide Above Sketch on Body1's top face"
 Ui-Mark
 Ui-Step 'edit Sketch3 (double-click)'       { Ui-DoubleClickLogged 'Timeline Sketch3' }
 Ui-ExpectNew 'Editing sketch F6 (Sketch3)' "the sketch on Body1's top face"
-Ui-ExpectNew 'Palette paletteHideAbove at' 'the option is in the palette'
+Ui-ExpectNew 'Palette paletteShowAbove at' 'the option is in the palette'
 Ui-Mark
-Ui-Step 'check Hide Above Sketch'           { Ui-ClickLogged 'Palette paletteHideAbove' }
+Ui-Step 'clear Above Sketch'                { Ui-ClickLogged 'Palette paletteShowAbove' }
 Ui-ExpectNew 'Hide Above Sketch on' 'on'
 Ui-ExpectNew 'Section caps: 1 face(s)' "Body2's cut face as a cap, not Body1's top face"
 # The sketch looks at its plane: back to the isometric view, so that
@@ -108,6 +108,7 @@ Ui-ExpectNew 'Pick face F2.b0/F2:end(' "Body1's top face can be picked by its na
 Ui-Step "pick Body1's top face"             { Ui-ClickPick 'face F2.b0/F2:end(' }
 Ui-ExpectNew 'Project Geometry: 1 face' 'the face went to the projection'
 Ui-ExpectNew 'Projected 1 item(s)' 'the face projected at once (mitcad#3836)'
+Ui-Mark
 Ui-Step "pick a bottom edge of the cut Body2" {
   $at = Pick-PlaceOf 'edge F5.b0/E{' '|F5:start('
   Ui-Click $at[0] $at[1]

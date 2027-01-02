@@ -27,9 +27,29 @@ pub struct OpeningEdgesRef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<FaceName>,
     /// Of those, only the edge nearest each point (mm, the component's
-    /// coordinates); none: all.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// coordinates); none: all. One point may be written bare, `[x, y,
+    /// z]`, as the application names a picked free edge (mitcad#4138); it
+    /// is written back as a list.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "points"
+    )]
     pub at: Vec<[f64; 3]>,
+}
+
+/// `[[x, y, z], ...]`, or one point `[x, y, z]` (mitcad#4138).
+fn points<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<[f64; 3]>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Points {
+        List(Vec<[f64; 3]>),
+        One([f64; 3]),
+    }
+    Ok(match Points::deserialize(d)? {
+        Points::List(list) => list,
+        Points::One(point) => vec![point],
+    })
 }
 
 /// An opening resolved: its index among the body's open boundaries, the
@@ -197,6 +217,46 @@ pub(crate) fn resolve<K: Kernel>(
         }
     }
     Ok(resolved)
+}
+
+/// One open edge of a body to be measured (mitcad#6374): the free edge of
+/// `opening` nearest `at` (in the body's coordinates), as a shape of its
+/// own that holds a copy of that edge alone ([`Kernel::free_edge_copy`]),
+/// and the copy's name in it. So it is measured by a name as any edge: its
+/// length, its line or circle, and what lies between it and another pick.
+/// `maker` is the name of the body's feature. An opening the body does not
+/// have, or one without such an edge, is refused in words.
+pub fn single_free_edge<K: Kernel>(
+    kernel: &K,
+    body: BodyUid,
+    maker: &str,
+    shape: &K::Shape,
+    opening: &Opening,
+    at: [f64; 3],
+) -> Result<(K::Shape, EdgeName), String> {
+    let gone = |detail: String| {
+        crate::notice::said(
+            "the surface has no open edge where it was picked: pick the edge again",
+            format!("open edge of {body}: {detail}"),
+        )
+    };
+    if opening.faces.is_empty() {
+        return Err(gone("its opening names no faces".to_owned()));
+    }
+    let index = super::patch::opening_index(kernel, body, maker, shape, opening).map_err(gone)?;
+    let curve = FaceName::new(body.feature, "open_edge", None);
+    let copy = kernel
+        .free_edge_copy(
+            shape,
+            &OpeningEdges {
+                index,
+                faces: &[],
+                at: &[at],
+            },
+            &curve,
+        )
+        .map_err(|e| gone(e.to_string()))?;
+    Ok((copy, EdgeName::new(curve.clone(), curve)))
 }
 
 /// Why [`free_edge_pieces`] found no pieces; each caller says it in its

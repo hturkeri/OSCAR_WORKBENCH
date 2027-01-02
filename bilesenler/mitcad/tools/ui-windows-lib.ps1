@@ -21,7 +21,9 @@
 # drop-down lists by `qt-choice`, the command search by `command
 # tools.search`), as long as the app does not ask the system to activate
 # them: the system refuses that in session 0, Qt sees the application lose
-# the focus and closes every popup (the command search did, mitcad#1477). The
+# the focus and closes every popup (the command search did, mitcad#1477; it
+# now asks only while the system's foreground window is the app's, which it
+# is not in session 0, mitcad#5556). The
 # tests therefore start commands with shortcuts, which they assign in
 # settings of their own (Ui-Init -Shortcuts, as Tools > Keyboard Shortcuts
 # would), and type into dialogs, which are windows of their own. Qt never
@@ -38,6 +40,24 @@ $ErrorActionPreference = 'Stop'
 # Expected texts with the multiplication sign use $Times in a double-quoted
 # string ("wall 3600 ${Times} 2400 mm").
 $Times = [string][char]0x00D7
+
+# Ui-Run program arguments...: runs a program (the tests run mitcad-cli so)
+# and gives its output with its standard error merged in, as plain text
+# lines; $LASTEXITCODE is the program's. With $ErrorActionPreference Stop,
+# Windows PowerShell 5.1 turns every standard error line of a redirected
+# program (2>&1, *>, 2>$null) into a NativeCommandError that ends the
+# script: a warning the command line tool printed on a successful save
+# ("the design is saved without a preview", mitcad#5009) stopped the tests
+# that save a design without bodies before the app started, and left
+# those whose app was running to their timeout (0.91.0-rc3). Here the
+# lines are kept as text; the exit code decides, as on Linux.
+function Ui-Run {
+  $program, $rest = $args
+  $ErrorActionPreference = 'Continue'
+  & $program @rest 2>&1 | ForEach-Object {
+    if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.ToString() } else { $_ }
+  }
+}
 
 Add-Type -TypeDefinition @'
 using System;
@@ -325,6 +345,24 @@ public static class UiInput {
         return text.ToString();
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+
+    // Where the process' Qt windows are on the screen, as one rectangle:
+    // left, top, width, height ($null for none), for a picture of them.
+    public static int[] Place(int pid) {
+        int left = int.MaxValue, top = int.MaxValue, right = int.MinValue, bottom = int.MinValue;
+        foreach (IntPtr hwnd in Windows(pid, ".")) {
+            RECT rect;
+            if (!GetWindowRect(hwnd, out rect) || rect.Right - rect.Left < 8 || rect.Bottom - rect.Top < 8) continue;
+            left = Math.Min(left, rect.Left);
+            top = Math.Min(top, rect.Top);
+            right = Math.Max(right, rect.Right);
+            bottom = Math.Max(bottom, rect.Bottom);
+        }
+        return right > left && bottom > top ? new[] { left, top, right - left, bottom - top } : null;
+    }
+
     static IntPtr Point(int x, int y) { return (IntPtr)((y << 16) | (x & 0xFFFF)); }
 
     public static void Move(IntPtr hwnd, int x, int y, int keys) {
@@ -415,6 +453,11 @@ function Ui-Init([string]$App, [string]$Out, [string]$QtBin = '', [hashtable]$Sh
     if (-not $groups.Contains($group)) { $groups[$group] = @() }
     $groups[$group] = @($groups[$group]) + "$key=$($entry.Value)"
   }
+  # The CAM panels in one long list, as the tests were written, and a new
+  # profile's own Ctrl+Tab order, which it is given as long as it is empty:
+  # as ui_start_app in tools/ui-test-lib.sh.
+  if (-not $groups.Contains('panelTabs')) { $groups['panelTabs'] = @('on=false') }
+  if ($Shortcuts.Count -eq 0) { $groups['documents'] = @('designSwitchOrder=recent') }
   $ini = @(foreach ($group in $groups.Keys) { "[$group]"; $groups[$group] })
   Set-Content -Encoding ascii (Join-Path $script:UiSettings 'Mitcad\Mitcad.ini') $ini
   # Autosave's recovery folder of the test's own: a killed app leaves its
@@ -424,9 +467,23 @@ function Ui-Init([string]$App, [string]$Out, [string]$QtBin = '', [hashtable]$Sh
   # The store of computed results of the test's own (P7d), empty at the start.
   $script:UiResults = Join-Path $script:UiOut 'results'
   Remove-Item -Recurse -Force $script:UiResults -ErrorAction SilentlyContinue
+  # Component libraries of the test's own (mitcad#7812), none at the start.
+  $script:UiLibraries = Join-Path $script:UiOut 'libraries'
+  Remove-Item -Recurse -Force $script:UiLibraries -ErrorAction SilentlyContinue
   # Versions' previews of the test's own (P12e), not the user's local data.
   $script:UiThumbnails = Join-Path $script:UiOut 'thumbnails'
   Remove-Item -Recurse -Force $script:UiThumbnails -ErrorAction SilentlyContinue
+  # No design lock (.<design file>.mitcad-lock) of an earlier run that was
+  # stopped while its design was open (mitcad#6030): the output folder is
+  # the same in every run, and a later run that cannot tell the lock's
+  # writer is gone would find the design open elsewhere.
+  Get-ChildItem -LiteralPath $script:UiOut -Recurse -Force -File -Filter '*.mitcad-lock' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+  # The simulation studies' results cache of the test's own, empty at the
+  # start (the Linux tests' XDG_CACHE_HOME): results an earlier run left in
+  # the user's cache folder would be shown as "from the cache".
+  $script:UiSimulationCache = Join-Path $script:UiOut 'simulation-cache'
+  Remove-Item -Recurse -Force $script:UiSimulationCache -ErrorAction SilentlyContinue
   # Crash reports of this run only: an earlier run's report in the output
   # folder would be offered at start-up and block the window.
   Remove-Item -Recurse -Force (Join-Path $script:UiOut 'crashes') -ErrorAction SilentlyContinue
@@ -452,12 +509,19 @@ function Ui-IconsOnly {
 # recovery of autosaved work at start-up (--no-recovery: a test that killed it and starts it
 # again would get the question) unless -Recovery is given, and checks for
 # no updates unless -Updates is given (a test with a server of its own:
-# MITCAD_UPDATE_URL). The window is Docked (--chrome=docked) with the
-# toolbar's icons only (Ui-IconsOnly), which the tests were written for, unless the arguments choose a layout (--chrome)
-# or -DefaultChrome leaves it to the preference and the default (Floating
-# since mitcad#429).
+# MITCAD_UPDATE_URL). The window has the app's own default layout, Floating
+# (mitcad#429, mitcad#7356, as on Linux), unless the arguments choose a
+# layout (--chrome) or MITCAD_TEST_LOOK_CHROME names one, or -Docked asks
+# for the Docked one with the toolbar's icons only (Ui-IconsOnly), for a
+# test about that layout; -DefaultChrome, which left the layout to the
+# default when the tests started Docked, is kept for the callers and
+# changes nothing. File dialogs are Qt's own
+# (--no-native-dialogs) unless -NativeDialogs is given (mitcad#6553: the
+# system's).
 function Ui-StartApp([string]$Name, [string[]]$Arguments = @(), [switch]$Recovery, [switch]$Updates,
-                     [switch]$DefaultChrome, [int]$ViewSeconds = 6) {
+                     [switch]$DefaultChrome, [int]$ViewSeconds = 6, [switch]$NativeDialogs, [switch]$Docked) {
+  # Checks the log of the start before too (Ui-CheckViewEvents), which the
+  # app may have ended by itself.
   Ui-StopApp
   $script:UiLog = Join-Path $script:UiOut "$Name.log"
   Remove-Item -Force $script:UiLog -ErrorAction SilentlyContinue
@@ -480,8 +544,7 @@ function Ui-StartApp([string]$Name, [string[]]$Arguments = @(), [switch]$Recover
   # as before mitcad#3593: a drop-down's list closes as soon as it opens in
   # session 0. The Linux tests keep the wheel from choosing and check it
   # (tools/ui-extrude-curved-profile-test.sh).
-  # A test of the product's rule sets $script:UiWheelScrolls first
-  # (tools/ui-windows-preferences-wheel-test.ps1).
+  # A test of the product's rule sets $script:UiWheelScrolls first.
   if ($script:UiWheelScrolls) { Remove-Item Env:MITCAD_TEST_WHEEL_CHOOSES -ErrorAction SilentlyContinue }
   else { $env:MITCAD_TEST_WHEEL_CHOOSES = '1' }
   # Settings in an INI file of the test's own, not the user's registry.
@@ -502,9 +565,16 @@ function Ui-StartApp([string]$Name, [string[]]$Arguments = @(), [switch]$Recover
   # an earlier OK (mitcad#1028), as in the Linux tests; a test of the
   # remembered values sets it to 1 first.
   if (-not $env:MITCAD_REMEMBER_PANEL_VALUES) { $env:MITCAD_REMEMBER_PANEL_VALUES = '0' }
+  # Each start opens its design as if for the first time, not with the rows
+  # and groups an earlier start folded (mitcad#6572), as in the Linux tests; a
+  # test of that memory sets it to 1 first.
+  if (-not $env:MITCAD_REMEMBER_DESIGN_FOLDS) { $env:MITCAD_REMEMBER_DESIGN_FOLDS = '0' }
   # MitCad starts on an empty design, not on the Start tab (mitcad#1258), as
   # in the Linux tests; a test of the Start page sets it to 1 first.
   if (-not $env:MITCAD_START_PAGE) { $env:MITCAD_START_PAGE = '0' }
+  # No owner file beside designs outside projects (mitcad#5170), as in the
+  # Linux tests; a test of the lock sets it to 1 first.
+  if (-not $env:MITCAD_DESIGN_LOCKS) { $env:MITCAD_DESIGN_LOCKS = '0' }
   # A new design opens in the isometric view with its origin hidden, not
   # looking at Top with the origin shown (mitcad#1683), as in the Linux
   # tests; a test of the new design's start sets it to 1 first.
@@ -516,23 +586,40 @@ function Ui-StartApp([string]$Name, [string[]]$Arguments = @(), [switch]$Recover
   # the Linux tests: the tests read English texts. A test of the language
   # passes --language, which comes first.
   $env:MITCAD_LANGUAGE = 'en'
+  # The component picker's Standards filter starts on All whatever the VM's
+  # country (mitcad#7833), as in the Linux tests.
+  if (-not $env:MITCAD_STANDARDS_REGION) { $env:MITCAD_STANDARDS_REGION = 'all' }
+  # A test with a recovery folder of its own sets $script:UiAutosave (or
+  # $script:UiThumbnails below) after Ui-Init: a variable this function sets
+  # whatever it was is written over (mitcad#6347; checked by
+  # tools/light-checks/ui-windows-env.py).
   $env:MITCAD_AUTOSAVE_DIR = $script:UiAutosave
   # Crash reports of the test's own (mitcad#62): none offered from the user's.
   $env:MITCAD_CRASH_DIR = Join-Path $script:UiOut 'crashes'
+  # Session logs of the test's own (mitcad#7812): in the user's folder they
+  # would push the user's own out. A test of the logs sets its folder first.
+  if (-not $env:MITCAD_DEBUG_LOG_DIR) { $env:MITCAD_DEBUG_LOG_DIR = Join-Path $script:UiOut 'session-logs' }
+  # Its libraries too, unless the test has a folder with some.
+  if (-not $env:MITCAD_LIBRARIES_DIR) { $env:MITCAD_LIBRARIES_DIR = $script:UiLibraries }
+  # A picture of the screen at a failed test driver step (mitcad#5742) or
+  # at a failure of the test's own (Ui-FailurePicture):
+  # screen.fail-<script line>.png in the test's output folder.
+  $env:MITCAD_TEST_FAILURE_PICTURE = Join-Path $script:UiOut 'screen'
   $env:MITCAD_THUMBNAIL_DIR = $script:UiThumbnails
+  $env:MITCAD_SIMULATION_CACHE = $script:UiSimulationCache
   # The store of computed results (P7d) is off unless a test turns it on
   # (Ui-ResultStore), as in the Linux tests.
   if (-not $env:MITCAD_RESULT_STORE) { $env:MITCAD_RESULT_STORE = 'off' }
   # The app writes its log into the file as it goes (stderr is unbuffered),
   # so the helpers read it meanwhile.
-  $options = @('--no-native-dialogs')
+  $options = @()
+  if (-not $NativeDialogs) { $options += '--no-native-dialogs' }
   if (-not $Recovery) { $options += '--no-recovery' }
-  if (-not $DefaultChrome -and -not ($Arguments | Where-Object { $_ -like '--chrome*' })) {
+  if ($Docked -and -not ($Arguments | Where-Object { $_ -like '--chrome*' })) {
     $options += '--chrome=docked'
-    # Laid out as the tests were written: the Docked toolbar has the
-    # toolbar panel's labels by default since mitcad#2082 (Ui-IconsOnly).
     Ui-IconsOnly
   }
+  $null = $DefaultChrome # kept for the callers; the default is the default now (above)
   $arguments = ($options + $Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
   $script:UiProcess = Start-Process -FilePath $script:UiApp -ArgumentList $arguments -PassThru `
     -RedirectStandardError $script:UiLog -RedirectStandardOutput (Join-Path $script:UiOut "$Name.out")
@@ -574,7 +661,22 @@ function Ui-StopApp {
     # autosaves): no pause then (mitcad#870).
     if (-not $script:UiProcess.HasExited) { Start-Sleep -Milliseconds 300 }
     $script:UiProcess = $null
+    Ui-CheckViewEvents
   }
+}
+
+# Ui-CheckViewEvents: fails when the app logged a view operation that OCCT
+# refused ("OCCT view event failed: ..."): it goes on after one, so neither
+# its exit code nor the test driver's steps show it. Called as each start
+# of the app is stopped (Ui-StopApp, and so before Ui-StartApp's next log
+# and by Ui-Finish), not once a test has failed (Ui-Fail stops the app too).
+$script:UiFailing = $false
+function Ui-CheckViewEvents {
+  if ($script:UiFailing) { return }
+  # The line itself: the driver's echo of a step that names the text
+  # (expect-never '...|OCCT view event failed') begins with "TestDriver:".
+  $failed = @((Ui-LogLines) | Where-Object { $_.StartsWith('OCCT view event failed:') })
+  if ($failed.Count -gt 0) { Ui-Fail "OCCT reported a failed view operation: $($failed[0])" }
 }
 
 function Ui-LogLines {
@@ -629,13 +731,126 @@ function Ui-LastLineWith([string]$Text, [switch]$Start) {
   return $null
 }
 
+# Ui-FailurePicture: a picture of the screen at the test's failure
+# (mitcad#5743, as ui_failure_picture in tools/ui-test-lib.sh), taken by
+# Ui-Fail while the app is still up: MITCAD_TEST_FAILURE_PICTURE.fail-<line>.png
+# (Ui-StartApp sets it), <line> the test script's line of the call that
+# failed, a PNG of at most about 300 kB. The app's own test driver is asked
+# first, when it runs a script: over SSH, in session 0, there is no screen to
+# read, but the driver has its windows' pictures. Then the screen where the
+# app's windows are. None when the app has ended or its driver took one at
+# its own failed step. Prints "the screen at the failure: <path>", or in one
+# line why there is none; it never stops the test's report.
+function Ui-FailurePicture($Stack) {
+  $prefix = $env:MITCAD_TEST_FAILURE_PICTURE
+  if (-not $prefix -or -not $script:UiProcess -or $script:UiProcess.HasExited) { return }
+  try {
+    $log = "$(Ui-LogText)"
+    if ($log -match '(?m)^TestDriver: FAIL line') { return }
+    $line = Ui-ScriptLine $Stack
+    $picture = "$prefix.fail-$line.png"
+    Remove-Item -Force $picture -ErrorAction SilentlyContinue
+    $why = ''
+    if (-not (($log -match '(?m)^TestDriver: ') -and (Ui-DriverPicture "$prefix.request" $line $picture))) {
+      $why = Ui-ScreenPicture $picture
+    }
+    if ($why) {
+      Write-Host "note: no picture of the screen at the failure ($why)"
+    } else {
+      Write-Host "the screen at the failure: $picture"
+    }
+  } catch {
+    Write-Host "note: no picture of the screen at the failure ($("$_" -replace '\s+', ' '))"
+  }
+}
+
+# Ui-ScriptLine stack: the test script's line of the innermost call from it
+# (a frame of a file that is not a shared library, ui-windows-*lib.ps1), 0
+# for none.
+function Ui-ScriptLine($Stack) {
+  foreach ($frame in $Stack) {
+    if ($frame.ScriptName -and (Split-Path -Leaf $frame.ScriptName) -notlike '*lib.ps1') {
+      return $frame.ScriptLineNumber
+    }
+  }
+  return 0
+}
+
+# Ui-DriverPicture request line picture: the app's test driver takes the
+# picture (TestDriver::takeRequestedPicture) and logs that it did, within
+# 10 s; whether there is one.
+function Ui-DriverPicture([string]$Request, [int]$Line, [string]$Picture) {
+  $answer = '(?m)^TestDriver: (no picture of )?the screen at the failure \('
+  $before = Ui-CountLog $answer
+  # Whole at once: the driver may look between its creation and its text.
+  Set-Content -Encoding ascii "$Request.new" "$Line"
+  Move-Item -Force "$Request.new" $Request
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.ElapsedMilliseconds -lt 10000 -and -not $script:UiProcess.HasExited -and
+         (Ui-CountLog $answer) -eq $before) {
+    Start-Sleep -Milliseconds 100
+  }
+  Remove-Item -Force $Request -ErrorAction SilentlyContinue
+  return (Test-Path $Picture) -and (Get-Item $Picture).Length -gt 0
+}
+
+# Ui-ScreenPicture picture: the screen where the app's windows are, made
+# smaller in steps of three quarters until the PNG fits 300 kB; '' or why
+# there is none.
+function Ui-ScreenPicture([string]$Picture) {
+  $place = [UiInput]::Place($script:UiProcess.Id)
+  if (-not $place) { return 'the app has no window' }
+  Add-Type -AssemblyName System.Drawing
+  $shot = New-Object System.Drawing.Bitmap $place[2], $place[3]
+  try {
+    $graphics = [System.Drawing.Graphics]::FromImage($shot)
+    try {
+      $graphics.CopyFromScreen($place[0], $place[1], 0, 0, $shot.Size)
+    } catch {
+      return 'this session has no screen to read'
+    } finally {
+      $graphics.Dispose()
+    }
+    # A session without a desktop gives one color, not an error: no two of
+    # the points of a grid over the picture differ.
+    $first = $shot.GetPixel(0, 0)
+    $differs = $false
+    for ($y = 0; $y -lt $shot.Height -and -not $differs; $y += 7) {
+      for ($x = 0; $x -lt $shot.Width; $x += 7) {
+        if ($shot.GetPixel($x, $y) -ne $first) { $differs = $true; break }
+      }
+    }
+    if (-not $differs) { return 'this session has no screen to read' }
+    $width, $height = $shot.Width, $shot.Height
+    $shot.Save($Picture, [System.Drawing.Imaging.ImageFormat]::Png)
+    while ((Get-Item $Picture).Length -gt 300000 -and $width -gt 200) {
+      $width, $height = [int]($width * 0.75), [Math]::Max(1, [int]($height * 0.75))
+      $smaller = New-Object System.Drawing.Bitmap $shot, $width, $height
+      try { $smaller.Save($Picture, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $smaller.Dispose() }
+    }
+    return ''
+  } finally {
+    $shot.Dispose()
+  }
+}
+
 function Ui-Fail([string]$Message) {
+  $script:UiFailing = $true
   Write-Host "FAIL: $Message"
+  Ui-FailurePicture (Get-PSCallStack)
   if ($script:UiProcess -and -not $script:UiProcess.HasExited) {
     Write-Host '     windows:'
     [UiInput]::Describe($script:UiProcess.Id) -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Write-Host "       $_" }
   }
-  Ui-LogLines | Select-Object -Last 40 | ForEach-Object { Write-Host "     $_" }
+  $lines = @(Ui-LogLines)
+  # The step the driver failed at, when the lines of the app's shutdown (two
+  # windows of them, mitcad#7650) pushed it out of the last ones.
+  for ($i = 0; $i -lt $lines.Count - 40; $i++) {
+    if ($lines[$i] -match '^TestDriver: (FAIL line|the screen at the failure|no picture of the screen)') {
+      Write-Host "     $($lines[$i])"
+    }
+  }
+  $lines | Select-Object -Last 40 | ForEach-Object { Write-Host "     $_" }
   Ui-StopApp
   exit 1
 }
@@ -779,12 +994,50 @@ function Ui-MenuSkipped([int]$Index) {
   return 0
 }
 
+# Ui-RibbonMenuRows "entries": the rows of a menu as the ribbon logs its
+# entries ("A | Mirror > [Plane | Line] | B", menuEntries in
+# app/framework/Ribbon.cpp), one name each ("A", "Mirror", "B"; a separator
+# is "-"), the twin of ui_ribbon_menu_rows in tools/ui-test-lib.sh
+# (mitcad#4010, mitcad#4017). A submenu is one row, named without its
+# entries: the bracketed part after " > [" is left out, with the submenus
+# nested in it, whose entries are joined by " | " too (split on every
+# " | ", each of them counted as a row, and every entry below the submenu
+# got too many Down presses). A caller wraps the result in @(): a menu of
+# one row comes back as that one name.
+function Ui-RibbonMenuRows([string]$Entries) {
+  $rows = New-Object System.Collections.Generic.List[string]
+  $row = New-Object System.Text.StringBuilder
+  $depth = 0
+  $i = 0
+  while ($i -lt $Entries.Length) {
+    if ([string]::CompareOrdinal($Entries, $i, ' > [', 0, 4) -eq 0) {
+      $depth++
+      $i += 4
+    } elseif ($depth -gt 0) {
+      if ($Entries[$i] -eq [char]']') { $depth-- }
+      $i++
+    } elseif ([string]::CompareOrdinal($Entries, $i, ' | ', 0, 3) -eq 0) {
+      $rows.Add($row.ToString())
+      [void]$row.Clear()
+      $i += 3
+    } else {
+      [void]$row.Append($Entries[$i])
+      $i++
+    }
+  }
+  $rows.Add($row.ToString())
+  return $rows.ToArray()
+}
+
 # Ui-RibbonMenuSkipped path row: how many of the first `row` rows (separators
 # left out) of the toolbar group menu `path` logged last ("Ribbon menu
 # DRAWING/CREATE: a | b | c") cannot be chosen, as the ribbon logs them just
 # before it ("Ribbon menu disabled DRAWING/CREATE: b", mitcad#2446). The
 # arrow keys pass over them, so a test that chooses a row by its place
-# presses Down that many times fewer.
+# presses Down that many times fewer. Both lists are split into rows by
+# Ui-RibbonMenuRows, a submenu being one row (mitcad#4017), so a disabled
+# row matches its menu row by its whole name, and a disabled entry inside a
+# submenu does not hide a row of the same name.
 function Ui-RibbonMenuSkipped([string]$Path, [int]$Row) {
   $lines = @(Ui-LogLines)
   $menuTag = "Ribbon menu ${Path}: "
@@ -792,18 +1045,15 @@ function Ui-RibbonMenuSkipped([string]$Path, [int]$Row) {
   for ($i = $lines.Count - 1; $i -ge 0; $i--) {
     $at = $lines[$i].IndexOf($menuTag)
     if ($at -lt 0) { continue }
-    $rows = @($lines[$i].Substring($at + $menuTag.Length) -split ' \| ' | Where-Object { $_ -ne '-' })
+    $rows = @(Ui-RibbonMenuRows ($lines[$i].Substring($at + $menuTag.Length)) | Where-Object { $_ -ne '-' })
     $disabled = @()
     if ($i -gt 0) {
       $off = $lines[$i - 1].IndexOf($disabledTag)
-      if ($off -ge 0) { $disabled = @($lines[$i - 1].Substring($off + $disabledTag.Length) -split ' \| ') }
+      if ($off -ge 0) { $disabled = @(Ui-RibbonMenuRows ($lines[$i - 1].Substring($off + $disabledTag.Length))) }
     }
     $skipped = 0
     for ($k = 0; $k -lt [Math]::Min($Row, $rows.Count); $k++) {
-      $name = $rows[$k]
-      $sub = $name.IndexOf(' > [')
-      if ($sub -ge 0) { $name = $name.Substring(0, $sub) }
-      if ($disabled -contains $name) { $skipped++ }
+      if ($disabled -contains $rows[$k]) { $skipped++ }
     }
     return $skipped
   }
@@ -956,17 +1206,91 @@ function Ui-Drag([int]$X1, [int]$Y1, [int]$X2, [int]$Y2, [int]$Button = 1) {
   [UiInput]::Button($script:UiWindow, $b[1], $X2, $Y2, 0)
 }
 
-# Ui-ViewAt x% y%: a point of the 3D view in percent of its size.
+# Ui-FreeArea: x, y, width and height (window coordinates) of the part of
+# the 3D view no card covers, as ui_free_area of tools/ui-test-lib.sh
+# (mitcad#7356): in the Floating layout the room between the cards the app
+# logged last ("Floating cards: window WxH, ... floating rows bottom B; name
+# x,y wxh; ..."), as the view's own fit finds it (OcctViewer::freeArea);
+# in the Docked layout the whole view.
+function Ui-FreeArea {
+  $area = Ui-LastMatch 'View area (\d+ \d+ \d+ \d+)'
+  if (-not $area) { Ui-Fail 'the app did not log its view area' }
+  $v = $area -split ' ' | ForEach-Object { [int]$_ }
+  $cards = "$(Ui-LastMatch '(Floating cards: window [^\r\n]*)')"
+  $size = [regex]::Match($cards, 'window (\d+)x(\d+)')
+  if (-not $size.Success) { return $v }
+  $w = [int]$size.Groups[1].Value
+  $h = [int]$size.Groups[2].Value
+  # A view smaller than the window: not the Floating layout.
+  if ($v[0] -ne 0 -or $v[1] -ne 0 -or $v[2] -ne $w -or $v[3] -ne $h) { return $v }
+  $left = 0
+  $right = $w
+  $top = 0
+  $bottom = $h
+  $rows = [regex]::Match($cards, 'floating rows bottom (\d+)')
+  if ($rows.Success) { $top = [int]$rows.Groups[1].Value }
+  foreach ($part in ($cards -split '; ' | Select-Object -Skip 1)) {
+    if ($part -match '^(title|ribbon|messageBandRow)') { continue }
+    $place = [regex]::Match($part, ' (\d+),(\d+) (\d+)x(\d+)$')
+    if (-not $place.Success) { continue }
+    $cl = [int]$place.Groups[1].Value
+    $ct = [int]$place.Groups[2].Value
+    $cw = [int]$place.Groups[3].Value
+    $ch = [int]$place.Groups[4].Value
+    if ($cw -le 0 -or $ch -le 0) { continue }
+    $cr = $cl + $cw - 1
+    $cb = $ct + $ch - 1
+    $across = $cl -gt 24 -and $cr -lt $w - 24 -and $ct -gt $h / 2
+    if ($cw -gt 0.6 * $w -or $across) {
+      if ($ct + $ch / 2 -gt $h / 2) { $bottom = [Math]::Min($bottom, $ct) } else { $top = [Math]::Max($top, $cb + 1) }
+    } elseif ($cl + $cw / 2 -lt $w / 2) {
+      $left = [Math]::Max($left, $cr + 1)
+    } else {
+      $right = [Math]::Min($right, $cl)
+    }
+  }
+  if ($right - $left -lt 0.3 * $w -or $bottom - $top -lt 0.3 * $h) { return $v }
+  return @($left, $top, ($right - $left), ($bottom - $top))
+}
+
+# Ui-UnderCard x y: whether a card over the 3D view (the Floating layout),
+# as the app logged them last, lies over a window point: a click there
+# reaches the card, as ui_under_card of tools/ui-test-lib.sh (mitcad#7356).
+# Never in the Docked layout.
+function Ui-UnderCard([int]$X, [int]$Y) {
+  $area = Ui-LastMatch 'View area (\d+ \d+ \d+ \d+)'
+  $cards = "$(Ui-LastMatch '(Floating cards: window [^\r\n]*)')"
+  $size = [regex]::Match($cards, 'window (\d+)x(\d+)')
+  if (-not $size.Success) { return $false }
+  if ("$area" -ne "0 0 $($size.Groups[1].Value) $($size.Groups[2].Value)") { return $false }
+  foreach ($part in ($cards -split '; ' | Select-Object -Skip 1)) {
+    if ($part.StartsWith('messageBandRow')) { continue }
+    $place = [regex]::Match($part, ' (\d+),(\d+) (\d+)x(\d+)$')
+    if (-not $place.Success) { continue }
+    $left = [int]$place.Groups[1].Value
+    $top = [int]$place.Groups[2].Value
+    if ($X -ge $left -and $X -lt $left + [int]$place.Groups[3].Value -and
+        $Y -ge $top -and $Y -lt $top + [int]$place.Groups[4].Value) { return $true }
+  }
+  return $false
+}
+
+# Ui-ViewAt x% y%: a point of the 3D view in percent of its size. A point
+# under the Floating layout's cards is taken in percent of the room they
+# leave free instead (Ui-FreeArea), as ui_view_at does on Linux
+# (mitcad#7356).
 function Ui-ViewAt([double]$Px, [double]$Py) {
   $area = Ui-LastMatch 'View area (\d+ \d+ \d+ \d+)'
   if (-not $area) { Ui-Fail 'the app did not log its view area' }
   $v = $area -split ' ' | ForEach-Object { [int]$_ }
-  return @([int]($v[0] + $v[2] * $Px / 100), [int]($v[1] + $v[3] * $Py / 100))
-}
-
-function Ui-ViewClick([double]$Px, [double]$Py, [int]$Button = 1) {
-  $at = Ui-ViewAt $Px $Py
-  Ui-Click $at[0] $at[1] $Button
+  $x = [int]($v[0] + $v[2] * $Px / 100)
+  $y = [int]($v[1] + $v[3] * $Py / 100)
+  $f = Ui-FreeArea
+  if ($x -lt $f[0] -or $x -ge $f[0] + $f[2] -or $y -lt $f[1] -or $y -ge $f[1] + $f[3]) {
+    $x = [int]($f[0] + $f[2] * $Px / 100)
+    $y = [int]($f[1] + $f[3] * $Py / 100)
+  }
+  return @($x, $y)
 }
 
 # Ui-PlaceLine "text": the last line about "<text>": the one that gives its
@@ -1056,6 +1380,7 @@ function Ui-BrowserReveal([string]$Text) {
 function Ui-LoggedAt([string]$Text) {
   if ($Text.StartsWith('Browser ')) { Ui-BrowserReveal $Text }
   $gone = $false
+  $fitted = $false
   $clock = [Diagnostics.Stopwatch]::StartNew()
   do {
     # "$line", not [string]$line: the .NET method gets null for the latter
@@ -1066,10 +1391,26 @@ function Ui-LoggedAt([string]$Text) {
     $gone = $line.EndsWith(' out of sight')
     if (-not $gone) {
       $match = [regex]::Match($line, ' at (\d+),(\d+)')
-      if ($match.Success) { return @([int]$match.Groups[1].Value, [int]$match.Groups[2].Value) }
+      if ($match.Success) {
+        $at = @([int]$match.Groups[1].Value, [int]$match.Groups[2].Value)
+        # A body's or a sketch entity's place is logged wherever it lies:
+        # under a command's card that came after the fit, the view is fitted
+        # once (F6) into the room the cards leave, and its new place read,
+        # as on Linux (mitcad#7356).
+        if (-not $fitted -and $Text -match '^(Body|Sketch entity) ' -and (Ui-UnderCard $at[0] $at[1])) {
+          $fitted = $true
+          Write-Host "note: '$Text' lies under a card at $($at[0]),$($at[1]); the view fitted (F6) into the room they leave"
+          Ui-Key 'F6'
+          $wait = [Diagnostics.Stopwatch]::StartNew()
+          while ("$(Ui-PlaceLine $Text)" -eq $line -and $wait.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 100 }
+          Start-Sleep -Milliseconds 300
+          continue
+        }
+        return $at
+      }
     }
     Start-Sleep -Milliseconds 50
-  } while ($clock.ElapsedMilliseconds -lt 6000)
+  } while ($clock.ElapsedMilliseconds -lt $(if ($fitted) { 12000 } else { 6000 }))
   if ($gone) { Ui-Fail "'$Text' is out of sight (scrolled away, folded or gone): its last place is not clicked" }
   Ui-Fail "no place logged for '$Text'"
 }
@@ -1084,15 +1425,28 @@ function Ui-LoggedAt([string]$Text) {
 # an inspection's result ("Panel <command> result <name>", mitcad#1010) and
 # the places of the Measure panel's own section ("Measure Keep as
 # Dimension", "Measure history row 2"), which it logs with its own; not
-# its buttons, which stay in view under the page.
+# its buttons, which stay in view under the page. And a 3D sketch tool's
+# controls and fields ("3D sketch control Pick Normal", "3D sketch field
+# radius"), which the 3D Sketch Palette logs with "3D sketch palette view y".
 function Ui-PanelReveal([string]$Text) {
+  # A Sketch Palette box or field ("Palette palette3dSketch"): its own
+  # scroll area (Ui-PaletteReveal).
+  if ($Text -match '^Palette palette\w+$') { Ui-PaletteReveal $Text; return }
   # A row's note action and value mark too ("Panel <command> action
   # purge.0", "Panel <command> mark <id>", mitcad#1440): they move with
   # their row when a row above it is laid out again.
   if ($Text -match '^Panel (.+) (input|action|mark) \S+$' -or $Text -match '^Panel (.+?) result ') { $panel = $Matches[1] }
   elseif ($Text.StartsWith('Measure ')) { $panel = 'Measure' }
+  elseif ($Text.StartsWith('Placing options ')) {
+    # A field of Place Component's options or its Supplier Articles, under
+    # the placing inputs of the panel whose view was logged last, as
+    # ui_panel_reveal does (mitcad#7356).
+    if ("$(Ui-LastLineWith ' view y ')" -notmatch '^Panel (.+) view y ') { return }
+    $panel = $Matches[1]
+  }
+  elseif ($Text -match '^3D sketch (control|field) ') { $panel = $null }
   else { return }
-  $view = "Panel $panel view y "
+  $view = if ($panel) { "Panel $panel view y " } else { '3D sketch palette view y ' }
   # The places and the view of one settled layout, logged whole: the panel
   # logs its places again 50 ms after a row of it moved (CommandPanel's
   # moved check, which the sync waits for), and a place read before that
@@ -1130,6 +1484,51 @@ function Ui-PanelReveal([string]$Text) {
     Ui-Sync
   }
   Ui-Fail "the panel did not scroll '$Text' into its view"
+}
+
+# Ui-PaletteReveal "Palette <name>": a Sketch Palette box or field
+# ("Palette palette3dSketch") wheeled into the palette's view when its
+# logged place lies outside it, as palette_click in
+# tools/ui-sketch-hide-bodies-test.sh and the script runner's
+# reveal-widget do. The palette's rows scroll in a view ("Palette view at
+# x,y size WxH", mitcad#470, mitcad#2872) that a 1024x768 desktop's
+# Docked Command panel makes shorter than them; since Point Alignment's
+# row under Snap to (mitcad#4282) the 3D Sketch box lies below that view
+# there, and a click on its logged place hit the Finish Sketch row
+# instead. Each scroll logs the places again ("Palette scrolled to ...").
+function Ui-PaletteReveal([string]$Text) {
+  Ui-Sync
+  for ($i = 0; $i -lt 20; $i++) {
+    $view = "$(Ui-LastLineWith 'Palette view at ' -Start)"
+    if ($view -notmatch '^Palette view at (-?\d+),(-?\d+) size (\d+)x(\d+)$') { return }
+    $left = [int]$Matches[1]
+    $top = [int]$Matches[2]
+    $bottom = $top + [int]$Matches[4]
+    $place = "$(Ui-PlaceLine $Text)"
+    if ($place -notmatch ' at (-?\d+),(-?\d+)$') { return }
+    $y = [int]$Matches[2]
+    $margin = 8
+    if ($y -ge $top + $margin -and $y -le $bottom - $margin) { return }
+    $step = if ($y -gt $bottom - $margin) { -1 } else { 1 }
+    # Near the view's left edge, over the boxes' labels: not over Dimension
+    # text's drop-down or Look At on the right, which would take the wheel.
+    $x = $left + 12
+    $middle = $top + [int](($bottom - $top) / 2)
+    # From the last line, as Ui-PanelReveal.
+    $count = @(Ui-LogLines).Count - 1
+    [UiInput]::Move($script:UiWindow, $x, $middle, 0)
+    Start-Sleep -Milliseconds 80
+    [UiInput]::Wheel($script:UiWindow, $x, $middle, $step)
+    for ($j = 0; $j -lt 60; $j++) {
+      $new = @(Ui-LogLines)
+      $found = $false
+      for ($n = [Math]::Max(0, $count); $n -lt $new.Count; $n++) { if ($new[$n].StartsWith('Palette scrolled to ')) { $found = $true; break } }
+      if ($found) { break }
+      Start-Sleep -Milliseconds 50
+    }
+    Ui-Sync
+  }
+  Ui-Fail "the Sketch Palette did not scroll '$Text' into its view"
 }
 
 function Ui-ClickLogged([string]$Text, [int]$Button = 1) {
@@ -1191,7 +1590,9 @@ function Ui-ClickTab([string]$Tab) {
     $line = "$(Ui-PlaceLine "Ribbon tab $Tab")"
   }
   if ($line.EndsWith(' out of sight')) {
-    if ($Tab -like 'MAKE_*') { Ui-Workspace 'MAKE' } else { Ui-Workspace 'DESIGN' }
+    if ($Tab -like 'MAKE_*') { Ui-Workspace 'MAKE' }
+    elseif ($Tab -like 'SIMULATE_*') { Ui-Workspace 'SIMULATE' }
+    else { Ui-Workspace 'DESIGN' }
   }
   Ui-ClickLogged "Ribbon tab $Tab"
 }
@@ -1239,22 +1640,69 @@ function Ui-DoubleClickLogged([string]$Text) {
 
 # Ui-PickAt "text": where a click picks the face, edge, vertex or profile
 # whose "Pick ..." line (after the last "Pick places:") contains the text.
+# In the Floating layout a command's card that came after the fit may cover
+# the item (the app logs only places clear of the cards): then the view is
+# fitted once (F6) into the room the cards leave and the places it logs
+# again are read, as on Linux (mitcad#7356).
 function Ui-PickAt([string]$Text) {
-  # The lines from the last "Pick places:" one on, searched with .NET calls
-  # (a pipeline over a long log's lines takes long, mitcad#870).
-  $log = "$(Ui-LogText)"
-  $at = $log.LastIndexOf('Pick places:', [StringComparison]::Ordinal)
-  $start = if ($at -gt 0) { $log.LastIndexOf("`n", $at - 1, [StringComparison]::Ordinal) + 1 } else { 0 }
-  $lines = $log.Substring($start) -split "`r?`n"
-  $line = $null
-  for ($i = $lines.Count - 1; $i -ge 0; $i--) {
-    if ($lines[$i].Contains('Pick ') -and $lines[$i].Contains($Text)) { $line = $lines[$i]; break }
+  $line = "$(Ui-PickLine $Text)"
+  if (-not $line -and ((Ui-FreeArea) -join ' ') -ne "$(Ui-LastMatch 'View area (\d+ \d+ \d+ \d+)')") {
+    Write-Host "note: no place of '$Text' clear of the cards; the view fitted (F6) into the room they leave"
+    Ui-Key 'F6'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $line -and $clock.ElapsedMilliseconds -lt 6000) {
+      Start-Sleep -Milliseconds 200
+      $line = "$(Ui-PickLine $Text)"
+    }
+    Start-Sleep -Milliseconds 300
+    $line = "$(Ui-PickLine $Text)"
   }
   # "$line": with no line, $line is an empty result, and -notmatch on it
   # gave an empty (false) result, not true; $Matches was then null and the
   # error ended the script with the app left running (mitcad#525).
   if ("$line" -notmatch ' at (\d+),(\d+)$') { Ui-Fail "no pick place logged for '$Text'" }
   return @([int]$Matches[1], [int]$Matches[2])
+}
+
+# Ui-PickLine "text": the last "Pick ..." line with the text among the
+# places logged last; nothing without one.
+function Ui-PickLine([string]$Text) {
+  # The lines from the last "Pick places:" one on, searched with .NET calls
+  # (a pipeline over a long log's lines takes long, mitcad#870).
+  $log = "$(Ui-LogText)"
+  $at = $log.LastIndexOf('Pick places:', [StringComparison]::Ordinal)
+  $start = if ($at -gt 0) { $log.LastIndexOf("`n", $at - 1, [StringComparison]::Ordinal) + 1 } else { 0 }
+  $lines = $log.Substring($start) -split "`r?`n"
+  for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+    if ($lines[$i].Contains('Pick ') -and $lines[$i].Contains($Text)) { return $lines[$i] }
+  }
+  return $null
+}
+
+# Ui-ExpectPick "text" "description" [seconds]: waits until the places logged
+# since the mark have one for the text, as Ui-ExpectNew "Pick <text>" does.
+# With none after two seconds, and cards over the view, the item is taken
+# to lie under one that came after the fit: the view is fitted once (F6)
+# into the room they leave, as Ui-PickAt does, and the wait begins again
+# (mitcad#7650: in session 0's window the second shaft lay under the card).
+function Ui-ExpectPick([string]$Text, [string]$Description, [int]$Seconds = 6) {
+  $fitted = $false
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    if (@(Ui-NewLines | Where-Object { $_.StartsWith('Pick places:') }).Count -gt 0 -and "$(Ui-PickLine $Text)") {
+      Write-Host "ok   $Description"
+      return
+    }
+    if (-not $fitted -and $clock.ElapsedMilliseconds -gt 2000 -and
+        ((Ui-FreeArea) -join ' ') -ne "$(Ui-LastMatch 'View area (\d+ \d+ \d+ \d+)')") {
+      $fitted = $true
+      Write-Host "note: no place of '$Text' clear of the cards; the view fitted (F6) into the room they leave"
+      Ui-Key 'F6'
+      $clock.Restart()
+    }
+    Start-Sleep -Milliseconds 50
+  } while ($clock.ElapsedMilliseconds -lt $Seconds * 1000)
+  Ui-Fail "${Description}: no place for '$Text' among the pick places logged since the mark"
 }
 
 function Ui-ClickPick([string]$Text) {
@@ -1333,7 +1781,11 @@ function Ui-PickOriginRow([string]$Name) {
 # cube, where a click turns the view instead (the middle drag pans with
 # the middle-pan navigation; Linux and macOS have the room).
 function Ui-StepsPannedBefore([string]$Script, [string[]]$Lines) {
-  $steps = (Get-Content -Raw (Join-Path $PSScriptRoot "ui-scripts/$Script")) -replace "`r`n", "`n"
+  # Read and written as UTF-8 without a byte order mark, as the driver reads
+  # it: Windows PowerShell's Get-Content and Set-Content -Encoding ascii
+  # turned a step's degree sign into two question marks (0.93.0 Windows gate).
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $steps = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "ui-scripts/$Script"), $utf8) -replace "`r`n", "`n"
   $pan = "view-navigation middle-pan`ndrag 55 45 45 53 middle`nwait-idle`n"
   foreach ($line in $Lines) {
     $at = $steps.IndexOf("`n$line`n")
@@ -1341,7 +1793,7 @@ function Ui-StepsPannedBefore([string]$Script, [string[]]$Lines) {
     $steps = $steps.Substring(0, $at + 1) + $pan + $steps.Substring($at + 1)
   }
   $file = Join-Path $script:UiOut ($Script -replace '\.mitcad-ui$', '-panned.mitcad-ui')
-  Set-Content -Encoding ascii $file $steps
+  [IO.File]::WriteAllText($file, $steps, $utf8)
   return $file
 }
 
@@ -1369,6 +1821,16 @@ function Ui-TypeIn([string]$Field, [string]$Text) {
   Ui-SyncOr 200
   Ui-Key 'ctrl+a'
   Ui-Type $Text
+}
+
+# Ui-TypePath "path": types a path into the file dialog that has the
+# keyboard, in place of the name there, and accepts it with Enter once the
+# app has handled the typing (its completer too).
+function Ui-TypePath([string]$Path) {
+  Ui-Key 'ctrl+a'
+  Ui-Type $Path
+  Ui-SyncOr 300
+  Ui-Key 'Return'
 }
 
 # Ui-Windows "title regex": the app's windows with that title, newest first.
@@ -1466,26 +1928,8 @@ function Ui-ExpectVolume([string]$Pattern, [double]$Expected, [string]$Descripti
   Write-Host "ok   ${Description}: $v mm3"
 }
 
-# Places a part that waits for a pick (mitcad#656: Pulley, Gear, Bearing)
-# on the XY plane at the origin: a click on the plane while Place On takes
-# picks, then both distances 0 in the panel.
-function Ui-PlaceOnXy([string]$Command) {
-  Ui-ShowOrigin
-  Ui-Mark
-  Ui-Step 'Place On: the XY plane' { Ui-ClickLogged 'Datum xy' }
-  Ui-ExpectNew "Place ${Command}: face plane xy, " 'placed on the XY plane' 30
-  $first = "Panel $Command input at_offset1"
-  $second = "Panel $Command input at_offset2"
-  Ui-Step 'Distance 1: 0' { Ui-TypeIn $first '0' }
-  Ui-Step 'Distance 2: 0' { Ui-TypeIn $second '0' }
-  Ui-ExpectNew "$Command Distance 1: 0 = 0 mm" 'Distance 1 typed' 30
-  Ui-ExpectNew "$Command Distance 2: 0 = 0 mm" 'Distance 2 typed' 30
-  Ui-ExpectNew "Preview ${Command}: ok" 'previewed at the origin' 30
-}
-
 # Ui-QuickAccessPlace "description" "line": in a "Floating cards: " or
-# "Docked top bar: " line, the title row has no title box (mitcad#1989: the
-# window's title and the document tabs show the design's name), and its one
+# "Docked top bar: " line, the title row's one
 # left group (titleQuickAccess, mitcad#2129) is there at the row's left
 # end, before every other part of the row, with the menu button (titleMenu) inside it
 # at its start; the document tabs (titleTabs), when they are there, follow
@@ -1498,7 +1942,6 @@ function Ui-QuickAccessPlace([string]$Description, [string]$Line) {
       $entries[$Matches[1]] = @([int]$Matches[2], [int]$Matches[3], [int]$Matches[4], [int]$Matches[5])
     }
   }
-  if ($entries.ContainsKey('titleBox')) { Ui-Fail "${Description}: a title box in the title row: '$Line'" }
   if (-not $entries.ContainsKey('titleQuickAccess')) {
     Ui-Fail "${Description}: no left group (titleQuickAccess) in the title row: '$Line'"
   }
@@ -1522,16 +1965,58 @@ function Ui-QuickAccessPlace([string]$Description, [string]$Line) {
     if ($gap -lt 0 -or $gap -gt 24) {
       Ui-Fail "${Description}: the document tabs ($($entries['titleTabs'][0])) do not follow the left group (end $groupEnd): '$Line'"
     }
-    Write-Host "ok   ${Description}: no title box; the left group at the row's left end, the menu button first in it, the document tabs $gap px after it"
+    Write-Host "ok   ${Description}: the left group at the row's left end, the menu button first in it, the document tabs $gap px after it"
   } else {
-    Write-Host "ok   ${Description}: no title box; the left group at the row's left end, the menu button first in it"
+    Write-Host "ok   ${Description}: the left group at the row's left end, the menu button first in it"
   }
 }
 
 function Ui-Finish([string]$Name) {
-  if ((Ui-LogLines) | Where-Object { $_.Contains('OCCT view event failed') }) {
-    Ui-Fail 'OCCT reported a failed view operation'
-  }
+  # While the app is up, so that a failure has its picture.
+  Ui-CheckViewEvents
   Ui-StopApp
   Write-Host "PASS: $Name"
+}
+
+# A drawing's sheet (mitcad#6207), as tools/ui-test-lib.sh's ui_sheet_place,
+# ui_sheet_at and ui_sheet_from: from the app's "Drawing sheet origin x,y
+# zoom z", which is not rounded, not from "Drawing sheet view", whose points
+# are whole pixels.
+# Ui-SheetPlace: x, y, zoom: where the sheet's (0, 0) is in the window and
+# the window pixels per sheet mm.
+function Ui-SheetPlace {
+  $place = Ui-LastMatch 'Drawing sheet origin (-?[0-9.]+,-?[0-9.]+ zoom [0-9.]+)'
+  if (-not $place) { Ui-Fail 'the app did not log the drawing''s sheet' }
+  return @($place -split ',| zoom ' | ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+}
+
+# Ui-SheetAt x y: the window point of a sheet point (mm).
+function Ui-SheetAt([double]$X, [double]$Y) {
+  $p = Ui-SheetPlace
+  return @([int][Math]::Round($p[0] + $X * $p[2]), [int][Math]::Round($p[1] - $Y * $p[2]))
+}
+
+# Ui-SheetClick x y: a click at a sheet point (mm), aimed at where the sheet
+# shows it right before the press and again before the release, as the test
+# driver's drawing-sheet-click: in the Floating layout a message that comes
+# or fades in the band moves the fitted sheet, and a click aimed before that
+# lands elsewhere on it (mitcad#7649). Then waits until the app has handled
+# it (Ui-Sync).
+function Ui-SheetClick([double]$X, [double]$Y) {
+  Ui-Sync
+  $b = $script:UiButtons[1]
+  $at = Ui-SheetAt $X $Y
+  Ui-Apart $script:UiWindow $at[0] $at[1]
+  for ($i = 0; $i -lt 10; $i++) {
+    [UiInput]::Move($script:UiWindow, $at[0], $at[1], 0)
+    Start-Sleep -Milliseconds 80
+    $now = Ui-SheetAt $X $Y
+    if ($now[0] -eq $at[0] -and $now[1] -eq $at[1]) { break }
+    $at = $now
+  }
+  [UiInput]::Button($script:UiWindow, $b[0], $at[0], $at[1], $b[3])
+  Start-Sleep -Milliseconds 60
+  $at = Ui-SheetAt $X $Y
+  [UiInput]::Button($script:UiWindow, $b[1], $at[0], $at[1], 0)
+  Ui-Sync
 }

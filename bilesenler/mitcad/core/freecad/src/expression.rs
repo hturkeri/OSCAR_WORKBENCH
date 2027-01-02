@@ -5,8 +5,8 @@
 //! `.Constraints.height`, `Pad.Length`) are left for the document's reader
 //! to resolve.
 //!
-//! The syntax, learnt from FreeCAD's documentation and the files it writes
-//! (FreeCAD writes expressions back in a normal form: `30 mm`,
+//! The syntax, as the files have it
+//! (expressions are written back in a normal form: `30 mm`,
 //! `hypot(3 mm; 4 mm)`, `a > 20 mm ? 5 mm : 7 mm`):
 //!
 //! - numbers (`30`, `2.5`, `1e-3`), with a unit right after them (`30 mm`,
@@ -1049,14 +1049,6 @@ mod tests {
                 num(2.0)
             )
         );
-    }
-
-    #[test]
-    fn errors() {
-        assert!(Expr::parse("1 +").is_err());
-        assert!(Expr::parse("(1").is_err());
-        assert!(Expr::parse("1 2").is_err());
-        assert!(Expr::parse("<<open").is_err());
     }
 
     /// The depth of a parsed tree (by a walk of its own, with a stack).

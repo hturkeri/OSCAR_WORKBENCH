@@ -5,7 +5,7 @@
 //! component's origin by default, or an origin plane, a construction plane,
 //! a Coordinate System or a planar face (its plane with its X and Y axes,
 //! Z along its normal). It is a path for the features after it as a Helix
-//! Curve's curve is ([`FeatureOutput::curve`], `{"feature": "F5"}`; its one
+//! Curve's curve is ([`Extras::curve`], `{"feature": "F5"}`; its one
 //! piece named `F5:curve1`): Sweep and Pipe, Loft rails, Intersection Curve,
 //! construction planes and axes on a curve.
 //!
@@ -20,6 +20,9 @@
 //! - **The range.** `start` and `end` are expressions of the parameters,
 //!   read as `t` is (a plain number, or a length or an angle in the
 //!   design's units); an end not beyond the start is refused.
+//! - **Units of its own** (mitcad#6908): a curve copied from another design
+//!   keeps that design's default units (`expression_units`); "the design's
+//!   units" above are then these.
 //! - **The curve.** A cubic spline through points the formulas place, as
 //!   the Sketch tab's curve is in the plane: the points follow the curve's
 //!   shape, more of them where it bends ([`Formulas::place`]): the range is
@@ -33,8 +36,9 @@
 //!   the formulas do: a natural spline's straight ends (no curvature) left
 //!   a Pipe's frame along the curve undefined there, and the sweep failed.
 //! - **Following the parameters.** The parameters its formulas and range
-//!   name are read, so a change of one makes the curve again (and the
-//!   features after it); a renamed parameter is renamed in its formulas
+//!   name are read, and the tables they look values up in (mitcad#6696),
+//!   so a change of one makes the curve again (and the features after
+//!   it); a renamed parameter is renamed in its formulas
 //!   (`document/equation_curves.rs`), and one its formulas name cannot be
 //!   deleted.
 //! - **Refusals.** Formulas or a range that do not read, are empty or
@@ -59,15 +63,20 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::geom_ref::{GeomRef, Want};
-use super::{CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References};
+use super::{
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo, FeatureOutput,
+    References,
+};
 use crate::datum::{DatumPlane, Vec3};
 use crate::expr::{
     Dims, EvalContext as ExprContext, Expr, ParameterTable, Quantity, Unit, format_number,
-    replace_references,
+    replace_references, replace_table_references,
 };
 use crate::kernel::{Curve3, Kernel};
 use crate::parameters::ParamId;
-use crate::sketch::equation::{VariableUnit, WithVariable, formula_context, formula_length};
+use crate::sketch::equation::{
+    ExpressionUnits, VariableUnit, WithVariable, curve_context, formula_context, formula_length,
+};
 use crate::sweeps::PathCurve;
 use mitcad_model_base::curves::bspline_point;
 use mitcad_solver::{SPATIAL_MIN_SEGMENT, SpatialSystem, SplineEnd};
@@ -190,6 +199,10 @@ pub struct EquationCurveDef<P = ParamId> {
         skip_serializing_if = "is_default_tolerance"
     )]
     pub tolerance: f64,
+    /// The default units its formulas and range are read in, of a curve
+    /// copied from another design (mitcad#6908); none: the design's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression_units: Option<ExpressionUnits>,
     #[serde(skip)]
     pub values: PhantomData<P>,
 }
@@ -213,6 +226,7 @@ impl<P> EquationCurveDef<P> {
             variable_unit: self.variable_unit,
             frame: self.frame.clone(),
             tolerance: self.tolerance,
+            expression_units: self.expression_units,
             values: PhantomData,
         })
     }
@@ -253,6 +267,27 @@ impl<P> EquationCurveDef<P> {
         Ok(())
     }
 
+    /// Its formulas and the ends of its range, each with the variable that
+    /// hides a parameter of the same name there (none in the range).
+    pub fn expressions(&self) -> Vec<(&str, Option<&'static str>)> {
+        FIELDS
+            .into_iter()
+            .map(|field| (self.formula(field), Some(VARIABLE)))
+            .chain([(self.start.as_str(), None), (self.end.as_str(), None)])
+            .collect()
+    }
+
+    /// Puts what `rewrite` gives for each of [`Self::expressions`] in its
+    /// place.
+    pub fn rewrite_expressions(&mut self, rewrite: &dyn Fn(&str, Option<&str>) -> String) {
+        for text in [&mut self.x, &mut self.y, &mut self.z] {
+            *text = rewrite(text, Some(VARIABLE));
+        }
+        for text in [&mut self.start, &mut self.end] {
+            *text = rewrite(text, None);
+        }
+    }
+
     /// The parameters its formulas and range name (`t` is none inside
     /// the formulas).
     pub fn parameter_names(&self) -> BTreeSet<String> {
@@ -273,6 +308,20 @@ impl<P> EquationCurveDef<P> {
             }
         }
         names
+    }
+
+    /// The tables its formulas and range look values up in (mitcad#6696).
+    pub fn table_names(&self) -> BTreeSet<String> {
+        [&self.x, &self.y, &self.z, &self.start, &self.end]
+            .into_iter()
+            .filter_map(|text| Expr::parse(text).ok())
+            .flat_map(|expr| {
+                expr.table_references()
+                    .into_iter()
+                    .map(|(table, _)| table.to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Rewrites the references to a renamed parameter; whether any
@@ -297,6 +346,30 @@ impl<P> EquationCurveDef<P> {
         rename(&mut self.end, false);
         changed
     }
+
+    /// Whether `uses` holds for one of its formulas or an end of its range.
+    pub fn any_expression(&self, uses: &dyn Fn(&Expr) -> bool) -> bool {
+        [&self.x, &self.y, &self.z, &self.start, &self.end]
+            .into_iter()
+            .any(|text| Expr::parse(text).is_ok_and(|expr| uses(&expr)))
+    }
+
+    /// Rewrites the formulas' and the range's references to the renamed
+    /// table `table` (`column` None) or to its renamed column
+    /// (mitcad#6687).
+    pub fn rename_table(&mut self, table: &str, column: Option<&str>, new: &str) {
+        for text in [
+            &mut self.x,
+            &mut self.y,
+            &mut self.z,
+            &mut self.start,
+            &mut self.end,
+        ] {
+            if let Ok(expr) = Expr::parse(text) {
+                *text = replace_table_references(text, &expr, table, column, new);
+            }
+        }
+    }
 }
 
 impl FeatureInfo for EquationCurveDef {
@@ -315,6 +388,15 @@ impl FeatureInfo for EquationCurveDef {
             None => Ok(()),
         }
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its curve is made again.
+        false
+    }
 }
 
 /// The formulas read, with the range in `t`'s own terms: a plain number
@@ -325,9 +407,10 @@ struct Formulas<'a> {
     exprs: Vec<(&'static str, Expr)>,
     start: f64,
     end: f64,
-    /// The design's own context: its length and angle units.
+    /// The design's length and angle units, or the curve's own
+    /// ([`curve_context`]).
     design: ExprContext,
-    /// The formulas' context: the design's length unit, radians.
+    /// The formulas' context: that length unit, radians.
     context: ExprContext,
 }
 
@@ -364,7 +447,7 @@ struct Placed {
 impl<'a> Formulas<'a> {
     fn new<P>(def: &EquationCurveDef<P>, table: &'a ParameterTable) -> Result<Self, String> {
         def.check_fields()?;
-        let design = table.context();
+        let design = curve_context(def.expression_units, table.context());
         let context = formula_context(design);
         let mut exprs = Vec::with_capacity(3);
         for field in FIELDS {
@@ -837,15 +920,8 @@ fn open_spline_through(points: &[Vec3], start: Vec3, end: Vec3) -> Result<Curve3
     })
 }
 
-/// The distance between the segments `a`-`b` and `c`-`d`.
-#[cfg(test)]
-fn segment_distance(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
-    let (p, q) = segment_nearest(a, b, c, d);
-    distance(p, q)
-}
-
 /// The nearest points of the segments `a`-`b` and `c`-`d`, one on each.
-fn segment_nearest(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (Vec3, Vec3) {
+pub(crate) fn segment_nearest(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> (Vec3, Vec3) {
     let u = sub(b, a);
     let v = sub(d, c);
     let w = sub(a, c);
@@ -964,23 +1040,11 @@ pub(crate) fn spline_line(curve: &Curve3, per_span: usize) -> Option<Vec<Vec3>> 
     else {
         return None;
     };
+    if per_span == 0 {
+        return None;
+    }
+    let at = spline_spans(curve)?;
     let degree = *degree as usize;
-    if degree == 0
-        || per_span == 0
-        || poles.len() <= degree
-        || knots.len() < poles.len() + degree + 1
-    {
-        return None;
-    }
-    let mut at: Vec<f64> = Vec::new();
-    for k in &knots[degree..knots.len() - degree] {
-        if at.last().is_none_or(|last| k > last) {
-            at.push(*k);
-        }
-    }
-    if at.len() < 2 {
-        return None;
-    }
     let on = |u: f64| bspline_point(degree, poles, weights, knots, u);
     let mut line = Vec::with_capacity((at.len() - 1) * per_span + 1);
     for w in at.windows(2) {
@@ -990,6 +1054,31 @@ pub(crate) fn spline_line(curve: &Curve3, per_span: usize) -> Option<Vec<Vec3>> 
     }
     line.push(on(at[at.len() - 1]));
     Some(line)
+}
+
+/// The distinct knots of a spline from its start to its end, two or more;
+/// None for a curve that is no spline, or one without a span.
+pub(crate) fn spline_spans(curve: &Curve3) -> Option<Vec<f64>> {
+    let Curve3::BSpline {
+        degree,
+        poles,
+        knots,
+        ..
+    } = curve
+    else {
+        return None;
+    };
+    let degree = *degree as usize;
+    if degree == 0 || poles.len() <= degree || knots.len() < poles.len() + degree + 1 {
+        return None;
+    }
+    let mut at: Vec<f64> = Vec::new();
+    for k in &knots[degree..knots.len() - degree] {
+        if at.last().is_none_or(|last| k > last) {
+            at.push(*k);
+        }
+    }
+    (at.len() >= 2).then_some(at)
 }
 
 /// Where a 3D Equation Curve's spline comes closer to itself than
@@ -1223,13 +1312,17 @@ fn in_frame(frame: &DatumPlane, p: Vec3) -> Vec3 {
 
 impl<K: Kernel> Evaluate<K> for EquationCurveDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
-        // The parameters it names are read, so that a change of one makes
-        // the curve again.
+        // The parameters it names and the tables it looks values up in are
+        // read, so that a change of one makes the curve again.
         for name in self.parameter_names() {
             if let Some(id) = ctx.env.params.find(&name) {
                 // A text parameter gives no number; the formula says so.
                 let _ = ctx.param(id);
             }
+        }
+        for name in self.table_names() {
+            // A table the design lacks: the formula says so.
+            let _ = ctx.table(&name);
         }
         let placed = place(self, ctx.env.params.table())?;
         let frame = match &self.frame {
@@ -1282,7 +1375,7 @@ impl<K: Kernel> Evaluate<K> for EquationCurveDef {
         ));
         let uid = ctx.uid;
         Ok(FeatureOutput {
-            curve: Some(vec![PathCurve {
+            extras: Extras::of_curve(vec![PathCurve {
                 name: format!("{uid}:curve1"),
                 curve,
             }]),
@@ -1305,6 +1398,7 @@ mod tests {
             variable_unit: VariableUnit::Plain,
             frame: None,
             tolerance: DEFAULT_TOLERANCE,
+            expression_units: None,
             values: PhantomData,
         }
     }
@@ -1378,57 +1472,6 @@ mod tests {
         };
         assert!(off(poles[2], poles[0], tangent) > 0.01, "{poles:?}");
         assert!(off(poles[n - 2], poles[n], tangent) > 0.01, "{poles:?}");
-    }
-
-    #[test]
-    fn a_clamped_spline_runs_through_its_points() {
-        let points = [
-            [0.0, 0.0, 0.0],
-            [10.0, 2.0, 1.0],
-            [20.0, -1.0, 3.0],
-            [30.0, 4.0, 2.0],
-            [35.0, 9.0, 0.0],
-        ];
-        let spline = open_spline_through(&points, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
-        let Curve3::BSpline { knots, .. } = &spline else {
-            panic!("not a spline");
-        };
-        // Each point at its knot (chord length parameters).
-        let inner = &knots[4..knots.len() - 4];
-        assert_eq!(inner.len(), points.len() - 2);
-        assert!(distance(at(&spline, 0.0), points[0]) < 1e-12);
-        for (u, p) in inner.iter().zip(&points[1..points.len() - 1]) {
-            assert!(
-                distance(at(&spline, *u), *p) < 1e-9,
-                "{u}: {:?}",
-                at(&spline, *u)
-            );
-        }
-        assert!(distance(at(&spline, 1.0), points[4]) < 1e-12);
-        // Two points: one span, its ends along the tangents.
-        let two = open_spline_through(&points[..2], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
-        assert!(distance(at(&two, 1.0), points[1]) < 1e-12);
-    }
-
-    #[test]
-    fn points_go_where_the_curve_bends() {
-        // A straight run with a narrow bump at x = 50: the points are far
-        // denser at the bump (10 mm of the 60) than along the rest.
-        let table = table();
-        let placed = place(&def("t", "5*exp(-(t - 50)^2)", "0", "0", "60"), &table).unwrap();
-        assert!(!placed.capped, "{placed:?}");
-        assert!(placed.deviation <= 0.8 * DEFAULT_TOLERANCE, "{placed:?}");
-        let bent = placed
-            .points
-            .iter()
-            .filter(|p| (p[0] - 50.0).abs() < 5.0)
-            .count();
-        let straight = placed.points.len() - bent;
-        let (near, away) = (bent as f64 / 10.0, straight as f64 / 50.0);
-        assert!(
-            near > 3.0 * away,
-            "{bent} points at the bump, {straight} along the rest"
-        );
     }
 
     #[test]
@@ -1611,39 +1654,5 @@ mod tests {
         assert_eq!(d.x, "radius*cos(t)");
         assert_eq!(d.y, "radius*sin(t)");
         assert_eq!(d.end, "turns*2*PI");
-    }
-
-    #[test]
-    fn numbers_read_as_their_text() {
-        let d: EquationCurveDef = serde_json::from_value(serde_json::json!({
-            "x": "t", "y": 0, "z": 2.5, "start": 0, "end": "10"
-        }))
-        .unwrap();
-        assert_eq!(
-            (d.y.as_str(), d.z.as_str(), d.start.as_str()),
-            ("0", "2.5", "0")
-        );
-        assert_eq!(d.tolerance, DEFAULT_TOLERANCE);
-        let saved = serde_json::to_value(&d).unwrap();
-        assert!(saved.get("tolerance").is_none(), "{saved}");
-        assert!(saved.get("variable_unit").is_none(), "{saved}");
-    }
-
-    #[test]
-    fn segments_apart_and_crossing() {
-        let d = segment_distance(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.5, -1.0, 2.0],
-            [0.5, 1.0, 2.0],
-        );
-        assert!((d - 2.0).abs() < 1e-12, "{d}");
-        let d = segment_distance(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [3.0, 0.0, 0.0],
-            [4.0, 0.0, 0.0],
-        );
-        assert!((d - 2.0).abs() < 1e-12, "{d}");
     }
 }

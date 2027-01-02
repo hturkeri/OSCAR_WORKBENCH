@@ -27,6 +27,7 @@
 #include "framework/Json.hpp"
 #include "framework/ModelMessages.hpp"
 #include "framework/ModelShapes.hpp"
+#include "mcp/LogNames.hpp"
 #include "view/TurntableAnimation.hpp"
 #include "view/ViewController.hpp"
 
@@ -43,7 +44,17 @@ void MainWindow::connectTurntableContent() {
     std::vector<TurntableContentItem> items;
     for (const QJsonValue& value : m_snapshot.explodeViews) {
       const QJsonObject view = value.toObject();
-      items.push_back({view.value(QStringLiteral("name")).toString(), view.value(QStringLiteral("seconds")).toDouble()});
+      TurntableContentItem item{view.value(QStringLiteral("name")).toString(),
+                                view.value(QStringLiteral("seconds")).toDouble(), {}};
+      // Its steps run one after another: each ends at the sum of its
+      // seconds and the earlier ones' (mitcad#4581, Follow the parts fits
+      // the bodies there).
+      double end = 0.0;
+      for (const QJsonValue& step : view.value(QStringLiteral("steps")).toArray()) {
+        end += step.toObject().value(QStringLiteral("seconds")).toDouble(1.0);
+        item.marks.push_back(end);
+      }
+      items.push_back(std::move(item));
     }
     return items;
   };
@@ -51,7 +62,8 @@ void MainWindow::connectTurntableContent() {
     std::vector<TurntableContentItem> items;
     for (const QJsonValue& value : m_snapshot.motionStudies) {
       const QJsonObject study = value.toObject();
-      items.push_back({study.value(QStringLiteral("name")).toString(), study.value(QStringLiteral("steps")).toDouble()});
+      items.push_back(
+          {study.value(QStringLiteral("name")).toString(), study.value(QStringLiteral("steps")).toDouble(), {}});
     }
     return items;
   };
@@ -135,7 +147,7 @@ bool MainWindow::poseTurntableStudy(const QString& name, double step, double pre
   // copies on their sheets (mitcad#3758).
   std::vector<BodyDisplay> base = modelBodies();
   appendShownNestCopies(base);
-  showPreviewPlacements(report, base, OcctViewer::BodiesUpdate::PlaybackPose);
+  showPreviewPlacements(report, OcctViewer::BodyPoses(std::move(base)), OcctViewer::BodiesUpdate::PlaybackPose);
   // For UI tests: the keyed joints' values at the step (mm or radians).
   QStringList values;
   const QJsonObject joints = report.value(QStringLiteral("values")).toObject();
@@ -152,7 +164,7 @@ bool MainWindow::poseTurntableStudy(const QString& name, double step, double pre
                                  values.join(QStringLiteral(", ")),
                                  contact.isEmpty() ? QString()
                                                    : QStringLiteral(", stopped by a contact: %1")
-                                                         .arg(contact.value(QStringLiteral("message")).toString()));
+                                                         .arg(logname::text(contact.value(QStringLiteral("message")).toString())));
   return true;
 }
 

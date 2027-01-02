@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+//! Measured Parameter (mitcad#4708, GitHub #1590) with the mock kernel,
+//! whose `measure` gives an edge's length (`measures_edge_lengths`; a box's
+//! edges lie on its bounds, `box_edges`): the total length of a box's edges
+//! kept in a reference parameter at the feature's place in the timeline,
+//! used by name as an Extrude's Distance after it, which follows when the
+//! box changes; a pick that is gone fails the feature and keeps the last
+//! value; a feature before it cannot use the name. The real kernel's
+//! lengths, areas and angles are `tools/cli/tests/measured_parameter.json`.
+
+use serde_json::{Value, json};
+
+use mitcad_model::Document;
+use mitcad_model::testing::MockKernel;
+use mitcad_model_api::DocumentApi;
+
+const R: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
+
+fn command(doc: &mut Document<MockKernel>, value: Value) -> Value {
+    let result = doc
+        .command(&value.to_string())
+        .unwrap_or_else(|e| panic!("{value}: {e}"));
+    serde_json::from_str(&result).unwrap()
+}
+
+fn refused(doc: &mut Document<MockKernel>, value: Value) -> String {
+    match doc.command(&value.to_string()) {
+        Ok(answer) => panic!("{value} was done: {answer}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn query(doc: &Document<MockKernel>, value: Value) -> Value {
+    let answer = doc
+        .query(&value.to_string())
+        .unwrap_or_else(|e| panic!("{value}: {e}"));
+    serde_json::from_str(&answer).unwrap()
+}
+
+fn parameter(doc: &Document<MockKernel>, name: &str) -> Option<Value> {
+    query(doc, json!({"query": "parameters"}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .cloned()
+}
+
+fn value_of(doc: &Document<MockKernel>, name: &str) -> f64 {
+    let found = parameter(doc, name).unwrap_or_else(|| panic!("no parameter {name}"));
+    found["value"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{found} has no value"))
+}
+
+fn status(doc: &Document<MockKernel>, uid: &str) -> Value {
+    query(doc, json!({"query": "feature", "uid": uid}))
+}
+
+/// The height of a body: its bounds along z.
+fn height(doc: &Document<MockKernel>, body: &str) -> f64 {
+    let shape = doc
+        .body_shape(body.parse().unwrap())
+        .unwrap_or_else(|| panic!("no body {body}"));
+    let bounds = shape.bounds.expect("bounds");
+    bounds.max[2] - bounds.min[2]
+}
+
+#[track_caller]
+fn near(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "{actual} instead of {expected}"
+    );
+}
+
+/// A 60 x 40 x 20 box (Box1, F1, its length `L`), with a kernel that
+/// measures edge lengths.
+fn block() -> Document<MockKernel> {
+    let mut doc = Document::new(MockKernel::default());
+    doc.kernel().box_faces.set(true);
+    doc.kernel().box_edges.set(true);
+    doc.kernel().measures_selections.set(true);
+    doc.kernel().measures_edge_lengths.set(true);
+    command(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": {"type": "box", "plane": "xy", "corner": [0, 0],
+               "length": "L = 60", "width": 40, "height": 20, "operation": "new_body"}}),
+    );
+    doc
+}
+
+fn edge(name: &str) -> Value {
+    json!({"geometry": {"body": "F1.b0", "edge": name}})
+}
+
+/// The box's edges along x (60), y (40) and z (20), as Measure's
+/// Selection 1 holds them.
+fn three_edges() -> Value {
+    json!([
+        edge("E{F1:side0|F1:top}"),
+        edge("E{F1:side1|F1:top}"),
+        edge("E{F1:side0|F1:side1}")
+    ])
+}
+
+fn add(doc: &mut Document<MockKernel>, def: Value) -> String {
+    let added = command(doc, json!({"cmd": "add_feature", "def": def}));
+    added["uid"].as_str().unwrap().to_owned()
+}
+
+/// The measured parameter `total_length1` of the three edges, then a 10 x
+/// 10 square at (100, 0) extruded by it: the measured parameter's uid
+/// and the extrusion's body.
+fn measured_and_extruded(doc: &mut Document<MockKernel>) -> (String, String) {
+    let measured = add(
+        doc,
+        json!({"type": "measured_parameter", "parameter": "total_length1 = 120 mm",
+               "value": "total_length", "picks": three_edges()}),
+    );
+    let sketch = command(doc, json!({"cmd": "sketch.create"}));
+    let sketch = sketch["uid"].as_str().unwrap().to_owned();
+    command(
+        doc,
+        json!({"cmd": "sketch.add_rectangle", "sketch": sketch, "corner": [100, 0],
+               "width": 10, "height": 10}),
+    );
+    let extrude = add(
+        doc,
+        json!({"type": "extrude", "profiles": [{"sketch": sketch, "region": R}],
+               "extent": {"type": "distance", "distance": "total_length1"},
+               "operation": "new_body"}),
+    );
+    (measured, format!("{extrude}.b0"))
+}
+
+#[test]
+fn a_total_length_drives_a_later_extrude_and_follows_the_edges() {
+    let mut doc = block();
+    let (measured, body) = measured_and_extruded(&mut doc);
+    assert_eq!(
+        status(&doc, &measured)["status"],
+        "ok",
+        "{}",
+        status(&doc, &measured)
+    );
+    near(value_of(&doc, "total_length1"), 120.0);
+    let kept = parameter(&doc, "total_length1").unwrap();
+    assert_eq!(kept["kind"], "reference", "{kept}");
+    near(height(&doc, &body), 120.0);
+    // A longer box: its x edge is 80, the total 140, the extrusion 140.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "L", "value": 80}),
+    );
+    assert_eq!(status(&doc, &measured)["status"], "ok");
+    near(value_of(&doc, "total_length1"), 140.0);
+    near(height(&doc, &body), 140.0);
+    // It is read-only, as a driven dimension's reference.
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "total_length1", "value": 5}),
+    );
+    assert!(!error.is_empty());
+    near(value_of(&doc, "total_length1"), 140.0);
+}
+
+#[test]
+fn a_gone_pick_fails_the_feature_and_keeps_the_last_value() {
+    let mut doc = block();
+    let (measured, body) = measured_and_extruded(&mut doc);
+    near(value_of(&doc, "total_length1"), 120.0);
+    command(&mut doc, json!({"cmd": "suppress_feature", "uid": "F1"}));
+    let failed = status(&doc, &measured);
+    assert_eq!(failed["status"], "error", "{failed}");
+    let error = failed["error"].as_str().unwrap_or_default().to_owned();
+    assert!(error.contains("to measure is gone"), "{error}");
+    // The last value stays, and so does what uses it.
+    near(value_of(&doc, "total_length1"), 120.0);
+    near(height(&doc, &body), 120.0);
+}
+
+#[test]
+fn a_feature_before_it_cannot_use_the_name() {
+    let mut doc = block();
+    let (_, _) = measured_and_extruded(&mut doc);
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "L", "expression": "total_length1 / 2"}),
+    );
+    assert!(
+        error.contains("total_length1 is what MeasuredParameter1 measures")
+            && error.contains("Box1, before MeasuredParameter1 in the timeline"),
+        "{error}"
+    );
+}

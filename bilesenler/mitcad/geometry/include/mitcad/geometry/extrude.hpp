@@ -3,6 +3,7 @@
 
 // Extrusion of sketch profiles into solids with named faces.
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <vector>
@@ -69,6 +70,14 @@ struct ExtrudeSide {
   // listed lean, each by its own angle (as `taper`), the others stay
   // straight and `taper` leans none. Unset: every wall leans by `taper`.
   std::optional<WallTapers> walls;
+  // Side two only (mitcad#6958, a symmetric extent up to an object): it has
+  // no distance or target of its own but goes as far as side one along every
+  // line of the sweep, side one mirrored about the start. Side one then runs
+  // up to a target, turned towards it whichever side of the start it lies
+  // on, and both sides have the same taper and wall. A target parallel to
+  // the start gives the extrusion of a symmetric distance. Not from a curved
+  // start face.
+  bool mirrored = false;
 };
 
 // The extrude feature. Side one runs along `direction`, side two (two
@@ -97,6 +106,13 @@ struct ExtrudeSide {
 //   mid(<region>)              what remains of the start cap between two
 //                              sides of different shape
 // A side face that a taper bends at the start is two pieces (#0, #1).
+// Regions that fill holes of others are swept as one area (mitcad#6080): its
+// caps hold the names of all of them, and the curves between them sweep no
+// face. Regions that share a piece of a curve make the solid the one region
+// of their outline makes, for every extent (mitcad#7819): a cap or a side in
+// one piece holds the names of all its pieces, and where an object ends the
+// regions at different faces each of those holds the names of the regions
+// that end there.
 struct ExtrudeFeatureSpec {
   std::string feature;
   Frame frame;
@@ -106,6 +122,12 @@ struct ExtrudeFeatureSpec {
   std::optional<Target> start;
   ExtrudeSide side1;
   std::optional<ExtrudeSide> side2;
+  // A one-sided extrusion up to an object goes toward the object moved by
+  // the target's offset, as before mitcad#6978, not toward the object where
+  // it lies itself: an extrusion set to go away from the object, its offset
+  // longer than the way back, keeps going away and ends the rest of the
+  // offset ahead. For designs saved then (mitcad#7491).
+  bool direction_by_offset = false;
   // Thin walls along chains of sketch curves (mitcad#463), beside the walls
   // of the regions' boundaries; only for a thin extrusion. Each chain holds
   // its curves in order, each running along it, open or closed;
@@ -121,5 +143,15 @@ struct ExtrudeFeatureSpec {
 };
 
 ShapePtr extrude_feature(const ExtrudeFeatureSpec& spec);
+
+// The parts of one extrusion (each profile region's solid) in groups that
+// may touch, as indices into `parts`: extrude_feature fuses the parts of a
+// group and leaves the groups apart (mitcad#2719). Parts whose boxes meet
+// share a group; with `straight` (walls along the direction alone, no
+// taper and no thin walls: the parts lie over regions that share no area)
+// only when their edges may meet as well: their boxes do, and two straight
+// edges come within their tolerances of each other (mitcad#6127), so that
+// the nested regions of a detailed drawing are not all fused (mitcad#5889).
+std::vector<std::vector<std::size_t>> extrude_part_groups(const std::vector<ShapePtr>& parts, bool straight);
 
 } // namespace mitcad::geometry

@@ -35,7 +35,8 @@
 // delete goes to the window through the signals (MainWindow, in
 // projects/MainWindowProjectsPanel.cpp), which runs the core's commands
 // and calls refresh(). New Design, New Folder and Rename are named in place;
-// a drag moves designs and folders within their project.
+// a drag moves designs and folders within their project, and a design also
+// to another project, after a question (mitcad#6695).
 //
 // Other files (mitcad#2204): a project's pictures, PDFs, spreadsheets and
 // archives are rows of their own after the designs of their folder, with
@@ -61,11 +62,17 @@
 // and a restart (mitcad#2619, ProjectFolds). Collapse All on a project's
 // row opens it and folds every folder below it, on a folder's row folds
 // that folder and every folder below it; nothing else changes.
+//
+// Show Previews (mitcad#7411) in the Projects menu, off by default and kept
+// on this computer: each design row shows the design's saved preview in a
+// slot of its icon's place, the preset's icon centered in the same slot
+// without one (DesignPreviews.hpp), so that the design rows keep one height.
 
 #include <functional>
 #include <optional>
 
 #include <QHash>
+#include <QList>
 #include <QJsonObject>
 #include <QPointer>
 #include <QSet>
@@ -86,6 +93,7 @@ class QTreeWidgetItem;
 
 namespace mitcad {
 
+class DesignPreviews;
 class ProjectsTreeWidget;
 class RemoteTask;
 
@@ -114,14 +122,17 @@ public:
     // A design row dragged out of the panel onto the 3D view (mitcad#2428):
     // whether the view takes a design at the global point (the open
     // design's view is there, not a panel or card over it), and the drop
-    // there, which inserts the design (absolute path) as a component.
+    // there, which inserts the design (absolute path) as a component; with
+    // several designs selected and one of them dragged (mitcad#5418), all of
+    // them, the dragged one first.
     std::function<bool(const QPoint&)> viewTakesDesign;
-    std::function<void(const QString&, const QPoint&)> designDroppedOnView;
+    std::function<void(const QStringList&, const QPoint&)> designDroppedOnView;
     // The preset of a design New Design (the toolbar's, a context menu's)
     // makes (mitcad#3547): the remembered one or the question's answer;
     // none when the question is canceled (nothing is named then). Hybrid
     // without it.
-    std::function<std::optional<QString>()> chooseDesignPreset;
+    // The project the design is made in (mitcad#4973: its design policy).
+    std::function<std::optional<QString>(const QString& root)> chooseDesignPreset;
   };
 
   // The kinds of rows. Message: the refusal of a name typed, below the row
@@ -138,9 +149,17 @@ public:
   // Reads the projects again (on a thread; requests while one runs make one
   // more read). Only while the panel is shown; showing it reads them.
   void refresh();
+  // What a rename or move did (paths relative to the project at `root`), as
+  // the window learnt it from the command's answer: the rows have the new
+  // paths at once and keep their places until the next read, so that a click
+  // made during the command opens what it was aimed at (mitcad#8188).
+  void entryMoved(const QString& root, const QString& from, const QString& to);
   // A toolkit-independent presenter may be visible in an AppKit host while
   // its QWidget remains hidden. It still needs project refreshes.
   void setNativePresented(bool shown);
+  // A save wrote a design's preview (absolute path, mitcad#7411): its row
+  // shows it, while Show Previews is on.
+  void previewSaved(const QString& path);
   // The open design or the current project's remote changed: the marks
   // (bold, sync state) again, nothing read.
   void updateMarks();
@@ -174,7 +193,8 @@ public:
 
   // An AppKit presentation of the panel (mitcad#816) gives its rows the
   // same keys, names and drags as the tree, through these. The tree's own
-  // keys on the current row: Return opens (a folder or project folds), F2
+  // keys on the current row: Return opens (a folder or project folds,
+  // several selected designs all open), F2
   // renames, Delete deletes (on macOS also Backspace); true when the key
   // is the tree's.
   bool treeKey(int key);
@@ -187,7 +207,8 @@ public:
   // (Esc), as the tree's editor's end.
   void finishNativeEditing(const QString& text, bool accepted);
   // Its row drags, with the tree's rules: a design or a folder moves onto a
-  // folder, a project or a design (its folder) of the same project.
+  // folder, a project or a design (its folder) of the same project, a
+  // design also of another one (mitcad#6695).
   // dropRow takes the drop as a release does, a refused one with its
   // feedback (`over` invalid: outside the rows); while `dragged` is
   // dragged, the rows read wait as for the tree's own drag.
@@ -214,23 +235,36 @@ public:
   // With them (mitcad#529): "Projects width <w>", "Projects edge at x,y"
   // (the card's grip, the dock's edge), and per row, when it changed,
   // "Projects text <key>: "<the name as shown>" <marks>; tooltip: <the
-  // tooltip's lines joined by " / ">".
+  // tooltip's lines joined by " / ">"; with Show Previews (mitcad#7411) a
+  // design's marks end in ", preview" or ", no preview".
   void logLayout();
   // The dock or card the panel is in.
   void watchContainer(QWidget* container);
 
 signals:
-  void openRequested(const QString& path);
+  // Designs to open (absolute): one, or all the selected ones with the
+  // current row's last, which ends up in front (mitcad#8212).
+  void openRequested(const QStringList& paths);
   // `path` relative to the project at `root`.
   void newDesignRequested(const QString& root, const QString& path, const QString& preset);
   void newFolderRequested(const QString& root, const QString& path);
   // A rename (in place) or a drag: a design or a folder moves.
   void moveRequested(const QString& root, const QString& from, const QString& to, bool folder);
   void deleteRequested(const QString& root, const QString& path, bool folder);
+  // Duplicate Design… of a design row (mitcad#6254): the window asks the
+  // copy's place and name and writes it.
+  void duplicateRequested(const QString& root, const QString& path);
+  // Move to Project… of a design row, or a design dragged onto another
+  // project (mitcad#6695): the window moves it into `toFolder` (relative)
+  // of the project at `toRoot`, or asks where (`toRoot` "").
+  void moveToProjectRequested(const QString& root, const QString& path, const QString& toRoot,
+                              const QString& toFolder);
   void versionHistoryRequested(const QString& root, const QString& path);
   void showInFolderRequested(const QString& folder);
   void projectSettingsRequested(const QString& root);
   void syncRequested(const QString& root);
+  // Open Project of a project without versions: the window browses it as
+  // Open Project… does (mitcad#5824).
   void openProjectRequested(const QString& root);
   // A command of the window's (file.new_project, file.open_remote).
   void commandRequested(const QString& id);
@@ -255,6 +289,10 @@ signals:
   void recordRequested(const QString& root, const QString& path);
   // A message for the status bar (a name refused).
   void statusMessage(const QString& message, bool error);
+  // The hint of a design's drag over the 3D view, how many designs its
+  // drop inserts (mitcad#6692); empty when the drag leaves the view or
+  // ends.
+  void dropHintChanged(const QString& hint);
   void contentHeightChanged();
   // The Docked panel's dock was resized by a drag of its edge (the left
   // button held), and the drag rests: its width (mitcad#529).
@@ -299,6 +337,18 @@ private:
   // another listed project's folder has the same name.
   QString projectKeyOf(const ProjectRow& row) const;
   void applyMarks();
+  // Show Previews (mitcad#7411). A choice: kept, logged and applied to the
+  // rows in place (nothing is read or built again, so the selection, the
+  // folds and the place scrolled to stay). applyPreviews waits while a name
+  // is typed or a row dragged, as rows read do; showPreview gives one
+  // design's row its icon: the slot, or the preset's icon while it is off.
+  void setShowPreviews(bool on);
+  void applyPreviews();
+  void lookForPreviews();
+  void previewsFound(const QStringList& designs);
+  void showPreview(QTreeWidgetItem* item, const ProjectDesignRow& design);
+  // A design row's file (absolute).
+  QString designFile(const QTreeWidgetItem* item) const;
   void logTree();
   void scheduleLayoutLog();
   void updateActions();
@@ -362,6 +412,10 @@ private:
 
   // The actions on the current row.
   void openCurrent();
+  // Open of the context menu and Return (mitcad#8212): every selected design
+  // when there are several, in the rows' order, the current row's last; else
+  // the current row. A double click opens its own row alone.
+  void openSelected();
   void renameCurrent();
   void deleteCurrent();
   void contextMenu(const QPoint& at);
@@ -376,13 +430,30 @@ private:
   // "Projects folders <project key>: <folder>/ open, <folder>/ folded, ..."
   // per project with folders, when it changed (the rows' state as shown).
   void logFolders();
-  // A row dragged onto another: the folder it moves to, or none.
+  // A row dragged onto another: the folder it moves to, or none. A design
+  // of a Local or Cloud project also goes into another project that keeps
+  // versions (mitcad#6695); files and folders stay in theirs.
   bool dropTarget(const QTreeWidgetItem* dragged, const QTreeWidgetItem* over, QString* folder) const;
   void dropped(QTreeWidgetItem* dragged, QTreeWidgetItem* over);
   // A design row dragged out of the panel (mitcad#2428): whether the 3D
   // view at the global point takes it, and the drop there (Host).
   bool viewTakes(const QTreeWidgetItem* dragged, const QPoint& global) const;
   void droppedOnView(QTreeWidgetItem* dragged, const QPoint& global);
+  // The designs a drop of `dragged` on the 3D view inserts (mitcad#5418):
+  // it, then the others selected with it in the rows' order; none for a
+  // row that is no design. And the hint that says how many while the drag
+  // is over the view (mitcad#6692; null: the hint goes). Logged "Projects
+  // panel: a drop inserts 2 designs".
+  QList<QTreeWidgetItem*> designsOfDrag(QTreeWidgetItem* dragged) const;
+  void showDropHint(QTreeWidgetItem* dragged);
+  // Several designs selected at once (mitcad#5418): the selected design
+  // rows in the rows' order; and the selection kept to designs, or to one
+  // row of any other kind (folders, files and projects stay single, as do
+  // Rename, Delete, New Design and the move drag onto a folder, which take
+  // the current row). Logged: "Projects panel selected <n> designs: <keys>".
+  QList<QTreeWidgetItem*> selectedDesigns() const;
+  void limitSelection();
+  bool m_limitingSelection = false;
 
   Host m_host;
   ProjectsTreeWidget* m_tree = nullptr;
@@ -394,10 +465,19 @@ private:
   QAction* m_sync = nullptr;
   QAction* m_settings = nullptr;
   QAction* m_more = nullptr;
+  QAction* m_previewsAction = nullptr;
 
   QVector<ProjectRow> m_rows;
   QPointer<RemoteTask> m_task;
   bool m_readAgain = false;
+  // The moves since the read under way began (entryMoved).
+  struct Move {
+    QString root;
+    QString from;
+    QString to;
+  };
+  QVector<Move> m_moves;
+  static bool applyMove(QVector<ProjectRow>& rows, const Move& move);
   bool m_rowsWaiting = false; // read while a name was typed: rebuilt after it
   QVector<ProjectRow> m_waitingRows;
   bool m_building = false;
@@ -452,6 +532,11 @@ private:
   };
   Request m_request; // the panel's last name request, until it is answered
   bool m_hasRequest = false;
+  // Show Previews (mitcad#7411), its pictures, and whether a change of them
+  // waits for a name typed or a row dragged.
+  bool m_showPreviews = false;
+  bool m_previewsWaiting = false;
+  DesignPreviews* m_previews = nullptr;
 };
 
 } // namespace mitcad

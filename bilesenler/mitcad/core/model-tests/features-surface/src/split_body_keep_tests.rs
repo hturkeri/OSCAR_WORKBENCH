@@ -2,9 +2,9 @@
 //! Split Body keeping only some pieces (mitcad#2504) with the mock kernel,
 //! its pieces measured by their bounds: a 30 x 20 x 10 box split by the yz
 //! plane moved by a parameter. A side kept stays the kept side after the
-//! plane moves; a point kept picks the piece that holds it; a piece to keep
+//! plane moves; a piece to keep
 //! that is gone warns, none left fails; the preview lists every piece with
-//! a point inside it and what keeps it.
+//! a point inside it and what keeps it, which no other evaluation makes.
 
 use serde_json::{Value, json};
 
@@ -115,35 +115,6 @@ fn a_kept_side_stays_kept_after_the_plane_moves() {
 }
 
 #[test]
-fn without_keep_both_pieces_stay() {
-    let mut doc = box_document();
-    command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "split_body", "bodies": ["F1.b0"],
-               "tool": "yz", "offset": "cut"}}),
-    );
-    assert_eq!(extents(&doc), vec![[0.0, 10.0], [10.0, 30.0]]);
-}
-
-#[test]
-fn a_kept_point_picks_the_piece_that_holds_it() {
-    let mut doc = box_document();
-    let added = command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": split(json!([{"point": [5, 10, 5]}]))}),
-    );
-    assert_eq!(feature(&doc, &added["uid"])["status"], "ok", "{added}");
-    assert_eq!(extents(&doc), vec![[0.0, 10.0]]);
-    // Both points: both pieces.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_feature", "uid": added["uid"],
-               "def": split(json!([{"point": [5, 10, 5]}, {"point": [20, 10, 5]}]))}),
-    );
-    assert_eq!(extents(&doc), vec![[0.0, 10.0], [10.0, 30.0]]);
-}
-
-#[test]
 fn a_gone_piece_warns_and_none_left_fails() {
     let mut doc = box_document();
     let added = command(
@@ -174,6 +145,10 @@ fn a_gone_piece_warns_and_none_left_fails() {
             .contains("none of the pieces to keep is left"),
         "{state}"
     );
+    // The preview of the failing edit still lists both pieces to pick from.
+    let edit = json!({"cmd": "edit_feature", "uid": added["uid"],
+                      "def": split(json!([{"point": [100, 10, 5]}]))});
+    listed(&mut doc, &edit, 0);
 }
 
 #[test]
@@ -239,4 +214,159 @@ fn a_side_needs_a_single_plane_tool() {
         text.contains("a side of the plane keeps pieces only"),
         "{text}"
     );
+}
+
+fn splits(doc: &Document<MockKernel>) -> usize {
+    doc.kernel().count("split_body")
+}
+
+/// The pieces the preview of `open` lists, `kept` of them marked as kept.
+fn listed(doc: &mut Document<MockKernel>, open: &Value, kept: usize) -> Value {
+    let preview = doc.preview(&open.to_string()).unwrap();
+    let mut preview: Value = serde_json::from_str(&preview).unwrap();
+    let choices = preview["piece_choices"].take();
+    let marked = |list: &[Value]| list.iter().filter(|c| c["kept"] == true).count();
+    let counts = choices.as_array().map(|list| (list.len(), marked(list)));
+    assert_eq!(counts, Some((2, kept)), "{open}: {choices}");
+    choices
+}
+
+#[test]
+fn a_split_evaluated_without_its_list_lists_its_pieces_in_the_preview() {
+    // A recompute (an import) evaluates the split without the list, which
+    // only the command's preview shows (mitcad#5920).
+    for (keep, kept) in [(json!([{"side": "back"}]), 1), (json!([]), 2)] {
+        let add = json!({"cmd": "add_feature", "def": split(keep.clone())});
+        // From the open command: OK takes the preview's result.
+        let mut opened = box_document();
+        let choices = listed(&mut opened, &add, kept);
+        let made = splits(&opened);
+        command(&mut opened, add.clone());
+        assert_eq!(splits(&opened), made, "{keep}");
+        // Without it: the list is no input, so the versions are the same.
+        let mut plain = box_document();
+        let added = command(&mut plain, add);
+        assert_eq!(plain.versions(), opened.versions(), "{keep}");
+        // Opening the command makes the same list, once.
+        let made = splits(&plain);
+        let edit = json!({"cmd": "edit_feature", "uid": added["uid"], "def": split(keep)});
+        assert_eq!(listed(&mut plain, &edit, kept), choices);
+        assert_eq!(listed(&mut plain, &edit, kept), choices);
+        assert_eq!(splits(&plain), made + 1);
+    }
+}
+
+const R: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
+
+/// Flat surface bodies of 40 x 30 on the xy plane, all in one place, with the
+/// parameter `cut` = 10; their uids.
+fn sheets_document(count: usize) -> (Document<MockKernel>, Vec<String>) {
+    let mut doc = Document::new(MockKernel::default());
+    let kernel = doc.kernel();
+    kernel.measures.set(true);
+    kernel.split_bounds.set(true);
+    kernel.copies_by_bounds.set(true);
+    command(
+        &mut doc,
+        json!({"cmd": "add_parameter", "name": "cut", "expression": "10"}),
+    );
+    let mut bodies = Vec::new();
+    for k in 0..count {
+        let sketch = format!("F{}", 2 * k + 1);
+        command(
+            &mut doc,
+            json!([
+                {"cmd": "sketch.create"},
+                {"cmd": "sketch.add_rectangle", "sketch": sketch, "corner": [0, 0], "width": 40, "height": 30},
+                {"cmd": "add_feature", "def": {"type": "patch", "profiles": [{"sketch": sketch, "region": R}]}},
+            ]),
+        );
+        bodies.push(format!("F{}.b0", 2 * k + 2));
+    }
+    (doc, bodies)
+}
+
+/// Two surface bodies split by one plane (mitcad#8127, GitHub #2146) list four
+/// pieces, each with a point on it and the body it is of: the bodies lie on
+/// each other, and the pieces picked are those of the bodies picked on.
+#[test]
+fn pieces_of_surface_bodies_are_kept_on_their_own_body() {
+    let (mut doc, bodies) = sheets_document(2);
+    let split = |keep: Value| {
+        json!({"cmd": "add_feature", "def": {"type": "split_body", "bodies": bodies,
+               "tool": "yz", "offset": "cut", "keep": keep}})
+    };
+    let preview = doc.preview(&split(json!([])).to_string()).unwrap();
+    let preview: Value = serde_json::from_str(&preview).unwrap();
+    let choice = |body: &String, x: f64| {
+        json!({"body": body, "point": [x, 15.0, 0.0],
+               "keep": {"on": {"body": body, "point": [x, 15.0, 0.0]}}, "kept": true})
+    };
+    let choices = &preview["piece_choices"];
+    assert_eq!(
+        *choices,
+        json!([
+            choice(&bodies[0], 5.0),
+            choice(&bodies[0], 25.0),
+            choice(&bodies[1], 5.0),
+            choice(&bodies[1], 25.0),
+        ]),
+        "{preview}"
+    );
+    let added = command(
+        &mut doc,
+        split(json!([choices[0]["keep"], choices[3]["keep"]])),
+    );
+    assert_eq!(feature(&doc, &added["uid"])["status"], "ok", "{added}");
+    assert_eq!(extents(&doc), vec![[0.0, 10.0], [10.0, 40.0]]);
+    // The plane moves: the same pieces of the same bodies.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "cut", "value": 12}),
+    );
+    assert_eq!(extents(&doc), vec![[0.0, 12.0], [12.0, 40.0]]);
+    // On the cut itself the first point is on neither piece: said, as a point
+    // on a solid's faces.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "cut", "value": 5}),
+    );
+    let state = feature(&doc, &added["uid"]);
+    assert_eq!(state["status"], "warning", "{state}");
+    assert!(
+        state["warnings"]
+            .to_string()
+            .contains("no piece holds point 1 (5, 15, 0)"),
+        "{state}"
+    );
+    assert_eq!(extents(&doc), vec![[5.0, 40.0]]);
+}
+
+/// The pieces of a surface body are remembered by their areas: the front one
+/// stays the body it was when the other is no longer kept.
+#[test]
+fn a_piece_of_a_surface_body_keeps_its_id() {
+    let (mut doc, bodies) = sheets_document(1);
+    let def = |keep: Value| {
+        json!({"type": "split_body", "bodies": bodies, "tool": "yz", "offset": "cut",
+               "keep": keep})
+    };
+    let added = command(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": def(json!([]))}),
+    );
+    let uid = added["uid"].as_str().unwrap();
+    let uids = |doc: &Document<MockKernel>| -> Vec<Value> {
+        let listed = query(doc, json!({"query": "bodies"}));
+        let listed = listed.as_array().unwrap();
+        listed.iter().map(|b| b["uid"].clone()).collect()
+    };
+    let front = format!("{uid}.b0");
+    assert_eq!(uids(&doc), [json!(bodies[0]), json!(front)]);
+    command(
+        &mut doc,
+        json!({"cmd": "edit_feature", "uid": uid, "def": def(json!([{"side": "front"}]))}),
+    );
+    assert_eq!(uids(&doc), [json!(front)]);
+    assert_eq!(extents(&doc), vec![[10.0, 40.0]]);
 }

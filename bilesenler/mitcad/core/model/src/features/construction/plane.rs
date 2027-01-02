@@ -48,11 +48,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{GeomRef, PathRef, Want, along_slot, distinct, finite};
 use crate::datum::{
-    Datum, DatumAxis, DatumPlane, DatumPoint, PathParameter, SurfaceGeometry, Vec3,
+    Datum, DatumAxis, DatumPlane, DatumPoint, OriginDatum, PathParameter, SurfaceGeometry, Vec3,
 };
 use crate::features::pattern::none;
 use crate::features::{
-    CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References, is_false,
+    ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::Kernel;
@@ -85,6 +86,15 @@ pub struct ConstructionPlaneDef<P = ParamId> {
     /// placements, as `links` moves bodies.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub datum_links: BTreeMap<FeatureUid, OccurrenceLink>,
+    /// Origin planes and axes of another component that the definition
+    /// names (mitcad#5112: a plane at an angle picked in the assembly, about
+    /// its Y axis): an origin datum (`xy`, `y`) listed here is that
+    /// component's, which the link names, moved into the plane's
+    /// coordinates by the placements at its point of the timeline, as
+    /// `datum_links` moves construction features; one not listed is the
+    /// plane's own component's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origin_links: BTreeMap<OriginDatum, OccurrenceLink>,
 }
 
 /// How the plane is defined; lengths in millimetres, angles in radians.
@@ -216,6 +226,7 @@ impl<P> ConstructionPlaneDef<P> {
             flip: false,
             links: BTreeMap::new(),
             datum_links: BTreeMap::new(),
+            origin_links: BTreeMap::new(),
         }
     }
 
@@ -345,6 +356,7 @@ impl<P> ConstructionPlaneDef<P> {
             flip: self.flip,
             links: self.links.clone(),
             datum_links: self.datum_links.clone(),
+            origin_links: self.origin_links.clone(),
         })
     }
 
@@ -423,11 +435,24 @@ impl FeatureInfo for ConstructionPlaneDef {
             reference.check(ctx, *want)?;
         }
         distinct(&inputs.iter().map(|(r, _)| *r).collect::<Vec<_>>())?;
+        // An origin link names an origin datum the definition uses
+        // (mitcad#5112).
+        for origin in self.origin_links.keys() {
+            if !inputs
+                .iter()
+                .any(|(r, _)| matches!(r, GeomRef::Origin(o) if o == origin))
+            {
+                return Err(format!(
+                    "the link of the origin {} names nothing the plane uses",
+                    origin.display_name()
+                ));
+            }
+        }
         if let Some(path) = self.path() {
             path.check(ctx)?;
         }
         if let Some(direction) = self.direction() {
-            crate::features::coordinate_system::check_direction(ctx, direction)?;
+            crate::features::coordinate_system::check_reference_direction(ctx, direction)?;
         }
         if let PlaneDefinition::Fixed {
             origin,
@@ -444,6 +469,15 @@ impl FeatureInfo for ConstructionPlaneDef {
         }
         Ok(())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: a datum, made again.
+        false
+    }
 }
 
 impl<K: Kernel> Evaluate<K> for ConstructionPlaneDef {
@@ -451,6 +485,7 @@ impl<K: Kernel> Evaluate<K> for ConstructionPlaneDef {
         use PlaneDefinition as D;
         ctx.geom_links.clone_from(&self.links);
         ctx.datum_links.clone_from(&self.datum_links);
+        ctx.origin_links.clone_from(&self.origin_links);
         // Plane Along Path's limits for its preview's markers (mitcad#3529).
         let mut limits = None;
         let plane = match &self.definition {
@@ -602,11 +637,19 @@ impl<K: Kernel> Evaluate<K> for ConstructionPlaneDef {
             plane
         };
         let datum = finite(Datum::Plane(plane))?;
-        let drawn = self.drawn(ctx, &plane);
+        let drawn_about = self.first_point().and_then(|point| ctx.point(point).ok());
+        let drawn = self.drawn(ctx, &plane).map(|extent| match drawn_about {
+            Some(point) => extent.about(point),
+            None => extent,
+        });
         Ok(FeatureOutput {
             datum: Some(datum),
-            drawn,
-            path_limits: limits,
+            extras: Extras {
+                drawn,
+                drawn_about,
+                path_limits: limits,
+                ..Extras::default()
+            },
             ..FeatureOutput::default()
         })
     }
@@ -625,6 +668,10 @@ impl<K: Kernel> Evaluate<K> for ConstructionPlaneDef {
 /// `length`, or the Length with Physical Distance), and `tangent`, the
 /// path's unit tangent there, the way the Distance grows (the plane's
 /// normal before Reverse Normal).
+///
+/// Point Along Path reports the same (mitcad#4639, GitHub
+/// mitcad/Mitcad#1524): `at` and `tangent` where the point is, for its
+/// Distance arrow along the path, and the path's ends for its markers.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PathLimits {
     pub start: Vec3,
@@ -641,7 +688,7 @@ impl PathLimits {
     /// The limits with where the plane stands: at `value` (a fraction of
     /// the length, or a length in mm when `physical`), the path's tangent
     /// there `tangent`.
-    fn standing_at(self, value: f64, physical: bool, tangent: Vec3) -> PathLimits {
+    pub(crate) fn standing_at(self, value: f64, physical: bool, tangent: Vec3) -> PathLimits {
         PathLimits {
             at: if physical { value } else { value * self.length },
             tangent,
@@ -652,8 +699,9 @@ impl PathLimits {
 
 /// [`PathLimits`] of `path` through the same [`EvalContext::path_point`]
 /// the plane is made by: the path resolved alike (its chain's order, its
-/// stored direction, the occurrences it is linked from).
-fn path_limits<K: Kernel>(
+/// stored direction, the occurrences it is linked from). Point Along
+/// Path's too (mitcad#4639).
+pub(crate) fn path_limits<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
     path: &PathRef,
 ) -> Result<PathLimits, String> {
@@ -679,6 +727,31 @@ fn path_limits<K: Kernel>(
 }
 
 impl ConstructionPlaneDef {
+    /// The point the plane is made through, the first one of several: its
+    /// drawing is centred there (mitcad#8084). None for a plane made
+    /// without a point.
+    fn first_point(&self) -> Option<&GeomRef> {
+        use PlaneDefinition as D;
+        match &self.definition {
+            D::ThreePoints { point1: point, .. }
+            | D::EdgeAndPoint { point, .. }
+            | D::TangentAtPoint { point, .. }
+            | D::NormalAtPoint { point, .. }
+            | D::OffsetThroughPoint { point, .. }
+            | D::PerpendicularAtPoint { point, .. }
+            | D::NormalToLine { point, .. } => Some(point),
+            D::Offset { .. }
+            | D::Angle { .. }
+            | D::Tangent { .. }
+            | D::Midplane { .. }
+            | D::TwoEdges { .. }
+            | D::AlongPath { .. }
+            | D::LyingAlongPath { .. }
+            | D::Fixed { .. }
+            | D::FlangeWall { .. } => None,
+        }
+    }
+
     /// Where the plane is drawn without a size of its own (mitcad#1827,
     /// [`super::drawn`]): over the faces it is made on or from (offset,
     /// at an angle, tangent, midplane), else over the bodies and geometry
@@ -1218,7 +1291,7 @@ impl ConstructionPlaneDef {
 /// An origin datum or a fixed plane, axis or point as the fixed one where
 /// `transform` takes it, its frame exactly as it resolves; None for any
 /// other reference.
-fn fixed_in(reference: &GeomRef, transform: &Transform) -> Option<GeomRef> {
+pub(crate) fn fixed_in(reference: &GeomRef, transform: &Transform) -> Option<GeomRef> {
     let datum = match reference {
         GeomRef::Origin(origin) => origin.datum(),
         GeomRef::FixedPlane {
@@ -1246,3 +1319,7 @@ fn fixed_in(reference: &GeomRef, transform: &Transform) -> Option<GeomRef> {
         Datum::Point(point) => GeomRef::FixedPoint(transform.apply_point(point.point)),
     })
 }
+
+#[cfg(test)]
+#[path = "plane_origin_links_tests.rs"]
+mod origin_links_tests;

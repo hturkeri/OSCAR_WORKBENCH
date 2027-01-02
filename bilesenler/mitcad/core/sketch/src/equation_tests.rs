@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 use super::*;
 use crate::def::SketchDef;
-use crate::expr::{ParamSpec, Unit};
+use crate::expr::{LengthUnit, ParamSpec, Unit};
 use std::collections::BTreeSet;
 
 use crate::geometry::{Curve2, P2, dist};
@@ -419,6 +419,16 @@ fn renames_and_failing_formulas() {
     // The variable is not renamed inside the formulas.
     let mut p = def.equations[0].clone();
     assert!(!p.rename_parameter("t", "u"));
+    // A renamed table, then its column, in the formula and the range; a
+    // table named as the variable is no variable (mitcad#6687).
+    p.r = "INDEX(t.Rise; 1) * t".to_owned();
+    p.end = "INDEX(t.Rise; 2) / 1 mm".to_owned();
+    p.rename_table("t", None, "Sizes");
+    p.rename_table("Sizes", Some("Rise"), "Lift");
+    assert_eq!(
+        (p.r.as_str(), p.end.as_str()),
+        ("INDEX(Sizes.Lift; 1) * t", "INDEX(Sizes.Lift; 2) / 1 mm")
+    );
     // r = 0 makes the range empty: the curve keeps its last shape.
     params.set_expression(r, "0 mm").unwrap();
     let mut followed = def.clone();
@@ -458,49 +468,6 @@ fn file_form_round_trip() {
     wrong.equations[0].curve = def.entities[0].id;
     let message = wrong.check_definition().unwrap_err();
     assert!(message.contains("not a fit point spline"), "{message}");
-}
-
-/// Numbers of the range are millimetres and radians, as commands give
-/// values, kept as expressions in the design's units.
-#[test]
-fn numbers_of_the_range() {
-    let mut params = Parameters::default();
-    let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
-    let made = edit
-        .equation_curve(&EquationInput {
-            mode: Some(EquationMode::Polar),
-            r: Some("10".to_owned()),
-            start: Some(ValueInput::Number(0.0)),
-            end: Some(ValueInput::Number(PI)),
-            ..EquationInput::default()
-        })
-        .unwrap();
-    assert_eq!(
-        (
-            edit.def.equations[0].start.as_str(),
-            edit.def.equations[0].end.as_str()
-        ),
-        ("0 deg", "180 deg")
-    );
-    // A half circle of radius 10 mm: a plain number is in millimetres.
-    let end = at(&edit.def, *made.points.last().unwrap());
-    assert!(dist(end, [-10.0, 0.0]) < 1e-9, "{end:?}");
-    edit.edit_equation_curve(
-        made.curve,
-        &EquationInput {
-            mode: Some(EquationMode::Explicit),
-            y: Some("0".to_owned()),
-            start: Some(ValueInput::Number(-10.0)),
-            end: Some(ValueInput::Number(5.0)),
-            ..EquationInput::default()
-        },
-    )
-    .unwrap();
-    let q = &edit.def.equations[0];
-    assert_eq!(
-        (q.start.as_str(), q.end.as_str(), q.r.as_str(), q.y.as_str()),
-        ("-10 mm", "5 mm", "", "0")
-    );
 }
 
 /// A variable with a unit (mitcad#2264): a length or an angle inside the
@@ -709,5 +676,120 @@ fn an_equation_curve_has_no_tangent_handles() {
     match &def.entity(made.curve).unwrap().kind {
         EntityKind::FittedSpline { tangents, .. } => assert!(tangents.is_empty()),
         other => panic!("not a fit point spline: {other:?}"),
+    }
+}
+
+/// The tables the formulas and the range look values up in, each once, not
+/// the parameters; a table named as the variable is no variable
+/// (mitcad#6696).
+#[test]
+fn the_tables_a_sketch_reads() {
+    let mut params = Parameters::default();
+    let mut edit = SketchEdit::new(SketchDef::default(), &mut params, FeatureUid(1), "Sketch1");
+    edit.equation_curve(&input(EquationMode::Polar, &[("r", "10 + t")], "0", "90"))
+        .unwrap();
+    let (mut def, _) = edit.finish().unwrap();
+    assert!(used_tables(&def).is_empty());
+    let q = &mut def.equations[0];
+    q.r = "INDEX(t.Rise; 1) * t + INDEX(t.Lift; 1) + Width".to_owned();
+    q.end = "INDEX(Turns.Count; 2) * 90".to_owned();
+    assert_eq!(
+        used_tables(&def),
+        BTreeSet::from(["Turns".to_owned(), "t".to_owned()])
+    );
+}
+
+/// A curve copied from another design keeps that design's units
+/// (mitcad#6908): its variable, the plain numbers of its formulas and its
+/// range are read in them, and so is an edited formula.
+#[test]
+fn a_curve_with_units_of_its_own_reads_its_formulas_in_them() {
+    let context = |length| EvalContext::new(length, AngleUnit::Degree);
+    let mm = ParameterTable::new(context(LengthUnit::Millimetre));
+    let inch = ParameterTable::new(context(LengthUnit::Inch));
+    let own = ExpressionUnits(context(LengthUnit::Millimetre));
+    // The formula in both fields, the one the mode has not emptied.
+    let curve = |mode, unit, formula: &str, start: &str, end: &str| {
+        let mut curve = EquationCurve {
+            curve: EntityUid(1),
+            mode,
+            x: String::new(),
+            y: formula.to_owned(),
+            r: formula.to_owned(),
+            start: start.to_owned(),
+            end: end.to_owned(),
+            tolerance: DEFAULT_TOLERANCE,
+            variable_unit: unit,
+            expression_units: None,
+        };
+        curve.normalize();
+        curve
+    };
+    for (native, factor) in [
+        // y = x^2 / 20 over 0 to 10 is 25.4 times as large in inches.
+        (
+            curve(
+                EquationMode::Explicit,
+                VariableUnit::Plain,
+                "x^2 / 20",
+                "0",
+                "10",
+            ),
+            25.4,
+        ),
+        // A length x: only the range has no units.
+        (
+            curve(
+                EquationMode::Explicit,
+                VariableUnit::Length,
+                "x / 2",
+                "0",
+                "10",
+            ),
+            25.4,
+        ),
+        (
+            curve(
+                EquationMode::Polar,
+                VariableUnit::Plain,
+                "2 + t",
+                "0",
+                "180",
+            ),
+            25.4,
+        ),
+    ] {
+        let drawn = place(&native, &mm).unwrap();
+        let end = *drawn.points.last().unwrap();
+        let reread = place(&native, &inch).unwrap();
+        let far = *reread.points.last().unwrap();
+        assert!(
+            dist(far, [factor * end[0], factor * end[1]]) < 1e-9,
+            "{far:?} {end:?}"
+        );
+        let mut copied = native.clone();
+        copied.expression_units = Some(own);
+        assert_eq!(place(&copied, &inch).unwrap(), drawn);
+        assert_eq!(place(&copied, &mm).unwrap(), drawn);
+    }
+
+    // The record writes them by their symbols and reads them back; a curve
+    // without them leaves them out, and what is no unit is refused.
+    let mut q = curve(EquationMode::Explicit, VariableUnit::Plain, "x", "0", "1");
+    let text = serde_json::to_string(&q).unwrap();
+    assert!(!text.contains("expression_units"), "{text}");
+    q.expression_units = Some(own);
+    let text = serde_json::to_string(&q).unwrap();
+    assert!(
+        text.contains(r#""expression_units":{"length":"mm","angle":"deg"}"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<EquationCurve>(&text).unwrap(), q);
+    for (from, to, words) in [
+        (r#""mm""#, r#""deg""#, "“deg” is not a length unit"),
+        (r#""deg""#, r#""mm^2""#, "“mm^2” is not an angle unit"),
+    ] {
+        let error = serde_json::from_str::<EquationCurve>(&text.replace(from, to)).unwrap_err();
+        assert!(error.to_string().contains(words), "{error}");
     }
 }

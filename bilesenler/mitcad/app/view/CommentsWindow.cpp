@@ -16,9 +16,11 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QModelIndex>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollBar>
@@ -39,17 +41,20 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../agent/AgentContent.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/NoticeLevel.hpp"
 #include "../framework/PanelTree.hpp"
 #include "../framework/TestSync.hpp"
 #include "../platform/NativeDialogs.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
 
-enum Column { kNumber, kText, kAuthor, kTarget, kStatus, kResolution, kColumns };
+enum Column { kNumber, kText, kAuthor, kTarget, kPage, kStatus, kResolution, kColumns };
 
 constexpr int kIdRole = Qt::UserRole + 1;
 // A reply's row: its number among the comment's replies, from 1
@@ -164,6 +169,23 @@ QTextEdit* threadText(QWidget* parent, const QString& name, const QString& acces
   return text;
 }
 
+// The comments' rows. Their tooltips have the comments' texts: in no
+// picture an agent gets, as the rows themselves (mitcad#6266).
+class CommentsTree : public QTreeWidget {
+public:
+  explicit CommentsTree(QWidget* parent) : QTreeWidget(parent) {}
+
+protected:
+  bool viewportEvent(QEvent* event) override {
+    const bool taken = QTreeWidget::viewportEvent(event);
+    if (event->type() == QEvent::ToolTip) {
+      const QModelIndex at = indexAt(static_cast<QHelpEvent*>(event)->pos());
+      agent::markToolTipPrivateFromAgents(at.data(Qt::ToolTipRole).toString());
+    }
+    return taken;
+  }
+};
+
 // Enter in the comment's text accepts the dialog; Shift+Enter is a new
 // line, as in the chat.
 class CommentText : public QPlainTextEdit, public NativeTextEditorCommands {
@@ -193,7 +215,7 @@ private:
 } // namespace
 
 CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
-  setWindowTitle(tr("Comments"));
+  setWindowTitle(tr("Open To-dos"));
   setWindowIcon(themeIcon(QStringLiteral("comment")));
   setObjectName(QStringLiteral("commentsWindow"));
   resize(820, 560);
@@ -203,20 +225,20 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
   auto* filters = new QHBoxLayout;
   filters->addWidget(new QLabel(tr("Show:"), this));
   m_open = new QCheckBox(tr("&Open"), this);
-  m_addressed = new QCheckBox(tr("&Addressed"), this);
-  m_resolved = new QCheckBox(tr("Re&solved"), this);
+  m_addressed = new QCheckBox(tr("To &check"), this);
+  m_resolved = new QCheckBox(tr("Do&ne"), this);
   m_open->setObjectName(QStringLiteral("commentsFilterOpen"));
   m_addressed->setObjectName(QStringLiteral("commentsFilterAddressed"));
   m_resolved->setObjectName(QStringLiteral("commentsFilterResolved"));
-  m_open->setAccessibleName(tr("Show Open comments"));
-  m_addressed->setAccessibleName(tr("Show Addressed comments"));
-  m_resolved->setAccessibleName(tr("Show Resolved comments"));
+  m_open->setAccessibleName(tr("Show Open to-dos"));
+  m_addressed->setAccessibleName(tr("Show To check to-dos"));
+  m_resolved->setAccessibleName(tr("Show Done to-dos"));
   m_open->setChecked(m_filter.open);
   m_addressed->setChecked(m_filter.addressed);
   m_resolved->setChecked(m_filter.resolved);
-  m_open->setToolTip(tr("Comments no agent has addressed yet"));
-  m_addressed->setToolTip(tr("Comments an agent has addressed: check what it did, then resolve or reopen them"));
-  m_resolved->setToolTip(tr("Comments you resolved; their pins are not shown"));
+  m_open->setToolTip(tr("To-dos that still have to be done"));
+  m_addressed->setToolTip(tr("To-dos an agent has done: check what it did, then accept them or send them back"));
+  m_resolved->setToolTip(tr("To-dos that are done; their pins are not shown"));
   for (QCheckBox* box : {m_open, m_addressed, m_resolved}) {
     filters->addWidget(box);
     connect(box, &QCheckBox::toggled, this, [this] { filterChanged(); });
@@ -224,13 +246,13 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
   filters->addStretch(1);
   layout->addLayout(filters);
 
-  m_tree = new QTreeWidget(this);
+  m_tree = new CommentsTree(this);
   panel::setCompactIndentation(m_tree, panel::Indent::Tree);
   m_tree->setObjectName(QStringLiteral("commentsTable"));
-  m_tree->setAccessibleName(tr("Comments"));
-  m_tree->setAccessibleDescription(tr("Select a comment to select and frame its target in the design"));
+  m_tree->setAccessibleName(tr("To-dos"));
+  m_tree->setAccessibleDescription(tr("Select a to-do to select and frame its target in the design"));
   m_tree->setColumnCount(kColumns);
-  m_tree->setHeaderLabels({tr("#"), tr("Comment"), tr("Author"), tr("On"), tr("Status"), tr("Resolution")});
+  m_tree->setHeaderLabels({tr("#"), tr("To-do"), tr("Author"), tr("On"), tr("Page"), tr("Status"), tr("Resolution")});
   m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
   m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
   m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -244,9 +266,9 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
 
   // Under the list, the selected row in full (mitcad#2010): the comment's
   // whole thread, or one reply; the divider between them is kept.
-  m_details = threadText(this, QStringLiteral("commentsDetails"), tr("Selected comment or reply"));
-  m_details->setAccessibleDescription(tr("The selected comment or reply in full, to read and copy"));
-  m_details->setPlaceholderText(tr("Select a comment or a reply to read it in full here."));
+  m_details = threadText(this, QStringLiteral("commentsDetails"), tr("Selected to-do or reply"));
+  m_details->setAccessibleDescription(tr("The selected to-do or reply in full, to read and copy"));
+  m_details->setPlaceholderText(tr("Select a to-do or a reply to read it in full here."));
   if (auto* thread = dynamic_cast<ThreadText*>(m_details)) {
     // The thumbnails (mitcad#2011): the selected comment's images.
     thread->image = [this](const QString& image) {
@@ -259,6 +281,10 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
     };
     thread->clicked = [this](const QString& image) { openImage(image); };
   }
+  // The comments' texts and images are blank in an agent's picture
+  // (mitcad#6100): it reads what the user approved with the comments query.
+  agent::markPrivateFromAgents(m_tree);
+  agent::markPrivateFromAgents(m_details);
   m_splitter = new QSplitter(Qt::Vertical, this);
   m_splitter->setObjectName(QStringLiteral("commentsSplitter"));
   m_splitter->setChildrenCollapsible(false);
@@ -275,16 +301,16 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
   layout->addWidget(m_splitter, 1);
 
   auto* buttons = new QHBoxLayout;
-  m_resolve = new QPushButton(tr("&Resolve"), this);
-  m_resolve->setToolTip(tr("The comment is done: its pin goes"));
-  m_reopen = new QPushButton(tr("Reope&n"), this);
-  m_reopen->setToolTip(tr("The comment needs more work: open again, with a reply if you give one"));
+  m_resolve = new QPushButton(tr("&Accept"), this);
+  m_resolve->setToolTip(tr("The to-do is done: its pin goes"));
+  m_reopen = new QPushButton(tr("Send &Back…"), this);
+  m_reopen->setToolTip(tr("The to-do needs more work: it opens again, with your reason as a reply if you give one"));
   m_reply = new QPushButton(tr("Re&ply…"), this);
-  m_reply->setToolTip(tr("Answers the selected reply, or the comment's latest one"));
+  m_reply->setToolTip(tr("Answers the selected reply, or the to-do's latest one"));
   m_edit = new QPushButton(tr("&Edit…"), this);
-  m_edit->setToolTip(tr("Changes the text and images of the selected comment or reply"));
+  m_edit->setToolTip(tr("Changes the text and images of the selected to-do or reply"));
   m_retarget = new QPushButton(tr("Retar&get"), this);
-  m_retarget->setToolTip(tr("Pins a comment whose target is gone to another face, edge, body or feature"));
+  m_retarget->setToolTip(tr("Pins a to-do whose target is gone to another face, edge, body or feature"));
   m_delete = new QPushButton(themeIcon(QStringLiteral("delete")), tr("&Delete"), this);
   m_resolve->setObjectName(QStringLiteral("commentsResolve"));
   m_reopen->setObjectName(QStringLiteral("commentsReopen"));
@@ -297,6 +323,19 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
     buttons->addWidget(button);
   }
   buttons->addStretch(1);
+  // The assistant works through the open ones (mitcad#8137): the user's alone.
+  m_run = new QPushButton(tr("&Run"), this);
+  m_run->setObjectName(QStringLiteral("commentsRun"));
+  m_run->setAutoDefault(false);
+  m_run->setEnabled(false);
+  agent::markUserOnly(m_run, QStringLiteral("Run is for the user alone: only the user gives the to-dos to an "
+                                            "AI assistant."));
+  connect(m_run, &QPushButton::clicked, this, [this] {
+    if (m_actions.run) {
+      m_actions.run();
+    }
+  });
+  buttons->addWidget(m_run);
   auto* close = new QPushButton(tr("Close"), this);
   close->setObjectName(QStringLiteral("commentsClose"));
   close->setAutoDefault(false);
@@ -317,6 +356,12 @@ CommentsWindow::CommentsWindow(QWidget* parent) : QDialog(parent) {
   connect(close, &QPushButton::clicked, this, &QDialog::close);
   qDebug().noquote() << QStringLiteral("Comments filter: %1").arg(m_filter.text());
   followSelection();
+}
+
+void CommentsWindow::setRunnable(bool ready, const QString& why) {
+  m_run->setEnabled(ready);
+  m_run->setToolTip(ready ? tr("The assistant works through the open to-dos in order and leaves each one to check")
+                          : why);
 }
 
 void CommentsWindow::setComments(const QVector<CommentShown>& comments) {
@@ -370,11 +415,12 @@ void CommentsWindow::fill() {
     item->setText(kText, oneLine(comment.text));
     item->setText(kAuthor, comment.author);
     item->setText(kTarget, comment.label);
+    item->setText(kPage, m_pages.value(comment.id));
     item->setText(kStatus, commentStatusText(comment));
     item->setText(kResolution, oneLine(comment.resolution));
     const QString tip = commentTip(comment);
     const QString rowId = QStringLiteral("comments.%1").arg(comment.id);
-    const char* const columns[] = {"", ".text", ".author", ".target", ".status", ".resolution"};
+    const char* const columns[] = {"", ".text", ".author", ".target", ".page", ".status", ".resolution"};
     for (int column = 0; column < kColumns; ++column) {
       item->setToolTip(column, tip);
       item->setData(column, NativeControlIdentifierRole, rowId + QLatin1String(columns[column]));
@@ -382,13 +428,13 @@ void CommentsWindow::fill() {
                     column == kNumber ? tip : tr("%1: %2").arg(m_tree->headerItem()->text(column), item->text(column)));
     }
     item->setData(kNumber, Qt::AccessibleDescriptionRole,
-                  tr("Select to show this comment's target in the design"));
+                  tr("Select to show this to-do's target in the design"));
     if (comment.orphaned) {
       // Its target is gone: a warning, with its icon and why (mitcad#1040).
       item->setIcon(kNumber, noticeIcon(NoticeLevel::Warning));
       item->setForeground(kStatus, noticeColor(NoticeLevel::Warning, m_tree->palette()));
       item->setToolTip(kStatus, noticeLevelText(NoticeLevel::Warning,
-                                                tr("The target of comment %1 is no longer in the design: "
+                                                tr("The target of to-do %1 is no longer in the design: "
                                                    "select another and Retarget.")
                                                     .arg(comment.number)));
     }
@@ -416,7 +462,7 @@ void CommentsWindow::fill() {
         child->setData(column, NativeControlIdentifierRole, replyId + QLatin1String(columns[column]));
       }
       child->setData(kNumber, Qt::AccessibleTextRole,
-                     tr("Reply %1 to Comment %2, %3: %4")
+                     tr("Reply %1 to To-do %2, %3: %4")
                          .arg(replyNumber).arg(comment.number).arg(reply.author, reply.text));
     }
     item->setExpanded(!collapsed.contains(comment.id));
@@ -498,6 +544,10 @@ void CommentsWindow::followSelection() {
   const QString status = comment != nullptr ? comment->status : QString();
   m_resolve->setEnabled(comment != nullptr && status != QLatin1String("resolved"));
   m_reopen->setEnabled(comment != nullptr && status != QLatin1String("open"));
+  // Accept and Send Back answer what an agent did; a to-do nobody has worked
+  // on is marked done, and a done one opened again.
+  m_resolve->setText(status == QLatin1String("open") ? tr("Mark &Done") : tr("&Accept"));
+  m_reopen->setText(status == QLatin1String("resolved") ? tr("Reope&n…") : tr("Send &Back…"));
   m_reply->setEnabled(comment != nullptr);
   m_edit->setEnabled(comment != nullptr);
   m_delete->setEnabled(comment != nullptr);
@@ -582,7 +632,8 @@ void CommentsWindow::openImage(const QString& image) {
   }
   // Copied: a refresh while the viewer is open replaces the comments.
   const QString commentId = comment->id;
-  const QString title = tr("Comment %1: %2").arg(comment->number).arg(found->name);
+  const QString title = tr("To-do %1: %2").arg(comment->number).arg(found->name);
+  const QString agentTitle = QStringLiteral("To-do %1: an image").arg(comment->number);
   const QString name = found->name;
   const QByteArray bytes = m_actions.imageBytes(commentId, image);
   if (bytes.isEmpty()) {
@@ -590,7 +641,7 @@ void CommentsWindow::openImage(const QString& image) {
   }
   // Remove Image (mitcad#3549): the viewer closes, then the image goes.
   const bool removable = static_cast<bool>(m_actions.removeImage);
-  if (showCommentImage(this, bytes, title, name, removable) && m_actions.removeImage) {
+  if (showCommentImage(this, bytes, title, name, removable, agentTitle) && m_actions.removeImage) {
     m_actions.removeImage(commentId, image);
   }
 }
@@ -607,6 +658,8 @@ void CommentsWindow::clickedButton(const char* name, const std::function<void(co
 void CommentsWindow::showEvent(QShowEvent* event) {
   QDialog::showEvent(event);
   m_tree->setFocus();
+  // Opened again: its places are told again, also when they are the same.
+  m_loggedPlaces.clear();
   TestSync::singleShot(0, this, [this] { logLayout(); });
 }
 
@@ -621,6 +674,9 @@ void CommentsWindow::moveEvent(QMoveEvent* event) {
 }
 
 void CommentsWindow::logLayout() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || parentWidget() == nullptr) {
     return;
   }
@@ -699,7 +755,8 @@ void CommentsWindow::logLayout() {
 }
 
 std::optional<QString> askCommentText(QWidget* parent, const QString& title, const QString& what, bool optional,
-                                      const CommentEntry& answers, CommentImageChoice* images, const QString& initial) {
+                                      const CommentEntry& answers, CommentImageChoice* images, const QString& initial,
+                                      bool* share) {
   QDialog dialog(parent);
   dialog.setWindowTitle(title);
   dialog.setObjectName(QStringLiteral("commentDialog"));
@@ -720,13 +777,15 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
     layout->addWidget(new QLabel(QObject::tr("In answer to:"), &dialog));
     QTextEdit* quote = threadText(&dialog, QStringLiteral("commentAnswering"), QObject::tr("In answer to"));
     quote->setHtml(entriesHtml(QVector<CommentEntry>{answers}));
+    agent::markPrivateFromAgents(quote);
     quote->setMinimumHeight(quote->fontMetrics().lineSpacing() * 4 + 12);
     layout->addWidget(quote, 2);
     qDebug().noquote() << QStringLiteral("Comment dialog answers: %1: %2").arg(answers.heading, oneLine(answers.text));
   }
   auto* text = new CommentText(&dialog);
   text->setObjectName(QStringLiteral("commentText"));
-  text->setAccessibleName(QObject::tr("Comment text"));
+  text->setAccessibleName(QObject::tr("To-do text"));
+  agent::markPrivateFromAgents(text);
   text->setTabChangesFocus(true);
   text->setPlaceholderText(optional ? QObject::tr("A reply, if you want to give one")
                                     : QObject::tr("What should change here, for the agent"));
@@ -753,9 +812,11 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
     auto* chosen = new QLabel(&dialog);
     chosen->setObjectName(QStringLiteral("commentImages"));
     chosen->setWordWrap(true);
+    // The images' names are kept from agents as the texts are (mitcad#6272).
+    agent::markPrivateFromAgents(chosen);
     auto* attach = new QPushButton(QObject::tr("Attach Image…"), &dialog);
     attach->setObjectName(QStringLiteral("commentAttachImage"));
-    attach->setToolTip(QObject::tr("Attaches a PNG or JPEG image to the comment"));
+    attach->setToolTip(QObject::tr("Attaches a PNG or JPEG image to the to-do"));
     auto* capture = new QPushButton(QObject::tr("Capture and Annotate…"), &dialog);
     capture->setObjectName(QStringLiteral("commentCaptureImage"));
     capture->setToolTip(QObject::tr("Captures part of the view and marks it up"));
@@ -789,11 +850,13 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
           auto* lineLayout = new QHBoxLayout(line);
           lineLayout->setContentsMargins(0, 0, 0, 0);
           auto* name = new QLabel(shown, line);
+          name->setObjectName(QStringLiteral("commentImageName"));
           name->setWordWrap(true);
+          agent::markPrivateFromAgents(name);
           auto* button = new QPushButton(QObject::tr("Remove Image"), line);
           button->setObjectName(objectName);
           button->setAutoDefault(false);
-          button->setToolTip(QObject::tr("Removes this image from the comment or reply"));
+          button->setToolTip(QObject::tr("Removes this image from the to-do or reply"));
           button->setAccessibleDescription(shown);
           lineLayout->addWidget(name, 1);
           lineLayout->addWidget(button);
@@ -845,7 +908,8 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
       }
       images->chosen.append(*image);
       qDebug().noquote()
-          << QStringLiteral("Comment dialog image: %1, %2 x %3").arg(image->name).arg(image->width).arg(image->height);
+          << QStringLiteral("Comment dialog image: %1, %2 x %3").arg(logname::file(image->name)).arg(image->width)
+                 .arg(image->height);
       show();
     };
     QObject::connect(attach, &QPushButton::clicked, &dialog, [images, take, &dialog] {
@@ -859,6 +923,16 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
       qDebug().noquote() << QStringLiteral("Comment dialog images: none");
       show();
     });
+  }
+  // Share with AI assistants (mitcad#5776): the user approves what they
+  // write as they write it; off, it waits for the review like any other.
+  QCheckBox* shareBox = nullptr;
+  if (share != nullptr) {
+    shareBox = new QCheckBox(QObject::tr("Share with AI assistants"), &dialog);
+    shareBox->setObjectName(QStringLiteral("commentShare"));
+    shareBox->setToolTip(QObject::tr("Lets the AI assistants on this computer read this text and its images"));
+    shareBox->setChecked(*share);
+    layout->addWidget(shareBox);
   }
   auto* message = new QLabel(&dialog);
   message->setObjectName(QStringLiteral("commentValidation"));
@@ -875,11 +949,14 @@ std::optional<QString> askCommentText(QWidget* parent, const QString& title, con
   while (execDialog(&dialog) == QDialog::Accepted) {
     const QString typed = text->toPlainText().trimmed();
     if (typed.isEmpty() && !optional) {
-      message->setText(QObject::tr("Write the comment first."));
+      message->setText(QObject::tr("Write the to-do first."));
       message->setVisible(true);
       continue;
     }
     qDebug().noquote() << QStringLiteral("Comment dialog: %1").arg(oneLine(typed));
+    if (shareBox != nullptr) {
+      *share = shareBox->isChecked();
+    }
     return typed;
   }
   qDebug().noquote() << QStringLiteral("Comment dialog cancelled: %1").arg(title);

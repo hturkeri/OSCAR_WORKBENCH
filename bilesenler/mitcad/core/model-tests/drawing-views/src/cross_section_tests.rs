@@ -166,11 +166,6 @@ fn size(doc: &Document<MockKernel>, id: &str) -> [f64; 2] {
     [high[0] - low[0], high[1] - low[1]]
 }
 
-fn kind(doc: &Document<MockKernel>, id: u64) -> ViewKind {
-    let d: &Drawing = doc.find_drawing("D1").unwrap();
-    d.sheets[0].view(id as u32).unwrap().kind.clone()
-}
-
 #[test]
 fn a_cross_section_has_nothing_behind_its_plane_where_a_section_view_does() {
     let mut doc = block_and_post();
@@ -230,63 +225,6 @@ fn a_cross_section_has_nothing_behind_its_plane_where_a_section_view_does() {
         "{outline:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn the_type_changes_by_editing_and_survives_saving() {
-    let mut doc = block_and_post();
-    let id = section(&mut doc, json!({"at": [300, 200]}));
-    let id_str = "view-section";
-    assert!(near(size(&doc, id_str)[1], 40.0));
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": id,
-               "section_type": "cross_section"}),
-    );
-    assert_eq!(view(&doc, id)["section_type"], "cross_section");
-    assert!(near(size(&doc, id_str)[1], 20.0));
-    // The same view: its letter, place and line stay.
-    assert_eq!(view(&doc, id)["letter"], "A");
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert_eq!(view(&doc, id)["section_type"], "view");
-    assert!(near(size(&doc, id_str)[1], 40.0));
-    command(&mut doc, json!({"cmd": "redo"}));
-    assert_eq!(view(&doc, id)["section_type"], "cross_section");
-
-    // Saved and opened again: a cross-section still.
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let stored = &file["drawings"][0]["sheets"][0]["views"][1]["kind"];
-    assert_eq!(stored["section_type"], "cross_section", "{stored}");
-    assert!(stored.get("placement").is_none(), "{stored}");
-    let mut loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), saved);
-    loaded.kernel().cuts_sections.set(true);
-    command(&mut loaded, json!({"cmd": "recompute"}));
-    assert_eq!(view(&loaded, id)["section_type"], "cross_section");
-    assert!(near(size(&loaded, id_str)[1], 20.0));
-    assert!(matches!(
-        kind(&loaded, id),
-        ViewKind::Section {
-            section_type: SectionType::CrossSection,
-            placement: SectionPlacement::Removed,
-            ..
-        }
-    ));
-
-    // And back to a section view.
-    command(
-        &mut loaded,
-        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": id, "section_type": "view"}),
-    );
-    assert!(near(size(&loaded, id_str)[1], 40.0));
-    // Only a section has a type.
-    let error = refused(
-        &mut loaded,
-        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 1,
-               "section_type": "cross_section"}),
-    );
-    assert!(error.contains("has no section type"), "{error}");
 }
 
 #[test]
@@ -387,7 +325,8 @@ fn a_revolved_cross_section_lies_on_its_line_and_follows_its_parent() {
 
 #[test]
 fn a_saved_section_from_before_opens_as_it_was() {
-    // A section as files had it before mitcad#3892: no type, no placement.
+    // A section as files had it before mitcad#3892: no type, no placement;
+    // and before mitcad#2479: no `bounded`.
     let old = json!({
         "uid": "D1",
         "name": "Drawing1",
@@ -404,6 +343,7 @@ fn a_saved_section_from_before_opens_as_it_was() {
     let ViewKind::Section {
         section_type,
         placement,
+        bounded,
         ..
     } = &drawing.sheets[0].views[1].kind
     else {
@@ -411,9 +351,14 @@ fn a_saved_section_from_before_opens_as_it_was() {
     };
     assert_eq!(*section_type, SectionType::View);
     assert_eq!(*placement, SectionPlacement::Removed);
-    // A section view's spec: what lies behind the plane too.
+    assert!(!bounded);
+    // A section view's spec: what lies behind the plane too, and the whole
+    // plane.
     let spec = drawing.sheets[0].spec(2).unwrap();
-    assert!(spec.section.is_some_and(|plane| !plane.cross_section));
+    assert!(
+        spec.section
+            .is_some_and(|plane| !plane.cross_section && plane.bound.is_none())
+    );
     // Where it was, at its own place, with its label.
     assert_eq!(drawing.sheets[0].views[1].place, [250.0, 120.0]);
     assert_eq!(drawing.sheets[0].label(2).as_deref(), Some("SECTION A-A"));

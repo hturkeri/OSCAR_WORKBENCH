@@ -2,7 +2,7 @@
 
 MitCad checks for newer releases. Where it can replace itself, MitCad
 installs a newer release with your consent. The user guide also gives
-the user-level description, refer to [Updates](user-guide.md#updates).
+the user-level description, refer to [Updates](user-guide/preferences-and-diagnostics.md#updates).
 
 ## Behaviour
 
@@ -24,6 +24,35 @@ the toolbar. The bar does not block your work. It has the buttons
 skip a version, MitCad does not announce that version again
 automatically.
 
+**Release Notes since the installed version (mitcad#4362):** when the
+offered version is more than one release above the installed one,
+*Release Notes* shows the notes of every release above the installed
+version up to and including the offered one, newest first, in a window
+of MitCad titled *Release Notes Since <installed version>*
+(`app/update/ReleaseNotesWindow.cpp`): each release under its version,
+with its date and a link to its release page, and its notes as written
+on the release (Markdown; HTML in them is shown as text, and no image or
+other resource they name is loaded). The window is read-only; a link
+opens in the browser. It shows at most 100 releases, then a link to
+`https://github.com/mitcad/Mitcad/releases` for the older ones. With only
+the next release offered, *Release Notes* opens its release page as
+before. The list is read when the button is clicked, never at a check
+(`UpdateClient::readReleaseNotes`): GitHub's list of releases
+(`releasesUrl`, below) with `per_page=30` and then the next page from
+each reply's `Link` header, under the same rules as the check's requests
+(HTTPS only, the redirects, at most 2 MiB a reply), until the installed
+version's release (or one below it) is listed, more than 100 releases
+are found, or 5 pages are read. A page of 30 keeps a reply, which holds
+every release's assets and notes, within that size. Drafts are left out,
+pre-releases (marked so or with a pre-release version) except on the
+pre-release channel of the last check, and tags that are not versions
+(`core/update/src/notes.rs`, `NotesRange`). If the list cannot be read
+(offline, GitHub's rate limit, a reply that is not GitHub's list), the
+release page opens instead and the log says why ("Update: the release
+notes since <version> could not be read (...)"). The same button on the
+Updates page of Preferences does the same. The tests' fake offer
+(mitcad#1890) makes no request: its page opens.
+
 **One update for the application (mitcad#1890):** the update's state
 (an offer, a check or a download under way with its progress, verified
 and waiting to install, a message) belongs to MitCad, not to a window
@@ -41,7 +70,10 @@ downloaded, closing the windows as below) and *Stop and Close* (the
 download stops, MitCad closes). A download that is verified and waits
 for the model to finish is staged when the last window closes, so that
 it installs once MitCad has quit. To install, MitCad closes every
-design's window as Quit does, each asking to save.
+design's window as Quit does, each asking to save. As at Quit, the place
+of the window worked in and its panels, the floating ones on a second
+display too, are kept first, and the updated MitCad opens with them
+(mitcad#6947).
 
 **Install on Windows (NSIS installation):** MitCad downloads the
 installer to a private folder with a random name in the temp folder,
@@ -74,7 +106,10 @@ from the installation still runs, the updater asks what to do before it
 runs the installer (mitcad#1584), in a window titled *MitCad Update*. It
 names the programs and how many run, for example "3 MCP bridges of AI
 assistant sessions (mitcad-cli.exe)", "MitCad (mitcad.exe)" or "a render
-worker (mitcad-render.exe)", with *End Them and Install* and *Cancel*:
+worker (mitcad-render.exe)", with *End Them and Install* and *Cancel*.
+The `mitcad-cli.exe` that a running MitCad keeps to write a hang's dump
+(mitcad#6553) is not named, by the installer neither: it is a part of that
+MitCad and ends with it. The two buttons:
 
 - *End Them and Install* first asks another MitCad (`mitcad.exe` from
   the installation) to close, as quitting it does: one design window at
@@ -128,9 +163,14 @@ the version and the code signature of the new app. Then it copies
 `Mitcad.app` beside the current installation, into a staging folder.
 
 If you reopen MitCad during the installation, it shows that the update is
-in progress and closes that start. The helper waits for processes using
-the installed bundle to quit. If the bundle stays in use for five minutes,
-the update stops and leaves the installed bundle in place.
+in progress and closes that start. Before exchanging the bundles, the
+helper asks desktop MCP bridges from the installed bundle to quit. The
+bridges tell their clients to reconnect after the update. The helper also
+stops the bundle's thumbnail extension, which Quick Look can launch again.
+Other programs in the bundle have up to five minutes to quit on their own.
+The helper logs their names, and if the wait expires, leaves the installed
+bundle in place. The error shown at the next start names the programs that
+were still running.
 
 The helper detaches the disk image before exchanging the bundles in one
 atomic step on the same filesystem. It keeps the old bundle until macOS
@@ -302,7 +342,9 @@ the manifest. When the newest release has nothing to install for this
 platform, the check also reads GitHub's list (on the stable channel) and
 the manifests of the earlier releases, up to the first with a download
 for this platform and at most 10 (mitcad#3460). An installation adds the
-download. The requests carry the
+download. *Release Notes* of an offer more than one release ahead reads
+GitHub's list of releases, one to five pages, when it is clicked
+(mitcad#4362, [Behaviour](#behaviour)); a check never does. The requests carry the
 User-Agent `MitCad/<version> (<platform>; <channel>)`, for example
 `MitCad/0.2.0 (windows-x64; stable)`. The requests carry nothing that
 identifies you or the machine:
@@ -325,7 +367,7 @@ release carries these assets:
 | `mitcad-<version>-windows-x64.exe` | the NSIS installer (`package`) |
 | `mitcad-<version>-windows-x64.zip` | the portable `.zip` (`package`; announce only) |
 | `Mitcad-<version>-x86_64.AppImage` | the Linux AppImage (`appimage`) |
-| `Mitcad-<version>-aarch64.AppImage` | the Linux AppImage for 64-bit ARM (`appimage` on an aarch64 machine) |
+| `Mitcad-<version>-aarch64.AppImage` | the Linux AppImage for 64-bit ARM (`appimage` on an aarch64 machine); GitHub builds it after the release, and `update-manifest.json` does not name it ([development.md](development.md#the-releases-arm-package)) |
 | `Mitcad-<version>-macos-arm64.dmg` | the macOS application disk image (`dmg`) |
 | `Mitcad-<version>-macos-x64.dmg` | the disk image of the separate Intel Mac build, once a release carries it (mitcad#2994; `tools/package-macos.sh` on an Intel Mac or `.github/workflows/macos-intel.yml`) |
 | `update-manifest.json` | the signed manifest (`update-manifest`) |
@@ -539,7 +581,8 @@ when there are none; earlier versions of MitCad ignore it):
 
   MitCad checks the manifest's signature, then the package's statement,
   size and SHA-256 (`core/update`: `browser_check`,
-  `verify_browser_download`) before it unpacks anything.
+  `verify_browser_download`) before it unpacks anything. Both run on the
+  thread pool (mitcad#6292): MitCad stays usable while a package installs.
 - **A component too old for tutorials** (mitcad#2842): a package of the
   right interface whose module keeps no tutorial rules, or older ones
   (`mitcad_tutorial_page_guards`, mitcad#2615), loads for Component from
@@ -667,7 +710,13 @@ repository. Its public half is built into MitCad.
 
    Never give the key on the command line.
 4. **Publish** the installers and `update-manifest.json` as the assets
-   of the GitHub release.
+   of the GitHub release. The release's text is its notes, which
+   *Release Notes* shows as written (mitcad#4362): they name the place of
+   each new or changed setting by its menu path, a preference, an option
+   of a preference or a check box of a command panel alike, for example
+   *Tools › Preferences › Sketch › …* or *the Fillet command panel's …
+   check box*, so that a user who reads the notes of several releases at
+   once finds each setting.
 5. **Renew** the latest release's manifest before it expires
    (`mitcad-release renew`, [Manifest expiry](#manifest-expiry)) and
    replace its asset. The tests of the release tool and of the expiry
@@ -712,16 +761,15 @@ MitCad at their own server only in a test build
   the second keeps the download's state and its progress, which goes on
   there; a window opened later shows it at once; *Skip This Version* and
   *Later* in one window hide the row in every window.
-- `tools/ui-update-one-row-test.sh` (Linux), the ctests
-  `app.ui-windows-update-one-row` and `app.ui-macos-update-one-row`
-  (mitcad#1890): the shared steps `tools/ui-scripts/update-one-row.mitcad-ui`
-  with the fake offer (the test driver's step `update-fake-offer`, no
-  server, no request; every build, the Windows VM's `dev` preset too,
-  runs it). *Install*
-  in the first design's window, a second design's row shows the
-  download, the first design closed leaves the download going on in the
-  second to "downloaded"; *File › Exit* during a download asks, and
-  *Keep Downloading* keeps MitCad open until it is downloaded.
+- `tools/ui-update-one-row-test.sh` (Linux) and the ctests
+  `app.ui-windows-update-one-row` (mitcad#1890): the shared steps
+  `tools/ui-scripts/update-one-row.mitcad-ui` with the fake offer (the test
+  driver's step `update-fake-offer`, no server, no request; every build, the
+  Windows VM's `dev` preset too, runs it). *Install* in the first design's
+  window, a second design's row shows the download, the first design closed
+  leaves the download going on in the second to "downloaded"; *File › Exit*
+  during a download asks, and *Keep Downloading* keeps MitCad open until it is
+  downloaded.
 - `app.update_source_release` and `app.update_source_hooks`
   (`app/tests/update_source.cpp`, every platform): the update source
   built as a release and as a test build, whatever the build's own
@@ -737,6 +785,14 @@ MitCad at their own server only in a test build
   covers the wrong key, no release key, older and equal versions and
   pre-releases on the stable channel. It also covers skipped versions,
   invalid manifests, GitHub's list of releases and the release tool.
+  `core/update/src/notes_tests.rs` covers the release notes since the
+  installed version (mitcad#4362): the range up to the offered version,
+  drafts, pre-releases per channel, tags that are not versions, the stop
+  at the installed version across pages, the cap of 100 and of 5 pages,
+  a code fence left open, and the `Link` header's next page;
+  `app/tests/update_release_notes.cpp` (`app.unit`) the window: its
+  title, the order, dates and links, Markdown without HTML, nothing
+  loaded, and which links open.
   `core/update/src/selection_tests.rs` covers the choice among releases
   (mitcad#3460): a macOS download added to N+1 after N+2 (out for other
   platforms only) or before it is offered, and N+2 once it has its own;
@@ -753,8 +809,10 @@ MitCad at their own server only in a test build
   the rejection of a changed download and of a broken code signature,
   and the rollback on a Launch Services refusal. Then it checks the
   offer, the download, the verification and the installation on quit
-  and relaunch, with the real version of the build. Only the version of
-  the initial process is overridden, to simulate an earlier
+  and relaunch, with the real version of the build. It checks that a
+  desktop MCP bridge quits with a reconnect message and that a program the
+  updater leaves running is named in the error at the next start. Only the
+  version of the initial process is overridden, to simulate an earlier
   installation. The path fixture checks the translocation policy. It
   does not claim that the OS translocated the fixture. Real OS
   translocation, and a production signed release manifest offered to an
@@ -770,10 +828,18 @@ MitCad at their own server only in a test build
   release than the newest (mitcad#3460: offered at start-up and by
   *Check for Updates*, then the newest once it has its download) and the
   pre-release channel, also with a higher pre-release that has no Linux
-  download. It checks a per-user
+  download. It checks *Release Notes* (mitcad#4362, step 4b): 0.82.0
+  offered 0.86.0 reads the list on the click and shows the notes of
+  0.86.0 to 0.83.0 in the window, from the bar and from the Updates page
+  of Preferences; an unreadable list opens the release page; 0.85.0
+  offered 0.86.0 opens its page. It checks a per-user
   AppImage (a script stands for one) that refuses a tampered download
   and then updates itself after it saves the changed design. It checks a
   read-only AppImage that only announces.
+- `tools/ui-update-keeps-panels-test.sh` (Linux, two screens): the floating
+  panels of the window worked in are at their places on the second screen
+  after an update installed from the app, and after a quit and a restart
+  (mitcad#6947).
 - `tools/installer-windows-test.ps1 -MesaDir ...`, and the ctest
   `app.installer-windows` (configured with `MITCAD_MESA_DIR`): the ctest
   runs once `package` has made the installer of the build, and is
@@ -823,8 +889,10 @@ and in the release presets (`linux-release`, `macos-release`,
 | `MITCAD_UPDATE_URL` | the stable channel's manifest instead of GitHub's (HTTPS) |
 | `MITCAD_UPDATE_RELEASES_URL` | the list of releases: the pre-release channel's, and the stable channel's when the latest release has nothing to install (mitcad#3460; without it, a test build reads GitHub's list then) |
 | `MITCAD_UPDATE_TEST_KEY` | a public key trusted besides the built-in one |
-| `MITCAD_UPDATE_TEST_CA` | a PEM certificate the update requests trust besides the system's |
+| `MITCAD_UPDATE_TEST_CA` | a PEM certificate the update requests and the web browser component's downloads trust besides the system's |
 | `MITCAD_TEST_VERSION` | the version MitCad compares with (the new MitCad an update starts does not get it) |
+| `MITCAD_TEST_BROWSER_INSTALL_HOLD` | while set, the installation of a downloaded web browser component waits on its thread, two minutes at the most (mitcad#6292) |
+| `MITCAD_TEST_TUTORIAL_RULES` | the tutorial rules the web browser component's module is taken to keep; 0 is one too old for tutorials (mitcad#6292) |
 
 The policy:
 
@@ -878,12 +946,236 @@ the updates offer MitCad 999.0.0 without a request, installable whatever
 the installation, "downloaded" in steps over that time and then neither
 verified nor installed (*MitCad 999.0.0 is downloaded. A test's fake
 update is not installed.*). It answers *Check for Updates* also with
-`MITCAD_NO_UPDATE_CHECK` set, which the tests keep. The tests of
-*Check for Updates…* on the Updates page of Preferences
-(`tools/ui-preferences-check-updates-test.sh` and its Windows and macOS
-wrappers, mitcad#3838) unset it, because the switch disables the page's
-Channel choice, and set `updates/automatic=false` in their own settings
-instead: no start-up check, and the fake offer answers the button. No environment
-variable turns it on: only a script the driver runs (`MITCAD_TEST_INPUT`)
+`MITCAD_NO_UPDATE_CHECK` set, which the tests keep. The switch disables the
+Channel choice on the Updates page of Preferences. No environment
+variable turns the fake offer on: only a script the driver runs (`MITCAD_TEST_INPUT`)
 does, and a driver can already do anything a user can; nothing it offers
 is installed.
+
+## Trial versions
+
+A trial version (mitcad#5973) is a build of a branch that is not
+released, for the people who try that work. It is installed beside the
+released MitCad and gets its updates from a channel of MitCad Cloud. The
+user guide describes it for the people who use one
+([Trial versions](user-guide/preferences-and-diagnostics.md#trial-versions));
+[development.md](development.md#a-trial-package) says how its package is
+made.
+
+### The identity file
+
+The program is an ordinary build. What makes it a trial is the file
+`mitcad-trial.json` in the folder of the program: `usr/bin` of the
+AppImage, `bin` of a Windows installation.
+
+```json
+{
+  "format": 1,
+  "channel": "simulation",
+  "version": "0.95.0-simulation.20261221.1",
+  "kind": "prerelease",
+  "commit": "<40 hex digits>",
+  "branch": "simulation",
+  "service": "production"
+}
+```
+
+- `channel`: a lower-case letter, then lower-case letters, digits and
+  hyphens, at most 40 characters.
+- `version`: the release the trial goes towards, then
+  `-<channel>.<day>.<number of the day>`. Trials order by day and number,
+  after the releases before that release and before it.
+- `kind`: `prerelease`, or `untested` for a build whose tests were not
+  run.
+- `service`: `production` or `staging`, never an address, so that a file
+  cannot send a sign-in elsewhere.
+
+MitCad and the bundled `mitcad-cli` read the file once, before anything
+else (`app/framework/TrialIdentityFile.cpp`, `core/appinfo`). Every field
+is checked and an unknown one refused. A file that is not valid makes no
+trial at all: MitCad runs as the build it is, and says so in the log, in
+the message band and in `--version`. The CMake option
+`MITCAD_TRIAL_IDENTITY` (on by default) builds this in; without it the
+file is ignored and `--version` prints `trial identity: off`. macOS has
+no trial packages of this kind: the file is never read there.
+
+`--version` prints the file's version, then its channel, kind, commit and
+service, then `update test hooks: ignored`: a trial reads none of the
+[tests' variables](#the-test-hooks), nor the installer's
+(`MITCAD_TEST_UPDATE_COPY_GATE`, `MITCAD_TEST_UPDATE_WAIT_SHORT`), in a
+test build either.
+
+### What a trial does otherwise
+
+- **Version:** the file's version is the application's everywhere: About
+  (with the channel, the kind and the commit), the 3D view's version text,
+  the headers of exported files, file statistics, the trailers of version
+  history, edit locks, reports, and `X-MitCad-App`. That header takes at
+  most 32 characters, so a long channel name is cut there. Windows are
+  titled `<design> - MitCad Trial — <channel>`.
+- **Stored name:** `MitCad Trial <channel>` in the place of the release's
+  for the preferences, the data, cache and log folders, the libraries and
+  the keychain entries. The sign-in has to be a trial's own: the service
+  gives a new refresh token at each use and revokes a sign-in whose old
+  token comes back, so a release and a trial that shared one would sign
+  each other out.
+- **Preferences:** the first start copies the release's once, those that
+  *Export Settings* carries, without `updates/*`, `cloud/service` and
+  `cloud/enabled` (`app/framework/TrialSettings.cpp`).
+- **The system:** a trial registers no `.mitcad` file type, no
+  `mitcad://` links and no thumbnails, and never asks to open MitCad Cloud
+  links. On Linux it writes a desktop file of its own,
+  `mitcad-trial-<channel>.desktop`, without a MIME type, and leaves the
+  release's desktop file, icons, MIME type and thumbnailer alone. On
+  Windows its installer has its own folder, uninstall entry and Start menu
+  name.
+- **AI assistants:** Connect AI Assistant writes an entry named
+  `mitcad-trial-<channel>` beside the release's.
+- **Reports:** feedback and error reports name the version, the channel
+  and the commit.
+- **Designs:** a trial writes `written_by` into the designs it saves
+  ([architecture.md](architecture.md#designs-saved-by-trial-versions)).
+  Its first save over a design that this channel did not write keeps a
+  copy `<name> (before trial).mitcad` beside it.
+- **Component from Web:** a trial brings no web browser component of its
+  own. It loads the one that the newest release's manifest names
+  ([The web browser component](#the-web-browser-component)), verified
+  with the release keys, into its own data folder.
+
+### Updates from the channel
+
+The check runs when a release's would: at start-up, once a day, and from
+*Check for Updates*. Preferences › Updates shows the trial's channel in
+the place of the choice of channel. The administrator's switches turn it
+off as they turn off a release's.
+
+1. MitCad asks the channel for its newest build with the account's
+   sign-in (`GET /app/channels/{channel}/manifest`, `core/cloud`
+   `trial_manifest`). The address is the service's, built in.
+2. It verifies the build's signed manifest with the trial key
+   (`core/update/src/trial.rs`).
+3. It reads the releases' own manifest from GitHub, verified with the
+   release keys, whatever the channel answered. A release newer than the
+   one the trial was made from (the manifest's `base`) is told of with
+   *Open Release Page*. A trial never installs a release.
+
+The notice then says one of these (`app/update/TrialOffer.cpp`):
+
+| Found | Notice |
+|---|---|
+| A newer build | Its version, day and kind, with *Release Notes* (the build's own), *Install*, *Skip This Version* and *Later* |
+| Not signed in, or signed in without an account | *Sign In…* |
+| Not a member, or the channel is gone | A warning, with *Open Release Page* |
+| The channel is closed | A warning, with *Open Release Page* |
+| The trial terms are not accepted | *Open Trial Terms*, the service's page |
+| The service has published no trial terms yet | That it gives no trial versions yet |
+| The running build is withdrawn | A warning with the reason. The trial goes on working |
+| A newer release alone | *Open Release Page*, *Skip This Version*, *Later* |
+
+The automatic check shows these too. It says nothing of a failure and
+nothing when the trial is up to date.
+
+*Install* asks the channel for an address of the file that is good for a
+few minutes (`trial_link`), downloads it, verifies it against the
+manifest, and hands it to the same installers as a release's update,
+which replace the trial's own AppImage or folder. The first untested
+build asks for consent once; the consent is the account's
+(`trial_consent`), and the Trial Versions page of MitCad Cloud turns it
+off again. The channel gives untested builds only to who consented, so a
+member who did not is not told of them. A trial installed for all users
+never updates itself and says to reinstall it per user.
+
+### The trial manifest
+
+`mitcad-release trial-manifest` writes it, the service keeps it with the
+build as it is, and the application verifies it:
+
+```json
+{
+"manifest": {
+  "format": 1,
+  "channel": "simulation",
+  "version": "0.95.0-simulation.20261221.1",
+  "kind": "prerelease",
+  "date": "2026-12-21",
+  "expires": "2027-01-20",
+  "base": "0.94.0",
+  "assets": {
+    "linux-x64": {
+      "name": "MitCad-Trial-simulation-0.95.0-simulation.20261221.1-x86_64.AppImage",
+      "size": 245366784,
+      "sha256": "<64 hex digits>",
+      "signature": "<128 hex digits>"
+    }
+  }
+},
+"signature": "<128 hex digits>"
+}
+```
+
+- `signature`: the Ed25519 signature of `mitcad-trial-manifest\n` followed
+  by the exact bytes of the `manifest` value.
+- `base`: the release the trial was made from.
+- `expires`: 30 days after `date` unless told otherwise.
+- `assets`: a file's name, size and SHA-256, and the signature of its
+  statement. There is no address: the channel gives one at *Install*.
+
+  ```text
+  mitcad-trial-file
+  channel simulation
+  version 0.95.0-simulation.20261221.1
+  platform linux-x64
+  size 245366784
+  sha256 <64 hex digits>
+  ```
+
+The contexts differ from a release's, and both the manifest and the file
+statement name the channel. So a trial's signature is worth nothing as a
+release's, and nothing for another channel.
+
+**The trial key** is a key of its own. Its public half is a line of
+`packaging/trial-key.txt` (the CMake cache variable
+`MITCAD_TRIAL_KEY_FILE`); a configure fails when that line is also a
+release key. Only a trial uses it. While the file has no key, a trial
+makes no update check and says that it cannot verify trial versions.
+
+```bash
+mitcad-release trial-public-key      # of MITCAD_TRIAL_KEY or MITCAD_TRIAL_KEY_FILE
+mitcad-release trial-manifest --channel simulation --version 0.95.0-simulation.20261221.1 \
+  --kind prerelease --base 0.94.0 --asset linux-x64 <file> --out trial-manifest.json
+mitcad-release trial-verify --manifest trial-manifest.json --channel simulation --key <public key> \
+  --asset linux-x64 <file>
+```
+
+### What a trial sends
+
+Unlike a release's check, a trial's is signed in: MitCad Cloud knows the
+account that asks, the channel, the platform and the version that runs.
+The releases' manifest is asked of GitHub as a release asks for it, with
+the trial's version in the User-Agent and no account.
+
+A trial's AppImage needs a glibc and a libstdc++ as new as those of the
+system it was packaged on, not the floor that releases keep
+([development.md](development.md#linux-appimage)).
+
+### Tests of trial versions
+
+- `core.appinfo`, `core.update` and `core.cloud`: the identity's checks,
+  the order of the versions, the signatures (a trial manifest is refused
+  as a release's, for another channel and with another key), and the
+  channel's answers against the stand-in service.
+- `app.trial_identity_on` and `app.trial_identity_off`: the file read,
+  missing and refused, with the CMake option on and off.
+- `app.update_source_release` and `app.update_source_hooks`: a trial
+  ignores the tests' variables, in a test build too.
+- `app.unit` (`trial_offer.cpp`, `trial_settings.cpp`): the notices, the
+  trial's names, its desktop file, its preferences.
+- `tools/ui-trial-test.sh` (Linux): a trial as a person runs it, its
+  updates from `mitcad-cli cloud test-server --scenario trials` up to the
+  new version started.
+
+For that last test a build with `MITCAD_UPDATE_TEST_HOOKS` accepts one
+more service in the identity file, `loopback:<port>`: a stand-in on this
+computer, over plain HTTP, whose trials and release manifest are verified
+with a key that only the tests use. A build without the option refuses
+such a file, and a package for people must never carry one.

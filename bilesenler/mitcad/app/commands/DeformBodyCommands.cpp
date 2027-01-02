@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Deform Body (the SURFACE tab's MODIFY group; commands.md "Face Blend and
-// Deform Body", app/COMMANDS.md the same): a surface or solid body with
+// Deform Body (the SURFACE tab's MODIFY group; mihad-additions.md "Face Blend and
+// Deform Body", app/command-notes/mihad-additions.md the same): a surface or solid body with
 // points pulled, or bent, twisted, tapered or stretched along an axis;
 // boxes of it may be kept as they are.
 #include <array>

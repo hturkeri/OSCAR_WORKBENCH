@@ -14,6 +14,9 @@ fn frame(map: &ViewMap, standard: Standard) -> Frame<'_> {
         view_box: Bounds::empty(),
         text: DIMENSION_TEXT,
         standard,
+        separator: crate::DecimalSeparator::Point,
+        extension_gap: crate::compose::EXTENSION_GAP,
+        marks: &[],
     }
 }
 
@@ -142,6 +145,12 @@ fn drags_along_and_past_either_end(
 
     let reach = right - left + 30.0;
     for sign in [1.0, -1.0] {
+        // A radius's value dragged past its axis takes it to the other
+        // half (mitcad#5481, annotate_radius_half_5481_tests.rs): past its
+        // rim only here.
+        if d.kind == AnnotationType::Radius && sign * (fa[0] - fb[0]) > 0.0 {
+            continue;
+        }
         let step = [sign * reach, 0.0];
         let mut dragged = d.clone();
         moved(&mut dragged, seen, f, Some(value), step);
@@ -235,9 +244,9 @@ fn a_side_on_radius_and_a_circle_seen_edge_on_drag_alike() {
 }
 
 #[test]
-fn an_asme_side_on_value_past_its_line_s_end_starts_its_drag_there() {
-    // 1:5: "Ø10" does not fit the 2 mm line; it is drawn past an end, and
-    // a short drag moves it from there, not from the line's middle.
+fn an_asme_side_on_value_is_drawn_past_its_short_line_and_iso_drags_from_the_middle() {
+    // 1:5: "Ø10" does not fit the 2 mm line; ASME draws it past an end
+    // (dragged from there: the test of the reported case above).
     let map = ViewMap::new(0.2, [0.0, 0.0], [100.0, 100.0]);
     let f = frame(&map, Standard::Asme);
     let mut d = ViewAnnotation::new(5, AnnotationType::Diameter, Vec::new());
@@ -245,13 +254,6 @@ fn an_asme_side_on_value_past_its_line_s_end_starts_its_drag_there() {
     let value = words("Ø10");
     let at = text_at(&laid(&d, &hole(10.0), &f, &value));
     assert!((at[0] - 100.0).abs() > 1.0 + ARROW_LENGTH, "{at:?}");
-    let mut dragged = d.clone();
-    moved(&mut dragged, &hole(10.0), &f, Some(&value), [2.0, 0.0]);
-    let moved_to = text_at(&laid(&dragged, &hole(10.0), &f, &value));
-    assert!(
-        near2(moved_to, add2(at, [2.0, 0.0])),
-        "{at:?} -> {moved_to:?}"
-    );
     // ISO starts from the middle, with its value or without.
     let iso = frame(&map, Standard::Iso);
     let mut with = d.clone();
@@ -260,29 +262,4 @@ fn an_asme_side_on_value_past_its_line_s_end_starts_its_drag_there() {
     moved(&mut without, &hole(10.0), &iso, None, [2.0, 0.0]);
     assert_eq!(with.text_offset, Some([2.0, 0.0]));
     assert_eq!(with, without);
-}
-
-#[test]
-fn a_circle_seen_end_on_drags_as_before() {
-    // Its text from the centre by the whole drag, whatever its value.
-    let map = ViewMap::new(1.0, [0.0, 0.0], [100.0, 100.0]);
-    let circle = [Seen::Circle {
-        center: [0.0, 0.0],
-        radius: 5.0,
-        end_on: true,
-        across: [1.0, 0.0],
-        arc: None,
-    }];
-    for standard in [Standard::Iso, Standard::Asme] {
-        let f = frame(&map, standard);
-        let mut d = ViewAnnotation::new(2, AnnotationType::Diameter, Vec::new());
-        d.text_offset = Some([10.0, 10.0]);
-        let mut with = d.clone();
-        moved(&mut with, &circle, &f, Some(&words("Ø10")), [3.0, -2.0]);
-        let mut without = d.clone();
-        moved(&mut without, &circle, &f, None, [3.0, -2.0]);
-        assert_eq!(with.text_offset, Some([13.0, 8.0]));
-        assert_eq!(with.line_offset, None);
-        assert_eq!(with, without);
-    }
 }

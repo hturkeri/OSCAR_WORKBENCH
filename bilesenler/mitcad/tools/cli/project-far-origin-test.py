@@ -41,7 +41,9 @@ import subprocess
 import sys
 import threading
 
-TIMEOUT = 600
+import test_time_scale
+
+TIMEOUT = test_time_scale.limit(600)
 PROTOCOL = "2025-11-25"
 
 FAR = -215_000_000.0  # the drawing's own X, mm
@@ -343,7 +345,7 @@ def check_picks(design, body, plane, linked):
     """The side edges and then the far face's edges, one at a time, into a
     new sketch on `plane`."""
     what = f"{design.name}, linked {linked}, edges into a sketch on {plane.upper()}"
-    edges = items(design.query({"query": "edges", "body": body, "geometry": True}), "edges")
+    edges = items(design.query({"query": "edges", "body": body, "geometry": True, "most": 100000}), "edges")
     def heights(e):
         """The lowest and highest Z of its ends (a circle's: its centre's)."""
         ends = [e["start"][2], e["end"][2]] if e["curve"] == "line" else [e["center"][2]]

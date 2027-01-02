@@ -23,6 +23,7 @@
 #include "../framework/Theme.hpp"
 #include "LiveBrokers.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -62,7 +63,8 @@ bool askTrustBroker(QWidget* parent, const QString& project, const QString& addr
   box.setDefaultButton(connect);
   box.setEscapeButton(notNow);
   prepareModal(&box);
-  qInfo().noquote() << QStringLiteral("Live trust question: %1 through %2 [Connect, Not Now]").arg(project, address);
+  qInfo().noquote() << QStringLiteral("Live trust question: %1 through %2 [Connect, Not Now]")
+                           .arg(logname::project(project), address);
   execDialog(&box);
   const bool trusted = box.clickedButton() == connect;
   qInfo().noquote() << QStringLiteral("Live trust: %1 %2").arg(address, trusted ? QStringLiteral("connect")
@@ -128,7 +130,7 @@ std::optional<BrokerSignIn> askBrokerSignIn(QWidget* parent, const QString& addr
     }
     const QString refused = check ? check(answer) : QString();
     if (!refused.isEmpty()) {
-      qInfo().noquote() << QStringLiteral("Live sign-in refused: %1").arg(refused);
+      qInfo().noquote() << QStringLiteral("Live sign-in refused: %1").arg(logname::text(refused));
       problem->setText(refused);
       problem->show();
       return;
@@ -171,7 +173,7 @@ LiveNotice::LiveNotice(QWidget* parent) : QWidget(parent) {
 
 void LiveNotice::present(const QString& text) {
   m_text->setText(text);
-  qInfo().noquote() << QStringLiteral("Live notice: %1 [Sign In, Not Now]").arg(text);
+  qInfo().noquote() << QStringLiteral("Live notice: %1 [Sign In, Not Now]").arg(logname::text(text));
   TestSync::singleShot(50, this, [this] {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     for (const QPushButton* button : {signIn, notNow}) {

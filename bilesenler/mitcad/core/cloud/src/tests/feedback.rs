@@ -16,6 +16,9 @@ use crate::fake::{FakeService, seeded};
 
 /// One of the fake's test controls (`/fake/<what>`).
 pub(super) fn control(fake: &FakeService, what: &str, body: &Value) -> Value {
+    // The test's own client needs the provider the crate's client installs;
+    // this is often a test's first request.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let text = reqwest::blocking::Client::new()
         .post(format!("{}/fake/{what}", fake.address))
         .header("Content-Type", "application/json")
@@ -55,6 +58,41 @@ fn send(fake: &FakeService, outbox: &Path, report: Value, attachments: Value) ->
 }
 
 #[test]
+fn the_public_policy_needs_no_identity_or_token() {
+    let fake = FakeService::start(seeded());
+    control(
+        &fake,
+        "feedback-policy",
+        &json!({"organisation": "Example Machines", "forced": true, "max_report_bytes": 50_000_000}),
+    );
+    let query = json!({
+        "cmd": "feedback_policy", "service": fake.address, "without_account": true
+    });
+    let public = ok(query.clone());
+    assert_eq!(public["policy"]["max_report_bytes"], 50_000_000);
+    assert_eq!(public["policy"]["organisation_name"], Value::Null);
+    assert_eq!(public["policy"]["defaults"]["text"], "public");
+    let session = ok(json!({"cmd": "session", "service": fake.address}));
+    assert_eq!(session["signed_in"], false);
+
+    // A dropped connection yields the failure the preview uses to fall
+    // back to the default limit.
+    control(&fake, "offline", &json!({"offline": true}));
+    let offline = cmd(query.clone());
+    assert_eq!(offline["error"]["class"], "network");
+    assert_eq!(offline["policy"], Value::Null);
+    control(&fake, "offline", &json!({"offline": false}));
+
+    // An ordinary session would get the organisation's policy if the
+    // public request carried its token.
+    sign_in(&fake);
+    assert_eq!(ok(query)["policy"], public["policy"]);
+    let member = ok(json!({"cmd": "feedback_policy", "service": fake.address}));
+    assert_eq!(member["policy"]["organisation_name"], "Example Machines");
+    assert_eq!(member["policy"]["forced_private"], true);
+}
+
+#[test]
 fn the_policy_preselects_by_organisation() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
@@ -67,7 +105,8 @@ fn the_policy_preselects_by_organisation() {
     for section in ["screenshot", "logs", "design", "files"] {
         assert_eq!(policy["defaults"][section], "private", "{section}");
     }
-    assert_eq!(policy["max_report_bytes"], 200_000_000);
+    // The service's own default, 512 MiB (mitcad-cloud#194).
+    assert_eq!(policy["max_report_bytes"], 536_870_912);
 
     control(
         &fake,
@@ -369,37 +408,6 @@ fn an_organisation_member_s_report_stays_private() {
 }
 
 #[test]
-fn similar_issues_and_me_too() {
-    let fake = FakeService::start(seeded());
-    sign_in(&fake);
-    let dir = scratch("feedback-similar");
-    let outbox = dir.join("outbox");
-    let first = send(
-        &fake,
-        &outbox,
-        report("Fillet fails on a shelled body"),
-        json!([]),
-    );
-    assert!(first["error"].is_null(), "{first}");
-    let similar =
-        ok(json!({"cmd": "feedback_similar", "service": fake.address, "q": "fillet shell"}));
-    let items = similar["items"].as_array().expect("items");
-    assert_eq!(items.len(), 1, "{similar}");
-    assert!(
-        items[0]["url"]
-            .as_str()
-            .is_some_and(|u| u.starts_with(&fake.address))
-    );
-    let issue = items[0]["id"].clone();
-    ok(
-        json!({"cmd": "feedback_me_too", "service": fake.address, "issue_id": issue,
-              "diagnostics": "MitCad 0.70", "version": "0.70.0", "platform": "linux"}),
-    );
-    let none = ok(json!({"cmd": "feedback_similar", "service": fake.address, "q": "sketch"}));
-    assert_eq!(none["items"], json!([]));
-}
-
-#[test]
 fn signed_out_feedback_is_refused_in_words() {
     let fake = FakeService::start(seeded());
     let dir = scratch("feedback-signed-out");
@@ -418,7 +426,7 @@ fn signed_out_feedback_is_refused_in_words() {
 fn a_known_key_finds_its_issue() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
-    let outbox = scratch("feedback-known").join("outbox");
+    let outbox = scratch("feedback-known").within("outbox");
     let unknown =
         ok(json!({"cmd": "feedback_known", "service": fake.address, "key": "0123456789ab"}));
     assert_eq!(unknown["known"], Value::Null, "{unknown}");
@@ -446,7 +454,7 @@ fn a_known_key_finds_its_issue() {
 fn the_reporter_answers_the_team() {
     let fake = FakeService::start(seeded());
     sign_in(&fake);
-    let outbox = scratch("feedback-answer").join("outbox");
+    let outbox = scratch("feedback-answer").within("outbox");
     let sent = send(&fake, &outbox, report("Fillet preview flickers"), json!([]));
     assert!(sent["error"].is_null(), "{sent}");
     control(

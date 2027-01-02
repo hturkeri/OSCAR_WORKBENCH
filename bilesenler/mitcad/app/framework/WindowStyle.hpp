@@ -16,6 +16,7 @@
 #include "UiSizes.hpp"
 
 class QAbstractButton;
+class QAbstractItemView;
 class QDockWidget;
 class QEnterEvent;
 class QEvent;
@@ -99,8 +100,10 @@ QStyleOptionViewItem panelRowOption(const QStyleOptionViewItem& option);
 // the row with (QTreeView::drawRow): the style's highlight and accent
 // transparent and the highlighted text the text colour, so that every
 // column's delegate paints its text as on an unselected row and nothing
-// paints a square band. The table's own palette is left as it is (its
-// editors keep the selection colours of their text).
+// paints a square band; without the focus state either, so that no style
+// frames or fills the current row square (mitcad#5611). The table's own
+// palette is left as it is (its editors keep the selection colours of their
+// text).
 QStyleOptionViewItem paintTableRowBand(QPainter* painter, const QTreeView* tree, const QStyleOptionViewItem& option,
                                        const QModelIndex& index);
 
@@ -108,8 +111,12 @@ QStyleOptionViewItem paintTableRowBand(QPainter* painter, const QTreeView* tree,
 // `option` without the selected state, so that the cell's text is drawn in
 // its usual colour on the band whatever the style does with a selected cell
 // (a style may fill it and colour its text in colours of its own, not the
-// palette's, which the band's transparent highlight does not reach). The
-// current cell's focus mark stays.
+// palette's, which the band's transparent highlight does not reach). Nor
+// the focus state (mitcad#5611): the view gives it to the current cell
+// itself, whatever the row's option says, and a style marks it with a
+// square frame or fill of its own, across the whole row of a spanned group
+// row (Edit Parameters' "Published" while nothing is selected). A current
+// row shows as the band once it is selected, as in the panels' trees.
 QStyleOptionViewItem tableCellOption(const QStyleOptionViewItem& option);
 
 // A column delegate of such a table: `Delegate` painting every cell with
@@ -144,6 +151,27 @@ public:
   QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
 };
 
+// A plain list's rows in a card or popup (mitcad#2086's suggestion list,
+// mitcad#5668's Measure History): the selected row the panels' accent band
+// (paintPanelRowBand), a hovered row that is not selected a band of the same
+// place and radius in HoverFill, both inset across the whole row; the
+// style's own marks of them (its fill, focus frame and hover tint) left out.
+// The style's own row height stays.
+class PanelListRowDelegate : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+};
+
+// A plain list's rows so (mitcad#5668, Measure's History): its delegate a
+// PanelListRowDelegate, its hovered rows tracked, the style's Highlight and
+// Accent transparent so that nothing of the style's selection shows beside
+// the band (only these roles are the list's own: the rest of its palette,
+// its frame and its Base follow the theme), the bands repainted whole when
+// the selection changes.
+void stylePanelListRows(QAbstractItemView* list);
+
 // A section's title in a panel (the Command panel's Autoselect): small grey
 // text instead of a group box's frame, preserving its spelling.
 class SectionTitle : public QWidget {
@@ -153,6 +181,9 @@ public:
   explicit SectionTitle(const QString& text, QWidget* parent = nullptr);
 
   QString text() const { return m_text; }
+  // Another title (the selection card's row, mitcad#5947: "Add to study"
+  // in the Simulate workspace, "Create" elsewhere).
+  void setText(const QString& text);
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
 
@@ -164,11 +195,16 @@ private:
   QString m_text;
 };
 
+// A panel's close button (the small cross of the panels' title rows), for
+// a small window's header of its own that looks like a panel's title row
+// (Recent Commands, mitcad#4104). Shown always; no keyboard focus.
+QAbstractButton* newPanelCloseButton(QWidget* parent = nullptr);
+
 // A panel's title row: the dock's title in small grey text and its float
 // and close buttons, which show while the mouse is over the row. A dock
-// with a vertical title bar (the timeline) gets a strip at its left with the
-// buttons and no text. Clicks on the row go to the dock (QDockWidget moves,
-// floats and docks it).
+// with a vertical title bar (the docked Timeline) gets a strip at its left
+// with the buttons and no text. Clicks on the row go to the dock (QDockWidget
+// moves, floats and docks it).
 class PanelTitleBar : public QWidget {
   Q_OBJECT
 
@@ -190,6 +226,7 @@ protected:
 
 private:
   bool vertical() const;
+  void updateOrientation();
   void updateButtons();
 
   QDockWidget* m_dock;
@@ -197,6 +234,36 @@ private:
   QAbstractButton* m_close = nullptr;
   bool m_hovered = false;
   int m_extraWidth = 0; // the buttons added by addButton
+};
+
+// The row under a window's title bar that says whose design the window is
+// (the Parameters window, mitcad#6769): the design's tag dot and name,
+// painted as a floated panel's title row paints them (PanelTitleBar), on
+// the row's palette. Hidden without a name. It carries its design as the
+// docks do, in the properties of framework/DesignTags.hpp.
+class DesignCueRow : public QWidget {
+  Q_OBJECT
+
+public:
+  explicit DesignCueRow(QWidget* parent = nullptr);
+
+  // The design's name, tag (-1 for none) and Tab Color override (invalid
+  // for none); false when the row shows them already.
+  bool setDesignCue(const QString& design, int tag, const QColor& override);
+  // A control at the row's right end, which it takes over (mitcad#8100:
+  // Keep visible); the name is elided before it.
+  void setTrailing(QWidget* control);
+
+  QSize sizeHint() const override;
+  QSize minimumSizeHint() const override;
+
+protected:
+  void changeEvent(QEvent* event) override;
+  void paintEvent(QPaintEvent* event) override;
+
+private:
+  int rightRoom() const; // what the name leaves free at the right
+  QWidget* m_trailing = nullptr;
 };
 
 // Applies the look to a Docked main window and keeps it in step with the

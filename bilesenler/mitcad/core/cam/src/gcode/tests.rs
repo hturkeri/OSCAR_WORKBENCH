@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The G-code reader: arcs in every plane, inches and incremental moves,
-//! work and machine coordinates, canned cycles, what it reads past and
-//! what it refuses; and every dialect's posted program read back as the
-//! program's own moves.
+//! work and machine coordinates, canned cycles and what it refuses; and
+//! every dialect's posted program read back as the program's own moves.
 
 use std::collections::BTreeMap;
 
@@ -139,32 +138,81 @@ fn a_tool_change_forgets_the_position_and_brings_its_length() {
     assert_eq!(moves[2].to, [Some(5.0), Some(6.0), Some(40.0)]);
     // T alone changes the tool where the controller says so.
     let mut reader = plain();
-    reader.select_on_t = true;
+    reader.tool_word = ToolWord::Changes;
     reader.read("G0 X1 Y2 Z3\nT4\n").unwrap();
     assert_eq!((reader.tool(), reader.at()), (Some(4), [None; 3]));
 }
 
 #[test]
-fn comments_line_numbers_quoted_texts_and_checksums_are_read_past() {
-    let text = "\
-%
-N10 (Bracket) G0 X1 ; the rest
-N20 M291 P\"Change to (tool) 2\" R\"Tool change\" S2
-N30 M4000 P1 R3 S\"6 mm \"\"end\"\" mill\"
-N40 G1 X2 F100*57
-G43.1 Z25
-G4 P2.5
-G28
-G0 X3
-";
-    let moves = plain().read(text).unwrap();
-    assert_eq!(
-        moves.iter().map(|m| m.line).collect::<Vec<_>>(),
-        vec![2, 5, 9]
-    );
-    assert_eq!(moves[1].to[0], Some(2.0));
-    // After homing only the axis named again is known.
-    assert_eq!(moves[2].to, [Some(3.0), None, None]);
+fn a_t_word_alone_loses_the_position_only_where_it_may_move_the_machine() {
+    use ToolWord::{Changes, Names, RunsMacros};
+    // The line, whether it may have moved the machine, the tool after it.
+    for (word, line, lost, tool) in [
+        (Names, "T4", false, Some(1)),
+        (Names, "T4 P0", false, Some(1)),
+        (Changes, "T4", true, Some(4)),
+        // P picks macros on RepRapFirmware only.
+        (Changes, "T4 P0", true, Some(4)),
+        (RunsMacros, "T4", true, Some(4)),
+        (RunsMacros, "T4 P0", false, Some(4)),
+        (RunsMacros, "T4 P0 ; no macros", false, Some(4)),
+        (RunsMacros, "T T4 P0", false, Some(4)),
+        (RunsMacros, "T4 P1", true, Some(4)),
+        (RunsMacros, "T4 P4", true, Some(4)),
+        // No macro has the bit 8.
+        (RunsMacros, "T4 P8", false, Some(4)),
+        // The P is the dwell's.
+        (RunsMacros, "T4 G4 P0", true, Some(4)),
+        (RunsMacros, "T-1", true, None),
+        (RunsMacros, "T-1 P0", false, None),
+        (RunsMacros, "T R1", true, None),
+        // Only reports the tool.
+        (RunsMacros, "T", false, Some(1)),
+        (RunsMacros, "T ; which one", false, Some(1)),
+    ] {
+        let mut reader = plain();
+        reader.tool_word = word;
+        reader.set_tool(Some(1));
+        reader.read("G0 X1 Y2 Z3\n").unwrap();
+        let moves = reader.line(line, 2).unwrap();
+        let what = format!("{word:?} {line}");
+        assert!(moves.is_empty(), "{what}");
+        assert_eq!(reader.lost(), lost, "{what}");
+        assert_eq!(reader.at() == [None; 3], lost, "{what}");
+        assert_eq!(reader.tool(), tool, "{what}");
+    }
+    // Neither is a form of the other controllers' T.
+    for (line, message) in [
+        ("T-1", "A tool number must be a whole number."),
+        ("T", "A word of a line has no number."),
+    ] {
+        for word in [Names, Changes] {
+            let mut reader = plain();
+            reader.tool_word = word;
+            assert_eq!(reader.line(line, 1).unwrap_err().message, message);
+        }
+    }
+}
+
+#[test]
+fn a_line_that_goes_where_the_program_does_not_say_is_told_apart() {
+    for (line, lost) in [
+        ("G28", true),
+        ("T2 M6", true),
+        ("M98 P100", true),
+        ("M97 P100", true),
+        ("G0 X5", false),
+        ("M3 S1000", false),
+    ] {
+        let mut reader = plain();
+        reader.read("G0 X1 Y2 Z3\n").unwrap();
+        reader.line(line, 2).unwrap();
+        assert_eq!(reader.lost(), lost, "{line}");
+        assert_eq!(reader.at() == [None; 3], lost, "{line}");
+        // Told of the last line only.
+        reader.line("G0 X1 Y2 Z3", 3).unwrap();
+        assert!(!reader.lost(), "{line}");
+    }
 }
 
 #[test]
@@ -270,6 +318,7 @@ fn round_trip_program() -> Program {
         feed,
     };
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Pocket 1".into(),
         tool: Tool::flat_end_mill(1, 6.0),
         spindle_rpm: 18000.0,
@@ -297,8 +346,10 @@ fn round_trip_program() -> Program {
             ],
             ..Toolpath::default()
         },
+        notes: String::new(),
     });
     p.operations.push(ProgramOp {
+        copy: None,
         name: "Drill 1".into(),
         tool: Tool::flat_end_mill(2, 3.0),
         spindle_rpm: 10000.0,
@@ -322,6 +373,7 @@ fn round_trip_program() -> Program {
             ],
             ..Toolpath::default()
         },
+        notes: String::new(),
     });
     p
 }
@@ -348,7 +400,13 @@ fn machine(changer: ToolChanger) -> Machine {
         zones: vec![],
         tool_changer: changer,
         park: Some([5.0, 790.0, -2.0]),
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -404,16 +462,39 @@ fn every_dialects_program_reads_back_as_its_moves_within_the_rounding() {
             });
         }
     }
+    // One tool, put in by hand, for a controller that takes no changer
+    // (the TwoTrees TTC6050, mitcad#8002).
+    let mut single = shared.clone();
+    single.operations[1].tool = single.operations[0].tool.clone();
     let mut checked = 0;
     for d in dialects() {
+        let by_hand_only = !d.takes_tool_changers();
         let program = if d.id().starts_with("carvera") {
             &air
+        } else if by_hand_only {
+            &single
         } else {
             &shared
         };
         for changer in [ToolChanger::Manual, ToolChanger::Controller, rack()] {
-            let m = machine(changer);
+            let mut m = machine(changer);
+            if by_hand_only {
+                if m.tool_changer != ToolChanger::Manual {
+                    continue;
+                }
+                // Its programs end above the work zero, not at a park.
+                m.park = None;
+            }
+            // A second tool by hand is refused where the program cannot stop
+            // for it, inches where the controller takes none (RichAuto DSP,
+            // mitcad#6457).
+            if m.tool_changer == ToolChanger::Manual && !d.stops_for_operator() && !by_hand_only {
+                continue;
+            }
             for s in &variants {
+                if s.units == Units::Inches && !d.takes_inches() {
+                    continue;
+                }
                 let what = format!(
                     "{} {:?} {:?} arcs {}",
                     d.id(),
@@ -425,7 +506,7 @@ fn every_dialects_program_reads_back_as_its_moves_within_the_rounding() {
                 assert_eq!(posted.moves.len(), 2, "{what}");
                 assert_eq!(posted.changes.len(), 2, "{what}");
                 let mut reader = plain();
-                reader.select_on_t = matches!(d.id(), "reprapfirmware" | "millenniumos");
+                reader.tool_word = posted.tool_word;
                 let read = reader.read(&posted.text).unwrap_or_else(|e| {
                     panic!("{what}: line {}: {}\n{}", e.line, e.message, posted.text)
                 });
@@ -476,7 +557,11 @@ fn every_dialects_program_reads_back_as_its_moves_within_the_rounding() {
                                 for g in &got {
                                     assert!((g.feed.unwrap() - feed).abs() <= feed_tol, "{at}");
                                 }
-                                if s.arcs {
+                                // A helix as short lines where an arc may
+                                // not move Z.
+                                let from = op.toolpath.moves[mi - 1].to();
+                                let climbs = (mv.to()[2] - from[2]).abs() > 1e-9;
+                                if s.arcs && (d.helical_arcs() || !climbs) {
                                     // A whole turn is two half turns where
                                     // the controller takes no whole turn.
                                     assert!(

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/MainWindowCam.cpp app/MainWindow.cpp app/MainWindowNoticeHover.cpp
 # check-all sources: app/framework/MessageBand.cpp app/framework/MessageLog.cpp app/framework/NoticePlaces.hpp
-# check-all sources: app/framework/UserText.hpp core/cam/src/ops core/model/src/document/cam.rs
-# check-all sources: core/model/src/document/cam tools/cli
+# check-all sources: app/framework/UserText.hpp core/cam/src/ops core/model-cam/src/document/cam.rs
+# check-all sources: core/model-cam/src/document/cam tools/cli
 # check-all sources: tools/ui-scripts/cam-refusal-place.mitcad-ui tools/ui-scripts/cam-refusal-place.json
 # A CAM refusal's place painted on hover (mitcad#3273, after mitcad#3079;
 # app/COMMANDS.md "A CAM refusal's place on hover"), the input script
@@ -12,8 +12,7 @@
 # outside whose tangential extension would cut into a step of the part.
 # Generate refuses it in words, the status line and the message band with
 # no coordinates; the pointer over the message band's text paints the
-# point where the tool would first cut in, and leaving it paints none. The
-# screenshot (cam-refusal-place-band.png) shows the highlight.
+# point where the tool would first cut in, and leaving it paints none.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-cam-refusal-place-test.sh
@@ -23,13 +22,8 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-refusal-place.XXXXXX")
-SHOTS=${MITCAD_UI_LOG_DIR:-$WORK}/cam-refusal-place-shots
-mkdir -p "$SHOTS"
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-refusal-place.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
-export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
-export MITCAD_TEST_SHOTS=$SHOTS
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-refusal-place.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-refusal-place.json" --save "$WORK/cam-refusal-place.mitcad" > "$WORK/cli.log" 2>&1 ||

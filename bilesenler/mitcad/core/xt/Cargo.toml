@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 [package]
 name = "mitcad-xt"
-description = "Reader for XT transmit files (.x_b): nodes by the schema in the file, and their bodies as the neutral B-rep model"
+description = "Reader for XT data (neutral binary, embedded schemas), the boundary representation .sldprt and .sldasm files embed, and its conversion to the neutral B-rep model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,5 +12,6 @@ publish.workspace = true
 name = "mitcad_xt"
 
 [dependencies]
-# The neutral B-rep model the bodies become.
+# The neutral B-rep model the import builds with OCCT, and its curve
+# projection.
 mitcad-asm = { path = "../asm" }

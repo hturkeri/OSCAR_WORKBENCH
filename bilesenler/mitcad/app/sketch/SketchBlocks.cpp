@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Sketch blocks (mitcad#2110; app/COMMANDS.md, "Sketch blocks"; commands.md,
+// Sketch blocks (mitcad#2110; app/COMMANDS.md, "Sketch blocks"; reference/sketch-geometry.md,
 // "Sketch blocks"): Create Block turns the selected geometry into a named
 // block of the design and an instance of it in place, its base point
 // clicked or typed; Insert Block lists the design's blocks with a preview
@@ -35,6 +35,7 @@
 #include <QtLogging>
 
 #include "../framework/Dialogs.hpp"
+#include "../framework/ModelMessages.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UserText.hpp"
 #include "SketchTool.hpp"
@@ -175,6 +176,13 @@ private:
                               .arg(block, m_items.join(QStringLiteral(", ")), m_c.model().name,
                                    result.value(QStringLiteral("instance")).toString(), text(base));
     m_c.notice(QObject::tr("Block %1 created: the selection is an instance of it.").arg(block));
+    // What the model says besides, in words: a pattern whose copies went
+    // into the block is gone, an offset is unlinked (mitcad#6921).
+    const QStringList notes =
+        mitcad::modelMessages(shownTexts(result, QStringLiteral("notes"), QStringLiteral("note_messages")));
+    if (!notes.isEmpty()) {
+      m_c.notice(QObject::tr("%1: %2").arg(name(), notes.join(QStringLiteral("; "))), NoticeLevel::Information);
+    }
     return true;
   }
 
@@ -206,7 +214,7 @@ public:
   void start() override {
     m_c.setFields({{QStringLiteral("x"), QObject::tr("X"), FieldSpec::Kind::Length},
                    {QStringLiteral("y"), QObject::tr("Y"), FieldSpec::Kind::Length},
-                   {QStringLiteral("angle"), QObject::tr("Rotate"), FieldSpec::Kind::Angle}});
+                   FieldSpec(QStringLiteral("angle"), QObject::tr("Rotate"), FieldSpec::Kind::Angle).placingNothing()});
     m_c.hint(QObject::tr("Insert Block %1: click where its base point goes, or type X and Y and press Enter; "
                          "type Rotate, or press Space, to turn it. Esc cancels.")
                  .arg(blockName()));
@@ -378,7 +386,7 @@ void SketchController::insertBlock() {
     chosen = blocks.first().toObject();
   } else {
     // The design's blocks, each with a small picture of it.
-    QMenu menu(&m_viewer);
+    QMenu menu(&m_viewer.viewWidget());
     QVector<QAction*> actions;
     for (const QJsonValue& value : blocks) {
       const QJsonObject block = value.toObject();
@@ -420,7 +428,8 @@ void SketchController::explodeBlock() {
   m_host.setSelection({});
   op.commit();
   qDebug().noquote() << QStringLiteral("Exploded instance %1 of block %2 in %3").arg(id, block, m_model.name);
-  const QStringList notes = shownTexts(result, QStringLiteral("warnings"), QStringLiteral("warning_messages"));
+  const QStringList notes =
+      mitcad::modelMessages(shownTexts(result, QStringLiteral("warnings"), QStringLiteral("warning_messages")));
   if (!notes.isEmpty()) {
     notice(tr("Exploded: %1.").arg(notes.join(QStringLiteral("; "))));
   }
@@ -453,7 +462,16 @@ void SketchController::editBlock() {
   m_host.setSelection({});
   op.commit();
   qDebug().noquote() << QStringLiteral("Editing block %1 in place at instance %2 of %3").arg(block, id, m_model.name);
-  hint(tr("Editing block %1: change its geometry, then Finish Block; Cancel Block leaves it as it was.").arg(block));
+  hint(editingBlockText(block));
+}
+
+QString SketchController::editingBlockText(const QString& block) {
+  return tr("Editing block %1: change its geometry, then Finish Block; Cancel Block leaves it as it was.").arg(block);
+}
+
+QString SketchController::blockInPlaceText() const {
+  const BlockInstanceData* open = openInstance();
+  return open == nullptr || open->temporary ? QString() : editingBlockText(open->name);
 }
 
 bool SketchController::openBlockIsTemporary() const {
@@ -469,8 +487,8 @@ void SketchController::finishBlock(bool cancel) {
   }
   const QString block = open->name;
   if (open->temporary) {
-    // The block's own sketch goes with the edit: the sketch is left first,
-    // and the edit ends then (MainWindow::finishSketch).
+    // The block's own sketch goes with the edit: the edit ends first, and
+    // the sketch is left once the model took it (MainWindow::finishSketch).
     m_cancelBlock = cancel;
     m_host.trigger(QStringLiteral("sketch.finish"));
     return;
@@ -487,7 +505,8 @@ void SketchController::finishBlock(bool cancel) {
   }
   op.commit();
   logBlockInstances(cancel ? QStringLiteral("Cancelled") : QStringLiteral("Finished"), block);
-  const QStringList notes = shownTexts(result, QStringLiteral("warnings"), QStringLiteral("warning_messages"));
+  const QStringList notes =
+      mitcad::modelMessages(shownTexts(result, QStringLiteral("warnings"), QStringLiteral("warning_messages")));
   if (!notes.isEmpty()) {
     notice(tr("Block %1: %2.").arg(block, notes.join(QStringLiteral("; "))), NoticeLevel::Warning);
   }

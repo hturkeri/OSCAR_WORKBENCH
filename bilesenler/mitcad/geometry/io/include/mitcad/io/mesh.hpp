@@ -17,6 +17,7 @@
 #include <Poly_Triangulation.hxx>
 #include <Standard_Handle.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Pnt.hxx>
@@ -31,6 +32,12 @@ enum class Refinement {
   Medium, // 0.03 mm, 15 degrees, 20 000 triangles
   High,   // 0.01 mm, 8 degrees, 50 000 triangles
 };
+
+// How long a stopped meshing waits for the faces being triangulated to end
+// (mitcad#846), unless its options say otherwise
+// (MeshOptions::abandon_seconds): a face still not done by then is abandoned
+// (mesh_in_place).
+constexpr double kMeshAbandonSeconds = 2.0;
 
 // Tolerances of a triangulation.
 struct MeshOptions {
@@ -108,13 +115,27 @@ struct MeshOptions {
   // not), is triangulated again with a larger
   // deviation and angle inside it, in proportion to the excess, until it
   // is within (at most three times; the edges stay as they are, so a face
-  // whose boundary alone has more points keeps what it gets). The floors
+  // whose boundary alone has more points keeps what it gets). With
+  // small_circle_segments too, a face that is not a plane and whose
+  // boundary alone has more points than half of face_triangles has its
+  // curved edges (other than lines and circles) cut by their size as small
+  // circles are, and its inside alike: the deviation holds, the angle
+  // gives way (mitcad#4726: a screw's thread faces of 150 turns, 18 000
+  // boundary points each at the view's angle, were given up unshaded after
+  // the view's time for a face). The floors
   // above are an estimate from the surface's curvature and leave small
   // faces alone; a small part's B-spline faces got 56 000 triangles each at
   // the view's 0.01 mm (mitcad#1275). Planes, whose triangles are their
   // boundary's, are left as they are. Such a face records the deviation it
   // was asked for, so that the same options keep it.
   bool hold_face_triangles = false;
+  // Whether indexed_mesh measures each face's triangles against its surface
+  // and splits those the mesher left more than twice linear_deflection off
+  // (hold_deviation, mesh_hold.hpp): for a toolpath, which cuts what the
+  // mesh says. Every meshing splits a free-form face whose surface its
+  // triangles leave (mitcad#8095, surface_left); this measures every kind of
+  // face, and by the parameters alone.
+  bool measured = false;
   // Small circles by their size (mitcad#879), the view's "Adaptive" small
   // circles: above 0, a circle or an arc of one that the deviation alone
   // cuts into fewer pieces a turn than `angular_deflection` does is cut by
@@ -153,6 +174,21 @@ struct MeshOptions {
   // for a Cancel. 0: no limit (the exports, and every meshing without such
   // a range).
   double face_seconds = 0.0;
+  // How long a stopped meshing waits for the faces under way before it
+  // abandons them (seconds, mitcad#7292), with a range that can be stopped.
+  // A job whose Cancel is to end within a second waits less than the view.
+  double abandon_seconds = kMeshAbandonSeconds;
+
+  // For the view alone (mitcad#8122): a face that is not a plane and that
+  // OCCT's mesher does not triangulate at the deviation and angles asked for,
+  // by either base algorithm, is triangulated more coarsely (at most three
+  // times, each at twice the deviation before and wider angles, up to 30
+  // degrees) instead of left as a hole. The points on its edges stay as they
+  // are. MeshReport::faces_coarser counts such faces, and their
+  // triangulations record the deviation they were made at. An export or a
+  // measurement never sets it: it gives an error or a warning that says
+  // which face could not be meshed (untriangulated_face).
+  bool coarser_on_failure = false;
 
   MeshOptions() = default;
   // The first six, as an aggregate of them before mitcad#1275; the others
@@ -216,13 +252,10 @@ void use_fast_plane_algorithms_for_tests(const occ::handle<IMeshTools_MeshAlgoFa
 
 // For tests (mitcad#846): the algorithms every face's triangulation is
 // taken from in place of the default insertion (also check_planes' second
-// triangulation), for the meshings started after the call (a stand-in for
+// triangulation, and a failed face's by the other base algorithm), for the
+// meshings started after the call (a stand-in for
 // a face that does not end); a null handle restores the default.
 void use_face_algorithms_for_tests(const occ::handle<IMeshTools_MeshAlgoFactory>& factory);
-
-// How long a stopped meshing waits for the faces being triangulated to end
-// (mitcad#846): a face still not done by then is abandoned (mesh_in_place).
-constexpr double kMeshAbandonSeconds = 2.0;
 
 // The workers of abandoned meshings (mesh_in_place, mitcad#846) that have
 // not ended yet, in the whole process: each was triangulating a face, or
@@ -250,8 +283,10 @@ double face_deviation_floor(const TopoDS_Face& face, double deviation, std::size
 // A triangulated copy of the shape; the shape itself is not modified (OCCT
 // keeps triangulations in the faces, so meshing the original would change
 // what other users of the shape see). A mesh body, or any shape with a face
-// that has no surface, is returned as it is.
-TopoDS_Shape triangulate(const TopoDS_Shape& shape, const MeshOptions& options);
+// that has no surface, is returned as it is. Stopped by `range` as
+// mesh_in_place is, it throws Cancelled (mitcad#6426).
+TopoDS_Shape triangulate(const TopoDS_Shape& shape, const MeshOptions& options,
+                         const Message_ProgressRange& range = Message_ProgressRange());
 
 // What one meshing did (mitcad#635): its faces, those whose triangulation
 // met the options and was kept, those meshed and those OCCT's mesher failed
@@ -268,7 +303,15 @@ struct MeshReport {
   // Planes triangulated again by the default insertion after Delabella's
   // triangulation was missing or its area off (MeshOptions::check_planes).
   std::size_t planes_redone = 0;
-  // Faces whose triangulation had not ended kMeshAbandonSeconds after the
+  // Faces other than planes whose base triangulation failed and which OCCT's
+  // other base algorithm triangulated at the same deviation and angles
+  // (mitcad#8122); counted in `meshed`.
+  std::size_t faces_redone = 0;
+  // Faces other than planes that neither base algorithm triangulated as
+  // asked and that were triangulated more coarsely
+  // (MeshOptions::coarser_on_failure, mitcad#8122); counted in `meshed`.
+  std::size_t faces_coarser = 0;
+  // Faces whose triangulation had not ended abandon_seconds after the
   // meshing was stopped, and was abandoned (mesh_in_place, mitcad#846).
   std::size_t abandoned = 0;
   // Faces given up after MeshOptions::face_seconds (mitcad#3031), left
@@ -302,7 +345,7 @@ struct MeshReport {
   std::vector<FaceTime> every_face_time;
   // One line: "faces=94 kept=0 meshed=94 failed=0 build=... ms; meshed
   // plane 3, cylinder 91; slowest plane wires=84 points=6060 412.3 ms, ...",
-  // with "; planes redone 2" when any were, "; abandoned 1" when a face
+  // with "; planes redone 2", "; faces redone 1" and "; faces coarser 1" when any were, "; abandoned 1" when a face
   // was abandoned, "; overdue 1" when a face was given up for its time and
   // "; torn 1" when a face was triangulated again to meet its edges.
   std::string line() const;
@@ -335,7 +378,7 @@ std::size_t presentation_faces_meshed();
 // meshed so far keep their triangulations); a mesh body is left as it is.
 // `report` (optional) gets what the meshing did.
 //
-// A stop returns within about kMeshAbandonSeconds even when a face's
+// A stop returns within about MeshOptions::abandon_seconds even when a face's
 // triangulation does not end (mitcad#846: OCCT's algorithms test the stop
 // between faces, and inside a face only in a part of the default
 // insertion). With a range that can be stopped, the faces are triangulated
@@ -406,6 +449,11 @@ std::size_t mesh_all_in_place(const std::vector<TopoDS_Shape>& shapes, const Mes
 // as for any face meshed before. Returns how many faces were given one.
 std::size_t reuse_triangulations(const TopoDS_Shape& shape, const std::vector<TopoDS_Shape>& donors);
 
+// How many faces of `shape` are the same as a triangulated face of
+// `donors`, as reuse_triangulations tells them (mitcad#6402): those it has
+// not to mesh, whatever triangulations `shape` has itself. Only reads.
+std::size_t reusable_faces(const TopoDS_Shape& shape, const std::vector<TopoDS_Shape>& donors);
+
 // Whether the face has a triangulation that lies on it as the view places
 // it (by the face's location): a sample of its nodes on the face's surface
 // at their parameters, within twice the largest tolerance of the face, its
@@ -446,6 +494,16 @@ bool same_boundary(const std::vector<gp_Pnt>& a, const std::vector<gp_Pnt>& b);
 // face a donor's triangulation that its neighbour does not meet; the
 // meshing that follows it triangulates one of them again.
 std::size_t torn_edges(const TopoDS_Shape& shape);
+
+// How far apart the curves of two edges are (the meshing asks it of the
+// edges of a face whose polygons cross, mitcad#1568); 0 where they touch
+// (no farther apart than twice the larger tolerance) and where it cannot
+// be measured: a degenerate edge, one without a curve in space, one no
+// longer than Precision::Confusion, a search that fails (mitcad#6833).
+// Curves of very many smooth pieces are measured piece by piece, only the
+// pieces whose boxes are near enough, so that no pair of edges holds up
+// the meshing.
+double edges_apart(const TopoDS_Edge& first, const TopoDS_Edge& second);
 
 // Makes OCCT's presentations (StdPrs, AIS) mesh shapes with mesh_in_place's
 // algorithm and `options` (BRepMesh_DiscretFactory's default algorithm, for
@@ -513,7 +571,8 @@ FaceError untriangulated_face(const TopoDS_Shape& shape, const TopoDS_Face& face
 
 // The shape triangulated with `options` on a copy (see triangulate); a
 // mesh body's own triangles. Throws FaceError when a face has no
-// triangulation.
-IndexedMesh indexed_mesh(const TopoDS_Shape& shape, const MeshOptions& options);
+// triangulation, and Cancelled when `range` was stopped.
+IndexedMesh indexed_mesh(const TopoDS_Shape& shape, const MeshOptions& options,
+                         const Message_ProgressRange& range = Message_ProgressRange());
 
 } // namespace mitcad::io

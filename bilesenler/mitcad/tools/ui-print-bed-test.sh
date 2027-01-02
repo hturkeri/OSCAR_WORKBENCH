@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/MainWindowContextMenu.cpp app/MainWindow.cpp app/files/MainWindowPrint.cpp
 # check-all sources: app/commands/InspectCommands.cpp app/browser core/model/src/document/print_bed.rs
-# check-all sources: core/model/src/exchange core/3mf tools/cli
+# check-all sources: core/model/src/exchange core/model-leaves/src/exchange core/3mf tools/cli
 # check-all sources: app/files/Print3d.cpp app/framework/CommandSession.cpp app/framework/DocumentSession.cpp
 # A body's print bed face (mitcad#731) through the real UI, on a 40 x 20 x
 # 10 box (Plate, F1.b0) that mitcad-cli makes, with a fake slicer (a script
@@ -18,8 +18,9 @@
 #      point on the bed and centred on the 256 mm plate: the log's
 #      transform after the design's placement.
 #   5. Print Analysis starts with the top as its bed face.
-#   6. A design whose stored face is gone: 3D Print reports it in the
-#      status line and lays the box on its bottom by the automatic
+#   6. A design whose stored face is gone: 3D Print counts it among the
+#      warnings of the last line and names it in that line's details
+#      (mitcad#4397), and lays the box on its bottom by the automatic
 #      orientation (mitcad#1109), centred on the plate. A side's menu
 #      offers Clear Print Bed Face (beside Set); cleared, 3D Print warns
 #      no more.
@@ -34,12 +35,16 @@
 #      green while the panel is open, the body's own highlight kept;
 #      picking the top in Bed Face stores it as the body's print bed face
 #      (one undo step), the highlight follows, and Send turns the box onto
-#      it.
-#   9. The bed plan in the background (mitcad#1121), made slow
+#      it. The active row names the face in use and the status bar confirms
+#      a new pick and a repeat (mitcad#4892).
+#   9. Bed Face refuses the curved face of a sphere (mitcad#4892).
+#  10. The bed plan in the background (mitcad#1121), made slow
 #      (MITCAD_TEST_JOB_SLEEP_MS="bed plan=2500"): the panel opens at once,
 #      Bed Face says Planning…, Enter typed while the plan runs sends as
 #      soon as it is done (one log line says it waited), and no progress
 #      dialog shows meanwhile.
+# Sections 1 to 9 share one window, each design opened in place of the one
+# before (Ctrl+O); 10 has a start of its own for its slowed job.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-print-bed-test.sh
@@ -49,7 +54,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-print-bed.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-print-bed.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 FILE=$WORK/plate.mitcad
 GONE=$WORK/gone.mitcad
@@ -70,6 +75,8 @@ chmod +x "$WORK/fake-slicer.sh"
 mkdir -p "$XDG_CONFIG_HOME/Mitcad"
 printf '[print]\nslicerName=Fake slicer\nslicerProgram=%s\nformat=3mf\n' "$WORK/fake-slicer.sh" \
   > "$XDG_CONFIG_HOME/Mitcad/Mitcad.conf"
+# Open replaces the window's design (mitcad#1172).
+ui_open_in_current_window
 
 cat > "$WORK/model.json" << 'EOF'
 [
@@ -117,7 +124,8 @@ lacks() {
 }
 
 # pick_places: Offset Face started and cancelled, for the log's pick places
-# of the faces.
+# of the faces: once after each fit, as the view does not move until the
+# next one, and again after a command that logged places of its own.
 pick_places() {
   ui_mark
   ui_step "offset face (search)"           ui_command "Offset Face"
@@ -128,7 +136,6 @@ pick_places() {
 # right_click FACE: a right click on the box's face where it is picked.
 right_click() {
   local at
-  pick_places
   at=$(ui_pick_at "face F1.b0/$1 at")
   ui_mark
   ui_step "right-click $1"                 xdotool mousemove $at click 3
@@ -137,18 +144,42 @@ right_click() {
 }
 
 # side_face: SIDE, a side of the box that the view picks (side0 to side3,
-# as the view is turned), from fresh pick places.
+# as the view is turned), from the pick places logged last.
 side_face() {
-  pick_places
   SIDE=$(tail -n +"$(grep -n "Pick places:" "$UI_LOG" | tail -1 | cut -d: -f1)" "$UI_LOG" |
     sed -n 's/.*Pick face F1\.b0\/\(F1:side[0-3]\) at .*/\1/p' | head -1)
   [ -n "$SIDE" ] || ui_fail "no side of the box is picked in the view"
+}
+
+# open_design FILE: a design file opened in the window in place of the one
+# before, which has nothing to save, and fitted.
+open_design() {
+  ui_mark
+  ui_step "open ${1##*/} (Ctrl+O)"         ui_key ctrl+o
+  ui_type_path "Open" "$1"
+  ui_focus_main
+  ui_expect_new "Opened $1" "${1##*/} opened" 20
+  ui_step "fit (F6)"                       ui_key F6
 }
 
 # no_new "text" description: no such line since the mark.
 no_new() {
   tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qF -- "$1" && ui_fail "$2"
   echo "ok   $2"
+}
+
+# The last full message after planning and the panel refresh is still the
+# pick confirmation. A status log before the preview's hint is not enough.
+expect_bed_pick_status() {
+  local text=$1 description=$2 last
+  ui_expect_new "Computing bed plan done in " "the bed plan completed"
+  ui_expect_new "Status info: $text" "$description"
+  ui_sync
+  last=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" |
+    grep -E '^Computing bed plan done in |^Message band full: ' | tail -1)
+  [ "$last" = "Message band full: info $text" ] ||
+    ui_fail "$description: the last message after the plan was '$last'"
+  echo "ok   the confirmation stays visible after the refresh"
 }
 
 # slicer_ran: waits for the fake slicer's arguments of this run.
@@ -175,6 +206,7 @@ ui_step "fit (F6)"                         ui_key F6
 ui_expect_log "Bodies shown: F1.b0" "the box shown"
 
 echo "--- 1. Set as Print Bed Face on the top"
+pick_places
 right_click F1:top
 has "Set as Print Bed Face"
 lacks "Clear Print Bed Face"
@@ -186,6 +218,11 @@ ui_step "save (Ctrl+S)"                    ui_key ctrl+s
 ui_expect_new "Saved $FILE" "saved"
 expect_file "$FILE" '.bodies[0].print_bed_face' '"F1:top"' "the file keeps it with the body"
 ui_step "Escape (clear the selection)"     ui_key Escape
+ui_mark
+ui_step "undo (Ctrl+Z)"                    ui_key ctrl+z
+ui_expect_new "Undo: Set Print Bed Face of Plate" "one undo step"
+ui_step "redo (Ctrl+Y)"                    ui_key ctrl+y
+ui_expect_new "Redo: Set Print Bed Face of Plate" "and one redo"
 
 echo "--- 2. Another face's menu shows it"
 side_face
@@ -221,21 +258,24 @@ ui_mark
 ui_step "print analysis (search)"          ui_command "Print Analysis"
 ui_expect_new "Print Analysis bed face: F1.b0/F1:top" "the analysis starts with the top as its bed face"
 ui_step "cancel it (Esc)"                  ui_key Escape
-ui_stop_app
+ui_save_if_changed "$FILE"
 
 echo "--- 6. A print bed face that is gone"
 jq '.bodies[0].print_bed_face = "F9:top"' "$FILE" > "$GONE" || ui_fail "jq"
-ui_start_app --open "$GONE"
-ui_step "fit (F6)"                         ui_key F6
-ui_expect_log "Bodies shown: F1.b0" "the box shown"
+open_design "$GONE"
 ui_step "3D print (Enter)"                 send
 ui_expect_new "3D Print bed: Plate on F1:bottom (automatic), plate 128.000,128.000, transform 1.000 0.000 0.000 108.000 | 0.000 1.000 0.000 118.000 | 0.000 0.000 1.000 0.000; Plate: the print bed face is gone" \
   "laid on its bottom by the automatic orientation, centred, the face reported"
-ui_expect_new "3D Print last line: " "the status line"
-no_new "printed as in the design" "the status line does not say it is printed as in the design"
+ui_expect_new "3D Print last line: Sent 1 body to Fake slicer. " "the last line, with more than what was sent"
+last=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep "^3D Print last line: " | tail -1)
+[[ $last =~ \ [1-9][0-9]*\ warnings?\.$ ]] || ui_fail "the last line does not count its warnings: $last"
+echo "ok   the last line counts its warnings: $last"
+ui_expect_new "3D Print details: Plate: the print bed face is gone" "its details name the gone face"
+no_new "printed as in the design" "nothing says it is printed as in the design"
 slicer_ran
 
 echo "--- 6b. The gone face cleared from another face's menu"
+pick_places
 side_face
 right_click "$SIDE"
 has "Clear Print Bed Face"
@@ -249,12 +289,13 @@ ui_expect_new "3D Print bed: Plate on F1:bottom (automatic), plate 128.000,128.0
   "laid on its bottom by the automatic orientation"
 slicer_ran
 no_new "the print bed face is gone" "3D Print warns no more"
-ui_stop_app
+ui_mark
+ui_step "save (Ctrl+S)"                    ui_key ctrl+s
+ui_expect_new "Saved $GONE" "saved, so that the next design opens without a question"
 
 echo "--- 7. A surface body that keeps a print bed face"
-ui_start_app --open "$SURFACE"
-ui_step "fit (F6)"                         ui_key F6
-ui_expect_log "Bodies shown: F1.b0" "the surface body shown"
+open_design "$SURFACE"
+pick_places
 right_click F1:top
 has "Clear Print Bed Face"
 lacks "Set as Print Bed Face"
@@ -277,13 +318,13 @@ lacks "Clear Print Bed Face"
 ui_expect_new "Print bed face hint: Plate is a surface body, not a closed solid: it is not printed and has no print bed face" \
   "the status line says why the surface body has no print bed face"
 ui_step "Escape (close the menu)"          ui_key Escape
-ui_stop_app
+ui_mark
+ui_step "save (Ctrl+S)"                    ui_key ctrl+s
+ui_expect_new "Saved $SURFACE" "saved, so that the next design opens without a question"
 
 echo "--- 8. Send to Slicer's Bed Face (mitcad#1109)"
 "$CLI" run "$WORK/model.json" --save "$FRESH" > "$WORK/cli.log" 2>&1 || { cat "$WORK/cli.log"; ui_fail "mitcad-cli fresh"; }
-ui_start_app --open "$FRESH"
-ui_step "fit (F6)"                         ui_key F6
-ui_expect_log "Bodies shown: F1.b0" "the box shown"
+open_design "$FRESH"
 pick_places
 rm -f "$ARGS"
 ui_mark
@@ -292,6 +333,8 @@ ui_expect_new "Panel Send to Slicer input format at " "the panel"
 ui_expect_new "3D Print bed face: Plate: automatic; Plate F1:bottom (automatic)" \
   "choosing the body fills Bed Face with the automatic orientation's face"
 ui_step "the Bed Face row"                 ui_click_logged "Panel Send to Slicer input print_bed"
+ui_expect_new "Panel Send to Slicer selecting print_bed: Selecting… (Plate: automatic)" \
+  "the active row names the automatic face"
 ui_expect_new "Send to Slicer marks: face F1.b0/F1:bottom" "the bottom highlighted while the panel is open"
 no_new "picks not drawn beside the marks: Bodies" "the body's own highlight kept beside it"
 expect_file "$FRESH" '.bodies[0].print_bed_face' 'null' "the automatic face is not stored"
@@ -299,7 +342,14 @@ ui_mark
 ui_step "pick the top in Bed Face"         ui_click_pick "face F1.b0/F1:top at"
 ui_expect_new "3D Print bed face set: Plate F1:top" "the top made the body's print bed face"
 ui_expect_new "3D Print bed face: Plate: print bed face; Plate F1:top" "Bed Face shows it"
+ui_expect_new "Panel Send to Slicer selecting print_bed: Selecting… (Plate: print bed face)" \
+  "the active row names the new face"
+expect_bed_pick_status "Plate: this face is now the print bed face." "the status bar confirms the pick"
 ui_expect_new "Send to Slicer marks: face F1.b0/F1:top" "the highlight follows"
+ui_mark
+ui_step "pick the top again"               ui_click_pick "face F1.b0/F1:top at"
+expect_bed_pick_status "Plate: this face is already set as the print bed face." "the repeat is acknowledged"
+no_new "3D Print bed face set:" "the repeat does not change the stored face"
 ui_mark
 ui_step "send (Enter)"                     ui_key Return
 ui_expect_new "3D Print bed: Plate on F1:top, plate 128.000,128.000, transform 1.000 0.000 0.000 108.000 | 0.000 -1.000 0.000 138.000 | 0.000 0.000 -1.000 10.000" \
@@ -312,8 +362,33 @@ expect_file "$FRESH" '.bodies[0].print_bed_face' '"F1:top"' "the top stored as t
 ui_mark
 ui_step "undo (Ctrl+Z)"                    ui_key ctrl+z
 ui_expect_new "Undo: Set Print Bed Face of Plate" "one undo step"
+ui_step "redo (Ctrl+Y)"                    ui_key ctrl+y
+ui_expect_new "Redo: Set Print Bed Face of Plate" "set again, as saved"
+ui_save_if_changed "$FRESH"
 
-echo "--- 9. The bed plan in the background (mitcad#1121)"
+echo "--- 9. Bed Face refuses a curved face"
+# A sphere leaves no flat face behind the curved face for the picker to take.
+cat > "$WORK/sphere.json" << 'EOF'
+[
+  {"cmd": "add_feature", "def": {"type": "sphere", "plane": "xy", "center": [0, 0],
+    "diameter": 40, "operation": "new_body"}}
+]
+EOF
+"$CLI" run "$WORK/sphere.json" --save "$WORK/sphere.mitcad" > "$WORK/cli.log" 2>&1 ||
+  { cat "$WORK/cli.log"; ui_fail "mitcad-cli sphere"; }
+open_design "$WORK/sphere.mitcad"
+ui_mark
+ui_step "Send to Slicer"                   ui_command "Send to Slicer"
+ui_expect_new "Panel Send to Slicer input print_bed at " "the Bed Face row shown"
+ui_mark
+ui_step "the Bed Face row"                 ui_click_logged "Panel Send to Slicer input print_bed"
+ui_expect_new "Pick refused face F1.b0/" "the active row finds the sphere's face but refuses it"
+ui_mark
+ui_step "pick the sphere's face"           ui_click_pick "refused face F1.b0/"
+ui_expect_new "not taken: Pick a flat face of a body sent." "the status bar explains the refusal"
+no_new "3D Print bed face set:" "the curved face is not stored"
+
+echo "--- 10. The bed plan in the background (mitcad#1121)"
 # The panel's bed plan made 2.5 s longer; Enter typed at once, while it
 # runs (not a ui_step: that waits for the job), sends once it is done.
 ui_stop_app

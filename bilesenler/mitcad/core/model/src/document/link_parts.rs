@@ -16,7 +16,11 @@
 //! saved shape is kept". Each part's bodies keep their numbers in the base
 //! feature (`<feature>.b<number>`) and their face names where they can, so
 //! that what uses one part keeps working when another one is taken out or
-//! added.
+//! added. So does each body of a part when another of its bodies goes or
+//! comes back (mitcad#7203, `linked_numbers.rs`). A chosen body of the root
+//! that the design still has and shows, but whose feature failed, keeps its
+//! saved shape too, and is named with the reason instead (mitcad#7200,
+//! `unbuilt_bodies.rs`).
 //!
 //! `set_link_parts` (Choose Linked Parts...) changes the choice in one undo
 //! step. The joint origins on a part no longer chosen keep the frames they
@@ -30,23 +34,28 @@
 //! file in its options. [`Document::link_part_rows`] gives the rows to
 //! offer for chosen parts: the default row and those that change one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::components::{digest, file_label};
+use super::components::file_label;
 use super::copy::CopySource;
+use super::design_digest::digest_now;
 use super::linked_looks::SourceLook;
+use super::linked_numbers::{PartBody, keep_part_numbers, part_sources};
 use super::mounts::SourceMount;
 use super::{DocState, Document, ModelError, invalid};
-use crate::assembly::{Assembly, EnvelopeFrame, Instance, LinkPart, same_parts};
+use crate::assembly::{
+    Assembly, EnvelopeFrame, Instance, LinkPart, LinkPartSource, same_parts, source_key,
+};
 use crate::exchange::ImportBody;
+use crate::features::wing_structure::record::WingMark;
 use crate::features::{BaseBody, FeatureDef, GeomRef};
+use crate::file::Sha256;
 use crate::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use crate::kernel::Kernel;
-use crate::recompute::{Cache, recompute};
 
 /// The parts of a design to link (`insert_component`'s and
 /// `set_link_parts`' `parts`): occurrence paths from the design's root
@@ -73,25 +82,48 @@ pub(super) struct ChosenShapes<S> {
     pub whole_index: Vec<u32>,
     /// Per chosen part, whether the design still has it.
     pub found: Vec<bool>,
+    /// Per chosen part not found, whether it is a body of the root that
+    /// the design still shows and whose feature failed (mitcad#7200).
+    pub failed: Vec<bool>,
     /// Per chosen part, its name in the design (the saved one when gone).
     pub names: Vec<String>,
     /// Per body, where it comes from in the design with its faces' names
     /// there (mitcad#3643), when what the design gives each body was asked
     /// for; else none.
     pub sources: Vec<Option<crate::features::LinkedSource>>,
+    /// Per body, what it is to a wing's structure in the design
+    /// (mitcad#7196): None for most.
+    pub wings: Vec<Option<WingMark>>,
+    /// Per body, the occurrence path it is placed through from the
+    /// design's root and the body there (mitcad#4336).
+    pub at: Vec<(Vec<OccurrenceUid>, BodyUid)>,
+    /// The bodies of the design's root, shown or not, with their names.
+    pub root_bodies: Vec<(BodyUid, String)>,
 }
 
 /// The chosen parts of a design read for a link: the base feature's
 /// bodies (each numbered, with its first face), its mount frames, what the
 /// design gives the bodies it gave now (one per body that is not kept, in
 /// order), the parts with their names and body numbers now, and a line per
-/// part gone.
+/// part gone. A part whose feature failed is `gone` while it is read, for
+/// its saved bodies, but has no line here: `DocState::failure_lines` names
+/// it (mitcad#7200).
 pub(super) struct ChosenRead {
     pub bodies: Vec<BaseBody>,
     pub mounts: Vec<SourceMount>,
     pub looks: Vec<SourceLook>,
     pub parts: Vec<LinkPart>,
     pub messages: Vec<String>,
+}
+
+/// A body on its way into the base feature of chosen parts: the first face
+/// it had (None: it had none), its face count and what the design gives it
+/// (None: a saved body of a part gone).
+struct PlacedBody {
+    body: BaseBody,
+    first_face: Option<u32>,
+    faces: u32,
+    look: Option<SourceLook>,
 }
 
 /// What the `link_parts` query answers: the design's occurrences and its
@@ -102,7 +134,9 @@ pub struct LinkPartsTree {
     pub file: String,
     pub occurrences: Vec<LinkPartNode>,
     /// The bodies of the design's root at its marker: uid, name, shown.
-    pub bodies: Vec<(BodyUid, String, bool)>,
+    /// None when only its rows were asked for and the design was not
+    /// evaluated (mitcad#6373).
+    pub bodies: Option<Vec<(BodyUid, String, bool)>>,
     /// The linked component's parts (None: the whole design, or no
     /// component asked about).
     pub chosen: Option<Vec<LinkPart>>,
@@ -138,8 +172,228 @@ pub struct LinkPartRow {
 
 /// What a row of a design gives each chosen part: per part, None when the
 /// design does not have it there, else its bodies (their shapes' data, as
-/// placed) with what the design gives each.
-type PartLooks = Vec<Option<Vec<(Vec<u8>, SourceLook)>>>;
+/// placed, by its digest) with what the design gives each.
+type PartLooks = Vec<Option<Vec<(Sha256, SourceLook)>>>;
+
+/// What a design file gives in each of its rows, read once for any parts
+/// chosen of it (mitcad#4336, [`Document::link_part_reads`]): the rows to
+/// offer for some ticked parts ([`LinkPartReads::rows_for`]) are then a
+/// comparison of what was read, without reading the design again.
+pub struct LinkPartReads {
+    /// The design file's name.
+    name: String,
+    /// The design's assembly as the file has it: the parts named in it.
+    assembly: Assembly,
+    /// Its default row.
+    default: Option<String>,
+    /// Its rows in the table's order, each with what it gives (None: the
+    /// design cannot be read in it).
+    rows: Vec<(String, Arc<Option<RowRead>>)>,
+}
+
+/// What a design gives in one of its rows, for any parts chosen of it.
+struct RowRead {
+    /// The design's assembly configured in the row: the occurrences it has.
+    assembly: Assembly,
+    /// The bodies of its root, with their names there.
+    root_bodies: Vec<(BodyUid, String)>,
+    /// Every body it gives (those shown), in its order.
+    bodies: Vec<RowBody>,
+}
+
+/// A body a design gives in a row: where it is placed from, its shape's
+/// data as placed (a digest of it, or the reason the kernel gave none) and
+/// what the design gives it.
+struct RowBody {
+    path: Vec<OccurrenceUid>,
+    body: BodyUid,
+    data: Result<Sha256, String>,
+    look: SourceLook,
+}
+
+impl RowRead {
+    /// The name of a chosen part the row has, as the design names it there.
+    fn part_name(&self, part: &LinkPart) -> String {
+        match (part.body, part.occurrence.last()) {
+            (Some(body), _) => self
+                .root_bodies
+                .iter()
+                .find(|(b, _)| *b == body)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default(),
+            (None, Some(o)) => self.assembly.occurrence_name(*o),
+            (None, None) => part.name.clone(),
+        }
+    }
+}
+
+impl LinkPartReads {
+    /// The design file's name.
+    pub fn file(&self) -> &str {
+        &self.name
+    }
+
+    /// The rows read, in the table's order.
+    pub fn row_names(&self) -> Vec<String> {
+        self.rows.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The rows to offer for the chosen parts `input`, as
+    /// [`Document::link_part_rows`] answers them, from what was read: no
+    /// design is read or evaluated.
+    pub fn rows_for(&self, input: &LinkPartsInput) -> Result<Vec<LinkPartRow>, ModelError> {
+        if self.rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let parts = resolve_parts_in(&self.assembly, input)?;
+        let default = self.default.as_ref();
+        // Each row read: None for one the design cannot be read in.
+        let mut reads: Vec<Option<PartLooks>> = Vec::with_capacity(self.rows.len());
+        let mut names: Vec<String> = vec![String::new(); parts.len()];
+        for (_, read) in &self.rows {
+            let Some(read) = read.as_ref() else {
+                reads.push(None);
+                continue;
+            };
+            let root: Vec<BodyUid> = read.root_bodies.iter().map(|(b, _)| *b).collect();
+            let found: Vec<bool> = parts
+                .iter()
+                .map(|p| part_in(&read.assembly, &root, p))
+                .collect();
+            for (k, part) in parts.iter().enumerate() {
+                if found[k] && names[k].is_empty() {
+                    names[k] = read.part_name(part);
+                }
+            }
+            let mut looks: PartLooks = found.iter().map(|f| f.then(Vec::new)).collect();
+            for body in &read.bodies {
+                let Some(k) = part_at(&parts, &found, &body.path, body.body) else {
+                    continue;
+                };
+                let data = body.data.clone().map_err(invalid)?;
+                if let Some(Some(list)) = looks.get_mut(k) {
+                    list.push((data, body.look.clone()));
+                }
+            }
+            reads.push(Some(looks));
+        }
+        // A part no row has: named in words.
+        for (k, part) in parts.iter().enumerate() {
+            if names[k].is_empty() {
+                names[k] = match part.body {
+                    Some(_) => "A chosen body".to_owned(),
+                    None => self.assembly.path_name(&part.occurrence),
+                };
+            }
+        }
+        let baseline = self
+            .rows
+            .iter()
+            .zip(&reads)
+            .find(|((row, _), _)| Some(row) == default)
+            .and_then(|(_, read)| read.clone());
+        let mut offered = Vec::new();
+        for ((row, _), read) in self.rows.iter().zip(reads) {
+            let Some(read) = read else {
+                continue;
+            };
+            let is_default = Some(row) == default && baseline.is_some();
+            let mut found = LinkPartRow {
+                name: row.clone(),
+                default: is_default,
+                affected: Vec::new(),
+                removed: Vec::new(),
+                hidden: Vec::new(),
+            };
+            for (k, part) in read.iter().enumerate() {
+                let then = baseline.as_ref().and_then(|b| b.get(k));
+                match part {
+                    None => found.removed.push(names[k].clone()),
+                    Some(bodies) if bodies.is_empty() => found.hidden.push(names[k].clone()),
+                    Some(_) => {}
+                }
+                if then != Some(part) {
+                    found.affected.push(names[k].clone());
+                }
+            }
+            if found.default || !found.affected.is_empty() || baseline.is_none() {
+                offered.push(found);
+            }
+        }
+        Ok(offered)
+    }
+}
+
+/// What identifies a design's reads (mitcad#4336): the file, its text and
+/// the revision of the document that read it (whose parameters a row's
+/// values are worked out with).
+#[derive(Clone, PartialEq, Eq)]
+struct ReadsKey {
+    file: std::path::PathBuf,
+    text: Sha256,
+    revision: u64,
+}
+
+/// The rows of one design file read last (a side cache of the document,
+/// mitcad#4336): each row as it was read, also when a cancel stopped the
+/// reads before the last row, and all of them once every row was read.
+#[derive(Default)]
+struct KeptPartReads {
+    kept: std::sync::Mutex<Option<KeptReads>>,
+}
+
+struct KeptReads {
+    key: ReadsKey,
+    rows: std::collections::BTreeMap<String, Arc<Option<RowRead>>>,
+    whole: Option<Arc<LinkPartReads>>,
+}
+
+impl KeptPartReads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<KeptReads>> {
+        match self.kept.lock() {
+            Ok(kept) => kept,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn whole(&self, key: &ReadsKey) -> Option<Arc<LinkPartReads>> {
+        self.lock()
+            .as_ref()
+            .filter(|kept| kept.key == *key)
+            .and_then(|kept| kept.whole.clone())
+    }
+
+    fn row(&self, key: &ReadsKey, row: &str) -> Option<Arc<Option<RowRead>>> {
+        self.lock()
+            .as_ref()
+            .filter(|kept| kept.key == *key)
+            .and_then(|kept| kept.rows.get(row).cloned())
+    }
+
+    /// The reads of `key`, those of another file or text dropped.
+    fn entry<'a>(kept: &'a mut Option<KeptReads>, key: &ReadsKey) -> &'a mut KeptReads {
+        if kept.as_ref().is_some_and(|k| k.key != *key) {
+            *kept = None;
+        }
+        kept.get_or_insert_with(|| KeptReads {
+            key: key.clone(),
+            rows: std::collections::BTreeMap::new(),
+            whole: None,
+        })
+    }
+
+    fn keep_row(&self, key: &ReadsKey, row: &str, read: Arc<Option<RowRead>>) {
+        let mut kept = self.lock();
+        Self::entry(&mut kept, key)
+            .rows
+            .insert(row.to_owned(), read);
+    }
+
+    fn keep_whole(&self, key: &ReadsKey, reads: Arc<LinkPartReads>) {
+        let mut kept = self.lock();
+        Self::entry(&mut kept, key).whole = Some(reads);
+    }
+}
 
 /// An occurrence of a design to choose from, with those in it.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,15 +438,25 @@ pub(super) fn part_in(assembly: &Assembly, root_bodies: &[BodyUid], part: &LinkP
 /// The chosen part a placed body lies in: the most particular occurrence
 /// on its path, or the root body it is; None when it lies in none.
 pub(super) fn part_of(parts: &[LinkPart], found: &[bool], instance: &Instance) -> Option<usize> {
+    part_at(parts, found, &instance.path, instance.body)
+}
+
+/// [`part_of`] of the body `body` placed through the occurrence path `path`.
+fn part_at(
+    parts: &[LinkPart],
+    found: &[bool],
+    path: &[OccurrenceUid],
+    body_uid: BodyUid,
+) -> Option<usize> {
     let mut best: Option<(usize, usize)> = None;
     for (k, part) in parts.iter().enumerate() {
         if !found.get(k).copied().unwrap_or(false) {
             continue;
         }
         let depth = match part.body {
-            Some(body) if instance.path.is_empty() && instance.body == body => usize::MAX,
+            Some(body) if path.is_empty() && body_uid == body => usize::MAX,
             Some(_) => continue,
-            None if !part.occurrence.is_empty() && instance.path.starts_with(&part.occurrence) => {
+            None if !part.occurrence.is_empty() && path.starts_with(&part.occurrence) => {
                 part.occurrence.len()
             }
             None => continue,
@@ -213,12 +477,19 @@ pub(super) fn resolve_parts(
     source: &DocState,
     input: &LinkPartsInput,
 ) -> Result<Vec<LinkPart>, ModelError> {
+    resolve_parts_in(&source.assembly, input)
+}
+
+/// [`resolve_parts`] in the design's assembly `assembly`.
+fn resolve_parts_in(
+    assembly: &Assembly,
+    input: &LinkPartsInput,
+) -> Result<Vec<LinkPart>, ModelError> {
     if input.occurrences.is_empty() && input.bodies.is_empty() {
         return Err(invalid(
             "choose at least one occurrence or body of the design to link",
         ));
     }
-    let assembly = &source.assembly;
     let mut parts: Vec<LinkPart> = Vec::new();
     for text in &input.occurrences {
         let mut parent = ComponentUid::ROOT;
@@ -264,6 +535,7 @@ pub(super) fn resolve_parts(
             body: None,
             name: String::new(),
             bodies: Vec::new(),
+            sources: Vec::new(),
             gone: false,
         };
         if !parts.iter().any(|p| p.same_part(&part)) {
@@ -280,6 +552,7 @@ pub(super) fn resolve_parts(
             body: Some(body),
             name: String::new(),
             bodies: Vec::new(),
+            sources: Vec::new(),
             gone: false,
         };
         if !parts.iter().any(|p| p.same_part(&part)) {
@@ -352,6 +625,7 @@ impl<K: Kernel> Document<K> {
         let mut fresh = self.base_bodies(&shapes.bodies)?;
         // Each records where its faces come from (mitcad#3643).
         super::linked_faces::give_sources(&mut fresh, std::mem::take(&mut shapes.sources));
+        super::wing_structures::mark_wings(&mut fresh, shapes.wings);
         let mut faces = Vec::with_capacity(shapes.bodies.len());
         for body in &shapes.bodies {
             let count = self
@@ -368,66 +642,83 @@ impl<K: Kernel> Document<K> {
             parts: Vec::new(),
             messages: Vec::new(),
         };
-        let mut next_number = 0u32;
-        let mut next_face = 0u32;
-        // Takes a body at the first number and first face it can keep.
-        let mut place =
-            |body: &mut BaseBody, number: Option<u32>, first: Option<u32>, count: u32| {
-                let number = number.filter(|n| *n >= next_number).unwrap_or(next_number);
-                let first = first.filter(|f| *f >= next_face).unwrap_or(next_face);
-                body.number = Some(number);
-                body.first_face = Some(first);
-                next_number = number.saturating_add(1);
-                next_face = first.saturating_add(count);
-                number
-            };
+        // The base feature's bodies by their numbers: first the saved ones
+        // of the parts gone.
+        let mut placed: BTreeMap<u32, PlacedBody> = BTreeMap::new();
         for (k, part) in parts.iter().enumerate() {
+            let gone = !shapes.found.get(k).copied().unwrap_or(false);
             let mut numbers = Vec::new();
-            let mut gone = false;
-            if shapes.found.get(k).copied().unwrap_or(false) {
-                let mine = (0..fresh.len()).filter(|i| shapes.part_of[*i] == k);
-                for (j, i) in mine.enumerate() {
-                    let mut body = fresh[i].clone();
-                    // The number it had: as this part's, else in the whole
-                    // design, by where it comes from there (mitcad#3800)
-                    // or its place.
-                    let had = part.bodies.get(j).copied().or_else(|| {
-                        (whole && part.bodies.is_empty()).then(|| {
-                            super::linked_numbers::number_from(before, &body)
-                                .unwrap_or(shapes.whole_index[i])
-                        })
-                    });
-                    let first = had
-                        .and_then(|n| numbered(before, n))
-                        .and_then(|b| b.first_face);
-                    numbers.push(place(&mut body, had, first, faces[i]));
-                    read.bodies.push(body);
-                    if let Some(look) = shapes.looks.get(i) {
-                        read.looks.push(look.clone());
+            if gone {
+                for n in &part.bodies {
+                    if let Some(body) = numbered(before, *n) {
+                        let saved = PlacedBody {
+                            first_face: body.first_face,
+                            faces: self.saved_faces(body)?,
+                            look: None,
+                            body: body.clone(),
+                        };
+                        placed.insert(*n, saved);
+                        numbers.push(*n);
                     }
                 }
-            } else {
-                gone = true;
-                let saved: Vec<BaseBody> = part
-                    .bodies
-                    .iter()
-                    .filter_map(|n| numbered(before, *n).cloned())
-                    .collect();
-                read.messages
-                    .push(gone_message(&part.name, path, !saved.is_empty()));
-                for mut body in saved {
-                    let count = self.saved_faces(&body)?;
-                    let (number, first) = (body.number, body.first_face);
-                    numbers.push(place(&mut body, number, first, count));
-                    read.bodies.push(body);
+                if !shapes.failed.get(k).copied().unwrap_or(false) {
+                    read.messages
+                        .push(gone_message(&part.name, path, !numbers.is_empty()));
                 }
             }
             read.parts.push(LinkPart {
                 name: shapes.names.get(k).cloned().unwrap_or_default(),
                 bodies: numbers,
+                sources: Vec::new(),
                 gone,
                 ..part.clone()
             });
+        }
+        // The others keep the numbers they had, by where they come from in
+        // the design (mitcad#3800, mitcad#7203).
+        let given: Vec<PartBody> = shapes
+            .at
+            .iter()
+            .enumerate()
+            .map(|(i, (at, body))| PartBody {
+                part: shapes.part_of[i],
+                key: source_key(at, *body),
+                recorded: fresh[i].source.is_some() && !fresh[i].mesh,
+                place: whole.then_some(shapes.whole_index[i]),
+            })
+            .collect();
+        let mut known = part_sources(before, parts);
+        let saved: BTreeSet<u32> = placed.keys().copied().collect();
+        let numbers = keep_part_numbers(&known, before, parts, &saved, &given);
+        let mut looks = shapes.looks.into_iter();
+        for (((body, given), number), faces) in fresh.into_iter().zip(given).zip(numbers).zip(faces)
+        {
+            let now = PlacedBody {
+                first_face: numbered(before, number).and_then(|b| b.first_face),
+                faces,
+                look: looks.next(),
+                body,
+            };
+            placed.insert(number, now);
+            read.parts[given.part].bodies.push(number);
+            known.insert(number, (given.part, given.key));
+        }
+        // Each number with its body of the design, also of those the
+        // design does not give now.
+        for (number, (part, body)) in known {
+            read.parts[part]
+                .sources
+                .push(LinkPartSource { number, body });
+        }
+        // By their numbers; each at the first face it can keep.
+        let mut next_face = 0u32;
+        for (number, mut placed) in placed {
+            let first = placed.first_face.unwrap_or(next_face).max(next_face);
+            next_face = first.saturating_add(placed.faces);
+            placed.body.number = Some(number);
+            placed.body.first_face = Some(first);
+            read.bodies.push(placed.body);
+            read.looks.extend(placed.look);
         }
         if read.bodies.is_empty() {
             return Err(invalid(format!(
@@ -440,7 +731,7 @@ impl<K: Kernel> Document<K> {
 
     /// How many faces a saved base-feature body has, read as its base
     /// feature reads it.
-    fn saved_faces(&self, body: &BaseBody) -> Result<u32, ModelError> {
+    pub(super) fn saved_faces(&self, body: &BaseBody) -> Result<u32, ModelError> {
         let data = body
             .brep
             .data()
@@ -455,11 +746,17 @@ impl<K: Kernel> Document<K> {
     /// its parts from (the `link_parts` query): its occurrences and its
     /// root's bodies, and the parts the component links. `base`: the
     /// design file's folder (None: the folder it was read from).
+    ///
+    /// `rows_only` (mitcad#6373): asked for the rows an insert offers, not
+    /// for parts to choose. The design's timeline is then evaluated only
+    /// when the rows' offer depends on its bodies: a design with rows and
+    /// without components. Else `bodies` is None.
     pub fn link_parts_tree(
         &self,
         component: Option<ComponentUid>,
         path: Option<&str>,
         base: Option<&Path>,
+        rows_only: bool,
     ) -> Result<LinkPartsTree, ModelError> {
         let base = base
             .map(Path::to_path_buf)
@@ -481,23 +778,24 @@ impl<K: Kernel> Document<K> {
             .map_err(|e| invalid(format!("cannot read {}: {e}", file_label(&label))))?;
         let (source, _) = crate::file::load_state_at(&text, &file)
             .map_err(|e| invalid(format!("{}: {e}", file_label(&label))))?;
-        let result = recompute(
-            &self.kernel,
-            &source,
-            &mut Cache::default(),
-            self.monitor.as_ref(),
-        )?;
-        let names = super::display_names(&source, &result);
-        let bodies = result
-            .owners
-            .iter()
-            .filter(|(_, owner)| owner.is_root())
-            .map(|(b, _)| {
-                let shown = source.body_attributes.get(b).is_none_or(|a| a.visible);
-                (*b, names.get(b).cloned().unwrap_or_default(), shown)
-            })
-            .collect();
         let table = &source.configurations;
+        let occurrences = part_nodes(&source.assembly, ComponentUid::ROOT, &[], 0);
+        let bodies = if rows_only && (table.rows.is_empty() || !occurrences.is_empty()) {
+            None
+        } else {
+            let result = self.recompute_linked(&source, &label)?;
+            let names = super::display_names(&source, &result);
+            let bodies = result
+                .owners
+                .iter()
+                .filter(|(_, owner)| owner.is_root())
+                .map(|(b, _)| {
+                    let shown = source.body_attributes.get(b).is_none_or(|a| a.visible);
+                    (*b, names.get(b).cloned().unwrap_or_default(), shown)
+                })
+                .collect();
+            Some(bodies)
+        };
         // The row its chosen parts are read in (mitcad#3958).
         let config = component
             .and_then(|uid| self.state.assembly.component(uid))
@@ -508,7 +806,7 @@ impl<K: Kernel> Document<K> {
             .and_then(|options| options.config.clone());
         Ok(LinkPartsTree {
             file: file_label(&label),
-            occurrences: part_nodes(&source.assembly, ComponentUid::ROOT, &[], 0),
+            occurrences,
             bodies,
             chosen,
             rows: table.rows.iter().map(|row| row.name.clone()).collect(),
@@ -529,12 +827,34 @@ impl<K: Kernel> Document<K> {
     /// not chosen is left out. Each row is read as an insert reads it: the
     /// design configured in it, then the chosen parts taken. Empty for a
     /// design without rows. Nothing changes.
+    ///
+    /// The rows are read once per file ([`Document::link_part_reads`],
+    /// mitcad#4336): asked again for other parts of the same file, with
+    /// the same text, the answer is a comparison of what was read.
     pub fn link_part_rows(
         &self,
         path: &str,
         base: Option<&Path>,
         input: &LinkPartsInput,
     ) -> Result<Vec<LinkPartRow>, ModelError> {
+        self.link_part_reads(path, base)?.rows_for(input)
+    }
+
+    /// What the design file `path` (against `base`, as
+    /// [`Document::link_part_rows`] takes it) gives in each of its rows,
+    /// for any parts chosen of it (mitcad#4336): each row read as an
+    /// insert reads it, every body the design gives there with where it is
+    /// placed from, its shape's data as placed and what the design gives
+    /// it. Kept beside the document (a side cache) for the file with this
+    /// text, so that the rows for other ticked parts are a comparison
+    /// ([`LinkPartReads::rows_for`]); a row read before a cancel stopped
+    /// the reads is kept too. The file is read each time to tell whether
+    /// it changed. Nothing changes.
+    pub fn link_part_reads(
+        &self,
+        path: &str,
+        base: Option<&Path>,
+    ) -> Result<Arc<LinkPartReads>, ModelError> {
         let base = base
             .map(Path::to_path_buf)
             .or_else(|| self.source_directory());
@@ -542,107 +862,106 @@ impl<K: Kernel> Document<K> {
         let label = file.to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&file)
             .map_err(|e| invalid(format!("cannot read {}: {e}", file_label(&label))))?;
+        let key = ReadsKey {
+            file: file.clone(),
+            text: Sha256::of(text.as_bytes()),
+            revision: self.revision,
+        };
+        let kept = self.side_cache::<KeptPartReads>();
+        if let Some(reads) = kept.whole(&key) {
+            return Ok(reads);
+        }
         let (source, _) = crate::file::load_state_at(&text, &file)
             .map_err(|e| invalid(format!("{}: {e}", file_label(&label))))?;
-        let table = source.configurations.clone();
-        if table.rows.is_empty() {
-            return Ok(Vec::new());
-        }
-        let parts = resolve_parts(&source, input)?;
+        let table = &source.configurations;
         let origin = CopySource::Document(file.parent());
         let name = file_label(&label);
-        let default = table.default_row().map(|row| row.name.clone());
-        // Each row read: None for one the design cannot be read in.
-        let mut reads: Vec<Option<PartLooks>> = Vec::with_capacity(table.rows.len());
-        let mut names: Vec<String> = vec![String::new(); parts.len()];
+        let mut rows = Vec::with_capacity(table.rows.len());
         for row in &table.rows {
-            let made = match super::link_tree_options::configure_tree(
-                &self.state.parameters,
-                &source,
-                &name,
-                Some(&row.name),
-                &std::collections::BTreeMap::new(),
-            ) {
-                Ok(made) if made.configured.broken.is_none() => made,
-                _ => {
-                    reads.push(None);
-                    continue;
+            let read = match kept.row(&key, &row.name) {
+                Some(read) => read,
+                None => {
+                    let read =
+                        Arc::new(self.read_part_row(&source, &name, &label, &origin, &row.name)?);
+                    kept.keep_row(&key, &row.name, Arc::clone(&read));
+                    read
                 }
             };
-            let shapes = self.design_shapes_chosen(
-                &made.configured.state,
-                &label,
-                Some(&origin),
-                Some(&parts),
-            )?;
-            for (k, found) in shapes.found.iter().enumerate() {
-                if *found && names[k].is_empty() {
-                    names[k] = shapes.names.get(k).cloned().unwrap_or_default();
-                }
+            rows.push((row.name.clone(), read));
+        }
+        let reads = Arc::new(LinkPartReads {
+            name,
+            assembly: source.assembly.clone(),
+            default: table.default_row().map(|row| row.name.clone()),
+            rows,
+        });
+        kept.keep_whole(&key, Arc::clone(&reads));
+        Ok(reads)
+    }
+
+    /// What the design `source` (the file `label`, named `name`) gives in
+    /// its row `row`, for any parts chosen of it: read as an insert reads
+    /// it, the design configured in the row, then every body it gives with
+    /// where it is placed from. None when the design cannot be read in the
+    /// row (its values break the design's rules). A cancel stops it, and
+    /// nothing is kept of the row then.
+    fn read_part_row(
+        &self,
+        source: &DocState,
+        name: &str,
+        label: &str,
+        origin: &CopySource<'_>,
+        row: &str,
+    ) -> Result<Option<RowRead>, ModelError> {
+        let made = match super::link_tree_options::configure_tree(
+            &self.state.parameters,
+            source,
+            name,
+            Some(row),
+            &std::collections::BTreeMap::new(),
+        ) {
+            Ok(made) if made.configured.broken.is_none() => made,
+            _ => return Ok(None),
+        };
+        let shapes =
+            self.design_shapes_chosen(&made.configured.state, label, Some(origin), None)?;
+        let mut bodies = Vec::with_capacity(shapes.bodies.len());
+        for (i, body) in shapes.bodies.iter().enumerate() {
+            if self.monitor.as_ref().is_some_and(|m| m.is_cancelled()) {
+                return Err(ModelError::Cancelled);
             }
-            let mut looks: PartLooks = shapes.found.iter().map(|f| f.then(Vec::new)).collect();
-            for (i, body) in shapes.bodies.iter().enumerate() {
-                let mut data = self
-                    .kernel
-                    .brep_data(&body.shape)
-                    .map_err(|e| invalid(format!("{name}: {e}")))?;
-                // Its extent too: a kernel's data need not hold every size.
-                if let Ok(Some(b)) = self.kernel.bounding_box(&body.shape) {
-                    for v in b.min.iter().chain(&b.max) {
-                        data.extend_from_slice(format!(" {v:.6}").as_bytes());
+            let data = match self.kernel.brep_data(&body.shape) {
+                Ok(mut data) => {
+                    // Its extent too: a kernel's data need not hold every
+                    // size.
+                    if let Ok(Some(b)) = self.kernel.bounding_box(&body.shape) {
+                        for v in b.min.iter().chain(&b.max) {
+                            data.extend_from_slice(format!(" {v:.6}").as_bytes());
+                        }
                     }
+                    Ok(Sha256::of(&data))
                 }
-                let look = shapes.looks.get(i).cloned().unwrap_or_default();
-                if let Some(Some(list)) = looks.get_mut(shapes.part_of[i]) {
-                    list.push((data, look));
-                }
-            }
-            reads.push(Some(looks));
-        }
-        // A part no row has: named in words.
-        for (k, part) in parts.iter().enumerate() {
-            if names[k].is_empty() {
-                names[k] = match part.body {
-                    Some(_) => "A chosen body".to_owned(),
-                    None => source.assembly.path_name(&part.occurrence),
-                };
-            }
-        }
-        let baseline = table
-            .rows
-            .iter()
-            .zip(&reads)
-            .find(|(row, _)| Some(&row.name) == default.as_ref())
-            .and_then(|(_, read)| read.clone());
-        let mut offered = Vec::new();
-        for (row, read) in table.rows.iter().zip(reads) {
-            let Some(read) = read else {
+                // Said only when a chosen part has the body.
+                Err(e) => Err(format!("{name}: {e}")),
+            };
+            let Some((path, uid)) = shapes.at.get(i).cloned() else {
                 continue;
             };
-            let is_default = Some(&row.name) == default.as_ref() && baseline.is_some();
-            let mut found = LinkPartRow {
-                name: row.name.clone(),
-                default: is_default,
-                affected: Vec::new(),
-                removed: Vec::new(),
-                hidden: Vec::new(),
-            };
-            for (k, part) in read.iter().enumerate() {
-                let then = baseline.as_ref().and_then(|b| b.get(k));
-                match part {
-                    None => found.removed.push(names[k].clone()),
-                    Some(bodies) if bodies.is_empty() => found.hidden.push(names[k].clone()),
-                    Some(_) => {}
-                }
-                if then != Some(part) {
-                    found.affected.push(names[k].clone());
-                }
-            }
-            if found.default || !found.affected.is_empty() || baseline.is_none() {
-                offered.push(found);
-            }
+            bodies.push(RowBody {
+                path,
+                body: uid,
+                data,
+                look: shapes.looks.get(i).cloned().unwrap_or_default(),
+            });
         }
-        Ok(offered)
+        if self.monitor.as_ref().is_some_and(|m| m.is_cancelled()) {
+            return Err(ModelError::Cancelled);
+        }
+        Ok(Some(RowRead {
+            assembly: made.configured.state.assembly.clone(),
+            root_bodies: shapes.root_bodies,
+            bodies,
+        }))
     }
 
     /// The link of a component linked from a design file as it is (not a
@@ -760,6 +1079,17 @@ impl<K: Kernel> Document<K> {
                 return self.whole_with_references(component, whole, mixed, &source, &text);
             }
         }
+        // The design policy of a file that changed (mitcad#6600), as the
+        // parts wanted now have it.
+        let policy = self.policy_to_take(
+            &source,
+            component,
+            &crate::assembly::ExternalLink {
+                parts: wanted.clone(),
+                ..link.clone()
+            },
+            digest_now(&link.digest, &text) != link.digest,
+        )?;
         if let Some(tree) = &link.tree {
             let origin = CopySource::Document(file.parent());
             // Standing for the design's one component while it keeps that
@@ -814,7 +1144,7 @@ impl<K: Kernel> Document<K> {
                 .collect();
             let update = super::link_tree::TreeUpdate {
                 component,
-                digest: digest(&text),
+                digest: digest_now(&link.digest, &text),
                 file: file_label(&link.path),
                 envelopes: self.read_tree_envelopes(
                     &source,
@@ -825,11 +1155,17 @@ impl<K: Kernel> Document<K> {
                 )?,
                 read: Some(read),
                 options: refresh,
+                // (Taken once all of it is read.)
+                failures: self
+                    .take_link_failures(wanted.as_deref())
+                    .unwrap_or_default(),
             };
-            let messages = self.apply_checked(
+            let failed = self.state.failure_lines(component, &update.failures);
+            let mut messages = self.apply_checked(
                 |state| {
                     let mut messages = Vec::new();
                     state.update_link_tree(update, &mut messages)?;
+                    state.take_linked_policies(policy);
                     if let Some(link) = state
                         .assembly
                         .component_mut(component)
@@ -853,6 +1189,7 @@ impl<K: Kernel> Document<K> {
                     Ok(())
                 },
             )?;
+            messages.extend(failed);
             return Ok(LinkPartsSet {
                 changed: true,
                 parts,
@@ -870,7 +1207,8 @@ impl<K: Kernel> Document<K> {
             None => self.numbered_bodies(link.feature, &base_def.bodies),
         };
         let origin = CopySource::Document(file.parent());
-        let unchanged = digest(&text) == link.digest;
+        let digest = digest_now(&link.digest, &text);
+        let unchanged = digest == link.digest;
         let mut messages = Vec::new();
         let (bodies, mounts, looks, chosen) = match (&wanted, link.envelope) {
             (Some(wanted), None) => {
@@ -927,6 +1265,11 @@ impl<K: Kernel> Document<K> {
                 (bodies, mounts, Vec::new(), None)
             }
         };
+        // What failed of them (mitcad#7200, mitcad#7658).
+        let failures = self
+            .take_link_failures(wanted.as_deref())
+            .unwrap_or_default();
+        messages.extend(self.state.failure_lines(component, &failures));
         // The joint origins on bodies that go keep their frames now.
         let numbers: BTreeSet<u32> = bodies
             .iter()
@@ -946,7 +1289,7 @@ impl<K: Kernel> Document<K> {
             .filter(|f| frame_body(&f.geometry).is_some_and(|b| !numbers.contains(&b.index)))
             .collect();
         let label = format!("Choose Linked Parts of {name}");
-        let digest = digest(&text);
+        let digest = digest_now(&link.digest, &text);
         let kept: BTreeSet<u32> = chosen
             .iter()
             .flatten()
@@ -962,13 +1305,13 @@ impl<K: Kernel> Document<K> {
         let reply_parts = saved_parts.clone();
         // The whole design lists its purchased items, chosen parts none
         // (mitcad#2941).
-        let purchased = match &saved_parts {
-            Some(_) => Vec::new(),
-            None => source.all_purchased_rows(),
+        let given = match &saved_parts {
+            Some(_) => super::given_facts::GivenFacts::default(),
+            None => source.whole_facts(),
         };
         self.apply(|state| {
             if let Some(c) = state.assembly.component_mut(component) {
-                c.purchased = purchased;
+                c.take_given(given);
             }
             super::mounts::update_linked_mounts(state, component, &mounts)?;
             let position = state.require(feature)?;
@@ -981,6 +1324,8 @@ impl<K: Kernel> Document<K> {
                 base.bodies = bodies;
             }
             state.features[position] = Arc::new(entry);
+            // As the file is saved (mitcad#8165).
+            state.linked_through.remove(&component);
             if let Some(l) = state
                 .assembly
                 .component_mut(component)
@@ -988,10 +1333,14 @@ impl<K: Kernel> Document<K> {
             {
                 l.digest = digest;
                 l.parts = saved_parts;
+                l.failures = failures;
+                // They took their grain directions (mitcad#7659).
+                l.grain |= link.envelope.is_none();
                 // Frames of origins whose bodies are back are dropped;
                 // those of bodies that went are kept.
                 retain_unlinked_frames(l, &numbers, going);
             }
+            state.take_linked_policies(policy);
             Ok((label, ()))
         })?;
         Ok(LinkPartsSet {
@@ -1037,6 +1386,8 @@ impl<K: Kernel> Document<K> {
         } = mixed;
         super::linked_numbers::keep_source_numbers(&before, &mut bodies, &mut looks);
         let mounts = std::mem::take(&mut read.mounts);
+        let failures = self.take_link_failures(None).unwrap_or_default();
+        let failed = self.state.failure_lines(component, &failures);
         let numbers: BTreeSet<u32> = bodies
             .iter()
             .zip(0u32..)
@@ -1048,12 +1399,18 @@ impl<K: Kernel> Document<K> {
                 .filter(|f| frame_body(&f.geometry).is_some_and(|b| b.feature == feature))
                 .filter(|f| frame_body(&f.geometry).is_some_and(|b| !numbers.contains(&b.index)))
                 .collect();
-        let digest = digest(text);
-        let purchased = source.all_purchased_rows();
+        let digest = digest_now(&whole.digest, text);
+        let facts = source.whole_facts();
+        // The design policy of a file that changed (mitcad#6600).
+        let policy = self.policy_to_take(source, component, &whole, digest != whole.digest)?;
         let path = whole.path.clone();
-        let messages = self.apply(|state| {
+        let given = vec![(
+            component,
+            super::linked_parameters::design_parameters(source, text),
+        )];
+        let mut messages = self.apply(|state| {
             if let Some(c) = state.assembly.component_mut(component) {
-                c.purchased = purchased;
+                c.take_given(facts);
             }
             super::mounts::update_linked_mounts(state, component, &mounts)?;
             // None of them linked yet: every one comes in after the base
@@ -1061,8 +1418,9 @@ impl<K: Kernel> Document<K> {
             let none = crate::assembly::LinkReferences {
                 top: read.top,
                 items: Vec::new(),
+                parameters: false,
             };
-            let (update, messages) = state.plan_reference_update(component, &none, read, &path);
+            let (update, mut messages) = state.plan_reference_update(component, &none, read, &path);
             let position = state.require(feature)?;
             let mut entry = (*state.features[position]).clone();
             if let FeatureDef::Base(base) = &mut entry.def {
@@ -1081,6 +1439,8 @@ impl<K: Kernel> Document<K> {
                 base.linked_tree = true;
             }
             state.features[position] = Arc::new(entry);
+            // As the file is saved (mitcad#8165).
+            state.linked_through.remove(&component);
             if let Some(l) = state
                 .assembly
                 .component_mut(component)
@@ -1088,15 +1448,21 @@ impl<K: Kernel> Document<K> {
             {
                 l.digest = digest;
                 l.parts = None;
+                l.failures = failures;
                 l.looks = true;
+                l.grain = true;
                 // It stands for the design's one component through its
                 // references, as a fresh insert's, not through a tree.
                 l.tree = None;
                 retain_unlinked_frames(l, &numbers, going);
             }
+            state.take_linked_policies(policy);
             state.apply_reference_update(component, update)?;
+            // And its user parameters (mitcad#6566).
+            messages.extend(state.take_linked_parameters(given)?);
             Ok((format!("Choose Linked Parts of {name}"), messages))
         })?;
+        messages.extend(failed);
         Ok(LinkPartsSet {
             changed: true,
             parts: None,

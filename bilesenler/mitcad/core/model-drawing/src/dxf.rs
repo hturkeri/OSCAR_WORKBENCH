@@ -18,7 +18,12 @@
 //! outlines and texts on layers of their own in that color's index,
 //! `<category>_<color>_<pen's layer>` and `<category>_<color>_TEXT`
 //! (`DIMENSION_RED_THIN`, `HOLE_CALLOUT_BLUE_TEXT`); one in Auto stays on
-//! the pens' layers and `TEXT`.
+//! the pens' layers and `TEXT`. Its texts follow its text color
+//! (mitcad#5680): on `<category>_<text color>_TEXT`, or on `TEXT` when it is
+//! Auto, its lines staying on their color's layers (`NOTE_RED_THIN` with
+//! the note's text on `TEXT`); a text, a symbol, a balloon or a table names
+//! its own category (`NOTE`, `SURFACE_FINISH`, `BALLOON`, `PARTS_LIST`,
+//! `CUSTOM_TABLE`).
 //! `export_drawing` writes it in the file's length unit
 //! (`mitcad_model::exchange::dxf_in_unit`, mitcad#1408): the sheet in
 //! inches of paper for an inch design, its texts and dashes scaled with it.
@@ -26,7 +31,7 @@
 use mitcad_dxf::{Drawing, Geometry, Layer, Linetype, Point2, Text, Units};
 
 use super::P2;
-use super::sheet::{Anchor, Group, Item, Pen, Sheet, text_width};
+use super::sheet::{Anchor, Group, Item, LineWidths, Pen, Sheet, text_width_in};
 use super::svg_image::{self, Shape};
 use super::template::ImageKind;
 use mitcad_model::drawing::annotate_def::AnnotationColor;
@@ -56,11 +61,11 @@ fn colour_index(rgb: [f64; 3]) -> i16 {
     best.0
 }
 
-/// The layer of a title block image's lines of this colour index and
-/// width (mm), `IMAGE_<colour index>_<weight>`, added when it is new.
-fn image_layer(out: &mut Drawing, colour: i16, width: f64) -> String {
+/// The standard line weight nearest a width (mm), hundredths of a
+/// millimetre (the only weights a DXF or DWG file takes).
+fn line_weight(width: f64) -> i16 {
     let hundredths = width * 100.0;
-    let weight = LINE_WEIGHTS
+    LINE_WEIGHTS
         .iter()
         .copied()
         .min_by(|a, b| {
@@ -68,7 +73,13 @@ fn image_layer(out: &mut Drawing, colour: i16, width: f64) -> String {
                 .abs()
                 .total_cmp(&(f64::from(*b) - hundredths).abs())
         })
-        .unwrap_or(13);
+        .unwrap_or(13)
+}
+
+/// The layer of a title block image's lines of this colour index and
+/// width (mm), `IMAGE_<colour index>_<weight>`, added when it is new.
+fn image_layer(out: &mut Drawing, colour: i16, width: f64) -> String {
+    let weight = line_weight(width);
     let name = format!("IMAGE_{colour}_{weight}");
     if out.layer(&name).is_none() {
         let mut layer = Layer::new(name.clone());
@@ -137,7 +148,7 @@ fn vector_image(out: &mut Drawing, shapes: &[Shape]) {
     }
 }
 
-const PENS: [Pen; 14] = [
+const PENS: [Pen; 20] = [
     Pen::Thick,
     Pen::Hidden,
     Pen::Thin,
@@ -152,6 +163,13 @@ const PENS: [Pen; 14] = [
     Pen::Phantom,
     Pen::PhantomThick,
     Pen::PhantomExtraThick,
+    // A drawing sketch's patterns (mitcad#5811).
+    Pen::Dotted,
+    Pen::DottedThick,
+    Pen::DottedExtraThick,
+    Pen::DashDot,
+    Pen::DashDotThick,
+    Pen::DashDotExtraThick,
 ];
 
 fn colour(pen: Pen) -> i16 {
@@ -162,15 +180,23 @@ fn colour(pen: Pen) -> i16 {
         Pen::Hatch => 9,
         Pen::Chain | Pen::ChainThick | Pen::ChainExtraThick => 1,
         Pen::Phantom | Pen::PhantomThick | Pen::PhantomExtraThick => 6,
+        Pen::Dotted | Pen::DottedThick | Pen::DottedExtraThick => 4,
+        Pen::DashDot | Pen::DashDotThick | Pen::DashDotExtraThick => 5,
     }
 }
 
 /// The layer of a group's lines of a pen, or of its texts (`pen` None):
 /// the pen's own layer and `TEXT`, or a colored annotation's layer
 /// ([`annotation_layer`], mitcad#3188).
-fn layer_for(out: &mut Drawing, group: &Group, pen: Option<Pen>) -> String {
-    match group.color {
-        Some(color) => annotation_layer(out, group.class, color, pen),
+fn layer_for(out: &mut Drawing, widths: &LineWidths, group: &Group, pen: Option<Pen>) -> String {
+    // Texts in their own ink (mitcad#5680).
+    let ink = if pen.is_some() {
+        group.color
+    } else {
+        group.text_color
+    };
+    match ink {
+        Some(color) => annotation_layer(out, widths, group.class, color, pen),
         None => pen.map_or("TEXT", Pen::layer).to_owned(),
     }
 }
@@ -186,6 +212,7 @@ fn layer_for(out: &mut Drawing, group: &Group, pen: Option<Pen>) -> String {
 /// the color with the pen's line.
 fn annotation_layer(
     out: &mut Drawing,
+    widths: &LineWidths,
     class: &str,
     color: AnnotationColor,
     pen: Option<Pen>,
@@ -201,7 +228,7 @@ fn annotation_layer(
         layer.color = color.index();
         if let Some(pen) = pen {
             layer.linetype = pen.line_type().to_owned();
-            layer.lineweight = Some((pen.width() * 100.0).round() as i16);
+            layer.lineweight = Some(line_weight(pen.width_in(widths)));
         }
         out.layers.push(layer);
     }
@@ -214,6 +241,8 @@ fn line_type_description(name: &str) -> &'static str {
         "DASHED" => "Dashed __ __ __",
         "CHAIN" => "Long dash dotted ____ . ____ .",
         "PHANTOM" => "Long dash double dotted ____ . . ____ . .",
+        "DOT" => "Dotted . . . . . . . .",
+        "DASHDOT" => "Dash dotted __ . __ . __ .",
         _ => "",
     }
 }
@@ -225,9 +254,13 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
         let mut layer = Layer::new(pen.layer());
         layer.color = colour(pen);
         layer.linetype = pen.line_type().to_owned();
-        // Hundredths of a millimetre: 13, 18, 35, 50, 70, all of them
-        // standard weights.
-        layer.lineweight = Some((pen.width() * 100.0).round() as i16);
+        // Hundredths of a millimetre: ISO 128's 13, 18, 35, 50, 70 and
+        // the ASME Y14.2 preset's 30, 60, 120 are standard weights (30 and
+        // 60 are the standard's thin and thick lines; 120, the extra thick
+        // one, is MitCad's own, twice the thick line, as ASME Y14.2 has no
+        // extra-thick width); a Custom width takes the nearest one
+        // (mitcad#4683, mitcad#5914).
+        layer.lineweight = Some(line_weight(pen.width_in(&sheet.widths)));
         out.layers.push(layer);
         if !pen.dashes().is_empty() && !out.linetypes.iter().any(|l| l.name == pen.line_type()) {
             out.linetypes.push(Linetype::of_dashes(
@@ -240,16 +273,19 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
     out.layers.push(Layer::new("TEXT"));
     let p = |q: [f64; 2]| Point2::new(q[0], q[1]);
     for group in &sheet.groups {
-        for item in &group.items {
+        for (index, item) in group.items.iter().enumerate() {
             match item {
                 Item::Line { pen, a, b } => {
-                    let layer = layer_for(&mut out, group, Some(*pen));
-                    out.push(
+                    let layer = layer_for(&mut out, &sheet.widths, group, Some(*pen));
+                    // A title block line's Pattern Scale as its own
+                    // linetype scale (mitcad#6007).
+                    out.push_scaled(
                         layer,
                         Geometry::Line {
                             start: p(*a),
                             end: p(*b),
                         },
+                        group.dash_scale(index),
                     );
                 }
                 Item::Arc {
@@ -267,7 +303,7 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
                     } else {
                         Geometry::arc(p(*center), *radius, *start, *end)
                     };
-                    let layer = layer_for(&mut out, group, Some(*pen));
+                    let layer = layer_for(&mut out, &sheet.widths, group, Some(*pen));
                     out.push(layer, geometry);
                 }
                 Item::Polyline {
@@ -281,7 +317,7 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
                     } else {
                         count.saturating_sub(1)
                     };
-                    let layer = layer_for(&mut out, group, Some(*pen));
+                    let layer = layer_for(&mut out, &sheet.widths, group, Some(*pen));
                     for i in 0..segments {
                         out.push(
                             &layer,
@@ -295,7 +331,7 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
                 Item::Fill { points } => {
                     // An arrowhead's outline: narrow, in its annotation's
                     // color (mitcad#3188).
-                    let layer = layer_for(&mut out, group, Some(Pen::Thin));
+                    let layer = layer_for(&mut out, &sheet.widths, group, Some(Pen::Thin));
                     for i in 0..points.len() {
                         out.push(
                             &layer,
@@ -346,14 +382,18 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
                     angle,
                     anchor,
                     text,
+                    face,
                 } => {
+                    // Its face's width (mitcad#5247: a bold header is
+                    // wider) and its face's text style.
+                    let width = text_width_in(text, *height, *face);
                     let shift = match anchor {
                         Anchor::Start => 0.0,
-                        Anchor::Middle => text_width(text, *height) / 2.0,
-                        Anchor::End => text_width(text, *height),
+                        Anchor::Middle => width / 2.0,
+                        Anchor::End => width,
                     };
                     let position = [at[0] - shift * angle.cos(), at[1] - shift * angle.sin()];
-                    let layer = layer_for(&mut out, group, None);
+                    let layer = layer_for(&mut out, &sheet.widths, group, None);
                     out.push(
                         layer,
                         Geometry::Text(Text {
@@ -361,6 +401,7 @@ pub fn drawing(sheet: &Sheet) -> Drawing {
                             height: *height,
                             rotation: *angle,
                             content: text.clone(),
+                            face: *face,
                         }),
                     );
                 }

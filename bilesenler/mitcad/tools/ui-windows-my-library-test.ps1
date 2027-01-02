@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/print app/browser/BrowserController.cpp app/MainWindow.cpp
-# check-all sources: core/model/src/print_library.rs core/model/src/document/library_items.rs tools/cli
+# check-all sources: core/model-leaves/src/print_library.rs core/model/src/document/library_items.rs tools/cli
 # check-all sources: core/model-api/src/print_profiles.rs
 # Input-driven Windows UI test of My library without a design (mitcad#704,
 # mitcad#1135) in the build VM (tools/ui-windows-lib.ps1 says how the input
@@ -122,7 +122,7 @@ foreach ($text in @('Materials timing: ', 'Materials loaded: ')) {
 }
 Ui-FocusDialog '^Materials$'
 Ui-Mark
-Ui-Step 'search PLA Plastic'             { Click-InLibrary 'Materials search'; Start-Sleep -Milliseconds 200; Ui-Type 'PLA Plastic' }
+Ui-Step 'search PLA Plastic'             { Click-InLibrary 'Materials search'; Ui-Sync; Ui-Type 'PLA Plastic' }
 Ui-ExpectNew 'Materials mitcad item PLA Plastic at ' 'its row has its place'
 Ui-Mark
 Ui-Step 'PLA Plastic'                    { Click-InLibrary 'Materials mitcad item PLA Plastic' }
@@ -143,7 +143,7 @@ Ui-Step 'type the name'                  { Ui-Type 'Bench PLA'; Ui-Key 'Return' 
 Ui-ExpectNew 'Material PLA Plastic (copy) (user) name = Bench PLA' 'Enter renamed it'
 Ui-ExpectItem $material 'material.name' 'Bench PLA' 'the file has the new name'
 Ui-ExpectNew 'Materials density at ' 'Density has its place'
-Ui-Step 'Density'                        { Click-InLibrary 'Materials density'; Start-Sleep -Milliseconds 200; Ui-Key 'ctrl+a'; Ui-Type '1.3'; Ui-Key 'Return' }
+Ui-Step 'Density'                        { Click-InLibrary 'Materials density'; Ui-Sync; Ui-Key 'ctrl+a'; Ui-Type '1.3'; Ui-Key 'Return' }
 Ui-ExpectNew 'Material Bench PLA (user) density = 1.3' 'Enter saved the density'
 Ui-ExpectItem $material 'material.density' '1.3' 'the file has the new density'
 Ui-Mark

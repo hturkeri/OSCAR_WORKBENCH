@@ -14,8 +14,6 @@
 #   3. Sketch1 edited, looked at and fitted, its arc and line selected and
 #      the view zoomed in on (30, 20): both highlights on their curves
 #      within a pixel.
-# Run by tools/ui-edge-mesh-test.sh and, in the Windows build VM,
-# tools/ui-windows-edge-mesh-test.ps1.
 expect-ever 'View area'
 wait-idle
 
@@ -33,6 +31,13 @@ wait-idle
 # pick place first and picks the arc when it is large.
 mark
 command solid.fillet
+wait-log '^Pick places:' 30
+# The cards over the view may cover the arc's first place (mitcad#5991):
+# the view fitted into the room Fillet's cards leave, its places logged
+# again clear of them.
+mark
+command view.fit
+wait-log '^Fit: ' 30
 wait-log '^Pick places:' 30
 key Escape
 wait-idle

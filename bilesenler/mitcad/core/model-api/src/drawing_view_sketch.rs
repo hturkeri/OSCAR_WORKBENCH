@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Lines, arcs and hatches drawn in a drawing's view that follow the
-//! design (mitcad#3323; commands.md, "Lines and arcs that follow their
+//! design (mitcad#3323; reference/drawing-annotations.md, "Lines and arcs that follow their
 //! snaps, and Hatch"): the geometry of it, without the document.
 //!
 //! A line's or an arc's points may refer to points of the model the view
@@ -32,6 +32,10 @@ pub(super) fn point_words(item: &SketchItem, i: usize) -> &'static str {
         (SketchItem::Line { .. }, 0) => "first end",
         (SketchItem::Line { .. }, _) => "second end",
         (SketchItem::Arc { .. }, 0) => "center",
+        // A circle's (mitcad#4685): its start and end are one point.
+        (SketchItem::Arc { start, end, .. }, _) if end - start >= TAU - 1e-9 => {
+            "point on the circle"
+        }
         (SketchItem::Arc { .. }, 1) => "start",
         (SketchItem::Arc { .. }, _) => "end",
         _ => "point",
@@ -80,6 +84,26 @@ pub(super) fn followed(item: &SketchItem, found: &[Option<P2>]) -> Result<Sketch
 pub(super) fn lost_message(item: &SketchItem, i: usize) -> String {
     format!(
         "the point its {} refers to is no longer in the view; it is drawn where it was placed",
+        point_words(item, i)
+    )
+}
+
+/// The message of a line's point whose reference leads back to the line
+/// itself (mitcad#6719), in words: a file's, drawn where it was placed.
+pub(super) fn loop_message(item: &SketchItem, i: usize) -> String {
+    format!(
+        "its {} refers back to itself, directly or through other lines; it is drawn where it was \
+         placed",
+        point_words(item, i)
+    )
+}
+
+/// Why a reference that leads back to its own item is not taken
+/// (mitcad#6719), in words.
+pub(super) fn loop_refused(item: &SketchItem, i: usize) -> String {
+    format!(
+        "its {} would refer back to itself, directly or through other lines: refer it to a point \
+         of the model",
         point_words(item, i)
     )
 }
@@ -196,6 +220,12 @@ pub(super) fn hatch_area(
         })
 }
 
+/// Whether `p` lies in the area [`hatch_area`] found, not in a hole of it
+/// (even-odd, as it is hatched).
+pub(super) fn in_area(loops: &[Vec<P2>], p: P2) -> bool {
+    loops.iter().filter(|l| polygon_contains(l, p)).count() % 2 == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +253,7 @@ mod tests {
             to,
             pen: SketchPen::default(),
             refs: Vec::new(),
+            rectangle: None,
         }
     }
 
@@ -249,6 +280,9 @@ mod tests {
         let mut areas = None;
         let loops = hatch_area(&curves, &mut areas, [5.0, 5.0]).expect("the square");
         assert_eq!(loops.len(), 2, "the square and its hole");
+        assert!(in_area(&loops, [35.0, 35.0]));
+        assert!(!in_area(&loops, [20.0, 20.0]), "in the hole");
+        assert!(!in_area(&loops, [50.0, 5.0]), "outside");
         // Inside the hole: the hole's own area.
         let inner = hatch_area(&curves, &mut areas, [20.0, 20.0]).expect("the hole");
         assert_eq!(inner.len(), 1);

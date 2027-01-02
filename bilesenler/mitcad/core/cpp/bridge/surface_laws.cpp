@@ -39,7 +39,7 @@ std::optional<double> value_of(const rust::Vec<double>& values) {
 } // namespace
 
 std::shared_ptr<geometry::Shape> variable_offset(rust::Str feature, const geometry::Shape& body, rust::Str face,
-                                                 const OffsetData& distances) {
+                                                 const VariableOffsetData& distances) {
   geometry::OffsetDistances over;
   if (!distances.corners.empty()) {
     if (distances.corners.size() != 4) {

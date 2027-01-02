@@ -187,14 +187,19 @@ configure() {
 build() {
   toolchain_env
   cmake --build --preset "$preset"
+  # The build signs the bundle ad hoc after linking; every helper in it has
+  # to be signed too (mitcad#6949, cmake/MacLinkerSignature.cmake).
+  echo "== Verifying the build bundle's signature"
+  codesign --verify --deep --strict --verbose=2 "$build_dir/app/mitcad.app"
 }
 
 tests() {
   toolchain_env
   # The smoke tests of the Intel build: the unit tests (the updates' platform
-  # among them), the CPU render worker and its CPU denoising.
+  # among them; app.unit in its parts app.unit-1 … app.unit-N), the CPU
+  # render worker and its CPU denoising.
   ctest --preset "$preset" --output-on-failure \
-    -R '^(app\.unit|app\.render_worker|app\.render_denoiser_cpu|app\.render_texture_maps)$'
+    -R '^(app\.unit-[0-9]+|app\.render_worker|app\.render_denoiser_cpu|app\.render_texture_maps)$'
 }
 
 ui_tests() {

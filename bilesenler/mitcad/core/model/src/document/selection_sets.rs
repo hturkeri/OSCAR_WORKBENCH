@@ -15,7 +15,9 @@
 //! members along in the undo step that moves it (mitcad#2219): a feature or
 //! body moved into another component ([`DocState::follow_set_members`]), an
 //! occurrence reparented ([`DocState::follow_set_paths`]), the references
-//! Save Component as Design with Replace renames (`DocState::follow`).
+//! Save Component as Design with Replace renames (`DocState::follow`). A
+//! body Convert to Features replaces gives its places to the new body
+//! ([`DocState::replace_set_body`], mitcad#6308).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -214,10 +216,50 @@ fn transfer_path(
     Some(to.clone())
 }
 
+/// A transfer feature's bodies and link, and whether it works.
+type TransferMove<'a> = (&'a [BodyUid], &'a OccurrenceLink, bool);
+
+/// The path that places `body` in its component `owner` now, when `path`
+/// places it in another it was in: back through the `former` transfers and
+/// forward through the `current` ones that work.
+fn transferred_path(
+    assembly: &Assembly,
+    body: BodyUid,
+    path: &OccurrencePath,
+    owner: Option<ComponentUid>,
+    former: &[TransferMove<'_>],
+    current: &[TransferMove<'_>],
+) -> Option<OccurrencePath> {
+    let owner = owner?;
+    let placed_in = |path: &OccurrencePath| {
+        crate::joints::path_component(assembly, ComponentUid::ROOT, &path.0).ok()
+    };
+    if placed_in(path) == Some(owner) {
+        return None;
+    }
+    let mut path = path.clone();
+    for &(bodies, link, _) in former.iter().rev().chain(current.iter().rev()) {
+        if bodies.contains(&body)
+            && let Some(source) = transfer_path(assembly, &path, &link.target, &link.source)
+        {
+            path = source;
+        }
+    }
+    for &(bodies, link, worked) in current {
+        if worked
+            && bodies.contains(&body)
+            && let Some(target) = transfer_path(assembly, &path, &link.source, &link.target)
+        {
+            path = target;
+        }
+    }
+    (placed_in(&path) == Some(owner)).then_some(path)
+}
+
 fn transfer_moves<'a, S>(
     features: &'a [Arc<FeatureEntry>],
     result: &'a Recomputed<S>,
-) -> impl DoubleEndedIterator<Item = (&'a [BodyUid], &'a OccurrenceLink, bool)> {
+) -> impl DoubleEndedIterator<Item = TransferMove<'a>> {
     features
         .iter()
         .zip(&result.results)
@@ -261,7 +303,8 @@ impl DocState {
     /// path it gives. Move Features into a Component, Move History into
     /// Component and Move to Component call it; a member that
     /// becomes one the set has already goes.
-    pub(crate) fn follow_set_members(
+    #[doc(hidden)]
+    pub fn follow_set_members(
         &mut self,
         features: &BTreeSet<FeatureUid>,
         bodies: &[BodyUid],
@@ -331,7 +374,7 @@ impl DocState {
         previous: Option<(&Self, &Recomputed<S>)>,
         result: &Recomputed<S>,
     ) {
-        if self.selection_sets.is_empty() {
+        if self.selection_sets.is_empty() && self.accepted_overlaps.is_empty() {
             return;
         }
         let former: Vec<_> = previous
@@ -353,40 +396,45 @@ impl DocState {
                 else {
                     continue;
                 };
-                let Some(owner) = result.owners.get(body).copied() else {
-                    continue;
-                };
-                let placed_in = |path: &OccurrencePath| {
-                    crate::joints::path_component(&self.assembly, ComponentUid::ROOT, &path.0).ok()
-                };
-                if placed_in(occurrence) == Some(owner) {
-                    continue;
-                }
-                let mut path = occurrence.clone();
-                for &(bodies, link, _) in former.iter().rev().chain(current.iter().rev()) {
-                    if bodies.contains(body)
-                        && let Some(source) =
-                            transfer_path(&self.assembly, &path, &link.target, &link.source)
-                    {
-                        path = source;
-                    }
-                }
-                for &(bodies, link, worked) in &current {
-                    if worked
-                        && bodies.contains(body)
-                        && let Some(target) =
-                            transfer_path(&self.assembly, &path, &link.source, &link.target)
-                    {
-                        path = target;
-                    }
-                }
-                if placed_in(&path) == Some(owner) {
+                let owner = result.owners.get(body).copied();
+                if let Some(path) =
+                    transferred_path(&self.assembly, *body, occurrence, owner, &former, &current)
+                {
                     *occurrence = path;
                 }
             }
             set.members = distinct(std::mem::take(&mut set.members));
         }
         self.selection_sets = sets;
+        // The bodies of accepted overlaps (mitcad#7242); where the overlap
+        // is on them does not change ([`Document::overlap_base`]).
+        let mut overlaps = std::mem::take(&mut self.accepted_overlaps);
+        for side in overlaps.iter_mut().flat_map(|o| &mut o.bodies) {
+            let owner = result.owners.get(&side.body).copied();
+            if let Some(path) = &side.occurrence
+                && let Some(path) =
+                    transferred_path(&self.assembly, side.body, path, owner, &former, &current)
+            {
+                side.occurrence = Some(path);
+            }
+        }
+        self.accepted_overlaps = overlaps;
+    }
+
+    /// The members that are the body `old` are `new`, which took its place
+    /// in its component (Convert to Features, mitcad#6308): at the same
+    /// placements and the same places in their sets.
+    #[doc(hidden)]
+    pub fn replace_set_body(&mut self, old: BodyUid, new: BodyUid) {
+        for set in &mut self.selection_sets {
+            for member in &mut set.members {
+                if let SetMember::Body { body, .. } = member
+                    && *body == old
+                {
+                    *body = new;
+                }
+            }
+        }
     }
 
     /// The selection sets lose the members whose items are gone (mitcad#2192):
@@ -400,6 +448,24 @@ impl DocState {
             set.members.retain(|m| self.member_kept(m));
         }
         self.selection_sets = sets;
+    }
+
+    /// The members that are the feature `old` are `new`, which stands for it
+    /// in its component (Convert to Features, mitcad#6311): at the same
+    /// placements and the same places in their sets.
+    #[doc(hidden)]
+    pub fn replace_set_feature(&mut self, old: FeatureUid, new: FeatureUid) {
+        for member in self
+            .selection_sets
+            .iter_mut()
+            .flat_map(|set| &mut set.members)
+        {
+            if let SetMember::Feature { feature, .. } = member
+                && *feature == old
+            {
+                *feature = new;
+            }
+        }
     }
 }
 

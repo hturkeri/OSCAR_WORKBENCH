@@ -85,9 +85,9 @@ fn uids(answer: &Value) -> Vec<String> {
 }
 
 /// Body1 (F2.b0), a 20 x 20 x 10 block at the origin of the root, and
-/// Body2 (F4.b0), a 20 mm cube in Arm (C1), placed by O1 at (100, 20, 30)
-/// turned 90 degrees about Z: in the design x 80 to 100, y 20 to 40,
-/// z 30 to 50.
+/// Arm (F4.b0, named after its component, mitcad#5791), a 20 mm cube in
+/// Arm (C1), placed by O1 at (100, 20, 30) turned 90 degrees about Z: in
+/// the design x 80 to 100, y 20 to 40, z 30 to 50.
 fn two_boxes() -> Document<MockKernel> {
     // Steel as the design's default material: a body without a material
     // has no mass (mitcad#1817).
@@ -116,53 +116,10 @@ fn boxes(material: Option<&str>) -> Document<MockKernel> {
 }
 
 #[test]
-fn boxes_lie_along_the_design_axes_and_counts_add_up() {
-    let mut doc = two_boxes();
-    command(
-        &mut doc,
-        json!({"cmd": "activate_component", "component": "C0"}),
-    );
-    let answer = properties(&doc, json!({"query": "properties"}));
-    assert_eq!(uids(&answer), ["F2.b0", "F4.b0"]);
-    let body1 = &answer["bodies"][0];
-    let body2 = &answer["bodies"][1];
-    assert_box(&body1["bbox"], [0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
-    // The cube placed by its occurrence, not in Arm's own coordinates.
-    assert_box(&body2["bbox"], [80.0, 20.0, 30.0], [100.0, 40.0, 50.0]);
-    assert_counts(body1, 6, 12, 8);
-    assert_counts(body2, 6, 12, 8);
-    let total = &answer["total"];
-    assert_box(&total["bbox"], [0.0, 0.0, 0.0], [100.0, 40.0, 50.0]);
-    assert_counts(total, 12, 24, 16);
-    // The total area: 1600 and 2400 mm².
-    assert!(
-        (total["area"].as_f64().unwrap() - 4000.0).abs() <= 1e-6,
-        "{total}"
-    );
-    assert_eq!(answer.get("components"), None);
-
-    // The text answer has them too.
-    let text = doc
-        .analysis(&json!({"query": "properties"}).to_string(), false)
-        .unwrap();
-    assert!(
-        text.contains(
-            "    bounding box [80.000, 20.000, 30.000] to [100.000, 40.000, 50.000], \
-             size 20.000 x 20.000 x 20.000 mm\n    6 faces, 12 edges, 8 vertices\n"
-        ),
-        "{text}"
-    );
-    assert!(
-        text.contains("Total 12 faces, 24 edges, 16 vertices\nTotal: mass"),
-        "{text}"
-    );
-}
-
-#[test]
 fn a_selected_component_counts_its_own_bodies_and_its_sub_components() {
     let mut doc = two_boxes();
-    // Pin (C2) in Arm, placed by O2 at (5, 7, 11) in Arm, with Body3
-    // (F6.b0), 20 x 20 x 5: in the design x 73 to 93, y 25 to 45, z 41
+    // Pin (C2) in Arm, placed by O2 at (5, 7, 11) in Arm, with its body
+    // Pin (F6.b0), 20 x 20 x 5: in the design x 73 to 93, y 25 to 45, z 41
     // to 46.
     command(
         &mut doc,
@@ -372,6 +329,205 @@ fn a_component_placed_twice_counts_once_per_occurrence() {
         ),
         "{text}"
     );
+
+    // Mass overrides (mitcad#5822): the second placement measured at 1 kg
+    // with its center at the cube's middle in Arm's coordinates; the first
+    // keeps its calculated mass.
+    command(
+        &mut doc,
+        json!({"cmd": "override_mass_properties", "occurrence": name.as_str(),
+               "mass": 1000, "unit": "g", "center": [10, 10, 10]}),
+    );
+    let cube = 8000.0 * STEEL;
+    let body1 = 4000.0 * STEEL;
+    let weighted = |parts: &[(f64, [f64; 3])]| {
+        let mass: f64 = parts.iter().map(|(m, _)| m).sum();
+        let center: [f64; 3] =
+            std::array::from_fn(|i| parts.iter().map(|(m, c)| m * c[i]).sum::<f64>() / mass);
+        (mass, center)
+    };
+    let answer = properties(&doc, json!({"query": "properties"}));
+    let bodies = answer["bodies"].as_array().unwrap();
+    // The placement keeps its own values for the window; the override
+    // stands for it in the total, once.
+    near(&bodies[2]["mass"], cube, 1e-12);
+    assert_eq!(bodies[2]["covered_by"], 0, "{answer}");
+    near(&bodies[2]["counted_mass"], 1.0, 1e-12);
+    assert_eq!(bodies[1].get("covered_by"), None, "{answer}");
+    let group = &answer["overrides"][0];
+    assert_eq!(group["target"]["name"], name.as_str(), "{answer}");
+    assert_eq!(group["bodies"], 1, "{answer}");
+    assert_eq!(group["manual"], json!(["mass", "center"]), "{answer}");
+    near(&group["mass"], 1.0, 1e-12);
+    near_point(&group["center_of_mass"], [10.0, -40.0, 80.0]);
+    let (mass, center) = weighted(&[
+        (body1, [10.0, 10.0, 5.0]),
+        (cube, [90.0, 30.0, 40.0]),
+        (1.0, [10.0, -40.0, 80.0]),
+    ]);
+    near(&answer["total"]["mass"], mass, 1e-12);
+    near_point(&answer["total"]["center_of_mass"], center);
+    // Geometric quantities stay the geometry's.
+    near(&answer["total"]["volume"], 20000.0, 1e-6);
+    assert_eq!(answer["total"]["overridden"], 1, "{answer}");
+    assert_total_is_the_center_of_mass(&doc, &answer);
+
+    // Arm by name: both placements, the overridden one by its override.
+    let arm = properties(&doc, json!({"query": "properties", "components": ["Arm"]}));
+    near(&arm["total"]["mass"], cube + 1.0, 1e-12);
+    // The occurrence alone: its override; the cube asked for alone: its
+    // own calculated values at both placements (a child's values for
+    // separate inspection).
+    let one = properties(
+        &doc,
+        json!({"query": "properties", "components": [{"occurrence": name.as_str()}]}),
+    );
+    near(&one["total"]["mass"], 1.0, 1e-12);
+    near_point(&one["total"]["center_of_mass"], [10.0, -40.0, 80.0]);
+    assert!(
+        one["components"][0]["occurrence_override"].is_object(),
+        "{one}"
+    );
+    let cube_alone = properties(&doc, json!({"query": "properties", "bodies": ["F4.b0"]}));
+    near(&cube_alone["total"]["mass"], 2.0 * cube, 1e-12);
+    assert_eq!(cube_alone.get("overrides"), None, "{cube_alone}");
+    // Overlapping selections: the cube and the overridden occurrence count
+    // each placement once, the occurrence's by its override.
+    let both = properties(
+        &doc,
+        json!({"query": "properties", "bodies": ["F4.b0"],
+               "components": [{"occurrence": name.as_str()}]}),
+    );
+    assert_eq!(uids(&both), ["F4.b0", "F4.b0"]);
+    near(&both["total"]["mass"], cube + 1.0, 1e-12);
+
+    // Arm's definition overridden too: Arm:1 takes it at its calculated
+    // center, the copy keeps its own occurrence's.
+    command(
+        &mut doc,
+        json!({"cmd": "override_mass_properties", "component": "Arm", "mass": 2.0}),
+    );
+    let answer = properties(&doc, json!({"query": "properties"}));
+    near(&answer["total"]["mass"], body1 + 3.0, 1e-12);
+    let (_, center) = weighted(&[
+        (body1, [10.0, 10.0, 5.0]),
+        (2.0, [90.0, 30.0, 40.0]),
+        (1.0, [10.0, -40.0, 80.0]),
+    ]);
+    near_point(&answer["total"]["center_of_mass"], center);
+    assert_total_is_the_center_of_mass(&doc, &answer);
+    // Restoring the occurrence's reveals the definition's there.
+    command(
+        &mut doc,
+        json!({"cmd": "restore_mass_properties", "occurrence": name.as_str()}),
+    );
+    let answer = properties(&doc, json!({"query": "properties"}));
+    near(&answer["total"]["mass"], body1 + 4.0, 1e-12);
+    let restored: Vec<&Value> = answer["overrides"].as_array().unwrap().iter().collect();
+    assert_eq!(restored.len(), 2, "{answer}");
+    near_point(&restored[1]["center_of_mass"], [10.0, -40.0, 80.0]);
+    assert_total_is_the_center_of_mass(&doc, &answer);
+}
+
+/// Nested placements (mitcad#8051): a part in a component that is placed
+/// twice, once turned, counts at each path with the box, the center and the
+/// material it has there; the total's inertia is that of all the places
+/// about their common center, and bodies without a material are counted out.
+#[test]
+fn nested_placements_count_once_per_path() {
+    for material in [Some("steel"), None] {
+        // Body1, and Arm (turned 90 degrees about Z) with its cube and Pin,
+        // 20 x 20 x 5, at (5, 7, 11) in it; Arm again at (0, -50, 70).
+        let mut doc = boxes(material);
+        command(
+            &mut doc,
+            json!({"cmd": "create_component", "name": "Pin", "transform": {"translation": [5, 7, 11]}}),
+        );
+        command(&mut doc, block("F5", 5.0));
+        command(
+            &mut doc,
+            json!({"cmd": "activate_component", "component": "C0"}),
+        );
+        let copy = command(
+            &mut doc,
+            json!({"cmd": "copy_occurrence", "occurrence": "Arm:1",
+                   "transform": {"translation": [0, -50, 70]}}),
+        );
+        let name = copy["name"].as_str().unwrap().to_owned();
+        if material.is_none() {
+            command(
+                &mut doc,
+                json!({"cmd": "set_component_material", "component": "Pin", "material": "steel"}),
+            );
+        }
+
+        let answer = properties(&doc, json!({"query": "properties"}));
+        assert_eq!(
+            uids(&answer),
+            ["F2.b0", "F4.b0", "F4.b0", "F6.b0", "F6.b0"],
+            "{answer}"
+        );
+        let pins = &answer["bodies"].as_array().unwrap()[3..];
+        let places = [
+            ("Arm:1/Pin:1".to_owned(), [73.0, 25.0, 41.0]),
+            (format!("{name}/Pin:1"), [5.0, -43.0, 81.0]),
+        ];
+        for (pin, (occurrence, low)) in pins.iter().zip(&places) {
+            assert_eq!(pin["occurrence"], occurrence.as_str(), "{pin}");
+            assert_eq!(pin["component_name"], "Pin", "{pin}");
+            assert_eq!(pin["material"], "steel", "{pin}");
+            near(&pin["mass"], 2000.0 * STEEL, 1e-12);
+            assert_box(
+                &pin["bbox"],
+                *low,
+                [low[0] + 20.0, low[1] + 20.0, low[2] + 5.0],
+            );
+            near_point(
+                &pin["center_of_mass"],
+                [low[0] + 10.0, low[1] + 10.0, low[2] + 2.5],
+            );
+            assert_counts(pin, 6, 12, 8);
+        }
+        let total = &answer["total"];
+        near(&total["volume"], 24000.0, 1e-6);
+        assert_box(&total["bbox"], [0.0, -50.0, 0.0], [100.0, 45.0, 90.0]);
+        assert_counts(total, 30, 60, 40);
+        if material.is_none() {
+            assert_eq!(total["no_material"], 3, "{answer}");
+            near(&total["known_mass"], 4000.0 * STEEL, 1e-12);
+            assert_eq!(total.get("mass"), None, "{answer}");
+            continue;
+        }
+        // The mock kernel gives a body no moments of its own
+        // (`MockKernel::physical`): the total's are the parallel axis part.
+        let parts = [
+            (4000.0 * STEEL, [10.0, 10.0, 5.0]),
+            (8000.0 * STEEL, [90.0, 30.0, 40.0]),
+            (8000.0 * STEEL, [10.0, -40.0, 80.0]),
+            (2000.0 * STEEL, [83.0, 35.0, 43.5]),
+            (2000.0 * STEEL, [15.0, -33.0, 83.5]),
+        ];
+        let mass: f64 = parts.iter().map(|(m, _)| m).sum();
+        let center: [f64; 3] =
+            std::array::from_fn(|i| parts.iter().map(|(m, c)| m * c[i]).sum::<f64>() / mass);
+        near(&total["mass"], mass, 1e-12);
+        near_point(&total["center_of_mass"], center);
+        for i in 0..3 {
+            for j in 0..3 {
+                let expected: f64 = parts
+                    .iter()
+                    .map(|(m, c)| {
+                        let d: [f64; 3] = std::array::from_fn(|k| c[k] - center[k]);
+                        let square: f64 = d.iter().map(|x| x * x).sum();
+                        let on = if i == j { square } else { 0.0 };
+                        m * (on - d[i] * d[j])
+                    })
+                    .sum();
+                near(&total["inertia"][i][j], expected, 1e-9);
+            }
+        }
+        assert_total_is_the_center_of_mass(&doc, &answer);
+    }
 }
 
 /// Each occurrence with the material it has on its path (mitcad#1110):

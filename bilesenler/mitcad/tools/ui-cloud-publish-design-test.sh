@@ -3,18 +3,17 @@
 # check-all sources: app/cloud app/projects/ProjectsPanel.cpp core/cloud core/ffi/src/cloud.rs tools/cli
 # check-all sources: app/files/StartAddCard.cpp app/files/StartPage.cpp app/MainWindowStart.cpp
 # check-all sources: app/files/PublicationFiles.cpp tools/ui-scripts/cloud-publish-design-check.py
+# check-all sources: app/files/StartProjectCard.cpp tools/ui-scripts/cloud-publish-library-part.json
 # check-all sources: tools/ui-scripts/cloud-publish-design.mitcad-ui tools/ui-scripts/panel-message-top.json
 # Publish Design to MitCad Cloud… (mitcad#2470, mitcad#2480, mitcad#2487)
 # against the stand-in for the service that mitcad-cli serves (cloud
 # test-server, its groups scenario for the gallery's categories), on
-# Xvfb, by the shared steps tools/ui-scripts/cloud-publish-design.mitcad-ui
-# (the Windows counterpart is tools/ui-windows-cloud-publish-design-test.ps1,
-# the macOS one tools/ui-macos-cloud-publish-design-test.sh): a project with
-# two designs and a note; the design Bench published as a project of its own
-# through the Start page's add card, with tags, and published in the
+# Xvfb, by the shared steps tools/ui-scripts/cloud-publish-design.mitcad-ui: a
+# project with two designs and a note; the design Bench published as a project
+# of its own through the Start page's add card, with tags, and published in the
 # gallery at once; the stand-in received one project, Bench, with the one
-# design and the tags, and its publication with the card's words, a
-# picture and a 3D view; the local project is unchanged.
+# design and the tags, and its publication with the card's words, a picture and
+# a 3D view; the local project is unchanged.
 #
 # git's configuration and HOME are the test's own; the project is outside
 # the checkout (a folder inside a git repository is a project "inside" it,
@@ -34,7 +33,7 @@ stop_server() {
 }
 trap 'stop_server; ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
-mkdir -p "$HOME" "$work/shots"
+mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL=$work/gitconfig
 export GIT_CONFIG_NOSYSTEM=1
 unset EMAIL GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_DIR GIT_WORK_TREE MITCAD_GIT
@@ -59,9 +58,30 @@ for folder, dirs, files in os.walk(root):
 PY
 }
 
+# Bench's component Dowel pin as a copy from one of MitCad's own libraries
+# (mitcad#6936): neither the publish card nor the project card says anything
+# about its license.
+mark_library_part() {
+  python3 -I - "$1" << 'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding='utf-8') as file:
+    design = json.load(file)
+pins = [c for c in design['components'] if c.get('name') == 'Dowel pin']
+assert len(pins) == 1, 'the design has no Dowel pin'
+pins[0]['library'] = {
+    'library': 'precision-pins', 'url': 'https://cloud.example.invalid/libraries/precision-pins',
+    'rev': 'a' * 40, 'label': 'v1.0.0', 'component': 'dowel-pin', 'path': 'pins/dowel-pin.mitcad',
+    'license': 'LicenseRef-MitCad-Part-Library-1.0', 'designation': 'ISO 2338 M10x20'}
+with open(path, 'w', encoding='utf-8') as file:
+    json.dump(design, file, ensure_ascii=False, indent=1)
+PY
+}
+
 echo "--- The project Garden: two designs and a note"
 mkdir -p "$work/Garden/parts"
-"$CLI" run "$here/ui-scripts/panel-message-top.json" --save "$work/Garden/parts/Bench.mitcad" > "$work/setup.log" 2>&1 &&
+"$CLI" run "$here/ui-scripts/cloud-publish-library-part.json" --save "$work/Garden/parts/Bench.mitcad" > "$work/setup.log" 2>&1 &&
+  mark_library_part "$work/Garden/parts/Bench.mitcad" >> "$work/setup.log" 2>&1 &&
   "$CLI" run "$here/ui-scripts/panel-message-top.json" --save "$work/Garden/table.mitcad" >> "$work/setup.log" 2>&1 &&
   printf 'a note\n' > "$work/Garden/notes.txt" &&
   "$CLI" project create "$work/Garden" --author "Ada Tester <ada@example.invalid>" >> "$work/setup.log" 2>&1 || {
@@ -87,8 +107,7 @@ export MITCAD_CLOUD_SERVICE=$SERVICE
 export MITCAD_TEST_CLOUD_ENABLED=1
 export MITCAD_TEST_KEYCHAIN=off
 export MITCAD_TEST_CLOUD_BROWSER="curl -s -L -o /dev/null"
-export MITCAD_CLOUD_SHOTS=$work/shots
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/cloud-publish-design.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/Garden/parts/Bench.mitcad"

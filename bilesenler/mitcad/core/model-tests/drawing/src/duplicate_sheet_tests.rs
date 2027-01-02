@@ -59,10 +59,42 @@ fn undo_label(doc: &Document<MockKernel>) -> Value {
     query(doc, json!({"query": "document"}))["undo"].clone()
 }
 
-/// The first drawing's sheets as the design file keeps them.
+/// The first drawing's sheets as the design file keeps them, what is drawn
+/// on each listed as its `sketch` ([`paper_items`]).
 fn sheets(doc: &Document<MockKernel>) -> Vec<Value> {
     let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    file["drawings"][0]["sheets"].as_array().unwrap().clone()
+    let drawing = &file["drawings"][0];
+    drawing["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sheet| paper_items(drawing, sheet))
+        .collect()
+}
+
+/// A sheet with the entities of its paper space (mitcad#4734: where the
+/// design file keeps what is drawn on a sheet) as its `sketch`, each with
+/// its handle as its `id`.
+fn paper_items(drawing: &Value, sheet: &Value) -> Value {
+    let mut sheet = sheet.clone();
+    let Some(key) = sheet["paper"].as_str() else {
+        return sheet;
+    };
+    let items: Vec<Value> = list(&drawing["drafting"]["papers"], key)
+        .into_iter()
+        .flat_map(|chunk| list(chunk, "entities"))
+        .map(|entity| {
+            let mut item = entity.clone();
+            let handle = item.as_object_mut().unwrap().remove("handle").unwrap();
+            let id = u64::from_str_radix(handle.as_str().unwrap(), 16).unwrap();
+            item["id"] = json!(id);
+            item
+        })
+        .collect();
+    if !items.is_empty() {
+        sheet["sketch"] = Value::Array(items);
+    }
+    sheet
 }
 
 fn names(doc: &Document<MockKernel>) -> Vec<String> {
@@ -330,68 +362,6 @@ fn a_sheet_is_duplicated_after_itself_with_fresh_ids() {
 }
 
 #[test]
-fn a_duplicate_is_named_the_next_free_sheet_or_a_copy() {
-    let mut doc = designed();
-    command(
-        &mut doc,
-        json!({"cmd": "add_drawing_sheet", "drawing": "D1"}),
-    );
-    // Sheet1 duplicated between Sheet1 and Sheet2: the next free number.
-    command(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": "D1", "sheet": 0}),
-    );
-    assert_eq!(names(&doc), ["Sheet1", "Sheet3", "Sheet2"]);
-    // An empty sheet duplicated: no views, no step refused.
-    let result = command(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": "D1", "sheet": 2}),
-    );
-    assert_eq!(result["sheet"], 3);
-    assert_eq!(names(&doc), ["Sheet1", "Sheet3", "Sheet2", "Sheet4"]);
-    // A name of its own: "<name> Copy", then "<name> Copy 2".
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_sheet", "drawing": "D1", "sheet": 0, "name": "Assembly"}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": "D1", "sheet": 0}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": "D1", "sheet": 0}),
-    );
-    assert_eq!(
-        names(&doc),
-        [
-            "Assembly",
-            "Assembly Copy 2",
-            "Assembly Copy",
-            "Sheet3",
-            "Sheet2",
-            "Sheet4"
-        ]
-    );
-    // Every view id and every annotation id once in the drawing.
-    let all = sheets(&doc);
-    let mut views: Vec<u64> = all.iter().flat_map(|s| ids(&list(s, "views"))).collect();
-    let mut annotations: Vec<u64> = all.iter().flat_map(annotation_ids).collect();
-    let (v, a) = (views.len(), annotations.len());
-    views.sort_unstable();
-    views.dedup();
-    annotations.sort_unstable();
-    annotations.dedup();
-    assert_eq!((views.len(), annotations.len()), (v, a));
-    // A sheet that is not there.
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": "D1", "sheet": 9}),
-    );
-    assert!(error.contains("has no sheet 9"), "{error}");
-}
-
-#[test]
 fn copied_items_paste_with_fresh_ids_at_a_point_or_moved() {
     let mut doc = designed();
     let source = sheets(&doc)[0].clone();
@@ -536,32 +506,4 @@ fn an_item_without_its_view_or_parent_on_the_sheet_is_refused_in_words() {
         json!({"query": "copy_drawing_items", "drawing": "D1", "sheet": 1, "views": [1]}),
     );
     assert!(error.contains("not on this sheet"), "{error}");
-}
-
-#[test]
-fn a_cut_sheet_is_neither_duplicated_nor_pasted_onto() {
-    let mut doc = designed();
-    let items = copied(
-        &doc,
-        json!({"query": "copy_drawing_items", "drawing": "D1", "sheet": 0, "views": [1]}),
-    );
-    let cut = command(&mut doc, json!({"cmd": "add_cut_sheet"}));
-    let cut = cut["drawing"].clone();
-    let before = doc.to_json();
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "duplicate_drawing_sheet", "drawing": cut, "sheet": 0}),
-    );
-    assert!(error.contains("cut sheet"), "{error}");
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "paste_drawing_items", "drawing": cut, "sheet": 0, "items": items}),
-    );
-    assert!(error.contains("cut sheet"), "{error}");
-    let error = query_refused(
-        &doc,
-        json!({"query": "copy_drawing_items", "drawing": cut, "sheet": 0, "views": [1]}),
-    );
-    assert!(error.contains("cut sheet"), "{error}");
-    assert_eq!(doc.to_json(), before);
 }

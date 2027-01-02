@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Result.hxx>
 #include <BRepCheck_Status.hxx>
@@ -32,6 +33,7 @@
 #include <Geom_TrimmedCurve.hxx>
 #include <NCollection_DataMap.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <NCollection_Map.hxx>
 #include <Precision.hxx>
@@ -48,10 +50,13 @@
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 
+#include "carried_past.hpp"
 #include "face_select.hpp"
 #include "history.hpp"
+#include "mitcad/geometry/cancel.hpp"
 #include "mitcad/geometry/naming.hpp"
 #include "replace.hpp"
+#include "shell_cavity.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry {
@@ -79,14 +84,103 @@ occ::handle<Geom_Surface> global_surface(const TopoDS_Face& face) {
   return occ::down_cast<Geom_Surface>(surface->Transformed(location.Transformation()));
 }
 
-// An edge's curve in global coordinates, with its range.
+// An edge's curve in global coordinates, with its range. Without the bounds
+// a stored curve may have (mitcad#6194): an edge OCCT's face merge made of
+// several (ShapeUpgrade_UnifySameDomain) holds a line that ends where the
+// edge ended, and a vertex that moves along the edge past its old end was
+// then not on it ("a vertex of a moved face leaves its edge"). The
+// parameters are the same.
 occ::handle<Geom_Curve> global_curve(const TopoDS_Edge& edge, double& first, double& last) {
   TopLoc_Location location;
   occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, location, first, last);
+  if (const auto trimmed = occ::down_cast<Geom_TrimmedCurve>(curve)) {
+    curve = trimmed->BasisCurve();
+  }
   if (curve.IsNull() || location.IsIdentity()) {
     return curve;
   }
   return occ::down_cast<Geom_Curve>(curve->Transformed(location.Transformation()));
+}
+
+// Gives the edges of a rebuilt body that now reach past the ends of their
+// bounded curves (global_curve) the curves without bounds: an operation that
+// reads such a curve as it is stored finds the whole edge on it. Only edges
+// the rebuild made anew have another range, so none shared with its input
+// changes.
+void free_grown_edges(const TopoDS_Shape& result) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+  TopExp::MapShapes(result, TopAbs_EDGE, edges);
+  const BRep_Builder builder;
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const TopoDS_Edge edge = TopoDS::Edge(edges(i));
+    TopLoc_Location location;
+    double first = 0.0, last = 0.0;
+    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(edge, location, first, last);
+    const auto trimmed = occ::down_cast<Geom_TrimmedCurve>(curve);
+    if (trimmed.IsNull() || (first >= trimmed->FirstParameter() - Precision::PConfusion() &&
+                             last <= trimmed->LastParameter() + Precision::PConfusion())) {
+      continue;
+    }
+    builder.UpdateEdge(edge, trimmed->BasisCurve(), location, BRep_Tool::Tolerance(edge));
+  }
+}
+
+// The refusal where the faces around the moved ones cannot follow them.
+constexpr const char* kCannotFollow = "the neighboring faces cannot follow the moved faces";
+
+// The refusal where nothing is left of the body.
+constexpr const char* kNoBody = "moving the faces leaves no body";
+
+// `work()`, a failure of the geometry kernel that gives no reason (a
+// Standard_Failure without a message) made one that says what failed: the
+// panel showed only "move faces:" (mitcad#2543 in the rebuild's modifier,
+// mitcad#7151 after it).
+template <class Work>
+auto with_reason(Work&& work) -> decltype(work()) {
+  try {
+    return work();
+  } catch (const Standard_OutOfMemory&) {
+    throw;
+  } catch (const Standard_Failure& failure) {
+    const char* said = failure.what();
+    if (said != nullptr && *said != '\0') {
+      throw;
+    }
+    throw Standard_Failure(kCannotFollow);
+  }
+}
+
+// Whether an edge of a rebuilt body runs backwards: a vertex that moved along
+// the edge's curve with the moved faces went past the edge's other end (a
+// block's top pushed past its bottom, mitcad#7151). No body has such an edge,
+// and OCCT cannot read it: BRepLib::SameParameter loads the edge's range into
+// a GeomAdaptor_Curve, which raises a Standard_ConstructionError without a
+// message where the range ends before it starts (by more than
+// Precision::Confusion(), the bound taken here).
+bool has_turned_edge(const TopoDS_Shape& result) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+  TopExp::MapShapes(result, TopAbs_EDGE, edges);
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    TopLoc_Location location;
+    double first = 0.0, last = 0.0;
+    const occ::handle<Geom_Curve> curve = BRep_Tool::Curve(TopoDS::Edge(edges(i)), location, first, last);
+    if (!curve.IsNull() && first > last + Precision::Confusion()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// What a moved edge or vertex could not follow, for the trace: the reason,
+// the point and the curve it is not on.
+void trace_off_curve(const char* reason, const gp_Pnt& p, const occ::handle<Geom_Curve>& curve, double first,
+                     double last) {
+  const auto text = [](const gp_Pnt& at) {
+    return "(" + std::to_string(at.X()) + ", " + std::to_string(at.Y()) + ", " + std::to_string(at.Z()) + ")";
+  };
+  detail::shell_trace(std::string("move faces: ") + reason + ": " + text(p) + " is not on the " +
+                      curve->DynamicType()->Name() + " from " + text(curve->Value(first)) + " to " +
+                      text(curve->Value(last)));
 }
 
 // The faces of an edge, each once.
@@ -170,6 +264,26 @@ std::optional<std::pair<gp_Pnt, double>> meet_nearer(const occ::handle<Geom_Curv
   return std::make_pair(*a, da);
 }
 
+// Whether the motion takes a face's surface onto itself: a plane slid along
+// itself, a cylinder along or round its axis.
+bool onto_itself(const TopoDS_Face& face, const gp_Trsf& motion) {
+  const BRepAdaptor_Surface surface(face, false);
+  switch (surface.GetType()) {
+  case GeomAbs_Plane: {
+    const gp_Pln plane = surface.Plane();
+    const gp_Pln moved = plane.Transformed(motion);
+    return plane.Axis().IsParallel(moved.Axis(), Precision::Angular()) &&
+           plane.Distance(moved.Location()) <= Precision::Confusion();
+  }
+  case GeomAbs_Cylinder: {
+    const gp_Ax1 axis = surface.Cylinder().Axis();
+    return axis.IsCoaxial(axis.Transformed(motion), Precision::Angular(), Precision::Confusion());
+  }
+  default:
+    return false;
+  }
+}
+
 class MovedFaces : public BRepTools_Modification {
 public:
   // An edge between a moved face and one that stays: its new curve (global)
@@ -183,6 +297,12 @@ public:
     // (else negative).
     gp_Pnt near[2];
     double fraction = -1.0;
+    // The old edge's own curve, moved with the moved face (Carried) or as it
+    // was (Stays), with its parameters; else the surfaces' new line.
+    enum class Way { Line, Carried, Stays } way = Way::Line;
+    // The motion takes the surfaces of both faces onto themselves: the edge
+    // is Carried or Stays as its vertices do.
+    bool with_vertices = false;
   };
 
   MovedFaces(const TopoDS_Shape& body, const ShapeSet& moved, const gp_Trsf& motion)
@@ -210,6 +330,33 @@ public:
       }
       double first = 0.0, last = 0.0;
       const occ::handle<Geom_Curve> old = global_curve(edge, first, last);
+      // (mitcad#6194) Where the motion takes the surface of the face that
+      // stays onto itself, the edge goes with the moved face as it is, and
+      // where it takes the moved face's onto itself, the edge stays: exactly
+      // the line where the surfaces meet, which is not looked for again.
+      // Surfaces that only touch there (a corner's rounding and the side it
+      // runs into, a side and the rounding that stays beside it) gave a line
+      // beside the edge or none, by the last digits of their numbers.
+      bool keptSlides = false, movedSlides = false;
+      for (const TopoDS_Face& face : faces) {
+        (m_moved.Contains(face) ? movedSlides : keptSlides) = slides(face);
+      }
+      if (keptSlides || movedSlides) {
+        Edge data;
+        data.way = keptSlides ? Edge::Way::Carried : Edge::Way::Stays;
+        data.with_vertices = keptSlides && movedSlides;
+        data.curve = occ::down_cast<Geom_Curve>(keptSlides ? old->Transformed(m_motion) : old->Copy());
+        data.first = first;
+        data.last = last;
+        const gp_Pnt middle = old->Value(0.5 * (first + last));
+        data.near[0] = middle.Transformed(m_motion);
+        data.near[1] = middle;
+        if (old->IsPeriodic()) {
+          data.fraction = (last - first) / old->Period();
+        }
+        m_between.Bind(edge, data);
+        continue;
+      }
       // The new edge lies near the old one's middle, with its direction
       // there, as moved with the moved faces or as it was. A moved face's
       // edges go with it: where the faces slide along the face that stays
@@ -227,7 +374,7 @@ public:
           {at.Transformed(m_motion), along.Transformed(m_motion)}, {at, along}};
       GeomAPI_IntSS intersection(surface(faces[0]), surface(faces[1]), kNear);
       if (!intersection.IsDone() || intersection.NbLines() == 0) {
-        throw std::runtime_error("a moved face no longer meets its neighbour");
+        throw std::runtime_error("a moved face no longer meets its neighbor");
       }
       occ::handle<Geom_Curve> best;
       double distance = std::numeric_limits<double>::infinity();
@@ -246,7 +393,7 @@ public:
         }
       }
       if (best.IsNull() || reference == nullptr) {
-        throw std::runtime_error("a moved face no longer meets its neighbour");
+        throw std::runtime_error("a moved face no longer meets its neighbor");
       }
       // (A trimmed line's parameters are its basis curve's.)
       gp_Pnt p;
@@ -280,12 +427,28 @@ public:
       Edge& data = m_between.ChangeFind(edge);
       TopoDS_Vertex v1, v2;
       TopExp::Vertices(edge, v1, v2);
+      // (An edge that kept its curve and whose vertices go with it keeps its
+      // range.)
+      const auto goes_along = [&](const TopoDS_Vertex& v) {
+        const gp_Pnt old = BRep_Tool::Pnt(v);
+        return point(v).Distance(data.way == Edge::Way::Carried ? old.Transformed(m_motion) : old) <= kRigid;
+      };
+      if (data.way != Edge::Way::Line && goes_along(v1) && goes_along(v2)) {
+        continue;
+      }
       double first = 0.0, last = 0.0;
-      global_curve(edge, first, last);
+      const occ::handle<Geom_Curve> old = global_curve(edge, first, last);
+      if (data.with_vertices && point(v1).Distance(BRep_Tool::Pnt(v1)) <= kRigid &&
+          point(v2).Distance(BRep_Tool::Pnt(v2)) <= kRigid) {
+        data.way = Edge::Way::Stays;
+        data.curve = occ::down_cast<Geom_Curve>(old->Copy());
+        continue;
+      }
       const double tolerance = std::max(10.0 * BRep_Tool::Tolerance(edge), 1.0e-4);
       const std::optional<double> w1 = parameter_on(data.curve, point(v1), tolerance);
       const std::optional<double> w2 = parameter_on(data.curve, point(v2), tolerance);
       if (!w1 || !w2) {
+        trace_off_curve("an edge does not reach its vertex", point(w1 ? v2 : v1), data.curve, first, last);
         throw std::runtime_error("an edge of a moved face does not reach its vertices");
       }
       data.first = *w1;
@@ -476,6 +639,7 @@ public:
     const std::optional<double> w =
         parameter_on(curve, *p, std::max(10.0 * BRep_Tool::Tolerance(E), 1.0e-4), old);
     if (!w) {
+      trace_off_curve("a vertex leaves its edge", *p, curve, first, last);
       throw std::runtime_error("a vertex of a moved face leaves its edge");
     }
     P = *w;
@@ -500,6 +664,17 @@ private:
     return kept == 0 ? Kind::Moved : (moved == 0 ? Kind::Kept : Kind::Between);
   }
 
+  // Whether the motion takes the face's surface onto itself (looked at once
+  // for each face).
+  bool slides(const TopoDS_Face& face) {
+    if (const bool* known = m_slides.Seek(face)) {
+      return *known;
+    }
+    const bool found = onto_itself(face, m_motion);
+    m_slides.Bind(face, found);
+    return found;
+  }
+
   // A face's surface (global), moved when the face moves.
   occ::handle<Geom_Surface> surface(const TopoDS_Face& face) const {
     const occ::handle<Geom_Surface> s = global_surface(face);
@@ -513,10 +688,12 @@ private:
   }
 
   // Where a vertex goes (none: it stays): with its faces where they all
-  // move; on an edge that stays, where it meets a moved face; on a moved
+  // move, or where the motion takes the surfaces of those that stay onto
+  // themselves; where it was where the motion takes the moved faces' surfaces
+  // onto themselves (mitcad#6194); on an edge that stays, where it meets a moved face; on a moved
   // edge, where it meets a face that stays; else where an edge between
   // meets another face of the vertex.
-  std::optional<gp_Pnt> new_point(const TopoDS_Vertex& vertex, const NCollection_List<TopoDS_Shape>& edges) const {
+  std::optional<gp_Pnt> new_point(const TopoDS_Vertex& vertex, const NCollection_List<TopoDS_Shape>& edges) {
     std::vector<TopoDS_Face> faces;
     for (const TopoDS_Shape& e : edges) {
       for (const TopoDS_Face& face : faces_of(m_edgeFaces, e)) {
@@ -541,6 +718,17 @@ private:
     }
     if (!aKept) {
       return old.Transformed(m_motion);
+    }
+    const auto all_slide = [&](bool moved) {
+      return std::all_of(faces.begin(), faces.end(), [&](const TopoDS_Face& face) {
+        return m_moved.Contains(face) != moved || slides(face);
+      });
+    };
+    if (all_slide(false)) {
+      return old.Transformed(m_motion);
+    }
+    if (all_slide(true)) {
+      return old;
     }
     const double reach = 1.0e3;
     const gp_Pnt carried = old.Transformed(m_motion);
@@ -600,6 +788,7 @@ private:
   gp_Trsf m_motion;
   Ancestors m_edgeFaces;
   Ancestors m_vertexEdges;
+  NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher> m_slides;
   NCollection_DataMap<TopoDS_Shape, Edge, TopTools_ShapeMapHasher> m_between;
   NCollection_DataMap<TopoDS_Shape, gp_Pnt, TopTools_ShapeMapHasher> m_points;
 };
@@ -653,6 +842,7 @@ bool still(const gp_Trsf& motion) {
 // the edges between them and the faces that stay rebuilt where the
 // surfaces meet, the vertices where those edges meet.
 ShapePtr rebuilt(const Shape& body, const std::vector<int>& chosen, const gp_Trsf& motion) {
+  throw_if_cancelled();
   // (The faces and edges that do not change are shared with the result,
   // whose tolerances SameParameter may widen: a copy of the input's own.)
   const ShapePtr copy = detail::working_copy(body);
@@ -661,25 +851,23 @@ ShapePtr rebuilt(const Shape& body, const std::vector<int>& chosen, const gp_Trs
     moved.Add(copy->face(f));
   }
   std::optional<BRepTools_Modifier> modifier;
-  try {
+  with_reason([&] {
     const occ::handle<MovedFaces> modification = new MovedFaces(copy->occt(), moved, motion);
     modifier.emplace(copy->occt(), modification);
-  } catch (const Standard_OutOfMemory&) {
-    throw;
-  } catch (const Standard_Failure& failure) {
-    // A failure of the geometry kernel that gives no reason (the panel
-    // said only "move faces:"; mitcad#2543) says what failed.
-    const char* said = failure.what();
-    if (said != nullptr && *said != '\0') {
-      throw;
-    }
-    throw Standard_Failure("the neighbouring faces cannot follow the moved faces");
-  }
+  });
   if (!modifier->IsDone()) {
-    throw std::runtime_error("the neighbouring faces cannot follow the moved faces");
+    throw std::runtime_error(kCannotFollow);
   }
   const TopoDS_Shape result = modifier->ModifiedShape(copy->occt());
+  if (has_turned_edge(result)) {
+    throw std::runtime_error("the neighboring faces cannot follow the moved faces: the moved faces would "
+                             "pass the far end of an edge beside them");
+  }
+  // (OCCT's modifier, SameParameter and checker ask nothing themselves.)
+  throw_if_cancelled();
+  free_grown_edges(result);
   BRepLib::SameParameter(result, kNear, true);
+  throw_if_cancelled();
   const BRepCheck_Analyzer analyzer(result, true, true);
   if (!analyzer.IsValid()) {
     // A face that stays whose new boundary crosses itself: the moved
@@ -692,26 +880,26 @@ ShapePtr rebuilt(const Shape& body, const std::vector<int>& chosen, const gp_Trs
       }
       const TopoDS_Shape now = modifier->ModifiedShape(face);
       if (!now.IsSame(face) && !BRepCheck_Analyzer(now, true, true).IsValid()) {
-        throw std::runtime_error("the neighbouring faces cannot follow the moved faces: the moved faces would "
+        throw std::runtime_error("the neighboring faces cannot follow the moved faces: the moved faces would "
                                  "reach past the edge of a face around them");
       }
     }
     // The edges the moved faces brought into a face that stays run past
     // its boundary (mitcad#2543: a boss slid over the edge of its plate).
     if (crosses_a_boundary(analyzer, result)) {
-      throw std::runtime_error("the moved faces would run past the boundary of a neighbouring face");
+      throw std::runtime_error("the moved faces would run past the boundary of a neighboring face");
     }
     try {
       detail::require_valid(result, "moving the faces");
     } catch (const std::exception& error) {
-      throw std::runtime_error(std::string("the neighbouring faces cannot follow the moved faces: ") +
+      throw std::runtime_error(std::string("the neighboring faces cannot follow the moved faces: ") +
                                error.what());
     }
   }
   GProp_GProps props;
   BRepGProp::VolumeProperties(result, props);
   if (!(props.Mass() > 0.0)) {
-    throw std::runtime_error("moving the faces leaves no body");
+    throw std::runtime_error(kNoBody);
   }
   std::vector<Shape::NamedFace> named;
   named.reserve(static_cast<std::size_t>(body.face_count()));
@@ -778,35 +966,12 @@ std::vector<int> feature_on(const Shape& body, const Ancestors& edgeFaces, const
 // feature would no longer meet the rest of the body.
 ShapePtr stretched_feature(const Shape& body, const std::vector<int>& chosen, const gp_Trsf& motion,
                            const std::string& feature) {
-  Ancestors edgeFaces;
-  TopExp::MapShapesAndAncestors(body.occt(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
   const auto contains = [](const std::vector<int>& list, int n) {
     return std::find(list.begin(), list.end(), n) != list.end();
   };
-  // The faces around the chosen ones: each may be the one the feature
-  // stands on.
-  std::vector<int> around;
-  for (const int f : chosen) {
-    for (TopExp_Explorer e(body.face(f), TopAbs_EDGE); e.More(); e.Next()) {
-      for (const TopoDS_Face& face : faces_of(edgeFaces, e.Current())) {
-        const int n = body.face_index(face);
-        if (n >= 0 && !contains(chosen, n) && !contains(around, n)) {
-          around.push_back(n);
-        }
-      }
-    }
-  }
-  std::vector<std::vector<int>> features;
-  for (const int support : around) {
-    const std::vector<int> faces = feature_on(body, edgeFaces, chosen, support);
-    if (!faces.empty() && std::find(features.begin(), features.end(), faces) == features.end()) {
-      features.push_back(faces);
-    }
-  }
-  std::stable_sort(features.begin(), features.end(),
-                   [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() < b.size(); });
   std::exception_ptr reason;
-  for (const std::vector<int>& faces : features) {
+  for (const std::vector<int>& faces : detail::features_moving_with(body, chosen)) {
+    throw_if_cancelled();
     detail::FeatureRegion region;
     try {
       region = detail::feature_region(body, faces);
@@ -881,8 +1046,20 @@ ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body,
     throw std::invalid_argument("the faces' motion moves nothing");
   }
   detail::require_surfaces(body.occt(), "move faces");
-  const std::vector<int> chosen = detail::resolve_faces(body, faces, "faces to move");
-  return detail::run("move faces", [&] {
+  return detail::move_faces_rigidly(feature, body, detail::resolve_faces(body, faces, "faces to move"), motion);
+}
+
+namespace detail {
+
+ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body, const std::vector<int>& chosen,
+                            const gp_Trsf& motion) {
+  if (!rigid(motion)) {
+    throw std::invalid_argument("the faces' motion must be rigid");
+  }
+  if (still(motion)) {
+    throw std::invalid_argument("the faces' motion moves nothing");
+  }
+  const auto moving = [&]() -> ShapePtr {
     // Planar faces translated along their normal (mitcad#2548): onto the
     // level of another planar face of the body where they end within
     // detail::kPlanarLevel of it (a typed distance rounded in its last
@@ -901,7 +1078,81 @@ ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body,
         }
       }
     }
-    const auto own = [&] { return rebuilt(body, chosen, exact); };
+    // A way's body where no face around the moved faces is carried past
+    // the edge where it runs smoothly into the next face (mitcad#5838,
+    // GitHub mitcad/Mitcad#1832: a block's end moved off the curved face
+    // the block stands on, past its tangent edge with the flat face beside
+    // it; the block's foot would follow the curved face's surface on, off
+    // the flat face). The next way is tried; where none builds the body,
+    // that is the reason said.
+    const auto unless_carried = [&](ShapePtr result) {
+      detail::require_not_carried_past(body, chosen, result->occt());
+      return result;
+    };
+    const auto own = [&] { return unless_carried(rebuilt(body, chosen, exact)); };
+    // Where the ways were refused as carried past a smooth edge (`carried`),
+    // the feature the faces end is trimmed by the body instead (mitcad#5843,
+    // detail::feature_trimmed_by_body: the block's sides continued down until
+    // they meet the curved face and the flat face beyond it); where that
+    // cannot be built either, the refusal stands. In the feature's column
+    // the faces move in one of three ways, each tried through the whole
+    // trim and its check: their rebuild; planar faces translated as Offset
+    // Face offsets them (each plane offset by the motion along its normal:
+    // the same plane, the faces around continued by the offset of the body,
+    // which the reported block's end needs: the same end offset is trimmed
+    // so, while its rebuild in the column gave no body the trim takes); and
+    // the regions the faces enclose moved with them, as on the body.
+    using ColumnWay = std::pair<const char*, detail::PartFaceMotion>;
+    const ColumnWay column_ways[] = {
+        {"the faces' rebuild",
+         [&](const Shape& part, const std::vector<int>& faces) { return rebuilt(part, faces, exact); }},
+        {"the planes offset",
+         [&](const Shape& part, const std::vector<int>& faces) {
+           if (!translates(exact)) {
+             throw std::runtime_error("the faces turn");
+           }
+           return detail::planes_offset_by(part, faces, exact.TranslationPart());
+         }},
+        {"the regions the faces enclose",
+         [&](const Shape& part, const std::vector<int>& faces) {
+           return detail::move_through_region(part, faces, {exact, 0.0}, feature);
+         }},
+    };
+    const auto trimmed_or = [&](const std::exception_ptr& carried) -> ShapePtr {
+      for (const ColumnWay& way : column_ways) {
+        // (A kernel step that a cancel stopped may fail in words of its own:
+        // no further way after it.)
+        throw_if_cancelled();
+        std::string why;
+        try {
+          return unless_carried(detail::feature_trimmed_by_body(body, chosen, way.second, feature));
+        } catch (const Cancelled&) {
+          throw;
+        } catch (const std::bad_alloc&) {
+          throw;
+        } catch (const Standard_OutOfMemory&) {
+          throw;
+        } catch (const Standard_Failure& failure) {
+          const char* said = failure.what();
+          why = std::string("the kernel failed: ") + (said != nullptr ? said : "");
+        } catch (const std::exception& error) {
+          why = error.what();
+        }
+        // (Why each way's trim gave no body, for the trace.)
+        detail::shell_trace(std::string("move faces: the feature trimmed by the body, ") + way.first +
+                            " in its column, failed: " + why);
+      }
+      std::rethrow_exception(carried);
+    };
+    const auto or_trimmed = [&](const auto& way) -> ShapePtr {
+      std::exception_ptr carried;
+      try {
+        return way();
+      } catch (const detail::CarriedPast&) {
+        carried = std::current_exception();
+      }
+      return trimmed_or(carried);
+    };
     if (!plane) {
       // The faces' rebuild keeps the body's topology. Where it cannot and
       // the faces bound a feature (a boss, a pocket), the feature moves
@@ -915,28 +1166,43 @@ ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body,
       // does, the feature's (one that would no longer meet the body says
       // so).
       std::exception_ptr failure;
+      // (A way's body refused as carried past a smooth edge: that reason
+      // is said before the other ways' own, mitcad#5838.)
+      std::exception_ptr carried;
       try {
         return own();
       } catch (const Cancelled&) {
         throw;
       } catch (const std::bad_alloc&) {
         throw;
+      } catch (const detail::CarriedPast&) {
+        failure = std::current_exception();
+        carried = failure;
       } catch (const std::exception&) {
         failure = std::current_exception();
       }
+      throw_if_cancelled();
       try {
-        return detail::move_feature_faces(body, chosen, exact, feature);
+        return unless_carried(detail::move_feature_faces(body, chosen, exact, feature));
       } catch (const detail::NotAFeature&) {
+      } catch (const detail::CarriedPast&) {
+        if (!carried) {
+          carried = std::current_exception();
+        }
       }
       // (The stretched feature's reason, where it gives one, is said where
       // the regions below cannot move either.)
       try {
-        return stretched_feature(body, chosen, exact, feature);
+        return unless_carried(stretched_feature(body, chosen, exact, feature));
       } catch (const detail::NotAFeature&) {
       } catch (const Cancelled&) {
         throw;
       } catch (const std::bad_alloc&) {
         throw;
+      } catch (const detail::CarriedPast&) {
+        if (!carried) {
+          carried = std::current_exception();
+        }
       } catch (const std::exception&) {
         failure = std::current_exception();
       }
@@ -945,15 +1211,25 @@ ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body,
       // (mitcad#3469): a hole's wall and chamfer moved away from a flat
       // that cut into the hole leave the wall a whole round and the flat a
       // small face below it.
+      throw_if_cancelled();
       try {
-        return detail::move_through_region(body, chosen, {exact, 0.0}, feature);
+        return unless_carried(detail::move_through_region(body, chosen, {exact, 0.0}, feature));
       } catch (const Cancelled&) {
         throw;
       } catch (const std::bad_alloc&) {
         throw;
+      } catch (const detail::CarriedPast&) {
+        // (The regions' body refused as carried past a smooth edge: the
+        // feature trimmed instead, or that reason, as an earlier way's
+        // would be. The reported block's end, mitcad#5843: its rebuild
+        // fails outright, only this way is refused so.)
+        return trimmed_or(carried ? carried : std::current_exception());
       } catch (const std::exception&) {
-        std::rethrow_exception(failure);
+        if (!carried) {
+          std::rethrow_exception(failure);
+        }
       }
+      return trimmed_or(carried);
     }
     // The faces' rebuild keeps the body's topology; where the moved faces'
     // boundaries meet or cross other faces (a raised block's end moved
@@ -963,11 +1239,71 @@ ShapePtr move_faces_rigidly(const std::string& feature, const Shape& body,
     // it, which the rebuild cannot do: there that comes first. Where
     // neither works, the rebuild's reason, which says what the faces
     // around cannot do.
+    // (The region the faces sweep into the material may be the whole body: a
+    // block's top pushed past its bottom. Then that is the reason said, not
+    // what the faces around cannot do, mitcad#7151.)
+    bool empties = false;
     const auto across = [&] {
-      return detail::move_planar_faces(body, chosen, *plane, exact.TranslationPart(), feature);
+      throw_if_cancelled();
+      try {
+        return unless_carried(detail::move_planar_faces(body, chosen, *plane, exact.TranslationPart(), feature));
+      } catch (const detail::WholeBodyRemoved&) {
+        empties = true;
+        throw;
+      }
     };
-    return lands ? detail::first_of(across, own, 1) : detail::first_of(own, across, 0);
-  });
+    try {
+      return or_trimmed([&] { return lands ? detail::first_of(across, own, 1) : detail::first_of(own, across, 0); });
+    } catch (const Cancelled&) {
+      throw;
+    } catch (const std::bad_alloc&) {
+      throw;
+    } catch (const Standard_OutOfMemory&) {
+      throw;
+    } catch (const detail::CarriedPast&) {
+      throw;
+    } catch (const std::exception&) {
+      if (!empties) {
+        throw;
+      }
+    }
+    throw std::runtime_error(kNoBody);
+  };
+  // (Whatever raised it: no failure leaves "move faces:" without a reason.)
+  return detail::run("move faces", [&] { return with_reason(moving); });
 }
+
+std::vector<std::vector<int>> features_moving_with(const Shape& body, const std::vector<int>& chosen) {
+  Ancestors edgeFaces;
+  TopExp::MapShapesAndAncestors(body.occt(), TopAbs_EDGE, TopAbs_FACE, edgeFaces);
+  const auto contains = [](const std::vector<int>& list, int n) {
+    return std::find(list.begin(), list.end(), n) != list.end();
+  };
+  // The faces around the chosen ones: each may be the one the feature
+  // stands on.
+  std::vector<int> around;
+  for (const int f : chosen) {
+    for (TopExp_Explorer e(body.face(f), TopAbs_EDGE); e.More(); e.Next()) {
+      for (const TopoDS_Face& face : faces_of(edgeFaces, e.Current())) {
+        const int n = body.face_index(face);
+        if (n >= 0 && !contains(chosen, n) && !contains(around, n)) {
+          around.push_back(n);
+        }
+      }
+    }
+  }
+  std::vector<std::vector<int>> features;
+  for (const int support : around) {
+    const std::vector<int> faces = feature_on(body, edgeFaces, chosen, support);
+    if (!faces.empty() && std::find(features.begin(), features.end(), faces) == features.end()) {
+      features.push_back(faces);
+    }
+  }
+  std::stable_sort(features.begin(), features.end(),
+                   [](const std::vector<int>& a, const std::vector<int>& b) { return a.size() < b.size(); });
+  return features;
+}
+
+} // namespace detail
 
 } // namespace mitcad::geometry

@@ -3,13 +3,16 @@
 
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <initializer_list>
 #include <tuple>
 
 #include <QChar>
+#include <QHash>
 #include <QSettings>
 
 #include "CommandLayout.hpp"
+#include "Unfinished.hpp"
 
 namespace mitcad::search {
 namespace {
@@ -127,7 +130,9 @@ Listing list(const std::vector<Candidate>& candidates, const QString& text, cons
     }
     const int place = candidate.id.isEmpty() ? -1 : static_cast<int>(recent.indexOf(candidate.id));
     matches.push_back({i, rank, place < 0 ? INT_MAX : place});
-    if (candidates[static_cast<size_t>(i)].enabled) {
+    // The 3D Curves' Line does not stand in for the sketch's Line, whose
+    // hint stays (mitcad#7918).
+    if (candidate.enabled && !candidate.startsSketchTool) {
       bestEnabled = std::min(bestEnabled, rank);
     }
   }
@@ -151,8 +156,10 @@ Listing list(const std::vector<Candidate>& candidates, const QString& text, cons
     const QString& nameB = candidates[static_cast<size_t>(b.index)].shown;
     const int otherA = candidates[static_cast<size_t>(a.index)].ofOpenMode ? 0 : 1;
     const int otherB = candidates[static_cast<size_t>(b.index)].ofOpenMode ? 0 : 1;
-    return std::tie(tierA, a.rank, a.recency, nameA, otherA, a.index) <
-           std::tie(tierB, b.rank, b.recency, nameB, otherB, b.index);
+    const bool startsA = candidates[static_cast<size_t>(a.index)].startsSketchTool;
+    const bool startsB = candidates[static_cast<size_t>(b.index)].startsSketchTool;
+    return std::tie(tierA, a.rank, startsA, a.recency, nameA, otherA, a.index) <
+           std::tie(tierB, b.rank, startsB, b.recency, nameB, otherB, b.index);
   });
   Listing listing;
   for (const Match& match : matches) {
@@ -187,12 +194,12 @@ QStringList recentCommands() {
   return QSettings().value(QLatin1String(kRecentCommandsKey)).toStringList();
 }
 
-void rememberRecentCommand(const QString& id) {
-  const QStringList before = recentCommands();
+void rememberRecentCommand(const QString& id, QSettings& settings) {
+  const QStringList before = settings.value(QLatin1String(kRecentCommandsKey)).toStringList();
   const QStringList after = withRecentCommand(before, id);
   // Not written again for the command already first (Undo pressed again).
   if (after != before) {
-    QSettings().setValue(QLatin1String(kRecentCommandsKey), after);
+    settings.setValue(QLatin1String(kRecentCommandsKey), after);
   }
 }
 
@@ -206,7 +213,7 @@ const std::vector<std::pair<QString, QStringList>>& otherNames() {
       }
       return std::pair<QString, QStringList>(QString::fromLatin1(id), list);
     };
-    return std::vector<std::pair<QString, QStringList>>{
+    std::vector<std::pair<QString, QStringList>> rows{
         // Solid
         row("solid.parameters", {"change parameters", "parameter table", "variables"}),
         row("solid.configurations", {"design table", "family table", "variants"}),
@@ -223,6 +230,7 @@ const std::vector<std::pair<QString, QStringList>>& otherNames() {
         row("solid.form", {"create form", "sculpt"}),
         row("surface.stitch", {"knit", "sew"}),
         row("sheet.flat_pattern", {"flat blank", "unfold"}),
+        row("sheet.folding", {"bend sequence", "bend simulation"}),
         // Assemble
         row("assemble.joint", {"mate", "assembly constraint"}),
         row("assemble.as_built_joint", {"joint in place"}),
@@ -239,6 +247,8 @@ const std::vector<std::pair<QString, QStringList>>& otherNames() {
                                             "point and normal", "plane normal to edge", "plane normal to axis"}),
         row("inspect.section", {"section analysis", "section view"}),
         row("inspect.interference", {"interference check", "clash detection"}),
+        row("inspect.tolerance_stack", {"tolerance stackup", "tolerance analysis", "tolerance chain"}),
+        row("inspect.manufacturing_check", {"design for manufacturing", "dfm", "manufacturability"}),
         row("inspect.properties", {"mass properties", "physical properties"}),
         row("insert.image_reference", {"canvas", "attached canvas", "underlay", "background image"}),
         row("insert.mesh", {"stl", "obj"}),
@@ -256,7 +266,44 @@ const std::vector<std::pair<QString, QStringList>>& otherNames() {
         row("tools.preferences", {"options", "settings"}),
         // Decals (mitcad#2244)
         row("insert.decal", {"sticker", "label", "logo", "image on face", "texture on face"}),
+        // Vibration studies by the field's names of their two kinds (mitcad#6852);
+        // New Study's row is with the study types below.
+        row("simulate.vibration_shaking", {"harmonic response", "random vibration"}),
+        row("simulate.vibration_damping", {"harmonic response", "random vibration"}),
+        row("simulate.vibration_results", {"harmonic response", "random vibration"}),
+        // The Simulate workspace's study types by their names, their former
+        // names and the field's terms (mitcad#7166): New Study by every one,
+        // a study's own commands by its own.
+        row("simulate.new_study", {"aircraft", "aerodynamics", "drop test", "impact", "topology optimization",
+                                   "harmonic response", "random vibration"}),
+        // A loudspeaker study's by the words of its field (mitcad#7998).
+        row("simulate.driver_data", {"thiele small", "woofer", "tweeter", "speaker unit"}),
+        row("simulate.loudspeaker_box", {"bass reflex", "port", "enclosure", "cabinet", "speaker box"}),
+        row("simulate.loudspeaker_crossover", {"filter", "dividing network"}),
+        row("simulate.loudspeaker_results", {"frequency response", "directivity", "group delay", "standing waves"}),
+        row("simulate.aircraft_surfaces", {"aircraft", "aerodynamics"}),
+        row("simulate.aircraft_controls", {"aircraft", "aerodynamics"}),
+        row("simulate.aircraft_balance", {"aircraft", "aerodynamics"}),
+        row("simulate.aircraft_conditions", {"aircraft", "aerodynamics"}),
+        row("simulate.aerodynamics_results", {"aircraft", "aerodynamics"}),
+        row("simulate.flight_modes", {"aircraft", "aerodynamics"}),
+        row("simulate.test_flight", {"aircraft", "aerodynamics"}),
+        row("simulate.topology_settings", {"topology optimization"}),
+        row("simulate.topology_history", {"topology optimization"}),
+        row("simulate.topology_shape", {"topology optimization"}),
+        row("simulate.topology_body", {"topology optimization"}),
     };
+    // New Study also by a loudspeaker's words, where it makes such a study
+    // (mitcad#7998).
+    if (!unfinished::studyKindHidden(QStringLiteral("loudspeaker"))) {
+      for (auto& [id, words] : rows) {
+        if (id == QLatin1String("simulate.new_study")) {
+          words << QStringLiteral("loudspeaker") << QStringLiteral("speaker box") << QStringLiteral("enclosure")
+                << QStringLiteral("crossover");
+        }
+      }
+    }
+    return rows;
   }();
   return names;
 }
@@ -276,26 +323,23 @@ QStringList withOtherNames(const QString& id, const QStringList& keywords) {
   return all;
 }
 
-QStringList placeTexts(const CommandLayout& layout, const QString& id, const PlaceCaptions& captions) {
-  const auto ribbon = [&captions](const QString& key) { return captions.ribbon ? captions.ribbon(key) : key; };
-  const auto menu = [&captions](const QString& key) {
-    return withoutMnemonic(captions.menu ? captions.menu(key) : key);
-  };
+namespace {
+
+// The texts of a command's places (CommandLayout::placesOf: its home first,
+// whatever order the user's layer gave the others), each once: the toolbar
+// groups, then the menus. `ribbon` and `menu`: a key's caption.
+QStringList textsOfPlaces(const QStringList& places, const std::function<QString(const QString&)>& ribbon,
+                          const std::function<QString(const QString&)>& menu, const QString& menuBar) {
   const QString arrow = QStringLiteral(" › ");
   QStringList groups;
   QStringList menus;
-  // The home first, whatever order the user's layer gave the others.
-  const LayoutPlace home = layout.home(id);
-  if (!home.isEmpty()) {
-    groups.append(ribbon(home.tab) + arrow + ribbon(home.group));
-  }
-  for (const QString& place : layout.placesOf(id)) {
+  for (const QString& place : places) {
     const QStringList keys = place.split(QLatin1Char('/'));
     if (keys.size() < 2) {
       continue;
     }
     if (keys.front() == QLatin1String("menu")) {
-      const QString text = captions.menuBar + arrow + menu(keys.at(1));
+      const QString text = menuBar + arrow + menu(keys.at(1));
       if (!menus.contains(text)) {
         menus.append(text);
       }
@@ -309,9 +353,55 @@ QStringList placeTexts(const CommandLayout& layout, const QString& id, const Pla
   return groups + menus;
 }
 
+QString ribbonCaption(const PlaceCaptions& captions, const QString& key) {
+  return captions.ribbon ? captions.ribbon(key) : key;
+}
+
+QString menuCaption(const PlaceCaptions& captions, const QString& key) {
+  return withoutMnemonic(captions.menu ? captions.menu(key) : key);
+}
+
+} // namespace
+
+QStringList placeTexts(const CommandLayout& layout, const QString& id, const PlaceCaptions& captions) {
+  return textsOfPlaces(
+      layout.placesOf(id), [&captions](const QString& key) { return ribbonCaption(captions, key); },
+      [&captions](const QString& key) { return menuCaption(captions, key); }, captions.menuBar);
+}
+
 QString placeLine(const CommandLayout& layout, const QString& id, const PlaceCaptions& captions) {
   const QStringList texts = placeTexts(layout, id, captions);
   return texts.isEmpty() ? captions.nowhere : texts.join(QStringLiteral(", "));
+}
+
+QHash<QString, QString> placeLines(const CommandLayout& layout, const PlaceCaptions& captions) {
+  // Several hundred commands share some dozens of keys.
+  QHash<QString, QString> ribbonNames;
+  QHash<QString, QString> menuNames;
+  const std::function<QString(const QString&)> ribbon = [&](const QString& key) {
+    auto name = ribbonNames.find(key);
+    if (name == ribbonNames.end()) {
+      name = ribbonNames.insert(key, ribbonCaption(captions, key));
+    }
+    return name.value();
+  };
+  const std::function<QString(const QString&)> menu = [&](const QString& key) {
+    auto name = menuNames.find(key);
+    if (name == menuNames.end()) {
+      name = menuNames.insert(key, menuCaption(captions, key));
+    }
+    return name.value();
+  };
+  QHash<QString, QString> lines;
+  const QHash<QString, QStringList> places = layout.placesOfAll();
+  lines.reserve(places.size());
+  for (auto it = places.cbegin(); it != places.cend(); ++it) {
+    const QStringList texts = textsOfPlaces(it.value(), ribbon, menu, captions.menuBar);
+    if (!texts.isEmpty()) {
+      lines.insert(it.key(), texts.join(QStringLiteral(", ")));
+    }
+  }
+  return lines;
 }
 
 } // namespace mitcad::search
@@ -323,17 +413,20 @@ QLatin1String recentCommandListKey() {
   return QLatin1String("recentCommands");
 }
 
-} // namespace
-
-bool recordsRecentStart(const QString& id, bool sketchEditing) {
-  return !sketchEditing && !id.isEmpty() && id != QLatin1String("tools.search") &&
-         id != QLatin1String("tools.recent");
+// The sketch's own list (mitcad#4127).
+QLatin1String recentSketchCommandListKey() {
+  return QLatin1String("recentSketchCommands");
 }
 
-QStringList recentCommandList() {
-  // As written by rememberRecentListCommand; a list edited by hand is read
-  // with each command once and at most the limit.
-  QStringList used = QSettings().value(recentCommandListKey()).toStringList();
+// Not the dialogs themselves, which would head their own lists.
+bool recordedCommand(const QString& id) {
+  return !id.isEmpty() && id != QLatin1String("tools.search") && id != QLatin1String("tools.recent");
+}
+
+QStringList storedList(const QString& key, const QSettings& settings) {
+  // As written by rememberIn; a list edited by hand is read with each
+  // command once and at most the limit.
+  QStringList used = settings.value(key).toStringList();
   used.removeAll(QString());
   used.removeDuplicates();
   while (used.size() > kRecentCommandList) {
@@ -342,12 +435,40 @@ QStringList recentCommandList() {
   return used;
 }
 
-void rememberRecentListCommand(const QString& id) {
-  const QStringList before = recentCommandList();
+void rememberIn(const QString& key, const QString& id, QSettings& settings) {
+  const QStringList before = storedList(key, settings);
   const QStringList after = withRecentCommand(before, id, kRecentCommandList);
   if (after != before) {
-    QSettings().setValue(recentCommandListKey(), after);
+    settings.setValue(key, after);
   }
+}
+
+} // namespace
+
+bool recordsRecentStart(const QString& id, bool sketchEditing) {
+  return !sketchEditing && recordedCommand(id);
+}
+
+QStringList recentCommandList() {
+  return storedList(recentCommandListKey(), QSettings());
+}
+
+void rememberRecentListCommand(const QString& id, QSettings& settings) {
+  rememberIn(recentCommandListKey(), id, settings);
+}
+
+bool recordsRecentSketchStart(const QString& id, bool sketchEditing) {
+  // Not Finish Sketch, which ends every sketch and would head the list of
+  // the next one.
+  return sketchEditing && recordedCommand(id) && id != QLatin1String("sketch.finish");
+}
+
+QStringList recentSketchCommandList() {
+  return storedList(recentSketchCommandListKey(), QSettings());
+}
+
+void rememberRecentSketchCommand(const QString& id, QSettings& settings) {
+  rememberIn(recentSketchCommandListKey(), id, settings);
 }
 
 Listing listRecent(const std::vector<Candidate>& candidates, const QString& text, const QStringList& used,

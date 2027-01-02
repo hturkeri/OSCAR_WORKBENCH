@@ -113,6 +113,31 @@ int sketchConvertibleTests() {
   // Nothing by an unknown or empty id.
   CHECK(!model.convertible(QStringLiteral("c99")));
   CHECK(!model.convertible(QString()));
+  // A spline that follows its original pieces converts, its record going
+  // (mitcad#4153); its pieces stay ordinary.
+  SketchModel linked = reported();
+  CurveData spline;
+  spline.id = QStringLiteral("c20");
+  spline.type = QStringLiteral("spline");
+  spline.curve = Curve2::line(V2{0, 20}, V2{40, 20});
+  linked.curves.push_back(spline);
+  CurveFitData fit;
+  fit.id = QStringLiteral("k21");
+  fit.sources = {QStringLiteral("c4"), QStringLiteral("c9")};
+  fit.splines = {QStringLiteral("c20")};
+  linked.curveFits.push_back(fit);
+  CHECK(linked.convertible(QStringLiteral("c20")));
+  CHECK(!linked.convertible(QStringLiteral("c4")));
+  // Any curve or point of an airfoil converts it whole (mitcad#6184).
+  SketchModel drawn = reported();
+  AirfoilData airfoil;
+  airfoil.id = QStringLiteral("k30");
+  airfoil.upper = QStringLiteral("c9");
+  airfoil.members = {QStringLiteral("c9"), QStringLiteral("p7")};
+  drawn.airfoils.push_back(airfoil);
+  CHECK(drawn.convertible(QStringLiteral("c9")));
+  CHECK(drawn.convertible(QStringLiteral("p7")));
+  CHECK(!drawn.convertible(QStringLiteral("c4")));
   return failures;
 }
 

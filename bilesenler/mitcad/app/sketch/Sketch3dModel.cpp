@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 
+#include "framework/ModelMessages.hpp"
 #include "framework/UserText.hpp"
 
 namespace mitcad::sketch {
@@ -130,6 +131,12 @@ const char* itemKindSource(const QString& type, bool dimension) {
       // plane's axis), an arc's or circle's normal likewise.
       {"align_along", QT_TRANSLATE_NOOP("Sketch3d", "Direction alignment")},
       {"normal_along", QT_TRANSLATE_NOOP("Sketch3d", "Normal direction")},
+      // mitcad#4706: on a control polygon segment of a spline.
+      {"segment_align", QT_TRANSLATE_NOOP("Sketch3d", "Segment axis alignment")},
+      {"segment_align_along", QT_TRANSLATE_NOOP("Sketch3d", "Segment direction alignment")},
+      {"segment_parallel", QT_TRANSLATE_NOOP("Sketch3d", "Parallel")},
+      {"segment_perpendicular", QT_TRANSLATE_NOOP("Sketch3d", "Perpendicular")},
+      {"segment_equal", QT_TRANSLATE_NOOP("Sketch3d", "Equal")},
   };
   static const char* const dimensions[][2] = {
       {"length", QT_TRANSLATE_NOOP("Sketch3d", "Length")},
@@ -141,6 +148,11 @@ const char* itemKindSource(const QString& type, bool dimension) {
       {"in_plane", QT_TRANSLATE_NOOP("Sketch3d", "In-plane dimension")},
       {"angle", QT_TRANSLATE_NOOP("Sketch3d", "Angle")},
       {"tangent_magnitude", QT_TRANSLATE_NOOP("Sketch3d", "Tangent Magnitude")},
+      // mitcad#4706: of a control polygon segment of a spline.
+      {"segment_length", QT_TRANSLATE_NOOP("Sketch3d", "Segment Length")},
+      {"segment_angle", QT_TRANSLATE_NOOP("Sketch3d", "Angle")},
+      // mitcad#8106: how far a line runs on past a point on it.
+      {"extension", QT_TRANSLATE_NOOP("Sketch3d", "Extension")},
   };
   if (dimension) {
     for (const auto& entry : dimensions) {
@@ -242,7 +254,11 @@ Sketch3dModel Sketch3dModel::read(const QJsonObject& sketch) {
     reference.users = strings(r.value(QStringLiteral("users")));
     model.references.push_back(reference);
   }
-  model.texts = static_cast<int>(sketch.value(QStringLiteral("texts")).toArray().size());
+  const QJsonArray texts = sketch.value(QStringLiteral("texts")).toArray();
+  model.texts = static_cast<int>(texts.size());
+  for (const QJsonValue& value : texts) {
+    model.textIds << value.toObject().value(QStringLiteral("id")).toString();
+  }
   model.evaluated = sketch.value(QStringLiteral("evaluated")).toBool();
   const QJsonObject status = sketch.value(QStringLiteral("status")).toObject();
   model.solved = !status.isEmpty();
@@ -279,7 +295,38 @@ Sketch3dModel Sketch3dModel::read(const QJsonObject& sketch) {
     model.warnings << userText(warning.isString() ? warning.toString()
                                                   : warning.toObject().value(QStringLiteral("message")).toString());
   }
+  // Mirrors and patterns (mitcad#5038: Edit Pattern opens their panels).
+  for (const QJsonValue& value : sketch.value(QStringLiteral("patterns")).toArray()) {
+    const QJsonObject p = value.toObject();
+    Sketch3dPattern pattern;
+    pattern.id = p.value(QStringLiteral("id")).toString();
+    pattern.type = p.value(QStringLiteral("type")).toString();
+    pattern.originals = strings(p.value(QStringLiteral("originals")));
+    for (const QJsonValue& copy : p.value(QStringLiteral("copies")).toArray()) {
+      const QJsonObject entities = copy.toObject().value(QStringLiteral("entities")).toObject();
+      for (auto it = entities.begin(); it != entities.end(); ++it) {
+        pattern.copies << it.value().toString();
+      }
+    }
+    pattern.json = p;
+    model.patterns.push_back(pattern);
+  }
   return model;
+}
+
+const Sketch3dPattern* Sketch3dModel::patternOf(const QString& id) const {
+  for (const Sketch3dPattern& pattern : patterns) {
+    if (pattern.originals.contains(id) || pattern.copies.contains(id)) {
+      return &pattern;
+    }
+    // A point of an original curve is copied with it.
+    for (const QString& original : pattern.originals) {
+      if (const Sketch3dCurve* c = curve(original); c != nullptr && c->points.contains(id)) {
+        return &pattern;
+      }
+    }
+  }
+  return nullptr;
 }
 
 const Sketch3dPoint* Sketch3dModel::point(const QString& id) const {
@@ -290,6 +337,40 @@ const Sketch3dPoint* Sketch3dModel::point(const QString& id) const {
 const Sketch3dCurve* Sketch3dModel::curve(const QString& id) const {
   const auto found = std::find_if(curves.begin(), curves.end(), [&id](const Sketch3dCurve& c) { return c.id == id; });
   return found != curves.end() ? &*found : nullptr;
+}
+
+std::vector<Sketch3dModel::Segment> Sketch3dModel::segmentsOf(const Sketch3dCurve& curve) const {
+  std::vector<Segment> out;
+  if (curve.type != QStringLiteral("spline")) {
+    return out;
+  }
+  const QJsonArray control = curve.json.value(QStringLiteral("control")).toArray();
+  for (int i = 0; i + 1 < control.size(); ++i) {
+    const Sketch3dPoint* a = point(control.at(i).toString());
+    const Sketch3dPoint* b = point(control.at(i + 1).toString());
+    if (a == nullptr || b == nullptr || a->id == b->id) {
+      continue;
+    }
+    out.push_back({curve.id, a->id, b->id, a->at, b->at});
+  }
+  return out;
+}
+
+std::optional<Sketch3dModel::Segment> Sketch3dModel::segment(const QString& id) const {
+  const int colon = static_cast<int>(id.indexOf(QLatin1Char(':')));
+  if (colon <= 0) {
+    return std::nullopt;
+  }
+  const Sketch3dCurve* c = curve(id.left(colon));
+  if (c == nullptr) {
+    return std::nullopt;
+  }
+  for (const Segment& s : segmentsOf(*c)) {
+    if (s.id() == id) {
+      return s;
+    }
+  }
+  return std::nullopt;
 }
 
 const Sketch3dItem* Sketch3dModel::item(const QString& id) const {
@@ -631,7 +712,8 @@ QJsonArray entityPlaces(const Sketch3dModel& model, const QString& id) {
 
 QString statusText(const Sketch3dModel& model) {
   if (!model.failureKind.isEmpty()) {
-    return Text::tr("Not solved: %1").arg(model.failureMessage);
+    // The model's reason in the interface language (mitcad#5922).
+    return Text::tr("Not solved: %1").arg(mitcad::modelMessage(model.failureMessage));
   }
   if (!model.solved) {
     return model.evaluated ? Text::tr("Not solved") : Text::tr("Not computed: the timeline is rolled back before it");
@@ -682,7 +764,7 @@ QStringList detailLines(const Sketch3dModel& model) {
   }
   for (const QString& warning : model.warnings) {
     if (!warning.isEmpty()) {
-      lines << warning;
+      lines << mitcad::modelMessage(warning); // in the interface language (mitcad#5922)
     }
   }
   // Its closed loops in the sketch plane bound profiles (mitcad#1550).

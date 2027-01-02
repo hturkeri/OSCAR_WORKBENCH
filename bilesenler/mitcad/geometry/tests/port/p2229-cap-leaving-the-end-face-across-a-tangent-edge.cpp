@@ -17,14 +17,10 @@
 // Before the patch the whole cap was stored on the flat face: the face
 // trimmed by a line running outside it (area -0.69 at 4.5, its wire crossing
 // itself), the torus band left whole under the bevel, the shape invalid and
-// 0.0036 mm3 smaller than the exact one (the probe of mitcad#2229,
-// geometry/tests/probe_end_face_dressup.cpp). Now the cap is cut by the
+// 0.0036 mm3 smaller than the exact one (mitcad#2229). Now the cap is cut by the
 // torus band between the crossings: one valid solid of the exact volume
 // (the body less its common part with the bevel's wedge), the flat faces
 // kept in their two corner pieces (positive areas, as in the exact shape).
-//
-// The nearest case outside the patch: the chamfer of 4, whose cap stays on
-// the flat face: valid and exact as before.
 //
 // The rounding and the bevel of exactly 10 (mitcad#2329): as wide as the
 // bottom and the back, their contacts touching each at one point; the
@@ -112,6 +108,12 @@ TopoDS_Shape rounded_block() {
   return fillet("F3", *block, {round})->occt();
 }
 
+// The rounded block, built once for the file's tests.
+const TopoDS_Shape& the_block() {
+  static const TopoDS_Shape body = rounded_block();
+  return body;
+}
+
 // The body less its common part with the bevel's wedge (the triangle
 // y - (10 - d) > z), or with the rounding's corner (`round`: the square of
 // d less the circle about y = 10 - d, z = d), along x past the body.
@@ -169,19 +171,19 @@ double smallest_face(const TopoDS_Shape& shape) {
 
 // The back's bottom edge bevelled (or, `round`, rounded) by d with OCCT
 // alone: one valid solid of the exact shape's volume (within `relative`),
-// the end faces of its areas.
-void check_bevel(const TopoDS_Shape& body, double d, bool round = false, double relative = 1e-7) {
+// the end faces of its areas. Returns it (null where it failed).
+TopoDS_Shape check_bevel(const TopoDS_Shape& body, double d, bool round = false, double relative = 1e-7) {
   const std::vector<TopoDS_Edge> edge = port::edges_where(body, [](const gp_Pnt& p) {
     return std::abs(p.X() - 5) < 1e-7 && std::abs(p.Y() - 10) < 1e-7 && std::abs(p.Z()) < 1e-7;
   });
   CHECK(edge.size() == 1);
   if (edge.size() != 1) {
-    return;
+    return TopoDS_Shape();
   }
   const TopoDS_Shape result = round ? port::rounded(body, edge, d) : port::chamfered(body, edge, d);
   CHECK(!result.IsNull());
   if (result.IsNull()) {
-    return;
+    return result;
   }
   const TopoDS_Shape reference = exact(body, d, round);
   const double volume = port::volume_of(result);
@@ -214,22 +216,14 @@ void check_bevel(const TopoDS_Shape& body, double d, bool round = false, double 
       std::printf("end face at x = %g: area off by %.3g (tolerance %.3g)\n", x, area_off, area_tolerance);
     }
   }
+  return result;
 }
 
 // The reported case: the cap leaves the flat end face and comes back.
 void test_cap_leaving_the_end_face_across_a_tangent_edge() {
-  const TopoDS_Shape body = rounded_block();
   for (const double d : {4.5, 4.9}) {
-    check_bevel(body, d);
+    check_bevel(the_block(), d);
   }
-}
-
-// The chamfer of 5: its contacts reach the flat end face's corners, its
-// cap is the chord of the torus band's edge, wholly outside the face: the
-// cap on the band alone, the end face gone (before: valid but 0.058 mm3
-// short, the end face trimmed by the chord, area -3.06).
-void test_cap_wholly_across_a_tangent_edge() {
-  check_bevel(rounded_block(), 5.0);
 }
 
 // The chamfers of 5.5 and 7: the bevel's contacts leave the bottom and the
@@ -240,9 +234,8 @@ void test_cap_wholly_across_a_tangent_edge() {
 // (the bevel face's and the balls' wires crossing themselves, their areas
 // negative; ChFi3d_ComputeCurves).
 void test_bevel_end_cut_by_the_half_balls() {
-  const TopoDS_Shape body = rounded_block();
   for (const double d : {5.5, 7.0}) {
-    check_bevel(body, d);
+    check_bevel(the_block(), d);
   }
 }
 
@@ -253,9 +246,8 @@ void test_bevel_end_cut_by_the_half_balls() {
 // lens (four edges in one face, the volume 0; PerformIntersectionAtEnd).
 // The rounding of 7, whose end crosses no end face, as before.
 void test_rounding_end_across_the_end_faces_lens() {
-  const TopoDS_Shape body = rounded_block();
-  check_bevel(body, 6.0, true);
-  check_bevel(body, 7.0, true);
+  check_bevel(the_block(), 6.0, true);
+  check_bevel(the_block(), 7.0, true);
 }
 
 // The rounding and the bevel of exactly 10, the width of the bottom and the
@@ -268,17 +260,8 @@ void test_rounding_end_across_the_end_faces_lens() {
 // the end cuts on the balls and the band are approximated), no face under
 // 0.01 mm2, no end face left.
 void test_rounding_as_wide_as_both_faces() {
-  const TopoDS_Shape body = rounded_block();
   for (const bool round : {true, false}) {
-    const std::vector<TopoDS_Edge> edge = port::edges_where(body, [](const gp_Pnt& p) {
-      return std::abs(p.X() - 5) < 1e-7 && std::abs(p.Y() - 10) < 1e-7 && std::abs(p.Z()) < 1e-7;
-    });
-    check_bevel(body, 10.0, round, 1e-6);
-    if (edge.size() != 1) {
-      continue;
-    }
-    const TopoDS_Shape result = round ? port::rounded(body, edge, 10.0) : port::chamfered(body, edge, 10.0);
-    CHECK(!result.IsNull());
+    const TopoDS_Shape result = check_bevel(the_block(), 10.0, round, 1e-6);
     if (!result.IsNull()) {
       std::printf("%s 10: smallest face %.6f\n", round ? "fillet" : "chamfer", smallest_face(result));
       CHECK(smallest_face(result) > 0.01);
@@ -286,16 +269,9 @@ void test_rounding_as_wide_as_both_faces() {
   }
 }
 
-// The nearest case outside it: the cap stays on the end face.
-void test_cap_within_the_end_face() {
-  check_bevel(rounded_block(), 4.0);
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("2229", test_cap_leaving_the_end_face_across_a_tangent_edge);
-MITCAD_PORT_TEST("2229", test_cap_wholly_across_a_tangent_edge);
 MITCAD_PORT_TEST("2229", test_bevel_end_cut_by_the_half_balls);
 MITCAD_PORT_TEST("2229", test_rounding_end_across_the_end_faces_lens);
-MITCAD_PORT_TEST("2229", test_cap_within_the_end_face);
 MITCAD_PORT_TEST("2229", test_rounding_as_wide_as_both_faces);

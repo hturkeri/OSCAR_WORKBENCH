@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/MainWindowImageReferences.cpp app/OcctViewer.cpp app/view app/browser app/framework tools/cli app/platform/windows app/platform/PlatformHeif.hpp
-# check-all sources: core/model/src/document core/model/src/file core/model-api/src core/model-base/src
+# check-all sources: core/model/src/document core/model/src/file core/model-leaves/src/file core/model-api/src core/model-base/src
 # Input-driven Windows UI test of image references (mitcad#782) in the
 # build VM (tools/ui-windows-lib.ps1 says how the input is posted), as
 # tools/ui-image-references-test.sh does on Linux, on a 60 x 60 x 3 plate
@@ -116,10 +116,7 @@ Ui-Mark
 Ui-Step 'Choose Image...'                { Ui-ClickLogged 'Panel Image Reference action choose.0' }
 Ui-Step 'the image''s file in the dialog' {
   Ui-FocusDialog '^Insert Image Reference$'
-  Ui-Key 'ctrl+a'
-  Ui-Type $image
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath $image
   Ui-FocusMain
 }
 Ui-ExpectNew 'Image Reference file chosen: plan.bmp' 'the file chosen in the dialog'
@@ -147,7 +144,7 @@ Ui-Step '80 mm' {
   Ui-FocusDialog '^Calibrate Image1$'
   Ui-Key 'ctrl+a'
   Ui-Type '80'
-  Start-Sleep -Milliseconds 300
+  Ui-Sync
   Ui-Key 'Return'
   Ui-FocusMain
 }

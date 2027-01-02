@@ -8,6 +8,7 @@
 
 #include <QHash>
 #include <QPointF>
+#include <QPolygonF>
 #include <QRectF>
 #include <QString>
 #include <QWidget>
@@ -23,6 +24,11 @@ class OcctViewer;
 // it left).
 struct MeasureReadoutActions {
   std::function<void(const QString& key)> hovered;
+  // Whether a callout row offers Make Parameter… beside Copy (mitcad#4708:
+  // its panel row has a parameter, and Measure runs on its own), and what
+  // choosing it does; either unset: Copy alone.
+  std::function<bool(const QString& key)> offersParameter;
+  std::function<void(const QString& key)> makeParameter;
 };
 
 // Show Δx Δy Δz in the View (mitcad#3551, the check in Measure's panel): on
@@ -42,13 +48,19 @@ void setMeasureComponentsSetting(bool shown);
 // pointer over a line or a callout's row hovers it (generous areas; the
 // move still reaches the view), a left press on a callout drags it (its
 // offset from its anchor kept while the measurement is shown), a right
-// press on a row offers Copy, its value as the panel's row copies it.
+// press on a row offers Copy, its value as the panel's row copies it, and
+// Make Parameter… where its panel row does (mitcad#4708).
 // Presses elsewhere reach the view: picking and navigation stay the view's.
 //
 // Logged for the UI tests: "Measure readout: <n> lines (Δx, …), <m>
 // callouts (distance: Minimum distance = 37.417 mm | dx: Δx = 30 mm | …),
 // marks 1 and 2" when it changes, "Measure readout callout <key> at x,y"
-// (window coordinates) once laid out, "Measure readout hovered: <key>|none",
+// (window coordinates) once laid out, then "Measure readout callouts clear
+// of the view's controls" or "... over the view's controls: <key>, …"
+// (mitcad#5504, OcctViewer::readoutObstacles), then "Measure readout
+// anchors and leaders in sight" or "Measure readout anchors or leaders
+// covered by: <key>, …" (mitcad#5663, calloutsInTheWay: the callouts over
+// another's anchor or across another's leader), "Measure readout hovered: <key>|none",
 // "Measure readout callout <key> dragged by dx,dy", "Context menu: Copy"
 // and "Measure readout copied <key>: <value>".
 class MeasureReadoutOverlay : public QWidget {
@@ -88,6 +100,9 @@ private:
     QRectF box;
     QPointF anchor;
     bool stacked = false; // each value under its name (a narrow view)
+    double tagWidth = 0.0; // the tags' column
+    double line = 0.0;     // a row's height
+    AlignedBlock block;    // its values on one decimal axis (mitcad#4540)
     std::vector<LaidRow> rows;
   };
   struct LaidLine {
@@ -100,6 +115,8 @@ private:
     std::vector<LaidCallout> callouts;
     std::optional<QPointF> first;
     std::optional<QPointF> second;
+    std::vector<QRectF> keepClear; // the view's controls (mitcad#5504)
+    std::vector<QPolygonF> bodies; // the shown bodies' outlines (mitcad#5664)
   };
 
   bool shown(const MeasureCallout& callout) const;

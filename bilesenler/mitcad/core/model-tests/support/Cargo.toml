@@ -14,7 +14,11 @@ doctest = false
 [dependencies]
 mitcad-model = { workspace = true, features = ["testing"] }
 mitcad-model-api = { path = "../../model-api" }
+# Where a frame's members stand (`steel.rs`, mitcad#7286).
+mitcad-model-build = { path = "../../model-build" }
 serde_json.workspace = true
 # The api's queries for the mock kernel, compiled there once, below this
 # crate (mitcad#3741).
 mitcad-model-tests-support-queries = { path = "../support-queries" }
+# Its count of the operations computed, for the CAM tests (mitcad#6409).
+mitcad-model-cam = { path = "../../model-cam", features = ["testing"] }

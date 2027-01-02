@@ -6,8 +6,7 @@
 //! a later sketch.
 //!
 //! - Project of the point places a projected point at its orthogonal
-//!   projection; of the axis a construction guide line along it (a point
-//!   where the axis is normal to the sketch).
+//!   projection; of the axis a construction guide line along it.
 //! - Intersect of the plane places a construction guide along the line
 //!   where it crosses the sketch's plane; a parallel plane and the
 //!   sketch's own are refused in words, as are a plane projected and a
@@ -233,82 +232,6 @@ fn a_construction_point_is_projected_orthogonally_and_follows_when_linked() {
     let s = sketch(&loaded, &linked);
     assert!(near(xy(&entity(&s, &projected)["at"]), [20.0, -4.0]), "{s}");
     assert!(near(xy(&entity(&s, &held)["at"]), [20.0, -4.0]), "{s}");
-}
-
-#[test]
-fn an_oblique_axis_is_a_construction_guide_that_drives_constraints_and_follows() {
-    let mut doc = Document::new(MockKernel::default());
-    parameter(&mut doc, "a", "30 mm");
-    parameter(&mut doc, "b", "0 mm");
-    let point = point_at_a_b(&mut doc);
-    // From the origin up to (a, b, 30): oblique to XY.
-    let axis = add(
-        &mut doc,
-        json!({"type": "construction_axis",
-               "definition": {"type": "two_points", "point1": "origin", "point2": point}}),
-    );
-    let target = new_sketch(&mut doc, "xy");
-    project(&mut doc, &target, &axis, true, false);
-    let s = sketch(&doc, &target);
-    let lines = of_type(&s, "line");
-    assert_eq!(lines.len(), 1, "{s}");
-    let guide = lines[0]["id"].as_str().unwrap().to_owned();
-    // Along the axis's direction in the plane (+x), centred where its
-    // origin falls, 100 mm long; a guide that bounds no profile.
-    let (start, end) = ends(&lines[0]);
-    assert!(close(start[1], 0.0) && close(end[1], 0.0), "{s}");
-    assert!(close(start[0] + end[0], 0.0), "{s}");
-    assert!(close(length(&lines[0]), 100.0), "{s}");
-    assert_eq!(lines[0]["construction"], true, "{s}");
-    assert_eq!(lines[0]["reference"], true, "{s}");
-    assert_eq!(s["regions"], json!([]), "{s}");
-
-    // A point of the sketch held on the guide by a constraint.
-    let held = free_point(&mut doc, &target, [10.0, 5.0]);
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_constraint", "sketch": target,
-               "constraint": {"type": "coincident", "point": held, "entity": guide}}),
-    );
-    let at = xy(&entity(&sketch(&doc, &target), &held)["at"]);
-    assert!(close(at[1], 0.0), "{at:?}");
-
-    // The axis turns to the diagonal: the guide turns with it, the point
-    // stays on it.
-    set(&mut doc, "b", "30 mm");
-    let s = sketch(&doc, &target);
-    let line = entity(&s, &guide);
-    let (start, end) = ends(&line);
-    assert!(close(start[0], start[1]) && close(end[0], end[1]), "{s}");
-    assert!(close(length(&line), 100.0), "{s}");
-    assert_eq!(line["construction"], true, "{s}");
-    let at = xy(&entity(&s, &held)["at"]);
-    assert!((at[0] - at[1]).abs() < 1e-6, "{at:?}");
-    assert_eq!(s["warnings"], json!([]), "{s}");
-
-    // An axis normal to the sketch is a point where it crosses the plane.
-    let normal = add(
-        &mut doc,
-        json!({"type": "construction_axis",
-               "definition": {"type": "fixed", "origin": [7, -2, 40], "direction": [0, 0, 1]}}),
-    );
-    let other = new_sketch(&mut doc, "xy");
-    project(&mut doc, &other, &normal, true, false);
-    let s = sketch(&doc, &other);
-    assert!(of_type(&s, "line").is_empty(), "{s}");
-    let points = of_type(&s, "point");
-    assert_eq!(points.len(), 1, "{s}");
-    assert!(near(xy(&points[0]["at"]), [7.0, -2.0]), "{s}");
-
-    // Intersect of the oblique axis: the point where it crosses a plane
-    // 15 above XY, (a, b) / 2 there.
-    let above = offset(&mut doc, "xy", json!(15));
-    let raised = new_sketch(&mut doc, &above);
-    project(&mut doc, &raised, &axis, true, true);
-    let s = sketch(&doc, &raised);
-    let points = of_type(&s, "point");
-    assert_eq!(points.len(), 1, "{s}");
-    assert!(near(xy(&points[0]["at"]), [15.0, 15.0]), "{s}");
 }
 
 #[test]

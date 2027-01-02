@@ -34,14 +34,20 @@
 // and every linked reference with its source and status, Replace and
 // Detach.
 
+#include <utility>
+
 #include <QJsonArray>
+#include <QList>
 #include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
 
+#include "../framework/FeatureNameField.hpp"
+
 class QCheckBox;
 class QGridLayout;
+class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QScrollArea;
@@ -53,7 +59,6 @@ class CommandRegistry;
 
 namespace sketch {
 
-class CurvatureCombFields;
 class Sketch3dController;
 
 class Sketch3dPalette : public QWidget {
@@ -68,6 +73,15 @@ public:
   // the card from its top, its list not scrolled into sight as after an
   // edit, its places logged again.
   void opened();
+  // The sketch's name in an editable field of the title row, as the 2D
+  // Sketch Palette's (mitcad#6699); logged "3D Sketch Palette sketch name:
+  // Sketch1". refreshName shows it again.
+  void setNaming(SketchNaming naming) { m_naming = std::move(naming); }
+  void refreshName();
+  // The Distance of the sketch's two selected points (mitcad#8214), as
+  // SketchPalette::showPair; logged "3D Sketch Palette pair: Distance: 13 mm"
+  // ("none") when it changes.
+  void showPair(const QString& row, bool waiting);
   // The status line as text, for live MCP's ui_state.
   QString statusText() const;
   // The lists' rows for live MCP's ui_state (mitcad#1652): each relation,
@@ -81,6 +95,10 @@ signals:
   // The 3D Sketch box unchecked (mitcad#1550): turn the sketch back into a
   // 2D one (it all lies in its sketch plane).
   void convertTo2dRequested();
+  // A list's heading of the Floating layout folded or unfolded it
+  // (mitcad#5526): the palette's height changed, and the Command card
+  // follows it at once.
+  void sectionFolded();
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -100,8 +118,12 @@ private:
   // Up: On Plane or Normal" when they change.
   void refreshKeyTips();
   // Where the tool's controls and fields are, for UI tests: "3D sketch
-  // control Plane YZ at x,y", "3D sketch field dx at x,y".
+  // control Plane YZ at x,y", "3D sketch field dx at x,y", and what the card
+  // shows of them: "3D sketch palette view y 120 to 560, scrolled 0 of 84,
+  // bar at x,y" (the bar only while the card scrolls).
   void logToolLayout();
+  // The card's scroll area, when the palette is in one.
+  QScrollArea* cardScroll() const;
   // The typed fields that just appeared (a Line's Delta X, Y and Z once
   // its start is placed) brought into the card's sight where it scrolls
   // (mitcad#3026).
@@ -134,20 +156,30 @@ private:
   // A Rotate field's Enter (the plane turned by its angle) and Esc
   // (mitcad#1661).
   bool rotateFieldEvent(QLineEdit* edit, const QString& axis, QEvent* event);
+  // Whether a field leaves an Undo or Redo key to the window: nothing is
+  // typed into it (mitcad#7294).
+  bool leavesHistoryKey(const QLineEdit* edit, bool typed, const QKeyEvent* key) const;
 
   Sketch3dController& m_c;
   CommandRegistry& m_registry;
   QLabel* m_title = nullptr;
+  // The sketch's name field after it (mitcad#6699, setNaming).
+  FeatureNameField* m_nameField = nullptr;
+  TitleRowField* m_namePlace = nullptr;
+  SketchNaming m_naming;
+  QString m_loggedName;
   // Checked; unchecking it turns the sketch back into 2D (mitcad#1544,
   // mitcad#1550).
   QCheckBox* m_kind = nullptr;
   QString m_loggedKind; // its state last logged
-  // Curvature Comb and its Density and Scale (mitcad#3636).
-  QCheckBox* m_comb = nullptr;
-  CurvatureCombFields* m_combFields = nullptr;
+  // The settings button at the title row's right end (mitcad#5804):
+  // Preferences › Sketch.
+  QToolButton* m_settingsButton = nullptr;
   QLabel* m_status = nullptr;
   QLabel* m_details = nullptr;
   QLabel* m_selection = nullptr;
+  QLabel* m_pair = nullptr; // showPair, and its line last logged
+  QString m_loggedPair = QStringLiteral("none");
   QLabel* m_hover = nullptr;
   QLabel* m_tools = nullptr;
   QToolButton* m_finish = nullptr;
@@ -156,8 +188,9 @@ private:
 
   // The tool's section.
   QWidget* m_toolBox = nullptr;
-  QLabel* m_toolTitle = nullptr;
-  QLabel* m_toolHint = nullptr;
+  // The tool's hint last logged ("3D Sketch tool hint:"); the hint line
+  // shows it (mitcad#5804: no tool name and hint in the palette).
+  QString m_loggedHint;
   QMap<QString, QToolButton*> m_controls; // by the name the logs give
   QCheckBox* m_keepAxis = nullptr;
   QCheckBox* m_keepPlane = nullptr;
@@ -165,6 +198,12 @@ private:
   QWidget* m_modeRow = nullptr;
   QWidget* m_axisRow = nullptr;
   QWidget* m_normalRow = nullptr; // a Center Point Arc's normal
+  QWidget* m_extendRow = nullptr;  // Extend's Extend To (mitcad#6979)
+  QWidget* m_cornersRow = nullptr; // Offset's Corners
+  QWidget* m_limitRow = nullptr; // a Line's Limit to Face (mitcad#8106)
+  QCheckBox* m_limitToFace = nullptr;
+  QLabel* m_limitText = nullptr;
+  QCheckBox* m_chainSelection = nullptr;
   QLabel* m_normalText = nullptr;
   QWidget* m_planeRow = nullptr; // the temporary plane and the placement:
   QWidget* m_placeRow = nullptr; // not Fillet's, which places no point
@@ -204,6 +243,10 @@ private:
   QMap<QString, QLineEdit*> m_itemFields; // a dimension's value, by its id
   QWidget* m_refsBox = nullptr;
   QGridLayout* m_refsGrid = nullptr;
+  // The lists' folding headings in the Floating layout (mitcad#5526,
+  // PaletteSections): Relations and dimensions, Linked references; empty
+  // in the Docked layout.
+  QList<QToolButton*> m_sectionHeadings;
   QString m_refsShown;
   QMap<QString, QWidget*> m_editPlaces; // what the layout log names
   QString m_loggedEditLayout;

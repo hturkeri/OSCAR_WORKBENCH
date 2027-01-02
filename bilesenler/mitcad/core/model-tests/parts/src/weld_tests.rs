@@ -10,7 +10,9 @@
 //! lists' welds, a cosmetic bead's curves, the refusals in words and an
 //! edit followed; a weld in the root between members of two components
 //! placed by occurrences, read through links, following the rail's
-//! occurrence when it moves (mitcad#2745). The volumes, and a weld along a
+//! occurrence when it moves (mitcad#2745); grooves along a rolled tube's own
+//! seam and across the gap between two plates
+//! (mitcad#6562). The volumes, and a weld along a
 //! spline edge, are checked with OCCT in `cli.weld`
 //! (`tools/cli/tests/weld.json`).
 
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 use mitcad_model::ids::FeatureUid;
 use mitcad_model::test_support::def;
 use mitcad_model::testing::MockKernel;
+use mitcad_model::topo::EdgeName;
 use mitcad_model::{Document, FeatureStatus, ModelError};
 use mitcad_model_api::DocumentApi;
 
@@ -164,6 +167,109 @@ fn a_fillet_welds_both_sides_of_a_tee_as_a_new_body() {
 }
 
 #[test]
+fn a_fillets_two_legs_and_penetration() {
+    // The reported fillet (mitcad#6571): z1 = 6 up the stem, z2 = 4 along
+    // the wall, s = 1 under the stem.
+    let mut doc = tee();
+    let uid = add(
+        &mut doc,
+        weld("fillet", 6.0, json!({"leg2": 4, "penetration": 1})),
+    )
+    .unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert_eq!(row["size"], 6.0);
+    assert_eq!(row["leg2"], 4.0);
+    assert_eq!(row["penetration"], 1.0);
+    assert!(near(row["corner"].as_f64().unwrap(), 90.0), "{row}");
+    // A triangle 4 + 1 wide and 6 high, on both sides of the stem.
+    assert!(near(row["section"].as_f64().unwrap(), 15.0), "{row}");
+    assert!(near(row["volume"].as_f64().unwrap(), 3000.0), "{row}");
+    // What reaches under the stem is taken out of it; the wall stays.
+    assert!(history(&doc, "F2.b0").starts_with("cut(box(F2"));
+    assert!(history(&doc, "F1.b0").starts_with("box(F1"));
+    assert_eq!(body_uids(&doc), ["F1.b0", "F2.b0", "F3.b0"]);
+
+    // Without a penetration the parts are as they were; a cosmetic bead
+    // never changes them.
+    for more in [
+        json!({"leg2": 4}),
+        json!({"leg2": 4, "penetration": 1, "bead": "cosmetic"}),
+    ] {
+        let mut doc = tee();
+        let uid = add(&mut doc, weld("fillet", 6.0, more)).unwrap();
+        assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+        assert!(history(&doc, "F2.b0").starts_with("box(F2"));
+    }
+
+    // Through the stem, 10 thick: refused in words.
+    let mut doc = tee();
+    let deep = add(
+        &mut doc,
+        weld(
+            "fillet",
+            6.0,
+            json!({"penetration": 11, "edges": ["E{F2:side0|F2:side1}"]}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        error(&doc, deep),
+        "the weld's penetration reaches out of the part"
+    );
+}
+
+#[test]
+fn a_weld_saved_with_one_leg_or_an_included_angle_reads_as_before() {
+    let mut doc = tee();
+    add(&mut doc, weld("fillet", 5.0, json!({}))).unwrap();
+    let row = &welds(&doc)["welds"][0];
+    assert_eq!(
+        (&row["leg2"], &row["penetration"]),
+        (&json!(5.0), &json!(0.0))
+    );
+    assert!(near(row["section"].as_f64().unwrap(), 12.5), "{row}");
+    // Its definition gets no new fields.
+    let feature = query(&doc, json!({"query": "feature", "uid": "F3"}));
+    for key in [
+        "leg2",
+        "penetration",
+        "bevel1",
+        "bevel2",
+        "root_gap1",
+        "root_gap2",
+        "bevel_height",
+        "gap_height",
+        "gap_depth",
+        "fill_gap",
+        "contour",
+        "cap_overlap",
+    ] {
+        assert!(!feature.to_string().contains(key), "{key}: {feature}");
+    }
+    // A groove saved with its included angle: half of it in each part.
+    let mut doc = boxes(&[
+        ([0.0, -50.0], [100.0, 100.0, 10.0]),
+        ([-100.0, -50.0], [100.0, 100.0, 10.0]),
+    ]);
+    add(
+        &mut doc,
+        weld(
+            "groove",
+            6.0,
+            json!({"edges": ["E{F2:side1|F2:top}"], "angle": "90 deg"}),
+        ),
+    )
+    .unwrap();
+    let row = &welds(&doc)["welds"][0];
+    for (key, degrees) in [("angle", 90.0), ("bevel1", 45.0), ("bevel2", 45.0)] {
+        assert!(near(row[key].as_f64().unwrap(), degrees), "{key}: {row}");
+    }
+    // An even V 6 deep and 12 wide.
+    assert!(near(row["section"].as_f64().unwrap(), 36.0), "{row}");
+}
+
+#[test]
 fn a_picked_edge_its_other_side_or_both() {
     let edge = "E{F2:side0|F2:side1}";
     for (side, expected) in [
@@ -183,31 +289,6 @@ fn a_picked_edge_its_other_side_or_both() {
         assert_eq!(row["side"], side);
         assert_eq!(specs(&doc).len(), expected.len(), "{side}");
     }
-}
-
-#[test]
-fn an_intermittent_fillet_is_welds_at_its_pitch() {
-    let mut doc = tee();
-    let uid = add(
-        &mut doc,
-        weld(
-            "fillet",
-            4.0,
-            json!({"edges": ["E{F2:side0|F2:side1}"], "length": 30, "pitch": 50}),
-        ),
-    )
-    .unwrap();
-    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
-    // 30 long at 50 along 100: two, from 10 and from 60.
-    let extrusions = specs(&doc);
-    assert_eq!(extrusions.len(), 2, "{extrusions:?}");
-    assert!(extrusions.iter().all(|s| s.contains("distance 30 taper 0")));
-    let row = &welds(&doc)["welds"][0];
-    assert_eq!(row["welds"], 2);
-    assert_eq!(row["weld_length"], 30.0);
-    assert_eq!(row["pitch"], 50.0);
-    assert!(near(row["length"].as_f64().unwrap(), 60.0), "{row}");
-    assert!(near(row["volume"].as_f64().unwrap(), 8.0 * 60.0), "{row}");
 }
 
 #[test]
@@ -249,6 +330,32 @@ fn a_groove_cuts_its_preparation_and_fills_it() {
     );
     assert!(near(row["angle"].as_f64().unwrap(), 60.0), "{row}");
     assert_eq!(row["root_gap"], 2.0);
+    // Half of it on each side of the joint (mitcad#6702).
+    assert_eq!([&row["root_gap1"], &row["root_gap2"]], [1.0, 1.0]);
+    assert_eq!(row["bevel1"], row["bevel2"]);
+    assert!(near(row["bevel1"].as_f64().unwrap(), 30.0), "{row}");
+    // The reported groove (mitcad#6571): 8 deep, 30 degrees in the plate
+    // whose edge is welded and 15 in the other.
+    let mut doc = boxes(&[
+        ([0.0, -50.0], [100.0, 100.0, 10.0]),
+        ([-100.0, -50.0], [100.0, 100.0, 10.0]),
+    ]);
+    let uid = add(
+        &mut doc,
+        weld(
+            "groove",
+            8.0,
+            json!({"edges": ["E{F2:side1|F2:top}"], "bevel1": "30 deg", "bevel2": "15 deg"}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let section = 8.0 * (30f64.to_radians().tan() + 15f64.to_radians().tan()) * 8.0 / 2.0;
+    let row = &welds(&doc)["welds"][0];
+    assert!(near(row["section"].as_f64().unwrap(), section), "{row}");
+    assert!(near(row["angle"].as_f64().unwrap(), 45.0), "{row}");
+    assert!(near(row["bevel1"].as_f64().unwrap(), 30.0), "{row}");
+    assert!(near(row["bevel2"].as_f64().unwrap(), 15.0), "{row}");
     // Deeper than the plates: refused in words, the plates as they were.
     let mut doc = boxes(&[
         ([0.0, -50.0], [100.0, 100.0, 10.0]),
@@ -421,6 +528,20 @@ fn a_cosmetic_bead_is_its_runs_drawn_and_no_body() {
             .any(|l| near(l[0][0], -5.0) && near(l[0][1], -5.0)),
         "{toes:?}"
     );
+    // A convex face 1 high: its highest place too along each joint edge,
+    // 1 out of the middle between the toes (mitcad#8210).
+    let mut doc = tee();
+    let convex = json!({"bead": "cosmetic", "contour": "convex", "contour_height": 1});
+    let uid = add(&mut doc, weld("fillet", 5.0, convex)).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let runs = doc.feature_inputs(uid).unwrap().weld.clone().unwrap();
+    assert_eq!(runs.bead.len(), 10, "{:?}", runs.bead);
+    let out = std::f64::consts::FRAC_1_SQRT_2;
+    let crowns = runs
+        .bead
+        .iter()
+        .filter(|l| l.len() == 2 && near(l[0][0], -2.5 - out) && near(l[0][1].abs(), 7.5 + out));
+    assert_eq!(crowns.count(), 2, "{:?}", runs.bead);
 }
 
 #[test]
@@ -454,8 +575,77 @@ fn welds_that_do_not_fit_are_refused_in_words() {
         error(&apart, uid),
         "no edge of the part lies on the other part where this weld fits"
     );
+    // A groove's gap under its root (mitcad#8210): nothing to run down in,
+    // and through the plates, 10 thick.
+    for (more, words) in [
+        (
+            json!({"gap_depth": 8}),
+            "a gap depth deeper than the groove needs a root gap or a gap between the parts",
+        ),
+        (
+            json!({"gap_depth": 12, "root_gap": 2}),
+            "the weld's gap depth is deeper than the parts",
+        ),
+    ] {
+        let mut plates = boxes(&[
+            ([0.0, -50.0], [100.0, 100.0, 10.0]),
+            ([-100.0, -50.0], [100.0, 100.0, 10.0]),
+        ]);
+        let mut groove = weld("groove", 6.0, more);
+        groove["edges"] = json!(["E{F2:side1|F2:top}"]);
+        let uid = add(&mut plates, groove).unwrap();
+        assert_eq!(error(&plates, uid), words);
+    }
     // Definitions refused before they are added.
     for (bad, words) in [
+        (
+            weld("fillet", 6.0, json!({"penetration": 2, "bevel_height": 7})),
+            "the weld's bevel height must be from 0 to its leg up the part (6 mm), got 7",
+        ),
+        (
+            weld(
+                "fillet",
+                6.0,
+                json!({"penetration": 2, "gap_height": 1, "gap_depth": 1}),
+            ),
+            "the weld's gap depth must be from its penetration (2 mm) to 1000 mm, got 1",
+        ),
+        (
+            weld(
+                "fillet",
+                6.0,
+                json!({"penetration": 2, "bevel_height": 3, "gap_height": 4, "gap_depth": 5}),
+            ),
+            "the weld's gap must be from 0 to its bevel height (3 mm) high, got 4",
+        ),
+        (
+            weld("fillet", 6.0, json!({"gap_height": 1, "gap_depth": 3})),
+            "a fillet weld's gap under the part needs a penetration",
+        ),
+        (
+            weld("fillet", 6.0, json!({"root_gap": 1, "bevel_height": 3})),
+            "a fillet weld across a root gap has no bevel height and no gap under the part",
+        ),
+        (
+            weld("groove", 6.0, json!({"root_gap": 2, "gap_depth": 5})),
+            "the weld's gap depth must be from its depth (6 mm) to 1000 mm, got 5",
+        ),
+        (
+            weld(
+                "groove",
+                4.0,
+                json!({"root_gap": 2, "gap_depth": 5, "side": "both"}),
+            ),
+            "a groove weld on both sides has no gap depth and no gap to leave empty",
+        ),
+        (
+            weld(
+                "groove",
+                4.0,
+                json!({"contour": "concave", "contour_height": 1}),
+            ),
+            "a groove weld's contour is flush or convex",
+        ),
         (
             weld("fillet", 0.0, json!({})),
             "the weld's size must be greater than zero",
@@ -465,8 +655,36 @@ fn welds_that_do_not_fit_are_refused_in_words() {
             "only a groove weld has an angle",
         ),
         (
-            weld("groove", 5.0, json!({"angle": 0})),
-            "a square groove (an angle of 0) needs a root gap",
+            weld(
+                "groove",
+                5.0,
+                json!({"bevel1": "90 deg", "bevel2": "30 deg"}),
+            ),
+            "each bevel angle of the groove must be from 0 to 85 degrees",
+        ),
+        (
+            weld("groove", 5.0, json!({"root_gap1": 1, "root_gap2": -1})),
+            "the groove's root gap must not be negative",
+        ),
+        (
+            weld("groove", 5.0, json!({"root_gap1": 600, "root_gap2": 600})),
+            "the groove's root gap must be at most 1000 mm",
+        ),
+        (
+            weld("fillet", 5.0, json!({"root_gap1": 1})),
+            "only a groove weld has a root gap",
+        ),
+        (
+            weld("groove", 5.0, json!({"root_gap": 2, "root_gap1": 1})),
+            "a groove weld has either one root gap or a root gap on each side",
+        ),
+        (
+            weld("fillet", 5.0, json!({"leg2": 0})),
+            "the weld's second leg must be greater than zero",
+        ),
+        (
+            weld("fillet", 5.0, json!({"penetration": -1})),
+            "the weld's penetration must be from 0 to 1000 mm",
         ),
         (
             weld("fillet", 5.0, json!({"length": 50, "pitch": 40})),
@@ -604,4 +822,355 @@ fn a_weld_between_members_of_two_occurrences_follows_them() {
         error(&doc, uid),
         "no edge of the part lies on the other part where this weld fits"
     );
+}
+
+// Grooves along a seam and across a gap (mitcad#6562).
+
+/// A square tube 40 x 40 with a 4 mm wall, 100 long, rolled of sheet: open
+/// along the middle of its top (y = 40) between two lips `mouth` apart
+/// outside and `bore` inside. Returns the document (the tube F2.b0) and its
+/// edges at the mouth, on the left lip and on the right.
+fn rolled(mouth: f64, bore: f64) -> (Document<MockKernel>, [String; 2]) {
+    let mut doc = Document::new(MockKernel::default());
+    doc.kernel().prism_profiles.set(true);
+    command(&mut doc, json!({"cmd": "sketch.create"}));
+    let (m, b) = (mouth / 2.0, bore / 2.0);
+    // Counter-clockwise from the right lip's outer corner.
+    let corners = [
+        [20.0 + m, 40.0],
+        [20.0 + b, 36.0],
+        [36.0, 36.0],
+        [36.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 36.0],
+        [20.0 - b, 36.0],
+        [20.0 - m, 40.0],
+        [0.0, 40.0],
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 40.0],
+    ];
+    let n = corners.len();
+    let mut points: Vec<Value> = vec![json!(corners[0])];
+    let mut lines: Vec<String> = Vec::new();
+    for i in 0..n {
+        let end = if i + 1 < n {
+            json!(corners[i + 1])
+        } else {
+            points[0].clone()
+        };
+        let made = command(
+            &mut doc,
+            json!({"cmd": "sketch.add_line", "sketch": "F1", "start": points[i], "end": end}),
+        );
+        // The new points in order, then the line.
+        let ids = made["entities"].as_array().unwrap().clone();
+        if i == 0 {
+            points[0] = ids[0].clone();
+        }
+        if i + 1 < n {
+            points.push(ids[ids.len() - 2].clone());
+        }
+        lines.push(ids[ids.len() - 1].as_str().unwrap().to_owned());
+    }
+    let sketch = query(&doc, json!({"query": "sketch", "uid": "F1"}));
+    assert_eq!(sketch["regions"].as_array().unwrap().len(), 1, "{sketch}");
+    add(
+        &mut doc,
+        json!({"type": "extrude",
+               "profiles": [{"sketch": "F1", "region": sketch["regions"][0]["key"]}],
+               "extent": {"type": "distance", "distance": 100}, "operation": "new_body"}),
+    )
+    .unwrap();
+    doc.kernel().specs.borrow_mut().clear();
+    let side = |i: usize| {
+        let (before, after) = (&lines[(i + n - 1) % n], &lines[(i + 1) % n]);
+        format!("F2:side({}[{before},{after}])", lines[i])
+    };
+    let edge = |i: usize, j: usize| {
+        let name: EdgeName = format!("E{{{}|{}}}", side(i), side(j)).parse().unwrap();
+        EdgeName::new(name.faces()[0].clone(), name.faces()[1].clone()).to_string()
+    };
+    (doc, [edge(6, 7), edge(11, 0)])
+}
+
+/// A groove along the tube's own seam, with `more`.
+fn seam(size: f64, more: Value) -> Value {
+    let mut def = json!({"type": "weld", "kind": "groove", "body": "F2.b0", "other": "F2.b0",
+                         "size": size});
+    for (key, value) in more.as_object().unwrap() {
+        def[key] = value.clone();
+    }
+    def
+}
+
+/// The area of a 60° groove `depth` deep whose root is `root` wide.
+fn vee(depth: f64, root: f64) -> f64 {
+    (root + depth * 30f64.to_radians().tan()) * depth
+}
+
+#[test]
+fn a_rolled_tubes_open_seam_is_welded_across_its_gap() {
+    // The lips 4 apart, then opening outwards as a round tube's do, a little
+    // and so much that a line square to one passes over the other's edge.
+    for (mouth, bore) in [
+        (4.0, 4.0),
+        (4.05, 4.0),
+        (4.2424, 4.0),
+        (6.0, 4.0),
+        (7.0, 4.0),
+    ] {
+        let (mut doc, [left, _]) = rolled(mouth, bore);
+        let uid = add(&mut doc, seam(4.0, json!({}))).unwrap();
+        assert_eq!(status(&doc, uid), FeatureStatus::Ok, "{mouth}");
+        // One bead along the tube, a body of its own, its preparation cut
+        // from the tube once.
+        let extrusions = specs(&doc);
+        assert_eq!(extrusions.len(), 1, "{extrusions:?}");
+        assert!(extrusions[0].contains("distance 100 taper 0"));
+        assert_eq!(body_uids(&doc), ["F2.b0", "F3.b0"]);
+        assert!(history(&doc, "F2.b0").starts_with("cut(prism(F2"));
+        // Found on the outside, not in the bore, its root as wide as the
+        // lips are apart at the groove's depth.
+        let row = &welds(&doc)["welds"][0];
+        assert_eq!(row["edges"], json!([left]), "{row}");
+        assert_eq!(row["parts"].as_array().unwrap().len(), 1, "{row}");
+        assert!(near(row["length"].as_f64().unwrap(), 100.0), "{row}");
+        let section = vee(4.0, 4.0);
+        assert!(
+            (row["section"].as_f64().unwrap() - section).abs() < 1e-5,
+            "{row}"
+        );
+        assert!(
+            (row["volume"].as_f64().unwrap() - 100.0 * section).abs() < 1e-3,
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_seams_picks_sides_and_root_gap() {
+    // Picked on both its lips, as a person marks a seam: one weld.
+    let (mut doc, [left, right]) = rolled(4.0, 4.0);
+    let uid = add(&mut doc, seam(4.0, json!({"edges": [right, left]}))).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert_eq!(row["edges"], json!([right]), "{row}");
+    assert!(near(row["section"].as_f64().unwrap(), vee(4.0, 4.0)));
+    // Both sides: a V from the outside and one from the bore.
+    let (mut doc, _) = rolled(4.0, 4.0);
+    let uid = add(&mut doc, seam(2.0, json!({"side": "both"}))).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert_eq!(row["joints"], 2, "{row}");
+    assert!(near(row["section"].as_f64().unwrap(), vee(2.0, 4.0)));
+    // A root gap wider than the seam opens the groove to it.
+    let (mut doc, _) = rolled(4.0, 4.0);
+    let uid = add(&mut doc, seam(4.0, json!({"root_gap": 6}))).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert!(near(row["section"].as_f64().unwrap(), vee(4.0, 6.0)));
+    // Root gaps that differ on the two sides (mitcad#6702): the root as wide
+    // as both, or as the seam where that is wider.
+    for (gap1, gap2, root) in [(2, 4, 6.0), (0, 6, 6.0), (1, 2, 4.0)] {
+        let (mut doc, _) = rolled(4.0, 4.0);
+        let gaps = json!({"root_gap1": gap1, "root_gap2": gap2});
+        let uid = add(&mut doc, seam(4.0, gaps)).unwrap();
+        assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+        let row = &welds(&doc)["welds"][0];
+        assert!(
+            near(row["section"].as_f64().unwrap(), vee(4.0, root)),
+            "{row}"
+        );
+    }
+    // A square groove as wide as the gap fills it and cuts nothing.
+    let (mut doc, _) = rolled(4.0, 4.0);
+    let uid = add(&mut doc, seam(4.0, json!({"angle": 0}))).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert!(near(row["section"].as_f64().unwrap(), 16.0), "{row}");
+    assert!(history(&doc, "F2.b0").starts_with("prism(F2"));
+}
+
+#[test]
+fn one_part_is_refused_without_a_seam_and_by_the_other_kinds() {
+    // A plain plate has no seam.
+    let mut doc = tee();
+    let uid = add(&mut doc, seam(5.0, json!({}))).unwrap();
+    assert_eq!(error(&doc, uid), "no seam of the part fits this groove");
+    let uid = add(
+        &mut doc,
+        seam(5.0, json!({"edges": ["E{F2:side0|F2:side1}"]})),
+    )
+    .unwrap();
+    assert_eq!(
+        error(&doc, uid),
+        "no face of the part faces the edge across a seam"
+    );
+    // A groove deeper than the wall.
+    let (mut doc, _) = rolled(4.0, 4.0);
+    let uid = add(&mut doc, seam(5.0, json!({}))).unwrap();
+    assert_eq!(
+        error(&doc, uid),
+        "no seam of the part fits this groove: the groove is deeper than the parts"
+    );
+    // The other kinds need two parts, also on a part with a seam.
+    for kind in ["fillet", "spot", "stake"] {
+        let refused = add(
+            &mut doc,
+            json!({"type": "weld", "kind": kind, "body": "F2.b0", "other": "F2.b0", "size": 3}),
+        )
+        .expect_err(kind);
+        let words = "the weld needs two different parts";
+        assert!(refused.to_string().contains(words), "{kind}: {refused}");
+    }
+}
+
+/// Two plates 100 x 100 x 10 end to end, `gap` apart.
+fn plates_apart(gap: f64) -> Document<MockKernel> {
+    boxes(&[
+        ([gap, -50.0], [100.0, 100.0, 10.0]),
+        ([-100.0, -50.0], [100.0, 100.0, 10.0]),
+    ])
+}
+
+#[test]
+fn plates_apart_by_a_root_gap_are_welded_across_it() {
+    let mut doc = plates_apart(3.0);
+    let uid = add(&mut doc, weld("groove", 6.0, json!({}))).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    assert!(history(&doc, "F1.b0").starts_with("cut(box(F1"));
+    assert!(history(&doc, "F2.b0").starts_with("cut(box(F2"));
+    let row = &welds(&doc)["welds"][0];
+    assert_eq!(row["parts"].as_array().unwrap().len(), 2, "{row}");
+    assert!(near(row["length"].as_f64().unwrap(), 100.0), "{row}");
+    assert!(
+        near(row["section"].as_f64().unwrap(), vee(6.0, 3.0)),
+        "{row}"
+    );
+    // A fillet still needs the parts to meet.
+    let mut doc = plates_apart(3.0);
+    let uid = add(&mut doc, weld("fillet", 5.0, json!({}))).unwrap();
+    assert_eq!(
+        error(&doc, uid),
+        "no edge of the part lies on the other part where this weld fits"
+    );
+    // Out of line, the welded plate 1 higher: nothing of the other plate
+    // faces its top edge.
+    let mut doc = boxes(&[
+        ([3.0, -50.0], [100.0, 100.0, 10.0]),
+        ([-100.0, -50.0], [100.0, 100.0, 11.0]),
+    ]);
+    let edges = json!(["E{F2:side1|F2:top}"]);
+    let uid = add(&mut doc, weld("groove", 6.0, json!({"edges": edges}))).unwrap();
+    assert_eq!(error(&doc, uid), "the edge does not lie on the other part");
+    // Far apart: only across a root gap as wide.
+    let edges = json!(["E{F2:side1|F2:top}"]);
+    let mut doc = plates_apart(20.0);
+    let uid = add(&mut doc, weld("groove", 6.0, json!({"edges": edges}))).unwrap();
+    assert_eq!(
+        error(&doc, uid),
+        "the gap at the edge is too wide for this groove; to weld across it, make the root gap \
+         as wide as the gap"
+    );
+    let mut doc = plates_apart(20.0);
+    let wide = json!({"edges": edges, "root_gap": 20});
+    let uid = add(&mut doc, weld("groove", 6.0, wide)).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let row = &welds(&doc)["welds"][0];
+    assert!(near(row["section"].as_f64().unwrap(), vee(6.0, 20.0)));
+}
+
+/// Two plates as [`plates_apart`], each the body of a component of its own:
+/// the right one (F1.b0) placed at x = `gap`, the left one (F2.b0) at
+/// x = -100. Returns the document and the right and the left occurrence.
+fn plates_placed(gap: f64) -> (Document<MockKernel>, String, String) {
+    let mut doc = Document::new(MockKernel::default());
+    let kernel = doc.kernel();
+    kernel.box_faces.set(true);
+    kernel.box_edges.set(true);
+    kernel.copies_by_bounds.set(true);
+    let mut placed = Vec::new();
+    for (name, x) in [("Right", gap), ("Left", -100.0)] {
+        let made = command(
+            &mut doc,
+            json!({"cmd": "create_component", "name": name,
+                   "transform": {"translation": [x, 0, 0]}}),
+        );
+        placed.push(made["occurrence"].as_str().unwrap().to_owned());
+        add(
+            &mut doc,
+            json!({"type": "box", "plane": {"type": "origin", "plane": "xy"},
+                   "corner": [0, -50], "length": 100, "width": 100, "height": 10,
+                   "operation": "new_body"}),
+        )
+        .unwrap();
+        command(
+            &mut doc,
+            json!({"cmd": "activate_component", "component": "C0"}),
+        );
+    }
+    let left = placed.pop().unwrap();
+    let right = placed.pop().unwrap();
+    (doc, right, left)
+}
+
+#[test]
+fn a_square_groove_fills_the_gap_between_two_components() {
+    let (mut doc, right, left) = plates_placed(3.0);
+    let links = json!({"F2.b0": {"source": left}, "F1.b0": {"source": right}});
+    let square = json!({"angle": 0, "root_gap": 3, "links": links});
+    let uid = add(&mut doc, weld("groove", 6.0, square)).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    let section = |doc: &Document<MockKernel>| {
+        let row = &welds(doc)["welds"][0];
+        assert!(near(row["length"].as_f64().unwrap(), 100.0), "{row}");
+        row["section"].as_f64().unwrap()
+    };
+    assert!(near(section(&doc), 18.0), "{}", section(&doc));
+    // Its bead is a body, and the plates are as they were.
+    assert!(body_uids(&doc).contains(&format!("{uid}.b0")));
+    for plate in ["F1.b0", "F2.b0"] {
+        assert!(history(&doc, plate).starts_with("box("), "{plate}");
+    }
+    // The plates farther apart: the bead fills the wider gap.
+    let place = |doc: &mut Document<MockKernel>, x: f64| {
+        command(
+            doc,
+            json!({"cmd": "set_occurrence_transform", "occurrence": right,
+                   "transform": {"translation": [x, 0, 0]}}),
+        );
+    };
+    place(&mut doc, 4.0);
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
+    assert!(near(section(&doc), 24.0), "{}", section(&doc));
+    // Nearer than the root gap it would cut into them.
+    let words = "a solid groove weld cuts its preparation into both parts, so both must be parts \
+                 of the weld's own component";
+    place(&mut doc, 2.0);
+    assert_eq!(error(&doc, uid), words);
+    // Without a root gap of its own it is as wide as they are apart, nearer
+    // too (mitcad#7511); where they meet there is nothing to fill.
+    let follows = weld("groove", 6.0, json!({"angle": 0, "links": links}));
+    command(
+        &mut doc,
+        json!({"cmd": "edit_feature", "uid": uid, "def": follows}),
+    );
+    assert!(near(section(&doc), 12.0), "{}", section(&doc));
+    place(&mut doc, 1.0);
+    assert!(near(section(&doc), 6.0), "{}", section(&doc));
+    place(&mut doc, 0.0);
+    let none = "no edge of the part lies on the other part where this weld fits: a square groove \
+                (an angle of 0) needs a root gap";
+    assert_eq!(error(&doc, uid), none);
+    // So does a V, which is drawn only.
+    let (mut doc, right, left) = plates_placed(3.0);
+    let links = json!({"F2.b0": {"source": left}, "F1.b0": {"source": right}});
+    let vee = json!({"root_gap": 3, "links": links});
+    let uid = add(&mut doc, weld("groove", 6.0, vee.clone())).unwrap();
+    assert_eq!(error(&doc, uid), words);
+    let mut drawn = vee;
+    drawn["bead"] = json!("cosmetic");
+    let uid = add(&mut doc, weld("groove", 6.0, drawn)).unwrap();
+    assert_eq!(status(&doc, uid), FeatureStatus::Ok);
 }

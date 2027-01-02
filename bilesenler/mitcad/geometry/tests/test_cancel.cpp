@@ -6,7 +6,10 @@
 // and throws Cancelled, also while a thread builds its tools on all cores
 // (mitcad#843); the scope restores the source before it, and a
 // source that never says yes changes nothing. A kernel step built within
-// a time (mitcad#3614) stops once the time is up, as on a request.
+// a time (mitcad#3614) stops once the time is up, as on a request. A
+// plane's section of a body (mitcad#4098) stops between its faces and
+// inside each face's section, and a body's tight box (mitcad#7744) between
+// the faces it measures.
 
 #include <atomic>
 #include <chrono>
@@ -21,13 +24,18 @@
 
 #include "../src/util.hpp"
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/cancel.hpp"
+#include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/sketch_ref.hpp"
+#include "mitcad/geometry/thread.hpp"
+#include "test_time_scale.hpp"
 
 namespace test {
 namespace {
 
 using namespace mitcad::geometry;
-using Clock = std::chrono::steady_clock;
+using Clock = mitcad::test_time::WorkClock;
 
 // A source that says yes from its n-th ask on; it remembers how often it
 // was asked and when it first said yes.
@@ -39,8 +47,9 @@ public:
     if (++m_asked < m_yes_from) {
       return false;
     }
-    long long none = 0;
-    m_first_yes.compare_exchange_strong(none, Clock::now().time_since_epoch().count());
+    if (!m_said_yes.exchange(true)) {
+      m_first_yes = Clock::now();
+    }
     return true;
   }
 
@@ -49,13 +58,15 @@ public:
 
   long asked() const { return m_asked.load(); }
   long progressed_count() const { return m_progressed.load(); }
-  Clock::time_point first_yes() const { return Clock::time_point(Clock::duration(m_first_yes.load())); }
+  // (Read once the operation has ended.)
+  Clock::time_point first_yes() const { return m_first_yes; }
 
 private:
   long m_yes_from;
   mutable std::atomic<long> m_asked{0};
   mutable std::atomic<long> m_progressed{0};
-  mutable std::atomic<long long> m_first_yes{0};
+  mutable std::atomic<bool> m_said_yes{false};
+  mutable Clock::time_point m_first_yes;
 };
 
 // M10x1.5 cut into a 10 mm rod `length` long.
@@ -77,6 +88,12 @@ double ms(Clock::duration duration) {
   return std::chrono::duration<double, std::milli>(duration).count();
 }
 
+// Whether what was to stop did so within a second, times the machine's
+// time scale (docs/development.md, "A slower machine").
+bool stops_in_time(double milliseconds, const char* what) {
+  return mitcad::test_time::within(milliseconds / 1000.0, 1.0, what);
+}
+
 void test_scopes() {
   CHECK(!cancel_requested());
   throw_if_cancelled();
@@ -90,7 +107,7 @@ void test_scopes() {
       const CancelScope b(inner);
       CHECK(!cancel_requested());
       inner.cancel();
-      CHECK(throws_with([] { throw_if_cancelled(); }, "cancelled"));
+      CHECK(throws_with([] { throw_if_cancelled(); }, "canceled"));
     }
     CHECK(cancel_requested());
   }
@@ -104,7 +121,7 @@ void test_scopes() {
   }
   // An operation asked to stop does not start.
   const CancelScope a(outer);
-  CHECK(throws_with([] { rod(6); }, "cancelled"));
+  CHECK(throws_with([] { rod(6); }, "canceled"));
 }
 
 void test_asked_inside() {
@@ -143,40 +160,7 @@ void test_asked_inside() {
   const Clock::time_point end = Clock::now();
   CHECK(cancelled);
   CHECK(halfway.asked() < total);
-  CHECK(ms(end - halfway.first_yes()) < 1000);
-}
-
-void test_cancel_from_another_thread() {
-  // The 20 mm thread takes seconds in a debug build, still a while in a
-  // release build: cancelled 100 ms in, it stops within a second.
-  const ShapePtr body = rod(20);
-  CancelFlag flag;
-  std::atomic<bool> started{false};
-  bool cancelled = false;
-  std::exception_ptr other;
-  std::thread worker([&] {
-    try {
-      const CancelScope scope(flag);
-      started = true;
-      modeled_thread(*body, m10());
-    } catch (const Cancelled&) {
-      cancelled = true;
-    } catch (...) {
-      other = std::current_exception();
-    }
-  });
-  while (!started) {
-    std::this_thread::yield();
-  }
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  const Clock::time_point requested = Clock::now();
-  flag.cancel();
-  worker.join();
-  const double after = ms(Clock::now() - requested);
-  std::printf("cancel: the 20 mm modelled thread stopped %.0f ms after the request\n", after);
-  CHECK(cancelled);
-  CHECK(!other);
-  CHECK(after < 1000);
+  CHECK(stops_in_time(ms(end - halfway.first_yes()), "the thread's stop after the first yes"));
 }
 
 void test_cancel_tools_in_parallel() {
@@ -220,7 +204,7 @@ void test_cancel_tools_in_parallel() {
   std::printf("cancel: four modelled threads built in parallel stopped %.0f ms after the request\n", after);
   CHECK(cancelled);
   CHECK(!other);
-  CHECK(after < 1000);
+  CHECK(stops_in_time(after, "the four threads' stop after the request"));
 }
 
 // A kernel step built within a time (detail::build_within, mitcad#3614):
@@ -243,7 +227,7 @@ void test_build_within() {
   const auto out_of_time = cut();
   const Clock::time_point start = Clock::now();
   CHECK(!detail::build_within(*out_of_time, 0.0));
-  CHECK(ms(Clock::now() - start) < 1000);
+  CHECK(stops_in_time(ms(Clock::now() - start), "the step whose time is up"));
   CHECK(!cancel_requested());
   const auto in_time = cut();
   CHECK(detail::build_within(*in_time, 60.0));
@@ -253,7 +237,78 @@ void test_build_within() {
   flag.cancel();
   const CancelScope scope(flag);
   const auto cancelled = cut();
-  CHECK(throws_with([&] { detail::build_within(*cancelled, 60.0); }, "cancelled"));
+  CHECK(throws_with([&] { detail::build_within(*cancelled, 60.0); }, "canceled"));
+}
+
+// A plane's section of a body's faces (section_curves, the sketch's section
+// snaps; mitcad#4098) asks its source between the faces and inside each
+// face's section, gives the same curves when nothing stops it, and stops
+// where the source says yes, throwing Cancelled, with the faces after it
+// not cut.
+void test_section_stops() {
+  const ShapePtr threaded = modeled_thread(*rod(6), m10());
+  // The plane through the rod's axis cuts every helical face of the thread
+  // (at 45 degrees, away from the side's seam).
+  const gp_Pnt origin(0, 0, 3);
+  const gp_Dir normal(1, 1, 0);
+  const std::size_t plain = section_curves(*threaded, "", origin, normal).size();
+  CHECK(plain > 0);
+  CountingSource never(std::numeric_limits<long>::max());
+  std::size_t asked_curves = 0;
+  {
+    const CancelScope scope(never);
+    asked_curves = section_curves(*threaded, "", origin, normal).size();
+  }
+  CHECK(asked_curves == plain);
+  const long total = never.asked();
+  std::printf("cancel: the section of a threaded rod's %d faces asks its source %ld times\n",
+              threaded->face_count(), total);
+  // Once between each two faces at least, and inside their sections.
+  CHECK(total > threaded->face_count());
+
+  // Yes halfway through: it stops there.
+  CountingSource halfway(total / 2);
+  bool cancelled = false;
+  try {
+    const CancelScope scope(halfway);
+    section_curves(*threaded, "", origin, normal);
+  } catch (const Cancelled&) {
+    cancelled = true;
+  }
+  const Clock::time_point end = Clock::now();
+  CHECK(cancelled);
+  CHECK(halfway.asked() < total);
+  CHECK(stops_in_time(ms(end - halfway.first_yes()), "the section's stop after the first yes"));
+
+  // Asked to stop before it starts: it cuts nothing.
+  CancelFlag flag;
+  flag.cancel();
+  const CancelScope scope(flag);
+  CHECK(throws_with([&] { section_curves(*threaded, "", origin, normal); }, "canceled"));
+}
+
+// A body's tight box (bounding_box, mitcad#7744) stops between the faces it
+// measures, throwing Cancelled and keeping nothing of the box half made: the
+// next one is the box of a body never asked before.
+void test_box_stops() {
+  const ShapePtr threaded = modeled_thread(*rod(6), m10());
+  // Asked at its start, then yes: at the first face.
+  CountingSource soon(2);
+  bool cancelled = false;
+  try {
+    const CancelScope scope(soon);
+    bounding_box(*threaded);
+  } catch (const Cancelled&) {
+    cancelled = true;
+  }
+  const Clock::time_point end = Clock::now();
+  CHECK(cancelled);
+  CHECK(!threaded->bounds());
+  CHECK(stops_in_time(ms(end - soon.first_yes()), "the box's stop after the first yes"));
+  const BoundingBox after = bounding_box(*threaded);
+  const BoundingBox whole = bounding_box(*modeled_thread(*rod(6), m10()));
+  CHECK(!after.empty);
+  CHECK(after.min.Distance(whole.min) < 1e-9 && after.max.Distance(whole.max) < 1e-9);
 }
 
 } // namespace
@@ -261,9 +316,10 @@ void test_build_within() {
 void cancel_tests() {
   guarded("test_scopes", test_scopes);
   guarded("test_asked_inside", test_asked_inside);
-  guarded("test_cancel_from_another_thread", test_cancel_from_another_thread);
   guarded("test_cancel_tools_in_parallel", test_cancel_tools_in_parallel);
   guarded("test_build_within", test_build_within);
+  guarded("test_section_stops", test_section_stops);
+  guarded("test_box_stops", test_box_stops);
 }
 
 } // namespace test

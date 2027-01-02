@@ -44,10 +44,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::options::Options;
 use crate::profile::{self, ResultKind, Run};
+use crate::slow_steps;
 
 /// Passes with its room full after which a test's room grows by one.
 pub const ROOM_GROW_PASSES: u32 = 3;
@@ -207,9 +209,16 @@ pub fn summary(facts: &RunFacts, cap: Option<usize>) -> String {
 
 /// The UI runs `tools/check-all.sh` hands over (`--record-ui FILE`): a line
 /// per run in the order they ended, `name<TAB>exit status<TAB>seconds<TAB>
-/// other UI entries beside it at most`; 0 passed, 124 and 137 (timeout's)
-/// timed out, 77 skipped, others failed. Empty lines and lines starting
-/// with `#` are left out.
+/// other UI entries beside it at most[<TAB>host[<TAB>CPU seconds[<TAB>seconds
+/// it waited for a processor]]]`; 0
+/// passed, 124 and 137 (timeout's) timed out, 77 skipped, others failed.
+/// The host (`local` or a node's address) is for the check history and not
+/// read here. The CPU time (user and system of the test's processes,
+/// mitcad#4803; empty or missing: not measured, 0) gives the cores the UI
+/// entry books (`queue::ui_cores`). The wait for a processor (W-540; empty or
+/// missing: not known) is taken out of the run's length (`profile::own_runs`).
+/// Empty lines and lines starting with
+/// `#` are left out.
 pub fn parse_ui_runs(text: &str, when: u64) -> Result<Vec<(String, Run)>, String> {
     let mut runs = Vec::new();
     for line in text.lines() {
@@ -218,15 +227,34 @@ pub fn parse_ui_runs(text: &str, when: u64) -> Result<Vec<(String, Run)>, String
             continue;
         }
         let fields: Vec<&str> = line.split('\t').collect();
-        let [name, status, seconds, beside] = fields[..] else {
-            return Err(format!(
-                "not a UI run (name, status, seconds, beside): {line}"
-            ));
+        let (name, status, seconds, beside, cpu, waited) = match fields[..] {
+            [name, status, seconds, beside] | [name, status, seconds, beside, _] => {
+                (name, status, seconds, beside, "", "")
+            }
+            [name, status, seconds, beside, _, cpu] => (name, status, seconds, beside, cpu, ""),
+            [name, status, seconds, beside, _, cpu, waited] => {
+                (name, status, seconds, beside, cpu, waited)
+            }
+            _ => {
+                return Err(format!(
+                    "not a UI run (name, status, seconds, beside[, host[, cpu[, waited]]]): {line}"
+                ));
+            }
         };
         let bad = || format!("not a UI run: {line}");
         let status: i32 = status.trim().parse().map_err(|_| bad())?;
         let wall: f64 = seconds.trim().parse().map_err(|_| bad())?;
         let beside: u32 = beside.trim().parse().map_err(|_| bad())?;
+        let measured = |text: &str| match text.trim() {
+            "" => Ok(0.0),
+            text => text
+                .parse::<f64>()
+                .ok()
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .ok_or_else(bad),
+        };
+        let cpu = measured(cpu)?;
+        let waited = measured(waited)?.min(wall);
         let result = match status {
             0 => ResultKind::Passed,
             77 => ResultKind::Skipped,
@@ -237,11 +265,14 @@ pub fn parse_ui_runs(text: &str, when: u64) -> Result<Vec<(String, Run)>, String
             when,
             result,
             wall,
-            cpu: 0.0,
+            cpu,
             peak: 0,
             load: 0.0,
             limit: None,
             beside: Some(beside),
+            child_seconds: None,
+            rerun_of: None,
+            waited: (waited > 0.0).then_some(waited),
         };
         runs.push((name.trim().to_owned(), run));
     }
@@ -281,6 +312,17 @@ pub fn command(o: &Options) -> Result<String, String> {
     };
     let text =
         fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    // The UI tests' steps over 1 s from their last logs beside the file
+    // (check-logs/ui-<name>.log), into ui-slow-steps.tsv there (mitcad#5740);
+    // first, so that a line the profiles cannot take loses none of them.
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let names = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split('\t').next())
+        .map(str::trim);
+    let slow = slow_steps::write_table(dir, names, &dir.join(slow_steps::UI_TABLE))
+        .unwrap_or_else(|message| format!("UI steps over 1 s: {message}"));
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let runs = parse_ui_runs(&text, since.map_or(0, |d| d.as_secs()))?;
     let facts = run_facts(&runs);
@@ -293,7 +335,7 @@ pub fn command(o: &Options) -> Result<String, String> {
             }
         })?;
     }
-    Ok(summary(&facts, cap))
+    Ok(format!("{}\n{slow}", summary(&facts, cap)))
 }
 
 #[cfg(test)]
@@ -310,6 +352,9 @@ mod tests {
             load: 0.5,
             limit: None,
             beside: Some(beside),
+            child_seconds: None,
+            rerun_of: None,
+            waited: None,
         }
     }
 
@@ -521,11 +566,27 @@ mod tests {
             (facts.at_once, facts.contended, facts.unresolved),
             (6, 3, 0)
         );
+        // ui-pick's last log has a slow step (mitcad#5740); it ran twice,
+        // and its step is in the table once.
+        fs::write(
+            dir.join("ui-pick.log"),
+            "slow step pick.mitcad-ui:7 (4.5 s, TestDriver): click-pick face\nPASS: pick\n",
+        )
+        .unwrap();
         let (r, p) = (runs.to_str().unwrap(), path.to_str().unwrap());
         let record = ["--record-ui", r, "--ui-max", "6", "--profiles", p];
         let line = command(&options(&record)).unwrap();
         assert!(line.starts_with("UI entries at once: cap 6;"), "{line}");
         assert!(!line.contains("->"), "{line}");
+        assert!(
+            line.contains("\nUI steps over 1 s: 1 in 1 tests ("),
+            "{line}"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(slow_steps::UI_TABLE)).unwrap(),
+            "name\tsource\tplace\tseconds\tstep\n\
+             ui-pick\tTestDriver\tpick.mitcad-ui:7\t4.5\tclick-pick face\n"
+        );
         // Each contended test's room is halved from what it had beside it;
         // the test that passed keeps none.
         let profiles = profile::load(&path).unwrap();
@@ -563,8 +624,8 @@ mod tests {
                     ui-pick\t1\t40.5\t11\n\
                     \n\
                     ui-render\t124\t300\t9\r\n\
-                    ui-pick\t0\t38\t0\n\
-                    ui-skip\t77\t1\t2\n";
+                    ui-pick\t0\t38\t0\tlocal\n\
+                    ui-skip\t77\t1\t2\t10.77.0.106\n";
         let runs = parse_ui_runs(text, 7).unwrap();
         let kinds: Vec<(&str, ResultKind, Option<u32>)> = runs
             .iter()
@@ -583,5 +644,22 @@ mod tests {
         assert_eq!(run_facts(&runs).contended, 1);
         assert!(parse_ui_runs("ui-pick\t0\t1\n", 0).is_err());
         assert!(parse_ui_runs("ui-pick\tok\t1\t0\n", 0).is_err());
+        assert!(parse_ui_runs("ui-pick\t0\t1\t0\tlocal\tmore\n", 0).is_err());
+        // The CPU time of the run (mitcad#4803); empty: not measured.
+        let cpu =
+            parse_ui_runs("ui-a\t0\t40\t2\tlocal\t81.5\nui-b\t0\t9\t0\tlocal\t\n", 0).unwrap();
+        assert_eq!((cpu[0].1.cpu, cpu[1].1.cpu), (81.5, 0.0));
+        assert_eq!(runs[0].1.cpu, 0.0);
+        assert!(parse_ui_runs("ui-pick\t0\t1\t0\tlocal\t-1\n", 0).is_err());
+        // Its wait for a processor on a node (W-540), at most its whole time.
+        let text =
+            "ui-a\t0\t90\t2\tn\t40\t50.5\nui-a\t0\t9\t2\tn\t4\t12\nui-a\t0\t9\t2\tn\t4\t0.000\n";
+        let waits: Vec<Option<f64>> = parse_ui_runs(text, 0)
+            .unwrap()
+            .iter()
+            .map(|(_, run)| run.waited)
+            .collect();
+        assert_eq!(waits, [Some(50.5), Some(9.0), None]);
+        assert!(parse_ui_runs("ui-a\t0\t9\t2\tn\t4\t1\tmore\n", 0).is_err());
     }
 }

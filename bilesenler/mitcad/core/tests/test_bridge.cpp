@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -65,6 +66,7 @@
 #include "bridge/memory.hpp"
 #include "bridge/point_clouds.hpp"
 #include "bridge/surface_quality.hpp"
+#include "mitcad_bridge/kernel/analysis.h"
 #include "mitcad_bridge/kernel/surface_quality.h"
 #include "mitcad/geometry/cancel.hpp"
 #include "mitcad/geometry/geometry.hpp"
@@ -345,7 +347,7 @@ void test_cut_hole_lost_edge_and_split_body() {
   CHECK(near(body_volume(*document, "F2.b0"), 45.0 * 40.0 * 20.0));
   CHECK(near(body_volume(*document, "F4.b0"), 10.0 * 40.0 * 20.0));
   CHECK(contains(std::string(document->query(R"({"query": "bodies"})")),
-                 R"({"name":"Body2","uid":"F4.b0"})"));
+                 R"({"kind":"solid","name":"Body2","uid":"F4.b0"})"));
   // The fillet's corner is on the new body now, so the fillet fails.
   CHECK(contains(std::string(document->query(R"({"query": "timeline"})")), "no longer exists"));
 }
@@ -507,7 +509,7 @@ void test_preview_and_profile_handles() {
 void test_rejected_commands() {
   auto document = mitcad::new_demo_document();
   CHECK(throws_with([&] { document->command(sketch_rectangle("F1", 0, 0, 0, 5)); },
-                    "length must be greater than zero"));
+                    "a dimension's value must be greater than zero"));
   CHECK(throws_with([&] { document->command(extrude("F1", kRectangle, 0, "new_body")); },
                     "extrude distance must not be zero"));
   CHECK(throws_with([&] { document->command(fillet("", 1)); }, "no edges selected"));
@@ -959,6 +961,47 @@ void test_prepared_section_analysis() {
   }
 }
 
+// Says to stop once it was asked `answers` times.
+class StopAfter final : public mitcad::geometry::CancelSource {
+public:
+  explicit StopAfter(int answers) : m_answers(answers) {}
+  bool cancel_requested() const noexcept override { return ++m_asked > m_answers; }
+  int asked() const { return m_asked; }
+
+private:
+  int m_answers;
+  mutable std::atomic<int> m_asked{0};
+};
+
+// The measure of a body stops where the thread's operations are asked to
+// (mitcad#7910: the selection card's reads held every menu until the whole
+// body was measured), and the next one goes on with the faces left.
+void test_body_measure_stopped_goes_on() {
+  const TopoDS_Shape block = BRepPrimAPI_MakeBox(30.0, 20.0, 10.0).Shape();
+  const auto measure = [](const mitcad::geometry::Shape& body, const StopAfter& source) {
+    const mitcad::geometry::CancelScope scope(source);
+    return mitcad::bridge::analysis_measure(body, rust::Str());
+  };
+  constexpr int kNever = 1000000;
+  const StopAfter none(kNever);
+  const auto whole = measure(mitcad::geometry::Shape(block), none);
+  CHECK(near(whole.volume, 6000.0) && near(whole.area, 2200.0));
+
+  const mitcad::geometry::Shape body(block);
+  const StopAfter soon(none.asked() / 2);
+  std::string error;
+  try {
+    measure(body, soon);
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  CHECK(contains(error, "cancel"));
+  const StopAfter rest(kNever);
+  const auto found = measure(body, rest);
+  CHECK(rest.asked() < none.asked());
+  CHECK(found.volume == whole.volume && found.area == whole.area);
+}
+
 // Section Analysis' copies of the bodies kept (mitcad#3086): a body the
 // plane crosses is copied once, with copies of its meshes, and each later
 // distance's round reads that copy instead of a new one made on the UI
@@ -1026,6 +1069,58 @@ void test_section_copies_kept() {
   CHECK(meshed > 0);
   // Prepared again: the same kept copy.
   CHECK(document->prepare_clips(across(7))->input(0) == copy);
+}
+
+// A body an assembly places many times, cut by one round (mitcad#8164): it
+// is copied once for all its placements, also in the first section, and the
+// placements the plane cuts alike get one clip, which the view then meshes
+// once. Another place on the body is another clip; one taken away is the
+// same empty shape at every distance, one the plane passes its own shape.
+// The totals count every placement.
+void test_repeated_bodies_cut_once() {
+  auto document = mitcad::new_document();
+  // Blocks of 20 x 20 x 10 (F2.b0): O1 and O2 in one row, O3 7 mm back,
+  // O4 beyond the plane y = 5 and O5 behind it.
+  run(*document, R"({"cmd":"create_component","name":"Block"})");
+  run(*document, R"({"cmd":"sketch.create"})");
+  run(*document, R"({"cmd":"sketch.add_rectangle","sketch":"F1","corner":[0,0],"width":20,"height":20})");
+  run(*document, extrude("F1", kRectangle, 10, "new_body"));
+  run(*document, R"({"cmd":"activate_component","component":"C0"})");
+  for (const char* place : {"[30.1,0,0.7]", "[60,-7,0]", "[90,100,0]", "[120,-50,0]"}) {
+    run(*document, std::string(R"({"cmd":"copy_occurrence","occurrence":"Block:1","transform":{"translation":)") +
+                       place + "}}");
+  }
+  const auto body = document->body_shape("F2.b0");
+  CHECK(body && !body->kept_section_copy());
+  const auto across = [](int y) {
+    std::string request = R"({"plane":{"origin":[0,)" + std::to_string(y) + R"(,0],"normal":[0,1,0]},"bodies":[)";
+    for (int i = 1; i <= 5; ++i) {
+      request += std::string(i > 1 ? "," : "") + R"({"body":"F2.b0","occurrence":"O)" + std::to_string(i) + "\"}";
+    }
+    return request + "]}";
+  };
+  const auto at5 = document->prepare_clips(across(5));
+  const auto copy = at5->input(0);
+  CHECK(copy && at5->detached(0) && copy != body && at5->input(1) == copy && at5->input(2) == copy);
+  CHECK(!at5->detached(3) && at5->input(3) == body && !at5->detached(4) && at5->input(4) == body);
+  const auto left5 = at5->run();
+  const auto left4 = document->prepare_clips(across(4))->run();
+  CHECK(left5->count() == 5 && left4->count() == 5);
+  if (left5->count() != 5 || left4->count() != 5) {
+    return;
+  }
+  for (std::size_t i = 0; i < 5; ++i) {
+    CHECK(left5->shape(i) && std::string(left5->error(i)).empty());
+  }
+  CHECK(left5->shape(0) == left5->shape(1) && left5->shape(0) != left5->shape(2));
+  CHECK(left5->shape(0) && near(mitcad::geometry::volume(*left5->shape(0)), 1000.0));
+  CHECK(left5->shape(2) && near(mitcad::geometry::volume(*left5->shape(2)), 2400.0));
+  CHECK(left5->shape(3) && !TopExp_Explorer(left5->shape(3)->occt(), TopAbs_FACE).More());
+  CHECK(left5->shape(3) == left4->shape(3) && left5->shape(0) != left4->shape(0));
+  CHECK(left5->shape(4) == body);
+  CHECK(near(total_area(std::string(document->query(
+                 R"({"query":"section","world":true,"plane":{"origin":[0,5,0],"normal":[0,1,0]}})"))),
+             600.0));
 }
 
 // Background computation (P7): a document computed on another thread.
@@ -1251,18 +1346,22 @@ void test_kernel_call_given_up() {
 
 // The other kernel calls that may not return (mitcad#1922), one of each
 // family: a shell and an offset face (OCCT's offset), a coil (a helical
-// sweep without a progress range) and a deleted face (OCCT's defeaturing
-// heals the body). With the test hang (deaf to every cancel), a Cancel
-// rejects the feature's command within a second and the body stays as it
-// was; at the kernel's time limit the feature fails in words and keeps the
-// body. That failure is the feature's result, kept in the cache for its
-// inputs (mitcad#1917), so without the hang the feature computes once its
-// inputs changed: the block 25 high, the coil's pitch 12.
+// sweep without a progress range), a deleted face (OCCT's defeaturing
+// heals the body), a tapered Extrude Cut (the steps that lean its tool's
+// walls, mitcad#4673) and a Move Face of two faces (mitcad#8153). With the
+// test hang (deaf to every cancel), a Cancel rejects the feature's command
+// within a second and the body stays as it was; at the kernel's time limit
+// the feature fails in words and keeps the body (but the tapered extrusion
+// and the Move Face, given up on a cancel only, compute). That failure is
+// the feature's result, kept in the cache for its inputs (mitcad#1917), so
+// without the hang the feature computes once its inputs changed: the block
+// 25 high, the coil's pitch 12.
 void test_kernel_calls_given_up_by_family() {
   struct Case {
     const char* name; // the feature's name while it computes
     std::string add;  // its add_feature
     std::string again; // the same with other inputs, after the block's height changed
+    bool on_cancel_only = false; // never given up at the time limit
   };
   const std::string top = "F2:end(" + kRectangle + ")";
   const std::vector<Case> cases = {
@@ -1282,6 +1381,22 @@ void test_kernel_calls_given_up_by_family() {
       {"DeleteFace1", R"({"cmd": "add_feature", "def": {"type": "delete_face", "body": "F2.b0", "faces": [")" +
                           std::string("F3:fillet(") + corner1("F2") + ")\"]}}",
        ""},
+      // A tapered Extrude Cut (mitcad#4673, GitHub mitcad/Mitcad#1625): the
+      // block's own rectangle 5 mm up into it, its walls leaned in by
+      // 0.1 rad; the tapered tool's call is given up on the cancel (not at
+      // the time limit, below), the untapered extrusions' run on the
+      // evaluation's thread as before.
+      {"Extrude2", R"({"cmd": "add_feature", "def": {"type": "extrude", "profiles": [{"sketch": "F1", "region": ")" +
+                       kRectangle +
+                       R"("}], "extent": {"type": "distance", "distance": 5, "taper": -0.1}, "operation": "cut",)"
+                       R"( "participants": ["F2.b0"]}})",
+       "", true},
+      // Two faces moved at once (mitcad#8153, GitHub mitcad/Mitcad#2156): the
+      // block's top and its side at x = 60, 5 mm up. Given up on the cancel
+      // only, as the tapered extrusion.
+      {"MoveFace1", R"({"cmd": "add_feature", "def": {"type": "move_face", "body": "F2.b0", "faces": [")" + top +
+                        R"j(", "F2:side(c2[c1,c3])"], "transform": {"type": "translate_xyz", "x": 0, "y": 0, "z": 5}}})j",
+       "", true},
   };
   const double limit = mitcad::kernel_time_limit();
   for (const Case& c : cases) {
@@ -1331,11 +1446,24 @@ void test_kernel_calls_given_up_by_family() {
     }
     const double took =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - timed).count();
-    std::printf("test_bridge: the hanging %s failed after %.0f ms at the time limit\n", c.name, took);
-    CHECK(contains(result, std::string("\"name\":\"") + c.name + "\""));
-    CHECK(contains(result, "the geometry kernel did not finish within 1 s"));
-    CHECK(took < 2500);
-    CHECK(near(body_volume(*document), before));
+    if (c.on_cancel_only) {
+      // A tapered extrusion is given up on a cancel only, never at the
+      // time limit: valid ones of long outlines take minutes (mitcad#2881),
+      // so this one waits out the hang and computes. So does a Move Face,
+      // and the call given up before it, which returned meanwhile, changed
+      // nothing: the block is moved once.
+      std::printf("test_bridge: the hanging %s computed after %.0f ms past the time limit\n", c.name, took);
+      CHECK(contains(result, R"("error":null)"));
+      CHECK(took >= 2900);
+      const double made = body_volume(*document);
+      CHECK(std::string(c.name) == "MoveFace1" ? near(made, before + 60.0 * 40.0 * 5.0) : made < before);
+    } else {
+      std::printf("test_bridge: the hanging %s failed after %.0f ms at the time limit\n", c.name, took);
+      CHECK(contains(result, std::string("\"name\":\"") + c.name + "\""));
+      CHECK(contains(result, "the geometry kernel did not finish within 1 s"));
+      CHECK(took < 2500);
+      CHECK(near(body_volume(*document), before));
+    }
     mitcad::set_test_kernel_hang(0.0);
     mitcad::set_kernel_time_limit(limit);
 
@@ -1348,6 +1476,206 @@ void test_kernel_calls_given_up_by_family() {
     }
     CHECK(contains(computed, R"("error":null)"));
   }
+  wait_for_abandoned_calls();
+}
+
+void set_env(const char* name, const char* value);
+void unset_env(const char* name);
+
+// A Shell whose offset the geometry kernel refused and whose cavity then runs
+// past the kernel's time limit (mitcad#7098, a planter's Shell that showed
+// its spinner for minutes): given up at the limit it fails with why the
+// offset failed, not only with the time; without the refusal the same shell
+// computes.
+void test_shell_given_up_says_why() {
+  auto document = mitcad::new_demo_document(); // 60 x 40 x 20
+  const double before = body_volume(*document);
+  const auto shell = [](int wall) {
+    return R"({"cmd": "add_feature", "def": {"type": "shell", "body": "F2.b0", "faces": ["F2:end()" + kRectangle +
+           R"~()"], "inside": )~" + std::to_string(wall) + "}}";
+  };
+  const double limit = mitcad::kernel_time_limit();
+  mitcad::set_kernel_time_limit(1.0);
+  set_env("MITCAD_TEST_OCCT_REFUSES", "shell offset, cavity hangs");
+  std::string result;
+  try {
+    result = std::string(document->command(shell(2)));
+  } catch (const rust::Error& e) {
+    result = e.what();
+  }
+  unset_env("MITCAD_TEST_OCCT_REFUSES");
+  mitcad::set_kernel_time_limit(limit);
+  std::printf("test_bridge: the shell given up in its cavity: %.600s\n", result.c_str());
+  CHECK(contains(result, "the geometry kernel cannot join the offsets of the faces into the inside of the wall"));
+  CHECK(near(body_volume(*document), before));
+  run(*document, R"({"cmd": "undo"})");
+  CHECK(contains(run(*document, shell(3)), R"("error":null)"));
+  CHECK(body_volume(*document) < before);
+  wait_for_abandoned_calls();
+}
+
+// Booleans whose kernel call does not look for the cancel (mitcad#6181: a
+// cut of two nearly coincident bodies ran on for 110 s): an Extrude's Cut
+// and Join and a Combine's cut and join. With the booleans' test hang (deaf
+// to every cancel) a Cancel rejects each command within a second and the
+// document is as it was. At the kernel's time limit a boolean does not fail
+// (one that takes minutes still computes): a Combine that waits past the
+// limit computes. Without the hang each command computes.
+void test_booleans_given_up() {
+  struct Case {
+    const char* name; // the feature's name while it computes
+    std::string add;  // its add_feature
+    double volume;    // the block's, once it computed
+  };
+  const auto combine = [](const char* operation) {
+    return std::string(R"({"cmd": "add_feature", "def": {"type": "combine", "target": "F2.b0", "tools": ["F4.b0"],)"
+                       R"( "operation": ")") +
+           operation + R"("}})";
+  };
+  const double block = 60.0 * 40.0 * 20.0;
+  // The second box, 20 x 40 x 10, overlaps the block over 10 x 40 x 10.
+  const double common = 10.0 * 40.0 * 10.0;
+  const double box = 20.0 * 40.0 * 10.0;
+  const std::string participants = R"(["F2.b0"])";
+  const std::vector<Case> cases = {
+      {"Extrude3", extrude("F3", kRectangle, 10, "cut", participants), block - common},
+      {"Extrude3", extrude("F3", kRectangle, 10, "join", participants), block + box - common},
+      {"Combine1", combine("cut"), block - common},
+      {"Combine1", combine("join"), block + box - common},
+  };
+  const auto timeline = [](const mitcad::Document& document) {
+    return std::string(document.query(R"({"query": "timeline"})"));
+  };
+  const double limit = mitcad::kernel_time_limit();
+  for (const Case& c : cases) {
+    auto document = mitcad::new_demo_document(); // F1, F2: 60 x 40 x 20
+    run(*document, R"({"cmd": "sketch.create"})");
+    run(*document, sketch_rectangle("F3", 50, 0, 20, 40));
+    run(*document, extrude("F3", kRectangle, 10, "new_body")); // F4
+    const std::string before = timeline(*document);
+    CHECK(near(body_volume(*document), block));
+    CHECK(near(body_volume(*document, "F4.b0"), box));
+
+    mitcad::set_test_boolean_hang(3.0);
+    const rust::Box<mitcad::JobControl> control = mitcad::new_job_control();
+    document->attach_job(*control);
+    std::string error;
+    std::thread worker([&] {
+      try {
+        document->command(c.add);
+      } catch (const rust::Error& e) {
+        error = e.what();
+      }
+    });
+    const auto start = std::chrono::steady_clock::now();
+    while (std::string(control->progress().feature) != c.name &&
+           std::chrono::steady_clock::now() - start < std::chrono::seconds(60)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto requested = std::chrono::steady_clock::now();
+    control->cancel();
+    worker.join();
+    const double after =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - requested).count();
+    std::printf("test_bridge: the hanging boolean of %s was given up %.0f ms after the cancel\n", c.name, after);
+    CHECK(error == "the computation was canceled");
+    // Not scaled for a slower machine: the hang's 3 s must not fit in it.
+    CHECK(after < 1000);
+    CHECK(mitcad::abandoned_imports() >= 1);
+    document->detach_job();
+    mitcad::set_test_boolean_hang(0.0);
+    CHECK(timeline(*document) == before);
+    CHECK(near(body_volume(*document), block));
+    CHECK(near(body_volume(*document, "F4.b0"), box));
+
+    // The last one waits past the kernel's time limit first, and computes.
+    const bool past_the_limit = &c == &cases.back();
+    if (past_the_limit) {
+      mitcad::set_kernel_time_limit(0.2);
+      mitcad::set_test_boolean_hang(0.6);
+    }
+    const std::string computed = run(*document, c.add);
+    mitcad::set_test_boolean_hang(0.0);
+    mitcad::set_kernel_time_limit(limit);
+    if (!contains(computed, R"("error":null)")) {
+      std::fprintf(stderr, "%s without the cancel: %.400s\n", c.name, computed.c_str());
+    }
+    CHECK(contains(computed, R"("error":null)"));
+    CHECK(near(body_volume(*document), c.volume));
+  }
+  wait_for_abandoned_calls();
+}
+
+// Check Geometry's kernel calls are given up too (mitcad#7139, GitHub
+// mitcad/Mitcad#2008: a check went on for over 20 minutes after its Cancel).
+// OCCT's own checks stop at the cancel by themselves (mitcad#7907,
+// geometry.geometry_check); here a call that does not. With the test hang
+// (deaf to every cancel) the job's Cancel ends the query within a second with the
+// cancel alone; one cancelled before it calls no kernel; a job that is not
+// cancelled answers as the query without one, for one body and for two.
+void test_geometry_check_given_up() {
+  auto document = mitcad::new_demo_document(); // F1, F2: 60 x 40 x 20
+  run(*document, R"({"cmd": "sketch.create"})");
+  run(*document, sketch_rectangle("F3", 50, 0, 20, 40));
+  run(*document, extrude("F3", kRectangle, 10, "new_body")); // F4
+  const auto timeline = [&document] { return std::string(document->query(R"({"query": "timeline"})")); };
+  const std::string before = timeline();
+  const std::string one = R"({"query": "check_geometry", "bodies": ["F2.b0"]})";
+  const std::string two = R"({"query": "check_geometry", "bodies": ["F2.b0", "F4.b0"]})";
+  for (const std::string& request : {one, two}) {
+    const std::string plain(document->query(request));
+    CHECK(contains(plain, R"("findings":[])"));
+
+    mitcad::set_test_kernel_hang(3.0);
+    const rust::Box<mitcad::JobControl> control = mitcad::new_job_control();
+    document->attach_job(*control);
+    std::atomic<bool> started{false};
+    std::string error;
+    std::thread worker([&] {
+      started = true;
+      try {
+        document->query(request);
+      } catch (const rust::Error& e) {
+        error = e.what();
+      }
+    });
+    while (!started) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto requested = std::chrono::steady_clock::now();
+    control->cancel();
+    worker.join();
+    const double after =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - requested).count();
+    std::printf("test_bridge: the hanging geometry check was given up %.0f ms after the cancel\n", after);
+    CHECK(error == "the computation was canceled");
+    // Not scaled for a slower machine: the hang's 3 s must not fit in it.
+    CHECK(after < 1000);
+    CHECK(mitcad::abandoned_imports() >= 1);
+
+    // The job is cancelled already: no kernel call is made (one would be
+    // given up too, one more running).
+    const auto given_up = mitcad::abandoned_imports();
+    std::string again;
+    try {
+      document->query(request);
+    } catch (const rust::Error& e) {
+      again = e.what();
+    }
+    CHECK(again == "the computation was canceled");
+    CHECK(mitcad::abandoned_imports() <= given_up);
+    document->detach_job();
+    mitcad::set_test_kernel_hang(0.0);
+
+    // A job of its own, not cancelled.
+    const rust::Box<mitcad::JobControl> next = mitcad::new_job_control();
+    document->attach_job(*next);
+    CHECK(std::string(document->query(request)) == plain);
+    document->detach_job();
+  }
+  CHECK(timeline() == before);
   wait_for_abandoned_calls();
 }
 
@@ -1943,6 +2271,27 @@ void test_segment_crossings() {
   CHECK(crossings({3, 7, 0, 3, 7, 10}).empty());
 }
 
+// A body meshed for display (as every body in the window is): a face's box
+// is its geometry's, not its mesh's, whose corners lie inside a curve. A
+// cylinder of radius 75.55 meshed coarsely, a probe straight down 0.05 mm
+// inside it at an angle between the mesh's corners still meets its top
+// (the contour side check on a customer's bend, 2026-12-12).
+void test_segment_crossings_of_a_meshed_body() {
+  TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 75.55, 7.5).Shape();
+  BRepMesh_IncrementalMesh(cylinder, 0.5, false, 0.5);
+  const mitcad::geometry::Shape body(cylinder);
+  int met = 0;
+  for (int k = 0; k < 360; ++k) {
+    const double a = k * M_PI / 180.0 + 0.0123;
+    const double r = 75.55 - 0.05;
+    std::array<double, 6> segment{r * std::cos(a), r * std::sin(a), 7.55, r * std::cos(a), r * std::sin(a), -1.0};
+    const rust::Vec<double> c =
+        mitcad::bridge::analysis_segment_crossings(body, rust::Slice<const double>(segment.data(), segment.size()));
+    met += !c.empty() && c[1] < 0.0 ? 1 : 0;
+  }
+  CHECK(met == 360);
+}
+
 void set_env(const char* name, const char* value) {
 #ifdef _WIN32
   _putenv_s(name, value);
@@ -2119,6 +2468,55 @@ void test_memory_guard_in_a_shared_slice() {
 
   std::error_code ignored;
   std::filesystem::remove_all(root, ignored);
+}
+
+// Windows' commit limit with its page files grown (mitcad#7468), from the
+// reported computer's figures and those at the edges.
+void test_commit_limit_of_growing_page_files() {
+  using mitcad::bridge::page_file_growth;
+  constexpr std::uint64_t kMiB = std::uint64_t{1} << 20;
+  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+  constexpr std::uint64_t kRam = 64 * kGiB;
+  using Settings = std::vector<std::wstring>;
+  const auto file = [](wchar_t volume, std::uint64_t size, std::uint64_t volume_size, std::uint64_t free) {
+    mitcad::bridge::PageFile made;
+    made.volume = volume;
+    made.size = size;
+    made.volume_size = volume_size;
+    made.volume_free = free;
+    return made;
+  };
+  const auto c = file(L'C', 71277 * kMiB, 2000 * kGiB, 1055 * kGiB);
+  const Settings fixed{L"c:\\pagefile.sys 64000 128000"};
+  const std::uint64_t grows = (128000 - 71277) * kMiB;
+  CHECK(page_file_growth(fixed, {c}, kRam) == grows);
+  // Managed by the system: three times the memory, or an eighth of the disk.
+  for (const wchar_t* const managed : {L"C:\\pagefile.sys 0 0", L"?:\\pagefile.sys"}) {
+    CHECK(page_file_growth(Settings{managed}, {c}, kRam) == 192 * kGiB - c.size);
+    CHECK(page_file_growth(Settings{managed}, {file(L'C', 8 * kGiB, 480 * kGiB, 200 * kGiB)}, kRam) == 52 * kGiB);
+    CHECK(page_file_growth(Settings{managed}, {file(L'C', kGiB, 480 * kGiB, 200 * kGiB)}, kGiB) == 3 * kGiB);
+  }
+  // A nearly full disk: up to its last 1 GiB.
+  CHECK(page_file_growth(fixed, {file(L'C', c.size, 2000 * kGiB, 3 * kGiB)}, kRam) == 2 * kGiB);
+  CHECK(page_file_growth(fixed, {file(L'C', c.size, 2000 * kGiB, kGiB / 2)}, kRam) == std::uint64_t{0});
+  // Two page files, the second at its maximum; then managed by the system.
+  const auto d = file(L'D', 4096 * kMiB, 80 * kGiB, 40 * kGiB);
+  CHECK(page_file_growth(Settings{fixed[0], L"D:\\pagefile.sys 4096 4096"}, {c, d}, kRam) == grows);
+  CHECK(page_file_growth(Settings{fixed[0], L"D:\\pagefile.sys 0 0"}, {c, d}, kRam) == grows + 6 * kGiB);
+  // No page file; one the setting does not name; a setting not read.
+  CHECK(page_file_growth(Settings{}, {}, kRam) == std::uint64_t{0});
+  CHECK(page_file_growth(fixed, {d}, kRam) == std::uint64_t{0});
+  CHECK(!page_file_growth(std::nullopt, {c}, kRam));
+
+  // The process's room: 1 GiB now, the rest once the file has grown.
+  const std::uint64_t total = 129 * kGiB;
+  const std::uint64_t limit = 130 * kGiB;
+  const auto room = mitcad::bridge::commit_room(kGiB, total, limit, grows);
+  CHECK(room.left == kGiB + grows && room.now == limit && room.most == limit + grows);
+  const auto unread = mitcad::bridge::commit_room(kGiB, total, limit, std::nullopt);
+  CHECK(unread.left == kGiB && unread.now == limit && unread.most == 0);
+  // A job's limit keeps the process below what the system has left.
+  CHECK(mitcad::bridge::commit_room(kGiB, 100 * kGiB, limit, grows).left == kGiB);
 }
 
 // Live updates (mitcad#89): the hub's commands and events through the
@@ -2741,6 +3139,50 @@ void test_join_apart_warns() {
     CHECK(near(body_volume(*document), 60.0 * 40.0 * 20.0 + 20.0 * 10.0 * 10.0));
     CHECK(contains(std::string(document->query(R"({"query": "timeline"})")), apart));
   }
+  // A pattern of a cylinder joined in line contact, on the first one's left
+  // (mitcad#6209: a bearing's balls touch their grooves along arcs, and the
+  // copies of the first were left out without a word): the copy on its right
+  // touches it too and is a body, said. The two copies 9 up from them only
+  // come near it and are left out, as they are one by one.
+  {
+    auto [document, previewed] = cylinders(-10);
+    CHECK(previewed);
+    const auto said = [&apart](const std::string& timeline) {
+      int count = 0;
+      for (std::size_t at = timeline.find(apart); at != std::string::npos; at = timeline.find(apart, at + 1)) {
+        ++count;
+      }
+      return count;
+    };
+    const int before = said(std::string(document->query(R"({"query": "timeline"})")));
+    run(*document, R"({"cmd": "add_feature", "def": {"type": "rectangular_pattern", )"
+                   R"("objects": {"type": "features", "features": ["F6"]}, )"
+                   R"("direction1": {"axis": {"type": "origin", "axis": "x"}, "quantity": 2, "distance": 20}, )"
+                   R"("direction2": {"axis": {"type": "origin", "axis": "y"}, "quantity": 2, "distance": 9}, )"
+                   R"("distance_type": "spacing"}})"); // F7
+    const std::string timeline(document->query(R"({"query": "timeline"})"));
+    CHECK(!contains(timeline, R"("status":"error")"));
+    CHECK(body_count(*document) == 4);
+    CHECK(near(body_volume(*document, "F4.b0"), cylinder));
+    CHECK(near(body_volume(*document, "F7.b0"), cylinder));
+    CHECK(said(timeline) > before);
+  }
+}
+
+// The names of the body's faces that hold one starting with `prefix`, on
+// standard error: what a check of a missing name finds instead.
+void print_faces_named(const mitcad::geometry::Shape& body, const std::string& prefix) {
+  for (int i = 0; i < body.face_count(); ++i) {
+    const auto& names = body.face_names(i);
+    if (std::none_of(names.begin(), names.end(), [&](const std::string& name) { return name.rfind(prefix, 0) == 0; })) {
+      continue;
+    }
+    std::string line = "test_bridge: face";
+    for (const std::string& name : names) {
+      line += " " + name;
+    }
+    std::fprintf(stderr, "%s\n", line.c_str());
+  }
 }
 
 void test_thread_end_pieces_keep_their_names() {
@@ -2768,6 +3210,11 @@ void test_thread_end_pieces_keep_their_names() {
       CHECK(body->find_edges(end).empty());
       CHECK(!body->find_faces(chamfer_face).empty());
       CHECK(!body->find_faces("F5:fillet(E{" + kBore + "|" + chamfer_face + "})").empty());
+      if (body->find_faces("F5:fillet(E{" + kBore + "|" + chamfer_face + "})").empty()) {
+        print_faces_named(*body, "F4:");
+        print_faces_named(*body, "F5:");
+        print_faces_named(*body, kBore);
+      }
       const double volume = body_volume(*document);
       CHECK(std::abs(volume - previous) > 1.0);
       previous = volume;
@@ -4074,6 +4521,44 @@ void test_surface_quality_of_known_surfaces() {
   CHECK(json_number(isocurves, "points") >= 6 * 2 * 2 * 2);
 }
 
+// mitcad#7005: a body as a feature found it, so that what the feature picked
+// on it can be shown after the feature took it away.
+void test_body_as_a_feature_found_it() {
+  const auto document = slot_chamfered(60, R"({"type": "equal_distance", "distance": 2})");
+  const auto before = document->body_shape_before("F5", "F2.b0");
+  CHECK(before != nullptr);
+  if (!before) {
+    return;
+  }
+  // The slot's rim, sharp there and chamfered in the body now.
+  const gp_Pnt rim(59, 20, 20);
+  const auto has_edge_at = [&rim](const mitcad::geometry::Shape& shape) {
+    for (TopExp_Explorer it(shape.occt(), TopAbs_EDGE); it.More(); it.Next()) {
+      const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+      if (BRep_Tool::Degenerated(edge)) {
+        continue;
+      }
+      const BRepAdaptor_Curve curve(edge);
+      if (curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter())).Distance(rim) < 1e-6) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto now = document->body_shape("F2.b0");
+  CHECK(now && !has_edge_at(*now));
+  CHECK(has_edge_at(*before));
+  CHECK(now && mitcad::geometry::volume(*before) > mitcad::geometry::volume(*now));
+  // Before the slot was cut: the whole block.
+  const auto block = document->body_shape_before("F4", "F2.b0");
+  CHECK(block && near(mitcad::geometry::volume(*block), 60.0 * 40.0 * 20.0));
+  // Not there yet, and nothing the design has.
+  CHECK(!document->body_shape_before("F2", "F2.b0"));
+  CHECK(!document->body_shape_before("F9", "F2.b0"));
+  CHECK(!document->body_shape_before("F5", "F9.b0"));
+  CHECK(!document->body_shape_before("", ""));
+}
+
 } // namespace
 
 MITCAD_BUNDLED_TEST_ARGS(bridge) {
@@ -4084,6 +4569,7 @@ MITCAD_BUNDLED_TEST_ARGS(bridge) {
   }
   if (argc > 1 && std::string(argv[1]) == "memory-guard") {
     test_memory_guard_in_a_shared_slice();
+    test_commit_limit_of_growing_page_files();
     return failures == 0 ? 0 : 1;
   }
   if (argc > 1 && std::string(argv[1]) == "screw-joint-530") {
@@ -4121,12 +4607,17 @@ MITCAD_BUNDLED_TEST_ARGS(bridge) {
   test_clips_together();
   test_prepared_section_analysis();
   test_section_copies_kept();
+  test_repeated_bodies_cut_once();
+  test_body_measure_stopped_goes_on();
   test_job_cancelled_from_another_thread();
   test_jobs_handed_between_threads();
   test_kernel_operation_cancelled_inside();
   test_kernel_call_given_up();
   test_kernel_calls_given_up_by_family();
   test_modelled_thread_given_up();
+  test_shell_given_up_says_why();
+  test_booleans_given_up();
+  test_geometry_check_given_up(); // mitcad#7139
   test_remote_bridge();
   test_linked_projection_follows_its_source();
   test_a_cylinders_side_face_projects_as_its_outline();
@@ -4136,8 +4627,10 @@ MITCAD_BUNDLED_TEST_ARGS(bridge) {
   test_panic_note();
   test_reader_panic_is_an_error();
   test_segment_crossings();
+  test_segment_crossings_of_a_meshed_body();
   test_out_of_memory_in_an_operation();
   test_memory_guard_in_a_shared_slice();
+  test_commit_limit_of_growing_page_files();
   test_live_hub();
   test_pattern_of_features_in_one_boolean();
   test_exceptions_across_the_bridge();
@@ -4156,6 +4649,7 @@ MITCAD_BUNDLED_TEST_ARGS(bridge) {
   test_surface_quality_of_known_surfaces(); // mitcad#2517
   test_identical_copies_built_once(); // mitcad#2694
   test_pocket_in_a_grid_copy_survives_new_counts(); // mitcad#2694
+  test_body_as_a_feature_found_it(); // mitcad#7005
 
   if (failures == 0) {
     std::puts("test_bridge: all checks passed");

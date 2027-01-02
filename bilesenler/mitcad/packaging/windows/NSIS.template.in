@@ -47,10 +47,15 @@
 ; then it ends the programs from bin of this session but MitCad first, and
 ; ends with exit code 3 only if something still runs. AllowSkipFiles is
 ; off: a file that cannot be written is never skipped (silently: aborted).
+; Per user only (mitcad#5973): with the cpack variable
+; CPACK_MITCAD_PER_USER_ONLY ON (a trial version's package) the installer
+; asks for no scope and installs just for the current user; /AllUsers is
+; refused with exit code 4 and nothing is changed.
 ; Exit codes: 0 done, 1 cancelled, 2 aborted (also: the earlier version
 ; could not be uninstalled, or a file could not be written), 3 programs
 ; from the installation are running (silent; nothing was changed; with
-; /EndPrograms, what it could not end), 740
+; /EndPrograms, what it could not end), 4 for all users asked of a
+; per-user-only installer, 740
 ; elevated but still no administrator rights, 1223 the elevation was
 ; refused.
 
@@ -64,14 +69,18 @@
   !define MITCAD_VENDOR_KEY "Software\@CPACK_PACKAGE_VENDOR@\@CPACK_PACKAGE_INSTALL_REGISTRY_KEY@"
   !define MITCAD_UNINSTALLER "@CPACK_NSIS_UNINSTALL_NAME@.exe"
   !define MITCAD_SCOPE_FILE "installation.ini"
+  ; "ON": only ever just for the current user (mitcad#5973).
+  !define MITCAD_PER_USER_ONLY "@CPACK_MITCAD_PER_USER_ONLY@"
   ; Button_SetElevationRequiredState: the shield on the Next button.
   !define MITCAD_BCM_SETSHIELD 0x160C
   ; The exit code when programs from the installation run (mitcad#1454;
   ; app/update/UpdaterWindows.cpp reads it).
   !define MITCAD_FILES_IN_USE 3
-  ; PROCESS_QUERY_LIMITED_INFORMATION, EVENT_MODIFY_STATE.
+  ; PROCESS_QUERY_LIMITED_INFORMATION, EVENT_MODIFY_STATE,
+  ; SYNCHRONIZE.
   !define MITCAD_QUERY_LIMITED 0x1000
   !define MITCAD_EVENT_MODIFY 0x0002
+  !define MITCAD_EVENT_SYNCHRONIZE 0x00100000
   ; PROCESS_TERMINATE, WM_CLOSE, GW_OWNER (mitcad#1584).
   !define MITCAD_PROCESS_TERMINATE 0x0001
   !define MITCAD_WM_CLOSE 0x0010
@@ -352,7 +361,10 @@ FunctionEnd
 ; one's quit event: an MCP bridge (mitcad-cli mcp --connect) waits on
 ; Local\MitcadBridgeQuit-<pid> and ends (app/update/RunningPrograms.hpp);
 ; other programs have no such event. A process this installer may not
-; query (another user's, without administrator rights) is not seen.
+; query (another user's, without administrator rights) is not seen, nor the
+; bin\mitcad-cli.exe that a running MitCad keeps ready to write a hang's dump
+; (mitcad#6553): it ends with that MitCad, which is listed, and the event
+; Local\MitcadHangDump-<pid> marks it as long as MitCad runs.
 ; $MitcadAppRunning: 1 when bin\mitcad.exe is among them. With
 ; $MitcadEndMode (mitcad#1584) it also ends the programs from bin of
 ; $MitcadSession: "helpers" all but mitcad.exe; "close" those, and asks
@@ -397,6 +409,11 @@ Function MitcadFindRunning
       ${If} $4 != 0
         ; NSIS compares strings ignoring case, as the file system does.
         StrCpy $4 $6 $1
+        System::Call 'kernel32::OpenEventW(i ${MITCAD_EVENT_SYNCHRONIZE}, i 0, w "Local\MitcadHangDump-$7") p .R2'
+        ${If} $R2 != 0
+          System::Call 'kernel32::CloseHandle(p R2)'
+          StrCpy $4 ""
+        ${EndIf}
         ${If} $4 == $0
           StrCpy $4 $6 "" $1
           ${If} $MitcadRunning != ""
@@ -682,6 +699,14 @@ Function .onInit
       ${EndIf}
     ${EndIf}
   ${EndIf}
+!if "${MITCAD_PER_USER_ONLY}" == "ON"
+  ${If} $0 == 1
+    MessageBox MB_OK|MB_ICONSTOP "@CPACK_NSIS_PACKAGE_NAME@ installs just for the current user." /SD IDOK
+    SetErrorLevel 4
+    Quit
+  ${EndIf}
+  StrCpy $MitcadAllUsers 0
+!endif
   Call MitcadApplyScope
 
   ${If} $MitcadAllUsers == 1
@@ -795,6 +820,9 @@ Function MitcadScopeClicked
 FunctionEnd
 
 Function MitcadScopePage
+!if "${MITCAD_PER_USER_ONLY}" == "ON"
+  Abort ; no scope to choose
+!endif
   ${If} $MitcadElevated == 1
     Abort
   ${EndIf}

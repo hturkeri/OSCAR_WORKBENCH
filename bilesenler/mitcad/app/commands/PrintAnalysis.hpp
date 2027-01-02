@@ -3,13 +3,14 @@
 
 // Print Analysis (mitcad#620, app/COMMANDS.md "Print Analysis"): the
 // panel's settings (the settings group `print_analysis`) and the analysis'
-// definition, the model's four queries (commands.md, "Print analysis" and
-// "Narrow gaps between bodies printed in place", mitcad#1519) and
+// definition, the model's four queries (reference/printing.md, "Print analysis" and
+// "Narrow print-in-place gaps", mitcad#1519) and
 // their answers in words, in the log's line and as what the view draws over
 // the bodies. Plain Qt: the command (InspectCommands.cpp), the window's
 // shown analysis (MainWindowPrintAnalysis.cpp) and the unit tests share it.
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -21,6 +22,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
+#include <QStringList>
 
 class QSettings;
 
@@ -50,7 +52,7 @@ struct PrintAnalysisSettings {
   void save(QSettings& settings) const;
   // A definition's settings, the defaults for the fields it leaves out.
   static PrintAnalysisSettings fromDef(const QJsonObject& def);
-  // The definition (commands.md, "Analyses"): {"type": "print", "bodies",
+  // The definition (reference/construction-measure.md, "Analyses"): {"type": "print", "bodies",
   // "bed_face" (a face reference or null), "overhang", "thin_wall",
   // "estimate", "min_gap"}.
   QJsonObject def(const QJsonArray& bodies, const QJsonValue& bedFace) const;
@@ -121,6 +123,14 @@ struct PrintOverlay {
   // drawn as the overhangs are, in their colours.
   std::array<std::vector<float>, 3> draft;
   std::array<QColor, 3> draftColors;
+  // A Draft Analysis' alone (mitcad#6673, shadeDraft): its classes are
+  // shaded, each corner by its face's normal there (9 numbers per triangle),
+  // and moved along it as far as the flat triangles there need (mm, one per
+  // corner) not to dip under the body's own triangles; and its bodies
+  // (uids).
+  std::array<std::vector<float>, 3> draftNormals;
+  std::array<std::vector<float>, 3> draftLifts;
+  QStringList draftBodies;
   // Accessibility Analysis (mitcad#2638, AccessibilityAnalysis.hpp): its
   // faces in `draft` as the draft classes are, by their class: accessible
   // (draft[0], in draftColors[0]), not accessible (draft[1]) and partly
@@ -193,12 +203,44 @@ struct PrintOverlay {
     QColor color;
   };
   std::vector<Marker> markers;
+  // Surface Type Analysis (mitcad#5960, SurfaceTypeAnalysis.hpp,
+  // addSurfaceTypeOverlay): its faces are `shaded` in their classes'
+  // colors; here each class' word in the log, its triangle count and its
+  // color, in the classes' order.
+  struct ClassCount {
+    QString word;
+    std::size_t triangles = 0;
+    QColor color;
+  };
+  std::vector<ClassCount> surfaceTypes;
+  // Print Appearance (mitcad#6169, PrintAppearanceView.hpp,
+  // addPrintAppearanceOverlay): the relief and the faces that stay smooth
+  // are `shaded`; logged by these words.
+  bool printAppearance = false;
   bool isEmpty() const {
     return overhangs.empty() && thin.empty() && gaps.empty() && !thinnest && !narrowest && legend.empty() &&
            draft[0].empty() && draft[1].empty() && draft[2].empty() && cloudPoints.empty() && zebra[0].empty() &&
            zebra[1].empty() && shaded.empty() && isoLines.empty() && mirror.empty() && !thickest && markers.empty();
   }
 };
+// Which face a Draft Analysis' triangle lies on (mitcad#6673): its body's
+// place among the bodies, the face's among the body's, and whether the body
+// is a mesh, whose one face has sharp edges of its own.
+struct DraftFace {
+  int body = 0;
+  int face = 0;
+  bool mesh = false;
+};
+// Fills the overlay's `draftNormals` and `draftLifts` for its `draft`
+// triangles (mitcad#6673): `faces` names each one's face, per class. A
+// corner's normal is the mean of its face's triangles there, whichever
+// class they are in, by their angles at it; on a mesh body, of those within
+// 40 degrees of its own, as the view shades mesh bodies. A corner's lift
+// takes each triangle of its face there no less than the surface bulges over
+// it by those normals, and is one for them all, so that they stay joined;
+// none for a mesh body, whose triangles are its faces. Classes with another
+// number of faces than triangles leave both empty (drawn flat).
+void shadeDraft(PrintOverlay& overlay, const std::array<std::vector<DraftFace>, 3>& faces);
 // A deviation's colour (mitcad#2240): within `tolerance` of the faces the
 // neutral colour, beyond it towards the inside or outside colour, reached at
 // `limit` (mm; distances negative inside the material).
@@ -208,7 +250,7 @@ QColor deviationColor(double distance, double tolerance, double limit, const std
 // legend; empty when the definition checks neither overhangs, walls nor gaps.
 QJsonObject printOverlayJson(const QJsonObject& def, const PrintAnswers& answers, const QString& title);
 // The view's overlay of such an object; a Draft Analysis' (`draft`,
-// draftOverlayJson) in `draftColors`; a Point Cloud Deviation's
+// draftOverlayJson) in `draftColors`, shaded (shadeDraft); a Point Cloud Deviation's
 // (`deviation`, pointCloudDeviationOverlayJson, mitcad#2240) in
 // `deviationColors`, its points not measured in `unmeasuredColor`
 // (mitcad#2265); a Minimum Radius' (`min_radius`, minRadiusOverlayJson,
@@ -238,9 +280,12 @@ PrintOverlay printOverlayOf(const QJsonObject& json, const QColor& overhangColor
 // symmetric #rrggbb, 4 asymmetric #rrggbb, 2 unique #rrggbb". A surface quality
 // analysis' (mitcad#2517) adds ", zebra 4 dark #rrggbb, 8 light #rrggbb",
 // ", curvature 12 triangle(s)", ", isocurves 36 curve(s) 72 point(s)" or
-// ", environment 12 triangle(s) 256x256 picture". A Thickness Analysis'
+// ", environment 12 triangle(s) 256x256 picture". Print Appearance's relief
+// (mitcad#6169) adds ", relief 120 triangle(s)". A Thickness Analysis'
 // (mitcad#2639) adds ", marker Thickest 40.00 mm at (x, y, z)" and
-// ", thickness 12 piece(s)".
+// ", thickness 12 piece(s)". A Surface Type Analysis' (mitcad#5960) adds
+// ", surface types 12 planar #rrggbb, 4 cylindrical #rrggbb, …" (each
+// class' triangles) in place of the colored triangles' count.
 QString printOverlayLog(const PrintOverlay& overlay);
 
 // An overlay's object (Inspection::printOverlay) as the window shows it in

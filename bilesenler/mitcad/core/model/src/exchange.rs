@@ -25,7 +25,7 @@ use crate::kernel::Kernel;
 use crate::profile::SegmentGeometry;
 use crate::transform::Transform;
 
-mod stl;
+use mitcad_model_leaves::exchange::stl;
 pub(crate) mod usdz;
 /// The triangles of an STL file (binary or text), for tests (mitcad#777).
 #[cfg(any(test, feature = "testing"))]
@@ -39,20 +39,29 @@ pub use bed::{BedChoice, BedObject, DEFAULT_PLATE, OnBed, Settle};
 mod plates;
 pub use plates::{ExportedPlate, PlateFiles};
 // The automatic orientation on the print bed (mitcad#1109).
-pub mod orient;
+pub use mitcad_model_leaves::exchange::orient;
 
 // Meshes with a longest edge (mitcad#734, `MeshTolerance::max_edge`).
-mod edges;
+use mitcad_model_leaves::exchange::edges;
 
 // STEP assemblies as components and occurrences (mitcad#1274).
 mod assembly_import;
-pub use assembly_import::{ImportStructure, ImportedComponent, ImportedFile, file_has_assembly};
+pub use assembly_import::{
+    ImportStructure, ImportedComponent, ImportedFile, StepContents, file_has_assembly,
+    step_contents,
+};
 // An import into a design with content wrapped in a component named after
 // the file (mitcad#1629).
 pub use assembly_import::ImportWrapper;
 
 // STEP files of the design's component tree (mitcad#1915).
 mod step_tree;
+// 3D annotations in STEP AP242 files (mitcad#7236).
+mod step_annotations;
+pub use step_annotations::{
+    AnnotationGap, AnnotationsWritten, ExportAnnotation, FileAnnotations, ImportedAnnotation,
+    ImportedAnnotations,
+};
 
 // glTF files as mesh bodies and components (mitcad#1826).
 mod gltf_import;
@@ -73,9 +82,6 @@ pub use usdz_animation::{
     AnimationPoses, AnimationReport, AnimationSpace, AnimationTarget, AnimationTrack, UsdzAnimation,
 };
 
-// URDF robot descriptions for ROS 2 in a package folder (mitcad#2100).
-pub mod urdf;
-pub use urdf::{UrdfExported, UrdfOptions, UrdfPlan};
 // Faces coloured on their own in STEP and IGES files as face appearances,
 // and face appearances written as the faces' colours (mitcad#2313).
 mod face_colors;
@@ -87,6 +93,15 @@ mod face_names;
 mod design_import;
 // A sketch's curves in an IGES file as wire geometry (mitcad#3540).
 mod sketch_iges;
+// Support Regions written as a slicer's support painting (mitcad#4406).
+mod support_marks;
+// The bodies sent as one part: one 3MF part, one STL mesh (mitcad#5564).
+mod merge;
+pub use merge::MergedPart;
+// The relief of the appearances' height images (mitcad#6169).
+mod print_textures;
+use print_textures::Textures;
+pub use print_textures::{NoRelief, PrintAppearanceReport};
 
 // The data the kernel reads and writes, below the model (mitcad#777).
 pub use mitcad_model_base::exchange::{
@@ -122,11 +137,13 @@ pub struct ExportPlacement {
     /// 3MF and STL: the bodies on the print bed by their print bed faces
     /// (mitcad#731, `bed.rs`).
     pub on_bed: bool,
-    /// 3MF (mitcad#856): per body, the occurrences (paths from the root)
-    /// whose placements are written, all of them for an empty list; a body
-    /// not listed writes its placements as the design shows them. On the
-    /// print bed, two or more placements picked of bodies with usable
-    /// print bed faces are each an object of its own (`bed.rs`).
+    /// Per body, the occurrences (paths from the root) whose placements
+    /// are written, all of them for an empty list; a body not listed writes
+    /// its placements as the design shows them. Every format in the
+    /// design's coordinates (3MF since mitcad#856, the others since
+    /// mitcad#4107: Export… of the occurrences picked). On the print bed
+    /// in 3MF, two or more placements picked of bodies with usable print
+    /// bed faces are each an object of its own (`bed.rs`).
     pub occurrences: BTreeMap<BodyUid, Vec<Vec<OccurrenceUid>>>,
     /// 3MF on the print bed (mitcad#856): occurrences sent whole, the
     /// placements in each one object, as they are assembled.
@@ -171,10 +188,32 @@ pub struct ExportPlacement {
     pub print_materials: BTreeMap<BodyUid, Option<String>>,
     /// With no bodies listed (mitcad#3191): only the bodies the design
     /// shows (a placement whose body and occurrences are all shown, as the
-    /// `instances` query's `visible`; within `within` when given), the
+    /// `instances` query's `visible`, and while something is isolated one
+    /// the isolation shows, mitcad#4280: [`Document::shown_instances`];
+    /// within `within` when given), each at its shown placements, the
     /// others left out as hidden; none shown is an error. Not with bodies
     /// listed or with print plates, which have scopes of their own.
     pub visible: bool,
+    /// The visible bodies as the Display State of this name shows them
+    /// (mitcad#5538, [`Document::display_state_view`]), without applying
+    /// it: `visible` by the state's display and light bulbs instead of the
+    /// design's own, which stay as they are. Implies `visible`; a state the
+    /// design does not have is refused.
+    pub display_state: Option<String>,
+    /// 3MF and STL (mitcad#5564): the bodies written are one part, a 3MF
+    /// file's one object of one part with one mesh, an STL file's one
+    /// mesh: their solids joined as Combine's Join joins them, in the
+    /// export only, the others in it as they are (`merge.rs`); on the print
+    /// bed one piece. Not with print plates or occurrences sent whole.
+    pub merge: bool,
+    /// 3MF and STL (mitcad#6169): the bodies' print appearances as relief
+    /// on their meshes (`print_textures.rs`); false writes them smooth, as
+    /// every other format does.
+    pub print_textures: bool,
+    /// STEP AP242 (mitcad#7236): the design's annotations, laid out by
+    /// the API, with the design's named views; none written when empty,
+    /// and the file is then the one written before them.
+    pub annotations: Vec<ExportAnnotation>,
 }
 
 /// A 3MF model before its slicer's settings (mitcad#1050,
@@ -189,7 +228,53 @@ pub(crate) struct Built3mf {
     /// filament changes at planes and faces are measured with them
     /// (mitcad#1643).
     pub design: Vec<Vec<Transform>>,
+    /// Each part's triangles' filaments of their faces ([`FacePrint`]),
+    /// beside the mesh's triangle colours; empty for a part without any.
+    pub face_prints: Vec<Vec<FacePrint>>,
 }
+
+/// What a triangle of a face coloured on its own prints in beside its core
+/// colour, which is RGB.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FacePrint {
+    /// The face's own filament material (mitcad#5758,
+    /// [`Document::face_material_indices`]); None: the part's.
+    pub material: Option<String>,
+    /// The alpha its colour is kept with (mitcad#6675,
+    /// [`crate::appearance::Appearance::filament_alpha`]); None: none, or
+    /// the slicer's colours have none.
+    pub alpha: Option<u8>,
+}
+
+/// The triangles' [`FacePrint`]s, none when no triangle has any.
+fn some_prints(prints: Vec<FacePrint>) -> Vec<FacePrint> {
+    if prints.iter().any(|p| *p != FacePrint::default()) {
+        prints
+    } else {
+        Vec::new()
+    }
+}
+
+/// The relief a body's mesh gets (mitcad#6169): down onto the bed in the
+/// body's coordinates when the export lays it there, and where what prints
+/// otherwise than set is said.
+struct Relief<'a> {
+    pub textures: Textures<'a>,
+    pub down: Option<[f64; 3]>,
+    pub warnings: &'a mut Vec<String>,
+}
+
+/// Down onto the print bed in the coordinates of a body placed by
+/// `placement` and then turned by `turn`.
+fn down_on_bed(turn: Option<Transform>, placement: Option<&Transform>) -> [f64; 3] {
+    let placed = placement.copied().unwrap_or(Transform::IDENTITY);
+    print_textures::down_through(&turn.map_or(placed, |turn| turn.after(&placed)))
+}
+
+/// A body's 3MF mesh with the colours of its faces: the mesh, the body's
+/// colour and each triangle's face filament (mitcad#5758, mitcad#6675;
+/// empty when no face has one).
+type ColoredMesh = (mitcad_3mf::Mesh, Option<[f64; 3]>, Vec<FacePrint>);
 
 /// The print plate a 3MF model is built on (mitcad#1050): the plate whose
 /// settings its bodies take (none: each body its own plate's) and the
@@ -217,6 +302,9 @@ pub struct Exported {
     /// whose image cannot be read); 3MF with a slicer's settings: what the
     /// slicer does not take as the design has it (mitcad#640).
     pub warnings: Vec<String>,
+    /// 3MF with a slicer's settings (mitcad#4397): the warnings of
+    /// `warnings` about the slicer's keys, with their keys as data.
+    pub keyed_warnings: Vec<crate::print_files::KeyedWarning>,
     /// 3MF with a slicer's settings (mitcad#640): the filament slot of each
     /// written part (0 the first), in `parts` order.
     pub slots: Vec<usize>,
@@ -247,6 +335,15 @@ pub struct Exported {
     /// STEP: the names written on faces (selection sets that hold faces),
     /// each with a body and the number of its faces that have it.
     pub named_faces: Vec<(String, BodyUid, usize)>,
+    /// 3MF with a slicer's settings (mitcad#4348): the filament slots of
+    /// each written part's faces coloured on their own (0 the first), in
+    /// `parts` order; empty for a part without them or not painted.
+    pub paint_slots: Vec<Vec<usize>>,
+    /// 3MF and STL of the bodies as one part (mitcad#5564): what the merge
+    /// joined and what went in as it is.
+    pub merged: Option<MergedPart>,
+    /// STEP AP242 (mitcad#7236): what became of the annotations given.
+    pub annotations: AnnotationsWritten,
 }
 
 /// A body's mesh in a 3MF file: its triangles and the volume they enclose
@@ -312,11 +409,13 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-fn invalid(message: impl Into<String>) -> ModelError {
+#[doc(hidden)]
+pub fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::Invalid(message.into())
 }
 
-fn kernel_error(e: crate::kernel::KernelError) -> ModelError {
+#[doc(hidden)]
+pub fn kernel_error(e: crate::kernel::KernelError) -> ModelError {
     invalid(e.to_string())
 }
 
@@ -324,7 +423,8 @@ fn kernel_error(e: crate::kernel::KernelError) -> ModelError {
 /// body's name before the kernel's message and its detail ("Body1: a face
 /// could not be triangulated …"), its places in the body, so that the
 /// person reads plain words and the face is painted.
-pub(crate) fn body_failure(name: &str, uid: BodyUid, error: &crate::kernel::KernelError) -> String {
+#[doc(hidden)]
+pub fn body_failure(name: &str, uid: BodyUid, error: &crate::kernel::KernelError) -> String {
     crate::notice::FeatureError::from_text(&error.to_string())
         .in_body(&uid.to_string())
         .prefixed(&format!("{name}: "))
@@ -356,6 +456,36 @@ pub(crate) type PrintSide<'a> = (
     &'a dyn Fn(BodyUid) -> Vec<Option<Vec<OccurrenceUid>>>,
     &'a BTreeMap<BodyUid, Option<String>>,
 );
+
+/// An sRGB colour in [0, 1] as bytes, as the 3MF writer rounds it.
+fn color_bytes(color: [f64; 3]) -> [u8; 3] {
+    color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// A painted filament of a part's faces (mitcad#4348): its colour's bytes,
+/// the alpha it is kept with (mitcad#6675) and the faces' own filament
+/// material (mitcad#5758; None: the part's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaintKey {
+    pub bytes: [u8; 3],
+    alpha: Option<u8>,
+    pub material: Option<String>,
+}
+
+/// The painted filament of triangle `t` in its core colour `color`, with
+/// its face's print among a part's (`prints`, by triangle; empty for none);
+/// its material None when it is the part's own (`own`) or it has none
+/// (mitcad#5758).
+fn paint_key(prints: &[FacePrint], t: usize, color: [f64; 3], own: Option<&str>) -> PaintKey {
+    let print = prints.get(t);
+    PaintKey {
+        bytes: color_bytes(color),
+        alpha: print.and_then(|p| p.alpha),
+        material: print
+            .and_then(|p| p.material.clone())
+            .filter(|m| Some(m.as_str()) != own),
+    }
+}
 
 /// The unit of a 3MF file's model.
 fn three_mf(unit: LengthUnit) -> mitcad_3mf::Unit {
@@ -390,7 +520,8 @@ pub(crate) fn file_name(path: &str) -> String {
 }
 
 /// `name`, or `name (2)`, `name (3)`, ... the first one not taken.
-pub(crate) fn unique_name(name: &str, taken: &mut BTreeSet<String>) -> String {
+#[doc(hidden)]
+pub fn unique_name(name: &str, taken: &mut BTreeSet<String>) -> String {
     let name = name.trim();
     let unique = std::iter::once(name.to_owned())
         .chain((2..).map(|n| format!("{name} ({n})")))
@@ -403,7 +534,8 @@ pub(crate) fn unique_name(name: &str, taken: &mut BTreeSet<String>) -> String {
 impl<K: Kernel> Document<K> {
     /// Shapes as the bodies of a base feature: B-rep data with their names
     /// and colours.
-    pub(crate) fn base_bodies(
+    #[doc(hidden)]
+    pub fn base_bodies(
         &self,
         bodies: &[ImportBody<K::Shape>],
     ) -> Result<Vec<BaseBody>, ModelError> {
@@ -426,7 +558,11 @@ impl<K: Kernel> Document<K> {
                 material: None,
                 appearance: None,
                 face_appearances: BTreeMap::new(),
+                grain: None,
+                face_materials: BTreeMap::new(),
                 source: None,
+                reference: false,
+                wing: None,
             });
         }
         Ok(out)
@@ -454,6 +590,18 @@ impl<K: Kernel> Document<K> {
         features: Vec<BaseInput<K::Shape>>,
     ) -> Result<Vec<Imported>, ModelError> {
         self.add_base_features_with(label, features, false)
+    }
+
+    /// [`Document::add_base_features`] with each new body's colour and its
+    /// faces' colours (`face_colors`) as their appearances, as the STEP
+    /// import gives them (mitcad#2423): for importers outside the model
+    /// that read colours (the `.sldprt` import, mitcad#2929).
+    pub fn add_colored_base_features(
+        &mut self,
+        label: &str,
+        features: Vec<BaseInput<K::Shape>>,
+    ) -> Result<Vec<Imported>, ModelError> {
+        self.add_base_features_with(label, features, true)
     }
 
     /// [`Document::add_base_features`]; with `color_looks` (a STEP, IGES,
@@ -544,8 +692,33 @@ impl<K: Kernel> Document<K> {
         })?;
         // Faces coloured on their own in the file (mitcad#2313): face
         // appearances, in the same undo step; so are the faces' names.
-        let mut painted = vec![Vec::new(); added.len()];
-        let mut any_faces = false;
+        let mut coloured = Vec::with_capacity(added.len());
+        for ((feature, (def, _, _)), base) in added.iter().zip(&defs).zip(&features) {
+            let mut inputs = Vec::new();
+            if let FeatureDef::Base(def) = def
+                && matches!(def.operation, Operation::NewBody | Operation::NewComponent)
+            {
+                inputs.extend(
+                    (0..)
+                        .zip(&base.bodies)
+                        .filter(|(_, body)| !body.face_colors.is_empty())
+                        .map(|(i, body)| face_colors::FaceInput {
+                            body: def.body_uid(feature.uid, i),
+                            color: body.color,
+                            faces: body.face_colors.clone(),
+                        }),
+                );
+            }
+            coloured.push(inputs);
+        }
+        let any_painted = coloured.iter().any(|inputs| !inputs.is_empty());
+        let mut painted = if any_painted {
+            self.paint_imported_faces(&coloured)
+        } else {
+            vec![Vec::new(); added.len()]
+        };
+        // Faces the file names: selection sets of the names.
+        let mut any_named = false;
         for (((feature, (def, _, _)), base), warnings) in
             added.iter().zip(&defs).zip(&features).zip(&mut painted)
         {
@@ -555,29 +728,15 @@ impl<K: Kernel> Document<K> {
             if !matches!(def.operation, Operation::NewBody | Operation::NewComponent) {
                 continue;
             }
-            let inputs: Vec<face_colors::FaceInput> = (0..)
-                .zip(&base.bodies)
-                .filter(|(_, body)| !body.face_colors.is_empty())
-                .map(|(i, body)| face_colors::FaceInput {
-                    body: def.body_uid(feature.uid, i),
-                    color: body.color,
-                    faces: body.face_colors.clone(),
-                })
-                .collect();
-            if !inputs.is_empty() {
-                *warnings = self.paint_imported_faces(&inputs);
-                any_faces = true;
-            }
-            // Faces the file names: selection sets of the names.
             for (i, body) in (0..).zip(&base.bodies) {
                 if !body.face_names.is_empty() {
                     let uid = def.body_uid(feature.uid, i);
                     warnings.append(&mut self.name_imported_faces(uid, &body.face_names));
-                    any_faces = true;
+                    any_named = true;
                 }
             }
         }
-        if any_faces || looks_made {
+        if any_painted || any_named || looks_made {
             self.merge_undo(depth, label);
         }
         // What the bodies' colours could not do (mitcad#2423) first.
@@ -587,10 +746,20 @@ impl<K: Kernel> Document<K> {
         }
         let all = self.bodies();
         let mut result = Vec::with_capacity(added.len());
+        // (By feature: an assembly has thousands of both, mitcad#8130.)
+        let mut by_feature: BTreeMap<FeatureUid, Vec<usize>> = BTreeMap::new();
+        for (i, body) in all.iter().enumerate() {
+            by_feature.entry(body.uid.feature).or_default().push(i);
+        }
         for ((feature, base), warnings) in added.into_iter().zip(&features).zip(painted) {
             let mut bodies = Vec::new();
-            let mine = |uid: BodyUid| uid.feature == feature.uid || base.replaces.contains(&uid);
-            for body in all.iter().filter(|b| mine(b.uid)) {
+            let mut mine = by_feature.remove(&feature.uid).unwrap_or_default();
+            if !base.replaces.is_empty() {
+                mine.extend((0..all.len()).filter(|i| base.replaces.contains(&all[*i].uid)));
+                mine.sort_unstable();
+                mine.dedup();
+            }
+            for body in mine.into_iter().map(|i| &all[i]) {
                 bodies.push(ImportedBody {
                     uid: body.uid,
                     name: body.name.clone(),
@@ -630,7 +799,8 @@ impl<K: Kernel> Document<K> {
     /// after it ends fails with the monitor's reason (the guard's refusal
     /// of an import), else as cancelled; nothing of the file is in the
     /// design yet, so it is as it was before the command.
-    pub(crate) fn read_stoppable<T>(
+    #[doc(hidden)]
+    pub fn read_stoppable<T>(
         &self,
         read: impl FnOnce(&K) -> Result<T, crate::kernel::KernelError>,
     ) -> Result<T, ModelError> {
@@ -651,6 +821,23 @@ impl<K: Kernel> Document<K> {
             return Err(stopped(&monitor));
         }
         result.map_err(kernel_error)
+    }
+
+    /// Fails when the document's monitor was cancelled, with its reason
+    /// (mitcad#5116): a mesh file's export checks it before each body it
+    /// meshes. The memory guard of model commands cancels the monitor
+    /// before the process runs out of memory, and an export that meshed on
+    /// regardless (thousands of bodies, each held until the file is
+    /// written) went on until an allocation failed and ended the process
+    /// without a word. Nothing is written then: the file comes after the
+    /// meshes.
+    pub(crate) fn export_stopped(&self) -> Result<(), ModelError> {
+        match self.monitor() {
+            Some(monitor) if monitor.is_cancelled() => Err(monitor
+                .cancel_reason()
+                .map_or(ModelError::Cancelled, ModelError::Invalid)),
+            _ => Ok(()),
+        }
     }
 
     /// The bodies read from the file at `path` as one base feature
@@ -695,28 +882,27 @@ impl<K: Kernel> Document<K> {
         let source = file_name(path);
         let label = format!("Import {source}");
         let depth = self.undo_depth();
-        let wrapper = if wrap {
-            Some(self.add_import_wrapper(path)?)
-        } else {
-            None
-        };
-        let base = BaseInput {
-            name: name.map(str::to_owned),
-            source: Some(source.clone()),
-            component: wrapper.as_ref().map(|w| w.component),
-            ..BaseInput::new(kept)
-        };
-        // The bodies' colours as their appearances (mitcad#2423).
-        let mut imported = match self.add_base_features_with(&label, vec![base], true) {
-            Ok(mut added) => added.remove(0),
-            Err(e) => {
-                self.undo_back_to(depth);
-                return Err(e);
+        let (mut imported, wrapper) = self.taken_back_if_failed(|doc| {
+            let wrapper = if wrap {
+                Some(doc.add_import_wrapper(path)?)
+            } else {
+                None
+            };
+            let base = BaseInput {
+                name: name.map(str::to_owned),
+                source: Some(source),
+                component: wrapper.as_ref().map(|w| w.component),
+                ..BaseInput::new(kept)
+            };
+            // The bodies' colours as their appearances (mitcad#2423).
+            let mut added = doc.in_one_undo_step(&label, |doc| {
+                doc.add_base_features_with(&label, vec![base], true)
+            })?;
+            if wrapper.is_some() {
+                doc.merge_undo(depth, &label);
             }
-        };
-        if wrapper.is_some() {
-            self.merge_undo(depth, &label);
-        }
+            Ok::<_, ModelError>((added.remove(0), wrapper))
+        })?;
         // The empty bodies left out, then what the bodies' and the faces'
         // colours could not do (mitcad#2423, mitcad#2313).
         warnings.append(&mut imported.warnings);
@@ -756,7 +942,7 @@ impl<K: Kernel> Document<K> {
         // Print colours by height (mitcad#1596): a USDZ file's.
         if placement.print_colors && format != ExportFormat::Usdz {
             return Err(invalid(
-                "print colours by height are written into USDZ files (and drawn by model_render)",
+                "print colors by height are written into USDZ files (and drawn by model_render)",
             ));
         }
         // An animation (mitcad#1597): USDZ only, where the design places
@@ -796,19 +982,31 @@ impl<K: Kernel> Document<K> {
             _ => None,
         };
         // The visible bodies (mitcad#3191): the scope of the bodies left
-        // out, not of a list or of the print plates.
-        if placement.visible && !bodies.is_empty() {
+        // out, not of a list or of the print plates. By a Display State
+        // (mitcad#5538): as the state shows them.
+        let by_state = match placement.display_state.as_deref() {
+            Some(name) => Some(self.display_state_view(name)?),
+            None => None,
+        };
+        let visible = placement.visible || by_state.is_some();
+        if visible && !bodies.is_empty() {
             return Err(invalid(
                 "the visible bodies are written when no bodies are listed: give the bodies or \
                  visible, not both",
             ));
         }
-        if placement.visible && placement.plates.is_some() {
+        if visible && placement.plates.is_some() {
             return Err(invalid(
                 "the print plates write the bodies they hold: leave out visible",
             ));
         }
-        // The design's print plates (mitcad#1050, `plates.rs`).
+        // The design's print plates (mitcad#1050, `plates.rs`), which keep
+        // their own pieces: not as one part (mitcad#5564).
+        if placement.merge && placement.plates.is_some() {
+            return Err(invalid(
+                "the print plates keep their own pieces: leave out the bodies as one part",
+            ));
+        }
         if let Some(files) = placement.plates {
             return self.export_plates(path, bodies, options, colors, placement, files);
         }
@@ -839,27 +1037,47 @@ impl<K: Kernel> Document<K> {
                 "a print bed face chosen, and the plan, are for the bodies put on the print bed (on_bed)",
             ));
         }
-        // The occurrences picked, the occurrences sent whole (mitcad#856).
-        if !placement.occurrences.is_empty() || !placement.whole.is_empty() {
-            if format != ExportFormat::ThreeMf {
-                return Err(invalid(
-                    "only 3MF files take the occurrences to write and those sent whole",
-                ));
-            }
-            if !design {
-                return Err(invalid(
-                    "the occurrences to write are in the design's coordinates",
-                ));
-            }
+        // The occurrences picked (mitcad#856; every format since
+        // mitcad#4107), the occurrences sent whole (3MF, mitcad#856).
+        if !placement.whole.is_empty() && format != ExportFormat::ThreeMf {
+            return Err(invalid("only 3MF files take the occurrences sent whole"));
+        }
+        if (!placement.occurrences.is_empty() || !placement.whole.is_empty()) && !design {
+            return Err(invalid(
+                "the occurrences to write are in the design's coordinates",
+            ));
         }
         if placement.whole.iter().any(Vec::is_empty) {
             return Err(invalid(
                 "an occurrence sent whole is an occurrence, not the design",
             ));
         }
+        // The bodies as one part (mitcad#5564): 3MF and STL, one piece.
+        if placement.merge {
+            if !matches!(format, ExportFormat::ThreeMf | ExportFormat::Stl) {
+                return Err(invalid(
+                    "only 3MF and STL files take the bodies as one part",
+                ));
+            }
+            if !placement.whole.is_empty() {
+                return Err(invalid(
+                    "the bodies as one part are one piece: leave out the occurrences sent whole",
+                ));
+            }
+            if !design {
+                return Err(invalid(
+                    "the bodies as one part are joined where the design places them",
+                ));
+            }
+        }
         let all = self.bodies();
         let mut chosen: Vec<_> = if bodies.is_empty() {
-            all.iter().collect()
+            // Without the wings that are only references (mitcad#7196) and
+            // what a Remove Component step took out (mitcad#8216).
+            let removed = self.removed_bodies();
+            all.iter()
+                .filter(|b| !removed.contains(&b.uid) && !self.is_reference_body(b.uid))
+                .collect()
         } else {
             let mut chosen = Vec::new();
             for (i, uid) in bodies.iter().enumerate() {
@@ -874,19 +1092,30 @@ impl<K: Kernel> Document<K> {
         };
         // Where the design shows the bodies: the instances of their
         // components (within the occurrence).
-        let instances = if design { self.instances() } else { Vec::new() };
+        // A Display State's (mitcad#5538): every placement with `visible`
+        // as the state puts it, and its isolation.
+        let (state_instances, state_isolation) = by_state.unzip();
+        let all_instances = || state_instances.clone().unwrap_or_else(|| self.instances());
+        let instances = if design { all_instances() } else { Vec::new() };
         let inside = |i: &InstanceView| within.is_none_or(|w| i.path.starts_with(w));
         let placed = |body: BodyUid| instances.iter().any(|i| i.body == body && inside(i));
         // Only the bodies the design shows (mitcad#3191): a body with a
-        // shown placement (in the occurrence, when given); in components'
-        // coordinates too, where the placements are not written.
-        if placement.visible {
-            let listed = if design { None } else { Some(self.instances()) };
+        // shown placement (in the occurrence, when given), visible and,
+        // while something is isolated, in the isolation (mitcad#4280); in
+        // components' coordinates too, where the placements are not written.
+        let isolation = match state_isolation {
+            Some(isolation) => isolation,
+            None if visible => self.isolation(),
+            None => Vec::new(),
+        };
+        let shows = |i: &InstanceView| crate::document::instance_shown(&isolation, i);
+        if visible {
+            let listed = if design { None } else { Some(all_instances()) };
             let views = listed.as_deref().unwrap_or(instances.as_slice());
             chosen.retain(|b| {
                 views
                     .iter()
-                    .any(|i| i.body == b.uid && i.visible && inside(i))
+                    .any(|i| i.body == b.uid && shows(i) && inside(i))
             });
             if chosen.is_empty() {
                 return Err(invalid("there are no visible bodies to export"));
@@ -984,7 +1213,8 @@ impl<K: Kernel> Document<K> {
         };
         // A body's placements: by the occurrences picked (mitcad#856), else
         // by the shown occurrences of its component, by all of them when
-        // none is shown; once in component coordinates.
+        // none is shown; once in component coordinates. Of the visible
+        // bodies, only the placements the isolation shows (mitcad#4280).
         let instances_of = |body: BodyUid| {
             let mine: Vec<&InstanceView> = instances
                 .iter()
@@ -994,7 +1224,7 @@ impl<K: Kernel> Document<K> {
             let shown: Vec<&InstanceView> = mine
                 .iter()
                 .copied()
-                .filter(|i| picked.map_or(i.visible, |paths| paths.contains(&i.path)))
+                .filter(|i| picked.map_or(shows(i), |paths| paths.contains(&i.path)))
                 .collect();
             if shown.is_empty() && picked.is_none() {
                 mine
@@ -1002,6 +1232,20 @@ impl<K: Kernel> Document<K> {
                 shown
             }
         };
+        // A placement that is no number is refused as a mesh's point is
+        // (mitcad#7906).
+        if matches!(format, ExportFormat::ThreeMf | ExportFormat::Stl)
+            && let Some(body) = instances
+                .iter()
+                .filter(|i| !i.transform.is_finite() && shows(i) && inside(i))
+                .find_map(|i| chosen.iter().find(|b| b.uid == i.body))
+        {
+            return Err(invalid(format!(
+                "{} cannot be written: its component is placed nowhere; hide the component to \
+                 export the others",
+                body.name
+            )));
+        }
         // In a coordinate system's frame (mitcad#1775), each placement
         // taken on into it.
         let into_frame = |t: Transform| frame.map_or(t, |f| f.after(&t));
@@ -1090,19 +1334,23 @@ impl<K: Kernel> Document<K> {
             self.report_bed(&mut exported, on_bed);
             return Ok(exported);
         }
+        // The print appearances' relief (mitcad#6169).
+        let textures = placement.print_textures.then_some(Textures {
+            folder: options.design_folder.as_deref(),
+        });
         if format == ExportFormat::ThreeMf {
             // On the print bed as objects (mitcad#856), a face chosen
             // turning the one it is in (mitcad#857).
+            // The bodies as one part are one piece (mitcad#5564).
+            let none = BTreeMap::new();
+            let (picked, whole) = if placement.merge {
+                (&none, &[][..])
+            } else {
+                (&placement.occurrences, placement.whole.as_slice())
+            };
             let mut pieces = if placement.on_bed {
                 let uids: Vec<BodyUid> = chosen.iter().map(|b| b.uid).collect();
-                Some(self.bed_pieces(
-                    &uids,
-                    &placements,
-                    &paths,
-                    &placement.occurrences,
-                    &placement.whole,
-                    &rules,
-                )?)
+                Some(self.bed_pieces(&uids, &placements, &paths, picked, whole, &rules)?)
             } else {
                 None
             };
@@ -1133,6 +1381,8 @@ impl<K: Kernel> Document<K> {
                 }),
                 pieces.as_mut(),
                 placement.settle.center,
+                placement.merge,
+                textures,
             )?;
             if let Some(pieces) = pieces {
                 on_bed = Some(self.merged_bed(pieces, placement.settle));
@@ -1148,6 +1398,8 @@ impl<K: Kernel> Document<K> {
                 options,
                 placements,
                 on_bed.as_mut(),
+                placement.merge,
+                textures,
             )?;
             self.report_bed(&mut exported, on_bed);
             return Ok(exported);
@@ -1172,9 +1424,20 @@ impl<K: Kernel> Document<K> {
             return Ok(exported);
         }
         if format == ExportFormat::Usdz {
-            // The placements with their occurrence paths (mitcad#123).
-            let inside: Vec<InstanceView> =
-                instances.iter().filter(|i| inside(i)).cloned().collect();
+            // The placements with their occurrence paths (mitcad#123): of a
+            // body with occurrences picked, those alone (mitcad#4107).
+            let inside: Vec<InstanceView> = instances
+                .iter()
+                .filter(|i| {
+                    inside(i)
+                        && placement
+                            .occurrences
+                            .get(&i.body)
+                            .filter(|p| !p.is_empty())
+                            .is_none_or(|paths| paths.contains(&i.path))
+                })
+                .cloned()
+                .collect();
             return self.export_usdz(
                 path,
                 &chosen,
@@ -1241,6 +1504,9 @@ impl<K: Kernel> Document<K> {
             .zip(&face_colors)
             .zip(&face_names)
         {
+            // Stopped by the monitor between bodies, before the kernel
+            // writes the file (mitcad#5116).
+            self.export_stopped()?;
             let kind = self.kernel().body_kind(body.shape).map_err(kernel_error)?;
             if kind == BodyKind::Mesh && !options.format.takes_meshes() {
                 return Err(invalid(format!(
@@ -1266,7 +1532,10 @@ impl<K: Kernel> Document<K> {
         // STEP keeps the design's components as its assemblies
         // (mitcad#1915, `step_tree`): each body at the occurrences written;
         // a design of its own bodies only as the design alone (mitcad#2861).
-        if format == ExportFormat::Step && design {
+        // With annotations (mitcad#7236) one in the components'
+        // coordinates is a tree too, of the bodies once each.
+        let annotated = !placement.annotations.is_empty();
+        if format == ExportFormat::Step && (design || annotated) {
             let paths: Vec<Vec<Vec<OccurrenceUid>>> = chosen
                 .iter()
                 .map(|b| instances_of(b.uid).iter().map(|i| i.path.clone()).collect())
@@ -1280,13 +1549,48 @@ impl<K: Kernel> Document<K> {
                         .is_some_and(|f| matches!(f.def, FeatureDef::ReferenceFaces(_)))
                 })
                 .collect();
-            if self.write_step_tree(path, &out, &own_products, &paths, frame, options)? {
+            let mut report = AnnotationsWritten::default();
+            let placed = if annotated {
+                let shapes: Vec<(BodyUid, &K::Shape)> =
+                    chosen.iter().map(|b| (b.uid, b.shape)).collect();
+                self.placed_annotations(
+                    &placement.annotations,
+                    &shapes,
+                    &paths,
+                    !design,
+                    &mut report,
+                )
+            } else {
+                Vec::new()
+            };
+            let annotations = step_tree::TreeAnnotations {
+                given: &placement.annotations,
+                placed: &placed,
+                views: design,
+                report: &mut report,
+            };
+            let written = self.write_step_tree(
+                path,
+                &out,
+                &own_products,
+                &paths,
+                frame,
+                options,
+                annotations,
+            )?;
+            if written {
                 return Ok(Exported {
                     bodies: chosen.iter().map(|b| b.uid).collect(),
                     warnings: named_warnings,
                     named_faces,
+                    annotations: report,
                     ..Exported::default()
                 });
+            }
+            if annotated {
+                return Err(invalid(
+                    "this geometry kernel writes no annotations: export without them",
+                ));
             }
         }
         self.kernel()
@@ -1349,23 +1653,26 @@ impl<K: Kernel> Document<K> {
     /// A body's triangle mesh for a mesh file: the kernel's within the
     /// tolerance, its edges split to `max_edge` (mitcad#734). An empty
     /// body, or one without triangles, is an error.
-    fn export_mesh(
+    #[doc(hidden)]
+    pub fn export_mesh(
         &self,
         body: &BodyView<'_, K::Shape>,
         tolerance: &MeshTolerance,
     ) -> Result<TriangleMesh, ModelError> {
-        self.export_mesh_with_faces(body, tolerance, false)
+        self.export_mesh_with_faces(body, tolerance, false, None)
             .map(|(mesh, _)| mesh)
     }
 
     /// [`Document::export_mesh`], with `faces` each triangle's face too
     /// (mitcad#2385: its index in the kernel's face order, one per
-    /// triangle; none without).
+    /// triangle; none without). With `relief` the relief of the body's print
+    /// appearance on it (mitcad#6169).
     fn export_mesh_with_faces(
         &self,
         body: &BodyView<'_, K::Shape>,
         tolerance: &MeshTolerance,
         faces: bool,
+        relief: Option<Relief<'_>>,
     ) -> Result<(TriangleMesh, Vec<u32>), ModelError> {
         let kind = self.kernel().body_kind(body.shape).map_err(kernel_error)?;
         if kind == BodyKind::Empty {
@@ -1397,13 +1704,38 @@ impl<K: Kernel> Document<K> {
         if mesh.triangles.is_empty() {
             return Err(invalid(format!("{} has no triangles", body.name)));
         }
-        edges::split_long_edges_faced(mesh, faces, tolerance.max_edge, edges::MOST_TRIANGLES)
-            .map_err(|e| {
+        let (mesh, faces) = match relief {
+            Some(relief) if faces.len() == mesh.triangles.len() => self
+                .print_relief(
+                    body,
+                    &mesh,
+                    &faces,
+                    relief.textures,
+                    relief.down,
+                    relief.warnings,
+                )?
+                .unwrap_or((mesh, faces)),
+            _ => (mesh, faces),
+        };
+        let split =
+            edges::split_long_edges_faced(mesh, faces, tolerance.max_edge, edges::MOST_TRIANGLES)
+                .map_err(|e| {
                 invalid(format!(
                     "{}: the maximum edge length {} mm would make more than {} triangles",
                     body.name, tolerance.max_edge, e.most
                 ))
-            })
+            })?;
+        // A point that is no number is refused by the body's name
+        // (mitcad#7906): a 3MF file would hold it as 0 and an STL file as
+        // it is, which readers drop or fail on without a word.
+        if !split.0.vertices.iter().flatten().all(|x| x.is_finite()) {
+            return Err(invalid(format!(
+                "{} cannot be written: its mesh has points without a position; hide the body to \
+                 export the others",
+                body.name
+            )));
+        }
+        Ok(split)
     }
 
     /// The mesh of a body for a 3MF file (mitcad#2385), with each
@@ -1413,21 +1745,68 @@ impl<K: Kernel> Document<K> {
     /// display colour is not the body's; the body then has a colour of its
     /// own whatever `color` says (its appearance's display colour, else the
     /// look of a body without one), which its other triangles take.
+    /// `supports`: the painting a slicer's dialect reads support marks as
+    /// (mitcad#4406, `exchange/support_marks.rs`); with it, the triangles
+    /// the body's Support Regions mark carry their states, and what they
+    /// cannot mark any more goes to `warnings`. A face with a filament
+    /// material of its own (mitcad#5758) colours its triangles in its
+    /// colour even where that is the body's, and the third value gives
+    /// each triangle's face material. With `alphas` (a slicer whose filament
+    /// colours keep one, mitcad#6675), so does a face whose colour is kept
+    /// with another alpha than the body's, and the third value gives the
+    /// alphas too. `textures`: the relief of the body's print appearance
+    /// (mitcad#6169), and down onto the bed in the body's coordinates when the export lays it there; colours and marks are of
+    /// the triangles with it.
+    #[allow(clippy::too_many_arguments)]
     fn colored_3mf_mesh(
         &self,
         body: &BodyView<'_, K::Shape>,
         tolerance: &MeshTolerance,
         color: Option<[f64; 3]>,
-    ) -> Result<(mitcad_3mf::Mesh, Option<[f64; 3]>), ModelError> {
+        supports: Option<&str>,
+        alphas: bool,
+        textures: Option<(Textures<'_>, Option<[f64; 3]>)>,
+        warnings: &mut Vec<String>,
+    ) -> Result<ColoredMesh, ModelError> {
+        // Only a body with one leaves today's path.
+        let textures = textures.filter(|_| self.print_appearance(body.uid).is_some());
         let face_colors = self.face_colors(body.uid);
-        if face_colors.is_empty() {
+        let marking = match supports {
+            Some(_) => self.support_regions_on(body.uid),
+            None => Vec::new(),
+        };
+        if face_colors.is_empty() && marking.is_empty() && textures.is_none() {
             let mesh = self.export_mesh(body, tolerance)?;
             let mesh = mitcad_3mf::Mesh {
                 vertices: mesh.vertices,
                 triangles: mesh.triangles,
                 triangle_colors: Vec::new(),
+                triangle_paint: Vec::new(),
             };
-            return Ok((mesh, color));
+            return Ok((mesh, color, Vec::new()));
+        }
+        let relief = textures.map(|(textures, down)| Relief {
+            textures,
+            down,
+            warnings: &mut *warnings,
+        });
+        let (mesh, faces) = self.export_mesh_with_faces(body, tolerance, true, relief)?;
+        // The support marks on the triangles (mitcad#4406).
+        let triangle_paint: Vec<mitcad_3mf::TrianglePaint> = match supports {
+            Some(attribute) if !marking.is_empty() => self
+                .support_paint(body, &marking, &mesh, &faces, attribute, warnings)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if face_colors.is_empty() {
+            let mesh = mitcad_3mf::Mesh {
+                vertices: mesh.vertices,
+                triangles: mesh.triangles,
+                triangle_colors: Vec::new(),
+                triangle_paint,
+            };
+            return Ok((mesh, color, Vec::new()));
         }
         let own = color.unwrap_or_else(|| {
             self.body_appearance(body.uid)
@@ -1438,27 +1817,65 @@ impl<K: Kernel> Document<K> {
                 )
         });
         let bytes = |c: [f64; 3]| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        // The faces' filament materials (mitcad#5758): a face with one
+        // keeps its colour on its triangles even when it is the body's, so
+        // that its material is printed.
+        let face_materials: BTreeMap<usize, String> = self
+            .face_material_indices(body.uid)
+            .into_iter()
+            .flat_map(|(material, faces)| faces.into_iter().map(move |f| (f, material.clone())))
+            .collect();
+        // The alphas the faces' and the body's filament colours are kept
+        // with (mitcad#6675): a face of the body's colour in another one
+        // keeps its colour on its triangles too.
+        let (face_alphas, own_alpha) = if alphas {
+            (
+                self.face_filament_alphas(body.uid),
+                self.body_filament_alpha(body.uid),
+            )
+        } else {
+            (BTreeMap::new(), None)
+        };
         let by_face: BTreeMap<usize, [f64; 3]> = face_colors
             .iter()
-            .filter(|f| bytes(f.color) != bytes(own))
+            .filter(|f| {
+                bytes(f.color) != bytes(own)
+                    || face_materials.contains_key(&f.face)
+                    || face_alphas.get(&f.face).copied() != own_alpha
+            })
             .map(|f| (f.face, f.color))
             .collect();
-        let (mesh, faces) = self.export_mesh_with_faces(body, tolerance, true)?;
         let colors: Vec<Option<[f64; 3]>> = faces
             .iter()
             .map(|f| by_face.get(&(*f as usize)).copied())
             .collect();
-        let triangle_colors = if colors.iter().any(Option::is_some) {
-            colors
+        let (triangle_colors, prints) = if colors.iter().any(Option::is_some) {
+            // Each coloured triangle's face material and alpha.
+            let prints: Vec<FacePrint> = faces
+                .iter()
+                .map(|f| {
+                    let f = *f as usize;
+                    if by_face.contains_key(&f) {
+                        FacePrint {
+                            material: face_materials.get(&f).cloned(),
+                            alpha: face_alphas.get(&f).copied(),
+                        }
+                    } else {
+                        FacePrint::default()
+                    }
+                })
+                .collect();
+            (colors, some_prints(prints))
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let mesh = mitcad_3mf::Mesh {
             vertices: mesh.vertices,
             triangles: mesh.triangles,
             triangle_colors,
+            triangle_paint,
         };
-        Ok((mesh, Some(own)))
+        Ok((mesh, Some(own), prints))
     }
 
     /// An STL file of the bodies (mitcad#17): their triangle meshes as one
@@ -1466,7 +1883,15 @@ impl<K: Kernel> Document<K> {
     /// or once in its component's); turned onto the print bed face, the
     /// lowest point on the bed and centred on the plate, with `bed`'s turn
     /// (mitcad#731); text with `options.ascii`, in `options.unit`
-    /// (mitcad#734).
+    /// (mitcad#734). Each body's mesh is held once, and the file is
+    /// written triangle by triangle from the meshes at their placements
+    /// (mitcad#5116): neither a copy of every mesh at every placement nor
+    /// the whole file is held in memory. The monitor stops it between
+    /// bodies ([`Document::export_stopped`]). With `merge` (mitcad#5564),
+    /// the solids are joined into one mesh first (`merge.rs`). With
+    /// `textures` a body with a print appearance has its relief
+    /// (mitcad#6169), one that is joined not.
+    #[allow(clippy::too_many_arguments)]
     fn export_stl(
         &self,
         path: &str,
@@ -1475,58 +1900,116 @@ impl<K: Kernel> Document<K> {
         options: &ExportOptions,
         placements: impl Fn(BodyUid) -> Vec<Transform>,
         on_bed: Option<&mut OnBed>,
+        merge: bool,
+        textures: Option<Textures<'_>>,
     ) -> Result<Exported, ModelError> {
-        let mut all = TriangleMesh::default();
+        // The turn onto the bed, for the faces that lie on it.
+        let turn = on_bed.as_ref().map(|bed| bed.transform);
+        let mut warnings = Vec::new();
+        let mut meshes: Vec<(TriangleMesh, Vec<Transform>)> = Vec::with_capacity(chosen.len());
         for body in chosen {
-            let mesh = self.export_mesh(body, tolerance)?;
-            for placement in placements(body.uid) {
-                // The first vertex's index; every index must fit in a u32.
-                let first = u32::try_from(all.vertices.len() + mesh.vertices.len())
-                    .map(|_| all.vertices.len() as u32)
-                    .map_err(|_| invalid("the bodies have too many vertices for one STL file"))?;
-                all.vertices
-                    .extend(mesh.vertices.iter().map(|v| placement.apply_point(*v)));
-                // A mirroring placement would turn the triangles inside out.
-                let mirrored = placement.determinant() < 0.0;
-                all.triangles.extend(mesh.triangles.iter().map(|t| {
-                    let [a, b, c] = t.map(|i| first + i);
-                    if mirrored { [a, c, b] } else { [a, b, c] }
-                }));
-            }
+            self.export_stopped()?;
+            let placed = placements(body.uid);
+            let mesh = match textures {
+                Some(textures) if self.print_appearance(body.uid).is_some() => {
+                    let down = turn.map(|turn| down_on_bed(turn, placed.first()));
+                    let relief = Relief {
+                        textures,
+                        down,
+                        warnings: &mut warnings,
+                    };
+                    self.export_mesh_with_faces(body, tolerance, true, Some(relief))?
+                        .0
+                }
+                _ => self.export_mesh(body, tolerance)?,
+            };
+            meshes.push((mesh, placed));
+        }
+        let mut exported = Exported {
+            bodies: chosen.iter().map(|b| b.uid).collect(),
+            warnings,
+            ..Exported::default()
+        };
+        if merge {
+            let name = Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Mitcad");
+            meshes = self.merged_stl_meshes(
+                chosen,
+                meshes,
+                &placements,
+                tolerance,
+                name,
+                textures.is_some(),
+                &mut exported,
+            )?;
+        }
+        let count: u64 = meshes.iter().fold(0, |count: u64, (mesh, placed)| {
+            count.saturating_add((mesh.triangles.len() as u64).saturating_mul(placed.len() as u64))
+        });
+        // A binary file counts its triangles in 32 bits.
+        if !options.ascii && count > u64::from(u32::MAX) {
+            return Err(invalid(format!(
+                "the bodies have {count} triangles, more than a binary STL file can hold: choose \
+                 a coarser refinement, fewer bodies or a text STL file"
+            )));
         }
         // On the print bed (mitcad#731): a turn keeps the triangles facing
         // out; settled without one too (mitcad#1109).
+        let mut moved = None;
         if let Some(on_bed) = on_bed
             && let Some(turn) = bed::turn_to_settle(on_bed.transform, on_bed.settle)
         {
-            let moved = bed::settled(
-                &turn,
-                all.vertices.iter().copied(),
-                on_bed.plate,
-                on_bed.settle,
-            );
-            for vertex in &mut all.vertices {
-                *vertex = moved.apply_point(*vertex);
-            }
-            on_bed.transform = Some(moved);
+            let placed_points = meshes.iter().flat_map(|(mesh, placed)| {
+                placed
+                    .iter()
+                    .flat_map(move |p| mesh.vertices.iter().map(move |v| p.apply_point(*v)))
+            });
+            let settled = bed::settled(&turn, placed_points, on_bed.plate, on_bed.settle);
+            on_bed.transform = Some(settled);
+            moved = Some(settled);
         }
-        // In the file's unit (mitcad#734).
+        // A vertex at a placement: on the bed, in the file's unit
+        // (mitcad#734).
         let scale = 1.0 / options.unit.millimeters();
-        if scale != 1.0 {
-            for vertex in &mut all.vertices {
-                *vertex = vertex.map(|v| v * scale);
+        let at = |placement: &Transform, v: [f64; 3]| {
+            let mut p = placement.apply_point(v);
+            if let Some(moved) = &moved {
+                p = moved.apply_point(p);
             }
-        }
+            if scale != 1.0 {
+                p = p.map(|x| x * scale);
+            }
+            p
+        };
+        let at = &at;
+        let triangles = meshes.iter().flat_map(|(mesh, placed)| {
+            placed.iter().flat_map(move |placement| {
+                let corners: Vec<[f64; 3]> =
+                    mesh.vertices.iter().map(|v| at(placement, *v)).collect();
+                // A mirroring placement would turn the triangles inside out.
+                let mirrored = placement.determinant() < 0.0;
+                mesh.triangles.iter().map(move |t| {
+                    let [a, b, c] = t.map(|i| corners[i as usize]);
+                    if mirrored { [a, c, b] } else { [a, b, c] }
+                })
+            })
+        });
         let name = Path::new(path)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Mitcad");
-        std::fs::write(path, stl::write(&all, name, options.ascii))
-            .map_err(|e| invalid(format!("cannot write {path}: {e}")))?;
-        Ok(Exported {
-            bodies: chosen.iter().map(|b| b.uid).collect(),
-            ..Exported::default()
-        })
+        let cannot = |e: std::io::Error| invalid(format!("cannot write {path}: {e}"));
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).map_err(cannot)?);
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        stl::write_to(&mut out, name, options.ascii, count, triangles).map_err(cannot)?;
+        std::io::Write::flush(&mut out).map_err(cannot)?;
+        // Longer than many readers can measure (mitcad#7906): said, as the
+        // file is whole and others read it.
+        let bytes = out.get_ref().metadata().map_err(cannot)?.len();
+        exported.warnings.extend(stl::too_long_for_readers(bytes));
+        Ok(exported)
     }
 
     /// An OBJ file of the model's meshes (mitcad#734): each body's mesh
@@ -1549,6 +2032,8 @@ impl<K: Kernel> Document<K> {
         let mut meshes = Vec::with_capacity(chosen.len());
         let mut colored = Vec::with_capacity(chosen.len());
         for body in chosen {
+            // Stopped by the monitor between bodies (mitcad#5116).
+            self.export_stopped()?;
             let (mesh, shape, faces) = self.obj_mesh_body(body, tolerance, color(body.uid))?;
             meshes.push((mesh, shape));
             colored.push(faces);
@@ -1560,20 +2045,22 @@ impl<K: Kernel> Document<K> {
         if let Some(on_bed) = on_bed
             && let Some(turn) = bed::turn_to_settle(on_bed.transform, on_bed.settle)
         {
-            let mut points = Vec::new();
-            for ((mesh, _), placements) in meshes.iter().zip(&placed) {
-                if placements.is_empty() {
-                    points.extend(mesh.vertices.iter().copied());
-                }
-                for placement in placements {
-                    points.extend(
-                        mesh.vertices
-                            .iter()
-                            .map(|v| placement.transform.apply_point(*v)),
-                    );
-                }
-            }
-            let moved = bed::settled(&turn, points.into_iter(), on_bed.plate, on_bed.settle);
+            // The placed vertices one after another, not gathered
+            // (mitcad#5116).
+            let points = meshes
+                .iter()
+                .zip(&placed)
+                .flat_map(|((mesh, _), placements)| {
+                    let own = placements.is_empty().then(|| mesh.vertices.iter().copied());
+                    own.into_iter()
+                        .flatten()
+                        .chain(placements.iter().flat_map(move |placement| {
+                            mesh.vertices
+                                .iter()
+                                .map(move |v| placement.transform.apply_point(*v))
+                        }))
+                });
+            let moved = bed::settled(&turn, points, on_bed.plate, on_bed.settle);
             for placements in &mut placed {
                 if placements.is_empty() {
                     placements.push(BodyPlacement {
@@ -1639,7 +2126,7 @@ impl<K: Kernel> Document<K> {
                 .map_err(failed)?;
             return Ok((mesh, shape, Vec::new()));
         }
-        let (mesh, faces) = self.export_mesh_with_faces(body, tolerance, true)?;
+        let (mesh, faces) = self.export_mesh_with_faces(body, tolerance, true, None)?;
         // The triangles by colour, the body's first.
         type Group = (Option<[f64; 3]>, Vec<[u32; 3]>);
         let mut groups: BTreeMap<Option<[u8; 3]>, Group> = BTreeMap::new();
@@ -1715,6 +2202,8 @@ impl<K: Kernel> Document<K> {
         print: Option<PrintSide<'_>>,
         pieces: Option<&mut Vec<bed::Piece>>,
         centre: bool,
+        merge: bool,
+        textures: Option<Textures<'_>>,
     ) -> Result<Exported, ModelError> {
         let model_name = Path::new(path)
             .file_stem()
@@ -1723,6 +2212,18 @@ impl<K: Kernel> Document<K> {
             .to_owned();
         let dialect = print.as_ref().map(|(d, ..)| *d);
         let on_bed = pieces.is_some();
+        // The nozzles assigned to the build's filaments (mitcad#6676), or
+        // those of the plates its bodies print on.
+        let nozzles = match &print {
+            Some((_, paths, _)) => {
+                let placed: Vec<(BodyUid, Option<Vec<OccurrenceUid>>)> = chosen
+                    .iter()
+                    .flat_map(|b| paths(b.uid).into_iter().map(move |path| (b.uid, path)))
+                    .collect();
+                self.build_nozzles(&placed)
+            }
+            None => Some(&[][..]),
+        };
         let mut built = self.build_3mf(
             model_name,
             chosen,
@@ -1734,13 +2235,35 @@ impl<K: Kernel> Document<K> {
             print,
             pieces,
             ThreeMfPlate::default(),
+            merge,
+            textures,
         )?;
         // A slicer's project lies on the printer's plate (mitcad#1596).
         if dialect.is_some() && !on_bed && centre {
             self.centre_on_plate(&mut built.model, unit);
         }
-        // The design's filament changes at print heights (mitcad#1596).
-        self.write_3mf(path, built, dialect, &[], &[None])
+        // The design's filament changes at print heights (mitcad#1596), and
+        // for Bambu Studio a plate that carries the nozzles (mitcad#6676).
+        let none = BTreeMap::new();
+        let build =
+            nozzles
+                .filter(|n| !n.is_empty())
+                .map(|nozzles| crate::print_files::ExportPlate {
+                    name: "",
+                    objects: (0..built.model.objects.len().max(1)).collect(),
+                    values: &none,
+                    nozzles,
+                    build: true,
+                });
+        let mut exported = self.write_3mf(path, built, dialect, build.as_slice(), &[None])?;
+        if nozzles.is_none() && exported.delivery == Some(crate::print_files::Delivery::Project) {
+            let said = match dialect {
+                Some(crate::print_keys::Dialect::BambuStudio) => crate::print_files::NOZZLES_DIFFER,
+                _ => crate::print_files::NOZZLES_LEFT_OUT,
+            };
+            exported.warnings.push(said.to_owned());
+        }
+        Ok(exported)
     }
 
     /// Moves every placement of a slicer's 3MF model alike in X and Y so
@@ -1787,7 +2310,8 @@ impl<K: Kernel> Document<K> {
     /// `plate` gives the print plate whose settings the bodies take
     /// (mitcad#1050; none: each body its own plate's) and the move of the
     /// placements onto that plate's place in the file (before the unit's
-    /// scale).
+    /// scale). With `merge` (mitcad#5564) the parts are one part before they
+    /// go on the bed (`merge.rs`).
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::type_complexity)]
     pub(crate) fn build_3mf(
@@ -1802,8 +2326,30 @@ impl<K: Kernel> Document<K> {
         print: Option<PrintSide<'_>>,
         pieces: Option<&mut Vec<bed::Piece>>,
         plate: ThreeMfPlate<'_>,
+        merge: bool,
+        textures: Option<Textures<'_>>,
     ) -> Result<Built3mf, ModelError> {
+        // The turn onto the bed of each body's first placement on it, for
+        // the faces that lie there (mitcad#6169).
+        let mut turns: BTreeMap<usize, (usize, Option<Transform>)> = BTreeMap::new();
+        if textures.is_some() {
+            for piece in pieces.as_deref().into_iter().flatten() {
+                for (body, placement) in &piece.members {
+                    turns
+                        .entry(*body)
+                        .or_insert((*placement, piece.plan.transform));
+                }
+            }
+        }
         let job = print.as_ref().map(|(_, _, job)| *job);
+        // The painting the slicer reads support marks as (mitcad#4406).
+        let supports = print
+            .as_ref()
+            .and_then(|(dialect, _, _)| support_marks::support_attribute(*dialect));
+        // Whether its filaments' colours keep an alpha (mitcad#6675).
+        let alphas = print
+            .as_ref()
+            .is_some_and(|(dialect, _, _)| crate::print_files::keeps_alpha(*dialect));
         let settings_of = |body: BodyUid, path: Option<Vec<OccurrenceUid>>| {
             let target = crate::document::PrintTarget::Body(body, path);
             let base = match plate.plate {
@@ -1820,6 +2366,8 @@ impl<K: Kernel> Document<K> {
         let mut parts = Vec::with_capacity(chosen.len());
         // Each part's placements in the design (mitcad#1643).
         let mut design: Vec<Vec<Transform>> = Vec::with_capacity(chosen.len());
+        // Each part's triangles' face filaments (mitcad#5758, mitcad#6675).
+        let mut face_prints: Vec<Vec<FacePrint>> = Vec::with_capacity(chosen.len());
         // With a slicer's settings, each part's effective ones (mitcad#640,
         // mitcad#1061), in `parts` order.
         let mut settings: Vec<crate::document::EffectivePrint> = Vec::new();
@@ -1828,6 +2376,10 @@ impl<K: Kernel> Document<K> {
         // none).
         let mut part_of: Vec<Vec<(usize, usize)>> = Vec::with_capacity(chosen.len());
         for body in chosen {
+            // Stopped by the monitor between bodies (mitcad#5116): the
+            // memory guard of model commands stops a model of thousands of
+            // meshes before the process runs out of memory.
+            self.export_stopped()?;
             part_of.push(Vec::new());
             let kind = self.kernel().body_kind(body.shape).map_err(kernel_error)?;
             if matches!(kind, BodyKind::Sheet | BodyKind::Empty) {
@@ -1842,9 +2394,22 @@ impl<K: Kernel> Document<K> {
                 continue;
             }
             // With the colours of faces coloured on their own on their
-            // triangles (mitcad#2385).
-            let (mut mesh, part_color) = self.colored_3mf_mesh(body, tolerance, color(body.uid))?;
+            // triangles (mitcad#2385), and for a slicer that reads them the
+            // support marks of the body's Support Regions (mitcad#4406).
             let designed = placements(body.uid);
+            // (`part_of` has one entry more by now: this body's place.)
+            let down = turns
+                .get(&(part_of.len() - 1))
+                .map(|(placement, turn)| down_on_bed(*turn, designed.get(*placement)));
+            let (mut mesh, part_color, prints) = self.colored_3mf_mesh(
+                body,
+                tolerance,
+                color(body.uid),
+                supports,
+                alphas,
+                textures.map(|t| (t, down)),
+                &mut exported.warnings,
+            )?;
             let placed: Vec<mitcad_3mf::Placement> = designed
                 .iter()
                 .map(|t| mitcad_3mf::Placement {
@@ -1924,6 +2489,7 @@ impl<K: Kernel> Document<K> {
                 }
                 exported.parts.push((body.uid, name.clone()));
                 design.push(members.iter().map(|&k| designed[k]).collect());
+                face_prints.push(prints.clone());
                 parts.push(mitcad_3mf::Part {
                     name,
                     color: part_color,
@@ -1944,6 +2510,23 @@ impl<K: Kernel> Document<K> {
         if parts.is_empty() {
             return Err(invalid("there are no solid or mesh bodies to export"));
         }
+        // The bodies as one part (mitcad#5564).
+        if merge {
+            self.merge_3mf_parts(
+                &model_name,
+                chosen,
+                &placements,
+                tolerance,
+                &mut parts,
+                &mut design,
+                &mut face_prints,
+                &mut settings,
+                &mut part_of,
+                textures.is_some(),
+                alphas,
+                &mut exported,
+            )?;
+        }
         // On the print bed (mitcad#731): each piece's placements moved
         // alike by its turn, as its bodies are one object; the pieces
         // turned side by side, and several pieces the build's objects
@@ -1951,36 +2534,47 @@ impl<K: Kernel> Document<K> {
         let mut objects = Vec::new();
         if let Some(pieces) = pieces {
             // Each piece's placements in the file: (part, placement).
+            // Each once: the bodies as one part have one (mitcad#5564).
             let placed: Vec<Vec<(usize, usize)>> = pieces
                 .iter()
                 .map(|piece| {
+                    let mut seen = BTreeSet::new();
                     piece
                         .members
                         .iter()
                         .filter_map(|&(b, k)| part_of.get(b).and_then(|p| p.get(k)).copied())
+                        .filter(|member| seen.insert(*member))
                         .collect()
                 })
                 .collect();
-            let points = |members: &[(usize, usize)]| -> Vec<[f64; 3]> {
-                members
-                    .iter()
-                    .flat_map(|&(p, k)| {
-                        let placement = parts[p].placements[k];
-                        parts[p]
-                            .mesh
-                            .vertices
-                            .iter()
-                            .map(move |v| placement.apply(*v))
-                    })
-                    .collect()
-            };
+            // A piece's placed vertices, one after another (mitcad#5116:
+            // not gathered, as a whole design on the bed is every mesh at
+            // every placement).
+            fn placed_points<'a>(
+                parts: &'a [mitcad_3mf::Part],
+                members: &'a [(usize, usize)],
+            ) -> impl Iterator<Item = [f64; 3]> + 'a {
+                members.iter().flat_map(move |&(p, k)| {
+                    let placement = parts[p].placements[k];
+                    parts[p]
+                        .mesh
+                        .vertices
+                        .iter()
+                        .map(move |v| placement.apply(*v))
+                })
+            }
             let mut moved: Vec<Option<Transform>> = pieces
                 .iter()
                 .zip(&placed)
                 .map(|(piece, members)| {
                     let settle = piece.plan.settle;
                     bed::turn_to_settle(piece.plan.transform, settle).map(|turn| {
-                        bed::settled(&turn, points(members).into_iter(), piece.plan.plate, settle)
+                        bed::settled(
+                            &turn,
+                            placed_points(&parts, members),
+                            piece.plan.plate,
+                            settle,
+                        )
                     })
                 })
                 .collect();
@@ -1998,8 +2592,7 @@ impl<K: Kernel> Document<K> {
                 .collect();
             // The x range of a piece's placements moved by `t`.
             let x_span = |t: Transform, members: &[(usize, usize)]| -> (f64, f64) {
-                points(members)
-                    .into_iter()
+                placed_points(&parts, members)
                     .map(|p| t.apply_point(p)[0])
                     .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
                         (lo.min(x), hi.max(x))
@@ -2015,8 +2608,7 @@ impl<K: Kernel> Document<K> {
                     .map(|&i| {
                         let t = moved[i].unwrap_or(Transform::IDENTITY);
                         let empty = (f64::INFINITY, f64::NEG_INFINITY);
-                        let [x, y] = points(&placed[i])
-                            .into_iter()
+                        let [x, y] = placed_points(&parts, &placed[i])
                             .map(|p| t.apply_point(p))
                             .fold([empty, empty], |[x, y], p| {
                                 [
@@ -2155,7 +2747,7 @@ impl<K: Kernel> Document<K> {
             parts,
             objects,
             unit: three_mf(unit),
-            application: format!("MitCad {}", env!("CARGO_PKG_VERSION")),
+            application: mitcad_appinfo::program(),
             ..mitcad_3mf::Model::default()
         };
         Ok(Built3mf {
@@ -2163,6 +2755,7 @@ impl<K: Kernel> Document<K> {
             settings,
             exported,
             design,
+            face_prints,
         })
     }
 
@@ -2187,6 +2780,7 @@ impl<K: Kernel> Document<K> {
             settings,
             mut exported,
             design,
+            face_prints,
         } = built;
         // Filament changes without a slicer's settings (mitcad#1596): the
         // events are a slicer's project's.
@@ -2204,16 +2798,34 @@ impl<K: Kernel> Document<K> {
         // The slicer's settings (mitcad#640): each part's effective ones
         // (mitcad#1061: of its group of placements).
         if let Some(dialect) = dialect {
+            // The filaments of each part's faces coloured on their own
+            // (mitcad#4348), with their colours, the alphas these are kept
+            // with (mitcad#6675) and the faces' own materials (mitcad#5758).
+            let paints: Vec<(Vec<PaintKey>, Vec<crate::document::EffectivePrint>)> = model
+                .parts
+                .iter()
+                .zip(&settings)
+                .zip(&exported.parts)
+                .enumerate()
+                .map(|(p, ((part, settings), (uid, _)))| {
+                    let prints = face_prints.get(p).map_or(&[][..], Vec::as_slice);
+                    self.paint_filaments(*uid, settings, &part.mesh.triangle_colors, prints)
+                })
+                .collect();
             let parts: Vec<crate::print_files::ExportPart<'_>> = model
                 .parts
                 .iter()
                 .zip(&settings)
-                .map(|(part, settings)| crate::print_files::ExportPart {
-                    name: &part.name,
-                    settings,
-                    triangles: part.mesh.triangles.len(),
-                    placements: part.placements.len(),
-                })
+                .zip(&paints)
+                .map(
+                    |((part, settings), (_, paints))| crate::print_files::ExportPart {
+                        name: &part.name,
+                        settings,
+                        triangles: part.mesh.triangles.len(),
+                        placements: part.placements.len(),
+                        paints,
+                    },
+                )
                 .collect();
             // The build's objects and their parts (mitcad#856).
             let objects: Vec<crate::print_files::ExportObject<'_>> = model
@@ -2231,11 +2843,18 @@ impl<K: Kernel> Document<K> {
                 .collect();
             // The plates' filament changes at print heights, placed on
             // their layers (mitcad#1596).
+            // The build's plate (mitcad#6676) is none of the design's.
+            let own = if plates.iter().any(|p| p.build) {
+                &plates[..0]
+            } else {
+                plates
+            };
             let changes =
-                self.layer_events(&model, &settings, plates, plate_ids, &design, &mut exported);
+                self.layer_events(&model, &settings, own, plate_ids, &design, &mut exported);
             // The printer's extruders as the slicer's own preset of it has
-            // them (mitcad#2207).
-            let extruders = self.printer_extruders(dialect, settings.first());
+            // them (mitcad#2207), and the nozzle values the design's
+            // printer lacks (mitcad#5785).
+            let slicer_printer = self.slicer_printer(dialect, settings.first());
             // With the purge volumes set by hand (mitcad#705), on the
             // plates (mitcad#1050).
             let written = crate::print_files::export_print(
@@ -2246,10 +2865,20 @@ impl<K: Kernel> Document<K> {
                 &self.state().purge_volumes,
                 plates,
                 &changes,
-                extruders,
+                &slicer_printer,
             );
             exported.layer_events = written.layer_events;
             exported.delivery = Some(written.delivery);
+            // The nozzle assignments another slicer does not get
+            // (mitcad#6676).
+            if dialect != crate::print_keys::Dialect::BambuStudio
+                && written.delivery == crate::print_files::Delivery::Project
+                && plates.iter().any(|p| !p.nozzles.is_empty())
+            {
+                exported
+                    .warnings
+                    .push(crate::print_files::NOZZLES_LEFT_OUT.to_owned());
+            }
             if let Some(application) = written.application {
                 model.application = application;
             }
@@ -2259,6 +2888,58 @@ impl<K: Kernel> Document<K> {
             for (part, metadata) in model.parts.iter_mut().zip(written.part_metadata) {
                 part.metadata = metadata;
             }
+            // The slicer's painting of the faces coloured on their own
+            // (mitcad#4348): each such triangle in its colour's filament
+            // slot, beside its core colour and the support painting
+            // (mitcad#4406). A slot past the last state a slicer paints
+            // ([`mitcad_3mf::paint::MAX_STATE`]) leaves its triangles on
+            // the body's own filament.
+            if let Some(attribute) = written.paint_attribute {
+                let mut beyond = false;
+                for (p, ((part, (keys, _)), slots)) in model
+                    .parts
+                    .iter_mut()
+                    .zip(&paints)
+                    .zip(&written.paint_slots)
+                    .enumerate()
+                {
+                    if slots.is_empty() || part.mesh.triangle_colors.is_empty() {
+                        continue;
+                    }
+                    let prints = face_prints.get(p).map_or(&[][..], Vec::as_slice);
+                    let own = settings.get(p).map(|s| s.material.as_str());
+                    let values = part
+                        .mesh
+                        .triangle_colors
+                        .iter()
+                        .enumerate()
+                        .map(|(t, color)| {
+                            let Some(slot) = color
+                                .map(|c| paint_key(prints, t, c, own))
+                                .and_then(|key| keys.iter().position(|k| *k == key))
+                                .and_then(|k| slots.get(k))
+                            else {
+                                return String::new();
+                            };
+                            let value = u8::try_from(slot + 1)
+                                .ok()
+                                .and_then(mitcad_3mf::paint::whole_triangle);
+                            beyond |= value.is_none();
+                            value.unwrap_or_default()
+                        })
+                        .collect();
+                    part.mesh.triangle_paint.push(mitcad_3mf::TrianglePaint {
+                        attribute: attribute.to_owned(),
+                        values,
+                    });
+                }
+                if beyond {
+                    exported
+                        .warnings
+                        .push(crate::print_files::PAINTED_BEYOND_STATES.to_owned());
+                }
+            }
+            exported.paint_slots = written.paint_slots;
             exported.slots = written.slots;
             exported.printed = settings
                 .iter()
@@ -2266,22 +2947,194 @@ impl<K: Kernel> Document<K> {
                 .zip(written.own_values)
                 .collect();
             exported.warnings.extend(written.warnings);
+            exported.keyed_warnings.extend(written.keyed_warnings);
+            // 100 % infill in a pattern that does not work at it
+            // (mitcad#7719), the bodies' own and their zones'.
+            let full_infill = self.exported_full_infill(dialect, &settings, &exported);
+            exported.warnings.extend(full_infill);
+        }
+        // The bodies' Infill Zones (mitcad#6068): the slicer's modifier
+        // volumes, after the paintings, whose values are the parts' own
+        // triangles'.
+        let zones = self.zone_volumes(&exported, model.unit);
+        if !zones.is_empty() {
+            match dialect {
+                Some(dialect) => crate::print_files::infill_zones::write_zones(
+                    dialect,
+                    &mut model,
+                    &exported.slots,
+                    zones,
+                ),
+                None => exported
+                    .warnings
+                    .push(crate::print_files::infill_zones::PLAIN.to_owned()),
+            }
         }
         let data = mitcad_3mf::write(&model).map_err(|e| invalid(e.to_string()))?;
         std::fs::write(path, data).map_err(|e| invalid(format!("cannot write {path}: {e}")))?;
         Ok(exported)
     }
 
+    /// The Infill Zones of a 3MF model's parts (mitcad#6068), in the
+    /// parts' coordinates and the file's `unit`.
+    fn zone_volumes(
+        &self,
+        exported: &Exported,
+        unit: mitcad_3mf::Unit,
+    ) -> Vec<crate::print_files::infill_zones::ZoneVolume> {
+        let scale = match unit {
+            mitcad_3mf::Unit::Micron => 1000.0,
+            mitcad_3mf::Unit::Millimeter => 1.0,
+            mitcad_3mf::Unit::Centimeter => 1.0 / 10.0,
+            mitcad_3mf::Unit::Inch => 1.0 / 25.4,
+            mitcad_3mf::Unit::Foot => 1.0 / 304.8,
+            mitcad_3mf::Unit::Meter => 1.0 / 1000.0,
+        };
+        let volume = |part: usize, density: f64, vertices: &[[f64; 3]], triangles: &[[u32; 3]]| {
+            crate::print_files::infill_zones::ZoneVolume {
+                part,
+                density,
+                mesh: mitcad_3mf::Mesh {
+                    vertices: vertices.iter().map(|p| p.map(|v| v * scale)).collect(),
+                    triangles: triangles.to_vec(),
+                    ..mitcad_3mf::Mesh::default()
+                },
+            }
+        };
+        // The bodies as one part (mitcad#5564): the zones of every body in
+        // it, where the design places them (`merge.rs`).
+        if let Some(merged) = &exported.merged {
+            return merged
+                .zones
+                .iter()
+                .map(|(density, mesh)| volume(0, *density, &mesh.vertices, &mesh.triangles))
+                .collect();
+        }
+        let mut volumes = Vec::new();
+        for (part, (body, _)) in exported.parts.iter().enumerate() {
+            let Some((_, def)) = self.infill_zones_on(*body) else {
+                continue;
+            };
+            for zone in &def.zones {
+                volumes.push(volume(part, zone.density, &zone.vertices, &zone.triangles));
+            }
+        }
+        volumes
+    }
+
+    /// The filaments of a part's faces coloured on their own (mitcad#4348):
+    /// the distinct colours of its triangles (`colors`, the 3MF mesh's)
+    /// with their faces' filament materials and alphas (`prints`,
+    /// mitcad#5758, mitcad#6675: by triangle; empty for none), in the order
+    /// of their first use, and for each the part's `settings` in that
+    /// colour: its material (the face's own when it has one, with that material's variant for the printer,
+    /// its filament values and its slicers' own keys) with the face's
+    /// appearance (the body's appearance of that display colour among its
+    /// faces'), the colour its `filament_colour`, as a body of that
+    /// material and appearance prints. Two faces of one colour in different
+    /// materials, or of one kept with two alphas, are two filaments.
+    fn paint_filaments(
+        &self,
+        body: BodyUid,
+        settings: &crate::document::EffectivePrint,
+        colors: &[Option<[f64; 3]>],
+        prints: &[FacePrint],
+    ) -> (Vec<PaintKey>, Vec<crate::document::EffectivePrint>) {
+        let own = Some(settings.material.as_str());
+        let mut keys: Vec<PaintKey> = Vec::new();
+        for (t, color) in colors.iter().enumerate() {
+            let Some(color) = color else {
+                continue;
+            };
+            let key = paint_key(prints, t, *color, own);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            return (keys, Vec::new());
+        }
+        // The faces' appearances with their colours and the materials of
+        // the faces that have them (mitcad#5758: the face's material, none
+        // for the body's).
+        let face_material: BTreeMap<usize, String> = self
+            .face_material_indices(body)
+            .into_iter()
+            .flat_map(|(material, faces)| faces.into_iter().map(move |f| (f, material.clone())))
+            .collect();
+        let mut looks: Vec<(String, PaintKey)> = Vec::new();
+        for (id, faces) in self.face_appearance_indices(body) {
+            let Some(look) = self.appearance(&id) else {
+                continue;
+            };
+            let bytes = color_bytes(look.display_color());
+            let alpha = look.filament_alpha();
+            for face in faces {
+                let key = PaintKey {
+                    bytes,
+                    alpha,
+                    material: face_material
+                        .get(&face)
+                        .filter(|m| **m != settings.material)
+                        .cloned(),
+                };
+                if !looks.iter().any(|(i, k)| *i == id && *k == key) {
+                    looks.push((id.clone(), key));
+                }
+            }
+        }
+        let paints = keys
+            .iter()
+            .map(|key| {
+                // The face's own material in place of the body's
+                // (mitcad#5758): its variant, filament values and slicers'
+                // own keys; the printer and process stay the part's.
+                let mut paint = key
+                    .material
+                    .as_deref()
+                    .and_then(|m| self.change_filament_print(settings, m, None))
+                    .unwrap_or_else(|| settings.clone());
+                paint.appearance = looks
+                    .iter()
+                    .find(|(_, k)| k == key)
+                    .or_else(|| {
+                        looks
+                            .iter()
+                            .find(|(_, k)| k.bytes == key.bytes && k.alpha == key.alpha)
+                    })
+                    .or_else(|| looks.iter().find(|(_, k)| k.bytes == key.bytes))
+                    .map(|(id, _)| id.clone());
+                let [r, g, b] = key.bytes;
+                let alpha = key.alpha.map(|a| format!("{a:02X}")).unwrap_or_default();
+                let from = paint
+                    .filament
+                    .get("filament_colour")
+                    .map(|(_, from)| from.clone())
+                    .unwrap_or(crate::document::PrintFrom::Material(paint.material.clone()));
+                paint.filament.insert(
+                    "filament_colour".to_owned(),
+                    (
+                        serde_json::json!(format!("#{r:02X}{g:02X}{b:02X}{alpha}")),
+                        from,
+                    ),
+                );
+                paint
+            })
+            .collect();
+        (keys, paints)
+    }
+
     /// A body's colour in a STEP, IGES or OBJ file without one given
     /// (mitcad#3677), its look as the view shows it: its appearance's
-    /// display colour (its own, else that of the body it was made from),
-    /// else the colour its import gave it, else the look of a body without
-    /// an appearance ([`Appearance::default`]), so that no body is written
+    /// display colour (its own, else that of the body it was made from,
+    /// else the one chosen with its component's default material,
+    /// [`Document::shown_appearance`]), else the colour its import gave it,
+    /// else the look of a body without an appearance ([`Appearance::default`]), so that no body is written
     /// without a colour and left to the reading program's default.
     ///
     /// [`Appearance::default`]: crate::appearance::Appearance::default
     pub fn export_look_color(&self, body: BodyUid) -> [f64; 3] {
-        self.body_appearance(body)
+        self.shown_appearance(body)
             .and_then(|id| self.appearance(id))
             .map(|a| a.display_color())
             .or_else(|| self.imported_color(body))
@@ -2289,7 +3142,8 @@ impl<K: Kernel> Document<K> {
     }
 
     /// The colour a base feature gave a new body.
-    pub(crate) fn imported_color(&self, body: BodyUid) -> Option<[f64; 3]> {
+    #[doc(hidden)]
+    pub fn imported_color(&self, body: BodyUid) -> Option<[f64; 3]> {
         match &self.feature(body.feature)?.def {
             FeatureDef::Base(base) if base.operation == Operation::NewBody => {
                 base.body_numbered(body.index)?.color

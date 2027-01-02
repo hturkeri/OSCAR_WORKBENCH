@@ -176,6 +176,7 @@ void setBrowserShowDesignPolicy(bool on) {
 namespace {
 const char* const kSketchButtonsSetting = "browser/sketchButtons";
 const char* const kSketchButtonClickSetting = "browser/sketchButtonClick";
+const char* const kSketchButtonEyesSetting = "browser/sketchButtonEyes"; // mitcad#7398
 } // namespace
 
 bool browserSketchButtons() {
@@ -213,6 +214,22 @@ void setBrowserSketchButtonClick(SketchButtonClick click) {
   }
   const bool changed = browserSketchButtonClick() != click;
   QSettings().setValue(key, sketchButtonClickId(click));
+  if (changed) {
+    emit BrowserPreferencesNotifier::instance().sketchButtonsChanged();
+  }
+}
+
+bool browserSketchButtonEyes() {
+  return QSettings().value(QLatin1String(kSketchButtonEyesSetting), false).toBool();
+}
+
+void setBrowserSketchButtonEyes(bool on) {
+  const QString key = QLatin1String(kSketchButtonEyesSetting);
+  if (QSettings().contains(key) && browserSketchButtonEyes() == on) {
+    return;
+  }
+  const bool changed = browserSketchButtonEyes() != on;
+  QSettings().setValue(key, on);
   if (changed) {
     emit BrowserPreferencesNotifier::instance().sketchButtonsChanged();
   }
@@ -282,6 +299,75 @@ bool setComponentActivationAction(ComponentActivationAction action) {
   const bool changed = componentActivationAction() != action;
   QSettings().setValue(key, componentActivationActionId(action));
   return changed;
+}
+
+// The History list rows' spacing (mitcad#4121).
+namespace {
+const char* const kHistoryRowSpacingSetting = "timeline/historyRowSpacing";
+} // namespace
+
+BrowserRowSpacing historyRowSpacing() {
+  return browserRowSpacingFromId(QSettings().value(QLatin1String(kHistoryRowSpacingSetting)).toString());
+}
+
+void setHistoryRowSpacing(BrowserRowSpacing spacing) {
+  const QString key = QLatin1String(kHistoryRowSpacingSetting);
+  if (QSettings().contains(key) && historyRowSpacing() == spacing) {
+    return;
+  }
+  const bool changed = historyRowSpacing() != spacing;
+  QSettings().setValue(key, browserRowSpacingId(spacing));
+  if (changed) {
+    emit BrowserPreferencesNotifier::instance().historyRowSpacingChanged();
+  }
+}
+
+// Where a sketch's work steps show (mitcad#5214).
+namespace {
+const char* const kSketchStepsSetting = "timeline/sketchSteps";
+} // namespace
+
+QString sketchStepsPlaceId(SketchStepsPlace place) {
+  return place == SketchStepsPlace::Above ? QStringLiteral("above") : QStringLiteral("in-place");
+}
+
+SketchStepsPlace sketchStepsPlaceFromId(const QString& id) {
+  return id == QLatin1String("above") ? SketchStepsPlace::Above : SketchStepsPlace::InPlace;
+}
+
+SketchStepsPlace sketchStepsPlace() {
+  return sketchStepsPlaceFromId(QSettings().value(QLatin1String(kSketchStepsSetting)).toString());
+}
+
+void setSketchStepsPlace(SketchStepsPlace place) {
+  const QString key = QLatin1String(kSketchStepsSetting);
+  if (QSettings().contains(key) && sketchStepsPlace() == place) {
+    return;
+  }
+  const bool changed = sketchStepsPlace() != place;
+  QSettings().setValue(key, sketchStepsPlaceId(place));
+  if (changed) {
+    emit BrowserPreferencesNotifier::instance().sketchStepsPlaceChanged();
+  }
+}
+
+// The Timeline strip dragged out by its edge (mitcad#6989).
+namespace {
+const char* const kTimelineDragOutSetting = "floating/timelineDragOut";
+} // namespace
+
+bool timelineDragOut() { return QSettings().value(QLatin1String(kTimelineDragOutSetting), true).toBool(); }
+
+void setTimelineDragOut(bool on) {
+  const QString key = QLatin1String(kTimelineDragOutSetting);
+  if (QSettings().contains(key) && timelineDragOut() == on) {
+    return;
+  }
+  const bool changed = timelineDragOut() != on;
+  QSettings().setValue(key, on);
+  if (changed) {
+    emit BrowserPreferencesNotifier::instance().timelineDragOutChanged();
+  }
 }
 
 BrowserPreferencesNotifier& BrowserPreferencesNotifier::instance() {

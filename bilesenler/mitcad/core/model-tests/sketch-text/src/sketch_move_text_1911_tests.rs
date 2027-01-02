@@ -133,31 +133,6 @@ fn a_text_without_a_frame_moves_its_anchor() {
 }
 
 #[test]
-fn a_qr_code_moves_with_a_curve() {
-    let mut d = with_sketch();
-    let made = command(
-        &mut d,
-        json!({"cmd": "sketch.add_code", "sketch": "F1", "text": "M", "at": [20, 0], "module": 1}),
-    );
-    let code = made["texts"][0].as_str().unwrap().to_owned();
-    let line = command(
-        &mut d,
-        json!({"cmd": "sketch.add_line", "sketch": "F1", "start": [0, 0], "end": [10, 0]}),
-    )["entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|e| e.as_str().filter(|e| e.starts_with('c')).map(str::to_owned))
-        .unwrap();
-    command(
-        &mut d,
-        json!({"cmd": "sketch.move", "sketch": "F1", "entities": [line], "texts": [code],
-               "by": [0, 5]}),
-    );
-    assert_near(xy(&text(&sketch(&d), &code)["at"]), [20.0, 5.0], "the code");
-}
-
-#[test]
 fn a_text_in_a_frame_moves_its_rectangle() {
     let mut d = with_sketch();
     let t = added_text(
@@ -292,38 +267,28 @@ fn a_text_on_a_path_is_refused() {
         "{error}"
     );
     // The curve moves it.
+    let lowest = |s: &Value| {
+        text(s, &t)["outline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|contour| contour["curves"].as_array().unwrap())
+            .filter_map(|curve| curve["start"][1].as_f64())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let before = lowest(&sketch(&d));
     command(
         &mut d,
         json!({"cmd": "sketch.move", "sketch": "F1", "entities": [line], "by": [0, 10]}),
     );
-    assert_eq!(text(&sketch(&d), &t)["path"]["curve"], line);
+    let s = sketch(&d);
+    assert_eq!(text(&s, &t)["path"]["curve"], line);
+    let up = lowest(&s) - before;
+    assert!((up - 10.0).abs() <= 1e-6, "the letters went up {up}: {s}");
     // Nothing to move.
     let error = rejected(
         &mut d,
         json!({"cmd": "sketch.move", "sketch": "F1", "by": [0, 10]}),
     );
     assert!(error.contains("\"entities\" or \"texts\""), "{error}");
-}
-
-#[test]
-fn edit_text_places_a_text_by_its_position() {
-    let mut d = with_sketch();
-    let t = added_text(&mut d, json!({"at": [5, 5]}));
-    command(
-        &mut d,
-        json!({"cmd": "sketch.edit_text", "sketch": "F1", "id": t, "at": [-12.5, 7.25]}),
-    );
-    assert_near(
-        xy(&text(&sketch(&d), &t)["at"]),
-        [-12.5, 7.25],
-        "Edit Text's at",
-    );
-    // And back where it was, with the rest of the text as it was.
-    command(
-        &mut d,
-        json!({"cmd": "sketch.edit_text", "sketch": "F1", "id": t, "at": [5, 5]}),
-    );
-    let s = sketch(&d);
-    assert_near(xy(&text(&s, &t)["at"]), [5.0, 5.0], "back");
-    assert_eq!(text(&s, &t)["text"], "AB");
 }

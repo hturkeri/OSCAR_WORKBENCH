@@ -4,11 +4,20 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFileInfo>
+#include <QPointer>
+#include <QSettings>
 #include <QtLogging>
+
+#include "CloudLibraryData.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
+
+// The caller whom MitCad Cloud showed the Pro and Enterprise libraries last.
+const QString kSubscriberKey = QStringLiteral("libraryBrowser/subscriberLibrariesShown");
 
 QString errorClass(const QJsonObject& answer) {
   return answer.value(QStringLiteral("error")).toObject().value(QStringLiteral("class")).toString();
@@ -43,10 +52,88 @@ void CloudCommunity::send(const QJsonObject& command, Answer done) {
     done(community::offAnswer());
     return;
   }
-  m_host.run(command, std::move(done));
+  m_host.run(command, tellingFetched(command, std::move(done)));
+}
+
+CloudCommunity::Answer CloudCommunity::tellingFetched(const QJsonObject& command, Answer done) {
+  if (command.value(QStringLiteral("cmd")).toString() != QLatin1String("community_library_fetch")) {
+    return done;
+  }
+  return [self = QPointer<CloudCommunity>(this), done = std::move(done)](const QJsonObject& answer) {
+    if (done) {
+      done(answer);
+    }
+    if (self != nullptr && errorClass(answer).isEmpty()) {
+      emit self->libraryFetched();
+    }
+  };
 }
 
 void CloudCommunity::command(const QJsonObject& cmd, Answer done) { send(cmd, std::move(done)); }
+
+void CloudCommunity::pictureSignIn(const QString& refused, std::function<void(const QString&)> done) {
+  if (!hasAccount()) {
+    done(QString());
+    return;
+  }
+  QJsonObject cmd{{QStringLiteral("cmd"), QStringLiteral("picture_sign_in")}, {QStringLiteral("service"), service()}};
+  if (!refused.isEmpty()) {
+    cmd.insert(QStringLiteral("refused"), refused);
+  }
+  send(cmd, [done = std::move(done)](const QJsonObject& answer) {
+    done(answer.value(QStringLiteral("bearer")).toString());
+  });
+}
+
+std::function<void()> CloudCommunity::cancellable(const QJsonObject& cmd, Answer done) {
+  if (!enabled() || !m_host.runCancellable) {
+    send(cmd, std::move(done));
+    return {};
+  }
+  return m_host.runCancellable(cmd, tellingFetched(cmd, std::move(done)));
+}
+
+QString CloudCommunity::subscriberCaller() const {
+  const QString caller = m_host.caller ? m_host.caller() : QString();
+  const QByteArray name = QStringLiteral("%1\n%2").arg(service(), caller).toUtf8();
+  return QString::fromLatin1(QCryptographicHash::hash(name, QCryptographicHash::Sha256).toHex());
+}
+
+bool CloudCommunity::subscriberLibrariesShown() const {
+  return enabled() && QSettings().value(kSubscriberKey).toString() == subscriberCaller();
+}
+
+void CloudCommunity::askSubscriberLibraries() {
+  if (!enabled()) {
+    return;
+  }
+  const QPointer<CloudCommunity> self = this;
+  send(cloudlibrary::groupsCommand(service(), QString()),
+       [self, asked = subscriberCaller()](const QJsonObject& answer) {
+         // Of an account that signed in or out meanwhile: not this one's.
+         if (self == nullptr || self->subscriberCaller() != asked) {
+           return;
+         }
+         logFailure(answer);
+         if (errorClass(answer).isEmpty()) {
+           self->m_groups = cloudlibrary::readGroups(answer);
+           self->m_groupsCaller = asked;
+           if (cloudlibrary::readSubscriberLibrariesShown(answer)) {
+             QSettings().setValue(kSubscriberKey, asked);
+           } else {
+             QSettings().remove(kSubscriberKey);
+           }
+         }
+         const bool shown = self->subscriberLibrariesShown();
+         qInfo().noquote() << QStringLiteral("Cloud community: Pro and Enterprise libraries %1")
+                                  .arg(shown ? QStringLiteral("shown") : QStringLiteral("hidden"));
+         emit self->subscriberLibrariesAnswered(shown);
+       });
+}
+
+QList<cloudlibrary::Group> CloudCommunity::communityGroups() const {
+  return enabled() && m_groupsCaller == subscriberCaller() ? m_groups : QList<cloudlibrary::Group>();
+}
 
 void CloudCommunity::meta(std::function<void(const community::Meta&, const QString&)> done) {
   send(community::metaCommand(service()), [done = std::move(done)](const QJsonObject& answer) {
@@ -221,7 +308,7 @@ void CloudCommunity::copyToProjects(const community::Publication& publication, c
              done(failure);
              return;
            }
-           qInfo().noquote() << QStringLiteral("Cloud community: copied %1 into %2").arg(ref, name);
+           qInfo().noquote() << QStringLiteral("Cloud community: copied %1 into %2").arg(ref, logname::project(name));
            done(QString());
            if (m_host.openWorkingCopy) {
              m_host.openWorkingCopy(opened.value(QStringLiteral("root")).toString());
@@ -232,42 +319,41 @@ void CloudCommunity::copyToProjects(const community::Publication& publication, c
 
 void CloudCommunity::fetchPart(const community::Publication& publication, const QString& licence,
                                std::function<void(const community::Part&, const QString&)> done) {
-  fetch(publication, licence, false, std::move(done));
+  fetch(community::partCommand(service(), publication, licence, community::partsFolder()), publication.shortId, false,
+        std::move(done));
 }
 
-void CloudCommunity::openPart(const community::Publication& publication, const QString& licence,
+void CloudCommunity::openPart(const community::Publication& publication,
                               std::function<void(const community::Part&, const QString&)> done) {
-  fetch(publication, licence, true, std::move(done));
+  fetch(community::openPartCommand(service(), publication.shortId, community::partsFolder()), publication.shortId, true,
+        std::move(done));
 }
 
-void CloudCommunity::fetch(const community::Publication& publication, const QString& licence, bool opening,
+void CloudCommunity::fetch(const QJsonObject& cmd, const QString& ref, bool opening,
                            std::function<void(const community::Part&, const QString&)> done) {
-  const QString ref = publication.shortId;
-  const QString folder = community::partsFolder();
   if (enabled()) {
     qInfo().noquote() << QStringLiteral("Cloud community: fetching part %1").arg(ref);
   }
-  if (enabled() && folder.isEmpty()) {
+  if (enabled() && community::partsFolder().isEmpty()) {
     done(community::Part(), QCoreApplication::translate("StartCommunity", "MitCad Cloud could not answer this just now."));
     return;
   }
-  send(community::partCommand(service(), publication, licence, folder),
-       [ref, opening, done = std::move(done)](const QJsonObject& answer) {
-         const QString error = opening ? community::openErrorText(answer) : community::errorText(answer);
-         if (!error.isEmpty()) {
-           logFailure(answer);
-           done(community::Part(), error);
-           return;
-         }
-         const community::Part part = community::readPart(answer);
-         if (!part.read) {
-           done(part, QCoreApplication::translate("StartCommunity", "MitCad Cloud could not answer this just now."));
-           return;
-         }
-         qInfo().noquote() << QStringLiteral("Cloud community: part %1 %2")
-                                  .arg(ref, part.cached ? QStringLiteral("from the cache") : QStringLiteral("fetched"));
-         done(part, QString());
-       });
+  send(cmd, [ref, opening, done = std::move(done)](const QJsonObject& answer) {
+    const QString error = opening ? community::openErrorText(answer) : community::errorText(answer);
+    if (!error.isEmpty()) {
+      logFailure(answer);
+      done(community::Part(), error);
+      return;
+    }
+    const community::Part part = community::readPart(answer);
+    if (!part.read) {
+      done(part, QCoreApplication::translate("StartCommunity", "MitCad Cloud could not answer this just now."));
+      return;
+    }
+    qInfo().noquote() << QStringLiteral("Cloud community: part %1 %2")
+                             .arg(ref, part.cached ? QStringLiteral("from the cache") : QStringLiteral("fetched"));
+    done(part, QString());
+  });
 }
 
 } // namespace mitcad

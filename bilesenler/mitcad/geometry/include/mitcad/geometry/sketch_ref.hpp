@@ -85,7 +85,9 @@ std::vector<NamedBoundaryCurve> named_edge_curves(const Shape& shape);
 // on (the first name of each). Pieces of B-spline curves that meet end to
 // end where no other piece meets are joined into one B-spline, exactly
 // (continuous in position where they meet), as are the pieces of a closed
-// loop of them; lines and conics stay pieces of their own.
+// loop of them; lines and conics stay pieces of their own. A cancel request
+// of the thread (cancel.hpp) stops it between the faces and inside a face's
+// section, throwing Cancelled (mitcad#4098).
 struct SectionCurve {
   ModelCurve curve;
   std::vector<std::string> faces;
@@ -104,5 +106,19 @@ std::vector<gp_Pnt> section_points(const Shape& shape, const std::string& name, 
 // One edge's curve as curves_of gives it (the outlines of faces,
 // face_outline.hpp, mitcad#1265).
 ModelCurve edge_curve(const TopoDS_Edge& edge);
+
+// What a sketch takes of a curve that the functions above give
+// (mitcad#7442): a B-spline or an ellipse that runs on a line or a circle
+// within 1e-6 mm is that line, circle or arc, as edge_geometry reads an
+// edge stored so (the rims and straight sides of a rebuilt sheet are
+// B-splines). It runs the way the curve runs and a circle starts where the
+// curve starts; an arc goes through the curve's ends, so that it still
+// meets its neighbours. Any other curve, and one that cannot be read, comes
+// back as it is.
+ModelCurve recognised_curve(const ModelCurve& stored);
+
+// Each curve's recognised_curve, in order. A cancel request of the thread
+// (cancel.hpp) stops it between the curves, throwing Cancelled.
+std::vector<ModelCurve> recognised_curves(const std::vector<ModelCurve>& stored);
 
 } // namespace mitcad::geometry

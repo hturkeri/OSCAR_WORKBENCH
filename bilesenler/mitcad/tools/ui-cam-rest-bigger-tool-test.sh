@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/cam/CamToolFit.cpp app/cam/CamToolFit.hpp app/cam/MainWindowCam.cpp
 # check-all sources: app/framework/CommandPanel.cpp app/framework/CommandSession.cpp
-# check-all sources: core/cam/src/ops core/model/src/cam core/model/src/document/cam.rs tools/cli
+# check-all sources: core/cam/src/ops core/model/src/cam core/model-cam/src/cam core/model-cam/src/document/cam.rs tools/cli
 # check-all sources: tools/ui-scripts/cam-rest-bigger-tool.mitcad-ui tools/ui-scripts/cam-rest-bigger-tool.json
 # Rest Machining's Bigger Tool (mitcad#2822, GitHub mitcad/Mitcad#881;
 # app/COMMANDS.md "The CNC group"), the input script
@@ -23,10 +23,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-cam-rest-bigger-tool.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-cam-rest-bigger-tool.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/cam-rest-bigger-tool.mitcad-ui
 export MITCAD_CAM_LIBRARY_DIR=$WORK/cam-library
 "$CLI" run "$here/ui-scripts/cam-rest-bigger-tool.json" --save "$WORK/cam-rest-bigger-tool.mitcad" > "$WORK/cli.log" 2>&1 ||

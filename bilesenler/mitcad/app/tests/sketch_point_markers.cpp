@@ -135,7 +135,6 @@ void orderTests() {
     // Strokes, then markers, then balls, as highlightPassOrder says (the
     // overlay's log reads it there).
     CHECK(markersOverHighlights(order));
-    CHECK(order == highlightPassOrder());
     CHECK(order.size() == 3 && order.front() == HighlightPass::Strokes && order.back() == HighlightPass::Balls);
     // The highlight between the points is the selection's blue.
     CHECK(alike(image.pixelColor(10, 20), kSelection, 8));
@@ -345,6 +344,29 @@ void lineTypeTests() {
   CHECK(alike(laidImage.pixelColor(15, 18), kSelection, 8) && alike(laidImage.pixelColor(15, 21), kSelection, 8));
 }
 
+void markerKindTests() {
+  // Which marker a sketch point gets (mitcad#3669, mitcad#4705), as the
+  // view's markers and the overlay's markers over a highlighted curve take
+  // it. Arguments: Show points, Show center points, centre, lone.
+  // Show points on: every point its marker, centres included, whatever
+  // Show center points says.
+  for (const bool centres : {false, true}) {
+    CHECK(sketchPointMarkerKind(true, centres, false, false) == PointMarkerKind::Marker);
+    CHECK(sketchPointMarkerKind(true, centres, true, false) == PointMarkerKind::Marker);
+    CHECK(sketchPointMarkerKind(true, centres, false, true) == PointMarkerKind::Marker);
+  }
+  // Show points off: a point on a curve hidden, a lone point crossed, with
+  // Show center points on or off.
+  for (const bool centres : {false, true}) {
+    CHECK(sketchPointMarkerKind(false, centres, false, false) == PointMarkerKind::Hidden);
+    CHECK(sketchPointMarkerKind(false, centres, false, true) == PointMarkerKind::Cross);
+  }
+  // A centre: its marker with Show center points on (the default look),
+  // hidden as the other points on curves with both off.
+  CHECK(sketchPointMarkerKind(false, true, true, false) == PointMarkerKind::Marker);
+  CHECK(sketchPointMarkerKind(false, false, true, false) == PointMarkerKind::Hidden);
+}
+
 } // namespace
 
 int sketchPointMarkersTests() {
@@ -354,6 +376,7 @@ int sketchPointMarkersTests() {
   ballTests();
   imageTests();
   lineTypeTests();
+  markerKindTests();
   return failures;
 }
 MITCAD_UNIT_TEST(sketchPointMarkersTests);

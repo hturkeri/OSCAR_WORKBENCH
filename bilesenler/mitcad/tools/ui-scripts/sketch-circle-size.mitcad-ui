@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Circle and arc dimensions: radius or diameter (mitcad#3213, GitHub
-# mitcad/Mitcad#792), on sketch-circle-size.json (Sketch1: a circle of
+# mitcad/Mitcad#792), on sketch-circle-size-slot.json (Sketch1: a circle of
 # radius 10 about the origin whose radius k1 is d1 = base + 2 mm, base =
 # 8 mm, its value at (14, 9), used by dep = d1 + 5 mm; a half circle arc of
 # radius 10 about (45, 0)):
@@ -11,12 +11,17 @@
 #      2 * (base + 2 mm); Esc changes nothing. Again with Enter: the same
 #      switch as Make Diameter, one undo step.
 #   3. Sketch Dimension on the arc: the right-click menu has Radius (current)
-#      and Diameter; Diameter and Driven add a driven diameter measuring 20.
+#      and Diameter (and an arc's Arc Length and Arc Angle, mitcad#4709);
+#      Diameter and Driven add a driven diameter measuring 20.
 #   4. The next placement on the arc starts from the preference again: its
 #      value editor's switch is on R; Ctrl+D shows 20.0000; 24 typed adds a
 #      driving diameter of 24.
 #   5. Preferences › Sketch › Circle and arc dimensions set to Radius: a
 #      circle picked by itself then offers Radius (current).
+# Before 5, under Auto, Sketch Dimension on the end arc of the slot
+# between (20, -5) and (32, -5), 8 mm wide (mitcad#5479): the menu has
+# Diameter (current); Driven adds a driven diameter measuring the slot's
+# width, 8.
 # Run by tools/ui-sketch-circle-size-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
@@ -84,17 +89,38 @@ sketch-click 45 10
 wait-log '^Sketch Dimension prompt: click where the value goes'
 mark
 sketch-click 45 25 right
-wait-log '^Context menu: Center \(current\) [|] Tangent Near [|] Tangent Far [|] Radius \(current\) [|] Diameter [|] Driving \(current\) [|] Driven [|] Cancel$'
+wait-log '^Context menu: Center \(current\) [|] Tangent Near [|] Tangent Far [|] Radius \(current\) [|] Diameter [|] Arc Length [|] Arc Angle [|] Driving \(current\) [|] Driven [|] Cancel$'
 popup 'Diameter'
 wait-log '^Sketch Dimension: diameter$'
 wait-log '^Sketch Dimension preview: diameter 20[.]00$'
 mark
 sketch-click 45 25 right
-wait-log '^Context menu: .*Radius [|] Diameter \(current\) [|] Driving \(current\) [|] Driven [|] Cancel$'
+wait-log '^Context menu: .*Radius [|] Diameter \(current\) [|] Arc Length [|] Arc Angle [|] Driving \(current\) [|] Driven [|] Cancel$'
 popup 'Driven'
 wait-log '^Sketch Dimension preview: diameter [(]20[.]00[)]$'
 sketch-click 45 25
 wait-log '^Added driven dimension k[0-9]+ diameter = 20[.]00$'
+# The same arc's sweep, then its length along the curve, driven (mitcad#4709).
+mark
+sketch-click 37.93 7.07
+wait-log '^Sketch Dimension prompt: click where the value goes'
+mark
+sketch-click 30 20 right
+wait-log '^Context menu: .*Arc Length [|] Arc Angle [|] Driving \(current\) [|] Driven [|] Cancel$'
+popup 'Arc Angle'
+wait-log '^Sketch Dimension preview: arc_angle 180[.]00$'
+mark
+sketch-click 30 20 right
+wait-log '^Context menu: .*Arc Angle \(current\) [|] Driving \(current\) [|] Driven [|] Cancel$'
+popup 'Arc Length'
+wait-log '^Sketch Dimension preview: arc_length 31[.]42$'
+mark
+sketch-click 30 20 right
+wait-log '^Context menu: .*Arc Length \(current\) [|] Arc Angle [|] Driving \(current\) [|] Driven [|] Cancel$'
+popup 'Driven'
+wait-log '^Sketch Dimension preview: arc_length [(]31[.]42[)]$'
+sketch-click 30 20
+wait-log '^Added driven dimension k[0-9]+ arc_length = 31[.]42$'
 
 # 4. The next one starts from the preference: R, switched in its editor.
 mark
@@ -109,6 +135,23 @@ key ctrl+a
 type 24
 key Return
 wait-log '^Added dimension k[0-9]+ diameter d[0-9]+ = 24 mm$'
+key Escape
+wait-log '^Sketch tool ended: Sketch Dimension$'
+wait-idle
+
+# A slot's end arc under Auto: a diameter, the slot's width (mitcad#5479).
+mark
+command sketch.dimension
+wait-log '^Sketch tool Sketch Dimension$'
+sketch-click 36 -5
+wait-log '^Sketch Dimension prompt: click where the value goes'
+mark
+sketch-click 26 -17 right
+wait-log '^Context menu: .*[|] Radius [|] Diameter \(current\) [|] Arc Length [|] Arc Angle [|] Driving \(current\) [|] Driven [|] Cancel$'
+popup 'Driven'
+wait-log '^Sketch Dimension preview: diameter [(]8[.]00[)]$'
+sketch-click 26 -17
+wait-log '^Added driven dimension k[0-9]+ diameter = 8[.]00$'
 key Escape
 wait-log '^Sketch tool ended: Sketch Dimension$'
 wait-idle

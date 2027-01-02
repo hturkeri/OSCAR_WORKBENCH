@@ -21,6 +21,8 @@
 #include "render/RenderDevice.hpp"
 #include "render/RenderWorkerFailure.hpp"
 #include "framework/Diagnostics.hpp"
+#include "framework/WorkerEndText.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad::render {
 
@@ -38,6 +40,24 @@ WorkerChoice RenderClient::workerChoice() {
     qWarning().noquote() << QStringLiteral("Render worker fallback: %1").arg(choice.fallback);
   }
   return choice;
+}
+
+RenderDeviceList RenderClient::deviceList(bool listNow) {
+  return deviceListOf(workerChoice(), shippedWorkerExecutable(), listNow);
+}
+
+RenderDeviceList RenderClient::deviceListOf(const WorkerChoice& worker, const QString& shipped, bool listNow) {
+  RenderDeviceList list = renderDeviceList(worker.path, listNow);
+  if (list.devices.isEmpty() && worker.picked) {
+    // A picked worker that does not list its devices (mitcad#1332): the
+    // shipped one's, which renders instead.
+    if (listNow) {
+      qWarning().noquote() << QStringLiteral("Render devices of %1 not listed: %2")
+                                  .arg(worker.path, logname::text(list.error));
+    }
+    list = renderDeviceList(shipped, listNow);
+  }
+  return list;
 }
 
 bool RenderClient::fallBack(const QString& reason) {
@@ -97,7 +117,7 @@ void RenderClient::start() {
     m_activity.start("Rendering the view");
     if (!m_native->start([this](const QJsonObject& event) { handle(event); }, [this](const QString& reason) {
           m_activity.stop();
-          qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(reason);
+          qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(logname::text(reason));
           if (!m_stopping) emit failed(reason);
         })) {
       m_activity.stop();
@@ -139,12 +159,18 @@ void RenderClient::start() {
 #ifndef _WIN32
     m_channel.reset();
 #endif
+    // The reason below leaves a crash's code out, and an end that was asked
+    // for says nothing of one.
+    if (exitCode != 0 || status == QProcess::CrashExit) {
+      qInfo().noquote() << QStringLiteral("Render worker's process: %1")
+                               .arg(workerEndText(exitCode, status == QProcess::CrashExit));
+    }
     if (asked) {
       qInfo().noquote() << QStringLiteral("Render worker ended");
       return;
     }
     const QString reason = workerExitReason(m_lastError, exitCode, status == QProcess::CrashExit, m_incompatible);
-    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(reason);
+    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(logname::text(reason));
     if (fallBack(reason)) {
       return;
     }
@@ -182,7 +208,10 @@ void RenderClient::start() {
 #ifndef _WIN32
     m_channel.reset();
 #endif
-    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(m_lastError);
+    if (m_stopping) {
+      return; // nobody waits for it any more
+    }
+    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(logname::text(m_lastError));
     if (fallBack(m_lastError)) {
       return;
     }
@@ -201,7 +230,7 @@ void RenderClient::start() {
     const QString reason = m_lastError;
     m_process->deleteLater();
     m_process = nullptr;
-    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(reason);
+    qWarning().noquote() << QStringLiteral("Render worker stopped: %1").arg(logname::text(reason));
     QMetaObject::invokeMethod(this, [this, reason] { emit failed(reason); }, Qt::QueuedConnection);
     return;
   }
@@ -227,12 +256,14 @@ void RenderClient::stop() {
 #ifdef __APPLE__
   if (m_native) { m_native->stop(); m_activity.stop(); qInfo().noquote() << QStringLiteral("Render worker ended"); return; }
 #endif
-  m_process->write("{\"cmd\":\"stop\"}\n");
-  m_process->closeWriteChannel();
+  // The waits below read the worker's output and may clear m_process.
+  QProcess* const process = m_process;
+  process->write("{\"cmd\":\"stop\"}\n");
+  process->closeWriteChannel();
   // Cycles stops between samples; a frame of a large view can take a while.
-  if (!m_process->waitForFinished(3000)) {
-    m_process->kill();
-    m_process->waitForFinished(1000);
+  if (!process->waitForFinished(3000) && process == m_process) {
+    process->kill();
+    process->waitForFinished(1000);
   }
 }
 
@@ -273,7 +304,7 @@ void RenderClient::reserve(int width, int height) {
     qWarning().noquote() << QStringLiteral("Render frame memory of %1 x %2 not created: %3")
                                 .arg(capacityWidth)
                                 .arg(capacityHeight)
-                                .arg(QString::fromStdString(error));
+                                .arg(logname::text(QString::fromStdString(error)));
     return;
   }
   auto* header = new (memory->data()) FrameHeader();
@@ -287,7 +318,8 @@ void RenderClient::reserve(int width, int height) {
   // The descriptor first: the worker takes it from the socket when the
   // command comes.
   if (!m_channel || !m_channel->send(memory->descriptor(), error)) {
-    qWarning().noquote() << QStringLiteral("Render frame memory not passed on: %1").arg(QString::fromStdString(error));
+    qWarning().noquote() << QStringLiteral("Render frame memory not passed on: %1")
+                                .arg(logname::text(QString::fromStdString(error)));
     return;
   }
 #endif
@@ -380,7 +412,7 @@ void RenderClient::readErrors(QProcess* process) {
     // reached and the memory, kept for a report's diagnostics.
     if (const QString failure = threadFailureText(shown); !failure.isEmpty()) {
       lastWorkerFailure() = failure;
-      qWarning().noquote() << QStringLiteral("Render worker thread failure: %1").arg(failure);
+      qWarning().noquote() << QStringLiteral("Render worker thread failure: %1").arg(logname::text(failure));
       continue;
     }
     qDebug().noquote() << QStringLiteral("Render worker: %1").arg(shown);
@@ -409,7 +441,11 @@ void RenderClient::readOutput() {
 }
 
 void RenderClient::handle(const QJsonObject& event) {
-  if (m_incompatible) {
+  // What a worker asked to stop still says is for nobody: stop() reads it
+  // while it waits, also from RenderMode's destructor, when the window is
+  // half gone. A worker stopped while it started says "ready" then
+  // (mitcad#7903). As the embedded macOS worker's stop.
+  if (m_incompatible || m_stopping) {
     return;
   }
   const QString name = event.value(QStringLiteral("event")).toString();
@@ -423,7 +459,11 @@ void RenderClient::handle(const QJsonObject& event) {
       if (m_native) qInfo().noquote() << QStringLiteral("Render worker started (pid %1): embedded XPC renderer").arg(m_native->processId());
 #endif
       // The first command chooses the device the renderer starts on.
-      send({{QStringLiteral("cmd"), QStringLiteral("device")}, {QStringLiteral("id"), m_device}});
+      QJsonObject choice{{QStringLiteral("cmd"), QStringLiteral("device")}, {QStringLiteral("id"), m_device}};
+      if (const QJsonArray skip = unansweredGpuTypes(); !skip.isEmpty()) {
+        choice.insert(QStringLiteral("skip_gpu_types"), skip);
+      }
+      send(choice);
       return;
     }
     if (name == QLatin1String("error") || name == QLatin1String("status")) {
@@ -435,7 +475,7 @@ void RenderClient::handle(const QJsonObject& event) {
                         .arg(QString::fromLatin1(kWorkerName))
                         .arg(version)
                         .arg(kProtocolVersion);
-      qWarning().noquote() << QStringLiteral("Render worker error: %1").arg(m_lastError);
+      qWarning().noquote() << QStringLiteral("Render worker error: %1").arg(logname::text(m_lastError));
 #ifdef __APPLE__
       if (m_native) m_native->stop();
       else
@@ -468,6 +508,7 @@ void RenderClient::handle(const QJsonObject& event) {
   } else if (name == QLatin1String("ready")) {
     const RenderDevice device = RenderDevice::fromJson(event.value(QStringLiteral("device")).toObject());
     m_deviceLabel = device.label();
+    m_deviceChoiceText = device.choiceText();
     QStringList devices;
     for (const QJsonValue& value : event.value(QStringLiteral("devices")).toArray()) {
       devices << RenderDevice::fromJson(value.toObject()).label();
@@ -475,6 +516,8 @@ void RenderClient::handle(const QJsonObject& event) {
     qInfo().noquote() << QStringLiteral("Render device: %1 (asked for %2); devices: %3")
                              .arg(m_deviceLabel, m_device, devices.join(QStringLiteral(", ")));
     qInfo().noquote() << QStringLiteral("Render diagnostics: %1").arg(device.diagnostics());
+    noteWorkerGpuTypes(event);
+    emit deviceInUseChanged();
     emit ready(event.value(QStringLiteral("renderer")).toString());
   } else if (name == QLatin1String("denoiser")) {
     const RenderDevice device = RenderDevice::fromJson(event.value(QStringLiteral("device")).toObject());
@@ -484,20 +527,22 @@ void RenderClient::handle(const QJsonObject& event) {
     // failed.
     const RenderDevice device = RenderDevice::fromJson(event.value(QStringLiteral("device")).toObject());
     m_deviceLabel = device.label();
+    m_deviceChoiceText = device.choiceText();
     qInfo().noquote() << QStringLiteral("Render diagnostics after fallback: %1").arg(device.diagnostics());
     const QString text = event.value(QStringLiteral("message")).toString();
     qWarning().noquote() << QStringLiteral("Render device fallback: %1").arg(text);
+    emit deviceInUseChanged();
     emit deviceFallback(text);
   } else if (name == QLatin1String("done")) {
     emit finished(static_cast<std::uint64_t>(event.value(QStringLiteral("view")).toInteger()),
                   event.value(QStringLiteral("samples")).toInt(), event.value(QStringLiteral("seconds")).toDouble());
   } else if (name == QLatin1String("error")) {
     m_lastError = event.value(QStringLiteral("message")).toString();
-    qWarning().noquote() << QStringLiteral("Render worker error: %1").arg(m_lastError);
+    qWarning().noquote() << QStringLiteral("Render worker error: %1").arg(logname::text(m_lastError));
     emit message(m_lastError);
   } else if (name == QLatin1String("warning")) {
     const QString text = event.value(QStringLiteral("message")).toString();
-    qWarning().noquote() << QStringLiteral("Render worker warning: %1").arg(text);
+    qWarning().noquote() << QStringLiteral("Render worker warning: %1").arg(logname::text(text));
     emit message(text);
   } else if (name == QLatin1String("status")) {
     qDebug().noquote() << QStringLiteral("Render worker: %1").arg(event.value(QStringLiteral("text")).toString());

@@ -21,16 +21,24 @@
 //! filament; keys the map has become Mitcad's values, other keys are kept
 //! per slicer as text (and a Bambu-family printer's whole block, raw).
 //! Per-object settings and plates do not target Mitcad's geometry: the
-//! report counts them as left out.
+//! report counts them as left out, but for the nozzles a Bambu Studio
+//! plate assigns to its filaments by hand ([`Imported::nozzles`],
+//! mitcad#6676).
 //!
 //! **Export** ([`export`]) writes each part's effective settings: the
 //! values all parts share as the project's, the others per part, a
 //! filament slot per distinct material and appearance (mitcad#1055: two
 //! colours of one material are two slots of the same values) in the order
-//! of first use, its `filament_colour` the appearance's. The
-//! Bambu family gets `project_settings.config` with the application
+//! of first use, its `filament_colour` the appearance's; then a slot per
+//! colour of a part's faces coloured on their own, which the Bambu family
+//! and PrusaSlicer paint on their triangles (mitcad#4348,
+//! [`painting_attribute`]). The Bambu family gets `project_settings.config` with the application
 //! metadata its loader needs (see the key map's module documentation) and
-//! `model_settings.config` with each part's filament and overrides;
+//! `model_settings.config` with each part's filament and overrides, those
+//! the slicer reads from an object on the object (mitcad#7492,
+//! [`Dialect::per_object`]); those it keeps once for the whole project are
+//! the project's, the first part's where the parts differ (mitcad#7496,
+//! [`Dialect::per_project`]);
 //! PrusaSlicer `Slic3r_PE.config` and `Slic3r_PE_model.config` (each body
 //! an object of its own there); Cura each part's settings as the mesh
 //! object's `cura:` metadata (Cura takes per-model settings; its printer
@@ -50,23 +58,36 @@
 //! The import reads a project's table ([`Imported::purge`]) and keeps none
 //! of these keys as the slicer's text.
 
+pub use mitcad_model_leaves::print_colour::hex_rgb;
+pub(crate) use mitcad_model_leaves::print_colour::{
+    filament_appearance, own_colour_id, plastic_appearance,
+};
 mod bambu;
+pub use bambu::STALE_PRESET;
 /// The slicer version the 3MF project files name, for tests (mitcad#777).
 #[cfg(any(test, feature = "testing"))]
 pub use bambu::version as bambu_version;
 mod cura;
 // Geometry-only and print-project delivery (mitcad#2008).
 mod delivery;
+// A body's Infill Zones as modifier volumes (mitcad#6068).
+pub(crate) mod infill_zones;
+// 100 % infill in a pattern that does not work at it (mitcad#7719).
+pub(crate) mod full_infill;
 pub use delivery::{
     CURA_NOTE, Capabilities, Common, Delivery, MIXED_NONE_MESSAGE, Readiness, Status, capabilities,
     check_job, choose, chooses, common, delivery_of, prefill, readiness,
 };
 mod prusa;
-pub(crate) mod source;
+pub(crate) use mitcad_model_leaves::print_files::source;
 // The installed Bambu-family slicers' own presets (mitcad#830).
-pub mod installed;
+pub use mitcad_model_leaves::print_files::installed;
 // A filament's presets as one material with variants (mitcad#1054).
-pub mod filaments;
+pub use mitcad_model_leaves::print_files::filaments;
+// A slicer's user presets kept beside their values (mitcad#6767), and the
+// presets a project's blocks inherit from.
+pub(crate) use mitcad_model_leaves::print_files::user_preset;
+mod parents;
 // Filament changes and pauses at print heights (mitcad#1596).
 mod layer_events;
 pub use layer_events::{
@@ -77,10 +98,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::appearance::{Appearance, library_appearance};
+use crate::appearance::Appearance;
 use crate::document::EffectivePrint;
 use crate::material::{self, Material};
 use crate::print_keys::{self, Dialect, KeyDef, PrintSet};
+use crate::print_nozzles::{ImportedNozzles, NozzleAssignment};
 use crate::print_profile::{PrintProfile, ProfileKind, dialect_value, free_id, slug, value_of};
 use crate::print_purge::{self, PurgeOverride};
 
@@ -96,12 +118,129 @@ pub struct Imported {
     /// The project's purge volumes (mitcad#705): from a filament to another
     /// (indices of `materials`), in mm³ as the slicer purges them.
     pub purge: Vec<(usize, usize, f64)>,
+    /// The project's plates whose filaments are assigned to nozzles by
+    /// hand (mitcad#6676), in the project's order.
+    pub nozzles: Vec<ImportedNozzles>,
+}
+
+/// The presets read before some were read into an [`Imported`]
+/// ([`Imported::count`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ReadCount {
+    printers: usize,
+    processes: usize,
+    materials: usize,
 }
 
 impl Imported {
+    /// What a preset file's chain of presets says (mitcad#1053,
+    /// [`installed::resolve_preset`]), of a file read with the values of
+    /// that chain filled in: the filaments' chains, and the user preset it
+    /// is with its system preset and own keys (mitcad#6767).
+    pub fn resolved_from(&mut self, preset: &installed::ResolvedPreset) {
+        for note in &mut self.report.filaments {
+            note.inherits.clone_from(&preset.chain);
+            note.missing.clone_from(&preset.missing);
+        }
+        self.set_user_preset(ReadCount::default(), preset.user.as_ref());
+    }
+
+    /// How much was read so far.
+    pub(crate) fn count(&self) -> ReadCount {
+        ReadCount {
+            printers: self.printers.len(),
+            processes: self.processes.len(),
+            materials: self.materials.len(),
+        }
+    }
+
+    /// Keeps the user preset `preset` (its system preset and own keys)
+    /// with everything read after `from`, under the name each has for the
+    /// file's slicer and with the values it was read with; none: it is no
+    /// user preset.
+    pub(crate) fn set_user_preset(
+        &mut self,
+        from: ReadCount,
+        preset: Option<&user_preset::UserPreset>,
+    ) {
+        let Some(dialect) = self.dialect else {
+            return;
+        };
+        let entry = |names: Option<&Value>,
+                     values: BTreeMap<String, Value>,
+                     slicer: &BTreeMap<String, BTreeMap<String, String>>|
+         -> user_preset::UserPresets {
+            let name = names
+                .and_then(|names| dialect_value(names, dialect))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            let (Some(preset), Some(name)) = (preset, name) else {
+                return BTreeMap::new();
+            };
+            // PrusaSlicer's project names the parent alone and finds what
+            // differs itself.
+            let kept = if dialect.bambu_family() {
+                user_preset::UserPreset {
+                    values,
+                    slicer: slicer.get(dialect.id()).cloned().unwrap_or_default(),
+                    ..preset.clone()
+                }
+            } else {
+                user_preset::UserPreset {
+                    inherits: preset.inherits.clone(),
+                    ..user_preset::UserPreset::default()
+                }
+            };
+            BTreeMap::from([(
+                dialect.id().to_owned(),
+                BTreeMap::from([(name.to_owned(), kept)]),
+            )])
+        };
+        for (profiles, start) in [
+            (&mut self.printers, from.printers),
+            (&mut self.processes, from.processes),
+        ] {
+            for profile in &mut profiles[start..] {
+                let id_key = profile_id_key(profile.kind);
+                // A file that leaves its preset's id out is of its name.
+                if preset.is_some()
+                    && profile
+                        .values
+                        .get(id_key)
+                        .and_then(|names| dialect_value(names, dialect))
+                        .is_none()
+                {
+                    let id = json!({ dialect.id(): profile.name });
+                    profile.values.insert(id_key.to_owned(), id);
+                }
+                profile.user_presets = entry(
+                    profile.values.get(id_key),
+                    profile.values.clone(),
+                    &profile.slicer,
+                );
+            }
+        }
+        for (material, look) in &mut self.materials[from.materials..] {
+            // The values its filament prints with: the density is the
+            // material's, the colour its appearance's.
+            let mut values = material.filament.clone();
+            values.insert("filament_density".to_owned(), json!(material.density));
+            if let Some(look) = look {
+                values.insert("filament_colour".to_owned(), json!(look.filament_colour()));
+            }
+            material.user_presets = entry(
+                material.filament.get("filament_settings_id"),
+                values,
+                &material.slicer,
+            );
+        }
+    }
+
     /// Merges the materials of one filament's presets into one with
     /// variants (mitcad#1054, [`filaments`]), with `keep` only those of the
-    /// printers chosen; the purge table follows its materials.
+    /// printers chosen; the purge table and the nozzle assignments follow
+    /// their materials.
     pub fn merge_filaments(&mut self, keep: Option<&[filaments::PrinterChoice]>) {
         let materials = std::mem::take(&mut self.materials);
         let (merged, into) = filaments::merge_filaments(materials, keep);
@@ -116,6 +255,28 @@ impl Imported {
             }
         }
         self.purge = purge;
+        let mut differ = false;
+        for plate in &mut self.nozzles {
+            let mut filaments: Vec<(usize, u32, u32)> = Vec::new();
+            for (from, nozzle, volume) in std::mem::take(&mut plate.filaments) {
+                let Some(Some(material)) = into.get(from) else {
+                    continue;
+                };
+                match filaments.iter().find(|(m, ..)| m == material) {
+                    Some((_, n, v)) => differ |= (*n, *v) != (nozzle, volume),
+                    None => filaments.push((*material, nozzle, volume)),
+                }
+            }
+            plate.filaments = filaments;
+        }
+        self.nozzles.retain(|plate| !plate.filaments.is_empty());
+        if differ {
+            self.report.left_out.push(
+                "the second nozzle of a filament the project has twice (one material here, it \
+                 keeps the first one's nozzle)"
+                    .to_owned(),
+            );
+        }
     }
 }
 
@@ -168,7 +329,8 @@ impl ImportReport {
 
 /// A filament an import read (mitcad#1053): its preset's name, the presets
 /// it inherits from (the nearest first) and a base not found, and the
-/// colour found for it (`#RRGGBB`; None: the neutral appearance).
+/// colour found for it (`#RRGGBB`, or `#RRGGBBAA` as the file gives it,
+/// mitcad#6675; None: the neutral appearance).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FilamentNote {
     pub preset: String,
@@ -178,11 +340,11 @@ pub struct FilamentNote {
 }
 
 impl FilamentNote {
-    /// The log line: `Slicer import: <preset> inherits <chain>, colour
+    /// The log line: `Slicer import: <preset> inherits <chain>, color
     /// <hex|none>`.
     pub fn line(&self) -> String {
         format!(
-            "Slicer import: {} inherits {}, colour {}",
+            "Slicer import: {} inherits {}, color {}",
             self.preset,
             installed::chain_text(&self.inherits, self.missing.as_deref()),
             self.colour.as_deref().unwrap_or("none")
@@ -232,7 +394,7 @@ pub fn read_file(name: &str, data: &[u8], dialect: Option<Dialect>) -> Result<Im
         return bambu::read_preset(text, dialect);
     }
     if lower.ends_with(".ini") || lower.ends_with(".config") || text.contains(" = ") {
-        return prusa::read_config(text);
+        return prusa::read_config(name, text);
     }
     Err(format!(
         "{name} is no slicer's settings file Mitcad reads (a 3MF project, a preset .json or \
@@ -278,7 +440,9 @@ impl Layers {
 /// values as lists): a printer and a process profile (`names`: their
 /// presets' names, when the file gives them) and a material per filament,
 /// as `layers` says; keys the map does not have are kept as the slicer's
-/// text in the layer their name says (a file of one layer: in that one).
+/// text in the layer their name says (a file of one layer: in that one; a
+/// project's one text of its filaments, [`source::PROJECT_SCALARS`]: the
+/// process's).
 pub(crate) fn read_flat(
     dialect: Dialect,
     source: &dyn source::Source,
@@ -304,6 +468,23 @@ pub(crate) fn read_flat(
         let Some(raw) = source.raw(&key) else {
             continue;
         };
+        // The project's one text (mitcad#6656): the process's, never a copy
+        // per filament. A list of one text throughout (an older export's)
+        // is that text; one of several says no one choice.
+        if layers == Layers::ALL && source::project_scalar(dialect, &key) {
+            let mut texts = source::distinct_texts(&source::kept_value(&raw));
+            if texts.len() > 1 {
+                out.report.left_out.push(
+                    "how the filaments are mapped to the extruders (the project gives several \
+                     modes, and it has one)"
+                        .to_owned(),
+                );
+            } else if let Some(text) = texts.pop() {
+                process_kept.insert(key.clone(), text);
+                out.report.kept.insert(key);
+            }
+            continue;
+        }
         let set = layers
             .single()
             .unwrap_or_else(|| source::leftover_set(&key));
@@ -405,8 +586,9 @@ pub(crate) fn xml_escape(text: &str) -> String {
 /// `filament_colour`: the slicer takes it from the project), else the
 /// neutral plastic ([`neutral_appearance`]). The material's colour is its
 /// appearance's from then on: the material keeps no `filament_colour` of
-/// its own, and the export writes the appearance's. Also the colour found
-/// (`#RRGGBB`), if any.
+/// its own, and the export writes the appearance's. A colour with an alpha
+/// (`#RRGGBBAA`) keeps it as the appearance's opacity (mitcad#6675,
+/// [`filament_appearance`]). Also the colour found, as given, if any.
 pub(crate) fn material_from_filament(
     dialect: Dialect,
     mut values: BTreeMap<String, Value>,
@@ -461,13 +643,11 @@ pub(crate) fn material_from_filament(
                 .get("default_filament_colour")
                 .map(String::as_str)
                 .and_then(first_colour)
-        })
-        // `#RRGGBB`: an appearance has no alpha.
-        .map(|hex| hex.chars().take(7).collect::<String>());
-    let appearance = match colour.as_deref().and_then(hex_rgb) {
-        Some(color) => plastic_appearance(&id, &name, color),
-        None => neutral_appearance(&id, &name),
-    };
+        });
+    let appearance = colour
+        .as_deref()
+        .and_then(|hex| filament_appearance(&id, &name, hex))
+        .unwrap_or_else(|| neutral_appearance(&id, &name));
     // The filament's values a material keeps; its colour is its
     // appearance's.
     values.retain(|key, value| material::check_filament_value(key, value).is_ok());
@@ -485,6 +665,7 @@ pub(crate) fn material_from_filament(
             BTreeMap::from([(dialect.id().to_owned(), slicer)])
         },
         variants: Vec::new(),
+        user_presets: Default::default(),
         appearances: Vec::new(),
         based_on,
         class: None,
@@ -492,12 +673,13 @@ pub(crate) fn material_from_filament(
         origin: None,
         properties: Default::default(),
         reference: None,
+        machining: None,
     };
     (material, appearance, colour)
 }
 
-/// The first colour of a kept text: `#RRGGBB`, a JSON list of them
-/// (`["#RRGGBB"]`) or a `;` list; None when it names none (`""`).
+/// The first colour of a kept text: `#RRGGBB` or `#RRGGBBAA`, a JSON list
+/// of them (`["#RRGGBB"]`) or a `;` list; None when it names none (`""`).
 fn first_colour(text: &str) -> Option<String> {
     match source::kept_value(text) {
         Value::Array(items) => items
@@ -510,39 +692,10 @@ fn first_colour(text: &str) -> Option<String> {
     }
 }
 
-/// `#RRGGBB` (or `#RRGGBBAA`) as sRGB components in [0, 1].
-#[doc(hidden)]
-pub fn hex_rgb(text: &str) -> Option<[f64; 3]> {
-    let hex = print_keys::color(text)?;
-    let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
-    Some([byte(1)?, byte(3)?, byte(5)?].map(|c| f64::from(c) / 255.0))
-}
-
-/// A plastic appearance of a colour for an imported material: the library's
-/// white plastic in that colour, its id the material's.
-pub(crate) fn plastic_appearance(material: &str, name: &str, color: [f64; 3]) -> Appearance {
-    let mut look = library_appearance("plastic_white")
-        .cloned()
-        .unwrap_or_default();
-    look.id = own_colour_id(material);
-    look.name = format!("{name} color");
-    look.base_color = color;
-    look.texture = None;
-    // A filament's colour: an FDM plastic's look (mitcad#1102).
-    look.class = Some(crate::material::MaterialClass::FdmPlastic);
-    look
-}
-
-/// The id of a material's own colour ([`plastic_appearance`]): the
-/// material's id with `-` and `/` as `_`, then `_colour`
-/// (`generic-tpu` → `generic_tpu_colour`).
-pub(crate) fn own_colour_id(material: &str) -> String {
-    format!("{}_colour", material.replace(['-', '/'], "_"))
-}
-
 /// Whether an appearance id is the own colour of a material, or of the
 /// one it was made from (`based_on`: a copy keeps its source's default).
-pub(crate) fn is_own_colour(material: &Material, id: &str) -> bool {
+#[doc(hidden)]
+pub fn is_own_colour(material: &Material, id: &str) -> bool {
     std::iter::once(&material.id)
         .chain(&material.based_on)
         .any(|owner| own_colour_id(owner) == id)
@@ -550,17 +703,19 @@ pub(crate) fn is_own_colour(material: &Material, id: &str) -> bool {
 
 /// A material's own colour made again (mitcad#1242), under the id `id`
 /// it names, for a library file or a design that lost it (a slicer import
-/// or an older version wrote the item without it): as [`plastic_appearance`]
+/// or an older version wrote the item without it): as [`filament_appearance`]
 /// makes it, in the material's filament colour: its own `filament_colour`
 /// (a file from before mitcad#1055), else a slicer's
 /// `default_filament_colour` it keeps, else the neutral grey
 /// ([`NEUTRAL_FILAMENT_COLOR`]).
-pub(crate) fn own_colour_again(material: &Material, id: &str) -> Appearance {
-    let color = material
+#[doc(hidden)]
+pub fn own_colour_again(material: &Material, id: &str) -> Appearance {
+    let look_of = |hex: &str| filament_appearance(&material.id, &material.name, hex);
+    let mut look = material
         .filament
         .get("filament_colour")
         .and_then(Value::as_str)
-        .and_then(hex_rgb)
+        .and_then(look_of)
         .or_else(|| {
             material
                 .slicer
@@ -568,10 +723,9 @@ pub(crate) fn own_colour_again(material: &Material, id: &str) -> Appearance {
                 .filter_map(|keys| keys.get("default_filament_colour"))
                 .map(String::as_str)
                 .find_map(first_colour)
-                .and_then(|hex| hex_rgb(&hex))
+                .and_then(|hex| look_of(&hex))
         })
-        .unwrap_or(NEUTRAL_FILAMENT_COLOR);
-    let mut look = plastic_appearance(&material.id, &material.name, color);
+        .unwrap_or_else(|| neutral_appearance(&material.id, &material.name));
     look.id = id.to_owned();
     look
 }
@@ -606,6 +760,14 @@ pub(crate) fn neutral_appearance(material: &str, name: &str) -> Appearance {
     plastic_appearance(material, name, NEUTRAL_FILAMENT_COLOR)
 }
 
+/// The key that names a kind of profile's preset in the slicers.
+pub(crate) fn profile_id_key(kind: ProfileKind) -> &'static str {
+    match kind {
+        ProfileKind::Printer => "printer_settings_id",
+        ProfileKind::Process => "print_settings_id",
+    }
+}
+
 /// A profile from values read: named after its preset (`printer_settings_id`
 /// or `print_settings_id` for the dialect), else `fallback`.
 pub(crate) fn profile_from(
@@ -616,10 +778,7 @@ pub(crate) fn profile_from(
     name: Option<String>,
     fallback: &str,
 ) -> PrintProfile {
-    let id_key = match kind {
-        ProfileKind::Printer => "printer_settings_id",
-        ProfileKind::Process => "print_settings_id",
-    };
+    let id_key = profile_id_key(kind);
     let name = name
         .filter(|n| !n.trim().is_empty())
         .or_else(|| {
@@ -644,6 +803,7 @@ pub(crate) fn profile_from(
 /// metadata and namespaces, more files, and each part's own metadata.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExportOutput {
+    /// The slicer named as the 3MF's writer; none: MitCad's own name stays.
     pub application: Option<String>,
     pub metadata: Vec<(String, String)>,
     pub namespaces: Vec<(String, String)>,
@@ -656,10 +816,98 @@ pub struct ExportOutput {
     /// values it does not share with the other parts.
     pub own_values: Vec<usize>,
     pub warnings: Vec<String>,
+    /// The warnings of `warnings` about slicer keys (mitcad#4397), with
+    /// their keys as data.
+    pub keyed_warnings: Vec<KeyedWarning>,
     /// The filament changes and pauses written (mitcad#1596).
     pub layer_events: Vec<WrittenEvent>,
     /// Geometry only or a print project (mitcad#2008).
     pub delivery: Delivery,
+    /// The filament slot of each part's painted filaments
+    /// ([`ExportPart::paints`], mitcad#4348), in their order; empty when
+    /// the export paints none (geometry only, Cura).
+    pub paint_slots: Vec<Vec<usize>>,
+    /// The triangles' attribute of the slicer's painting (mitcad#4348):
+    /// [`painting_attribute`] of the dialect when the export paints.
+    pub paint_attribute: Option<&'static str>,
+}
+
+/// The triangles' attribute of a slicer's multi-filament painting
+/// (mitcad#4348): the Bambu Studio family's `paint_color`, PrusaSlicer's
+/// `slic3rpe:mmu_segmentation` (its MMU painting); Cura has none. Each
+/// painted triangle's value is [`mitcad_3mf::paint::whole_triangle`] of
+/// its filament slot (1 the first), beside the support painting
+/// (mitcad#4406).
+pub fn painting_attribute(dialect: Dialect) -> Option<&'static str> {
+    match dialect {
+        Dialect::BambuStudio | Dialect::OrcaSlicer | Dialect::QidiStudio => {
+            Some(mitcad_3mf::paint::BAMBU_COLORS)
+        }
+        Dialect::PrusaSlicer => Some(mitcad_3mf::paint::PRUSA_COLORS),
+        Dialect::Cura => None,
+    }
+}
+
+/// Whether a dialect's filament colours keep an alpha (`#RRGGBBAA`,
+/// mitcad#6675): the Bambu family's, whose translucent filaments have one.
+/// The others get `#RRGGBB`.
+pub(crate) fn keeps_alpha(dialect: Dialect) -> bool {
+    match dialect {
+        Dialect::BambuStudio | Dialect::OrcaSlicer | Dialect::QidiStudio => true,
+        Dialect::PrusaSlicer | Dialect::Cura => false,
+    }
+}
+
+/// The export's warning when a face colour's filament slot is past the
+/// last one a slicer paints ([`mitcad_3mf::paint::MAX_STATE`],
+/// mitcad#4348): those faces print in the body's own filament.
+pub const PAINTED_BEYOND_STATES: &str = "some faces in colors of their own need more \
+     filaments than the slicer paints with, so they print in the body's own filament: use fewer \
+     colors or fewer materials";
+
+/// The export's warning when a body's faces coloured on their own go out
+/// as geometry only (mitcad#4348): no filament is sent, so they print in
+/// the slicer's one filament.
+pub const PAINTED_GEOMETRY_ONLY: &str = "the faces in colors of their own are sent as \
+     colors of the geometry only and print in one filament: choose a material for the body to \
+     send a print project that prints each color with a filament of its own";
+
+/// A warning of a slicer's export about the slicer's keys (mitcad#4397,
+/// `docs/ui-conventions.md` "What a text says"): `text` is the warning as
+/// the export's `warnings` give it to agents, which names the keys;
+/// `message` says the same in plain words without them, and `keys` are
+/// the keys it is about, which the application shows by their plain names
+/// and counts where they have none, never as raw keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedWarning {
+    pub text: String,
+    pub message: String,
+    pub keys: Vec<String>,
+}
+
+/// At most this many keys are named in a [`KeyedWarning`]'s `text`; the
+/// rest are counted (its `keys` has them all).
+const NAMED_KEYS: usize = 8;
+
+impl KeyedWarning {
+    /// A warning about `keys`, its text for agents the keys (the first
+    /// [`NAMED_KEYS`], then how many more) before the message.
+    pub(crate) fn new(keys: Vec<String>, message: String) -> Self {
+        let mut named = keys
+            .iter()
+            .take(NAMED_KEYS)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if keys.len() > NAMED_KEYS {
+            named.push_str(&format!(" and {} more", keys.len() - NAMED_KEYS));
+        }
+        Self {
+            text: format!("{named}: {message}"),
+            message,
+            keys,
+        }
+    }
 }
 
 /// A part of an export: its name, settings, number of triangles and of
@@ -670,6 +918,15 @@ pub struct ExportPart<'a> {
     pub settings: &'a EffectivePrint,
     pub triangles: usize,
     pub placements: usize,
+    /// The filaments of its faces coloured on their own (mitcad#4348):
+    /// its settings in each colour of such faces (that colour its
+    /// `filament_colour`), with the face's own filament material in place
+    /// of the part's where the face has one (mitcad#5758: one entry per
+    /// colour and material), in the order of the triangles' first use;
+    /// empty for a part without them. The dialects that paint
+    /// ([`painting_attribute`]) give each a filament slot, shared with any
+    /// slot of the same material in the same colour.
+    pub paints: &'a [EffectivePrint],
 }
 
 /// An object of an export's build (mitcad#856): its name and its parts
@@ -698,10 +955,20 @@ pub(crate) struct Shared<'a> {
     /// The printer's extruders as the slicer's own preset of it has them
     /// (mitcad#2207), when the document found it.
     pub extruders: Option<usize>,
+    /// The values of [`PRESET_PRINTER_KEYS`] in the slicer's own preset of
+    /// the printer (mitcad#5785), those the document found.
+    pub preset_values: BTreeMap<String, Value>,
+    /// Whether the document found the slicer's own preset of the printer
+    /// when it looked for [`PRESET_PRINTER_KEYS`] ([`SlicerPrinter::preset_found`],
+    /// mitcad#6448).
+    pub preset_found: bool,
     /// Whether the export writes filament changes at print heights that
     /// change to filaments of their own slots (mitcad#1596: the Bambu
     /// family's manual changes).
     pub layer_changes: bool,
+    /// Each part's slots of its painted filaments (mitcad#4348,
+    /// [`ExportPart::paints`]), in their order.
+    pub paint_slots: Vec<Vec<usize>>,
 }
 
 impl<'a> Shared<'a> {
@@ -733,6 +1000,39 @@ impl<'a> Shared<'a> {
                         filaments.len() - 1
                     }
                 }
+            })
+            .collect();
+        // The painted filaments of faces coloured on their own
+        // (mitcad#4348), for the dialects that paint: the slot of the same
+        // material in the same colour (a split's piece of it, another
+        // body's painted face), else one of their own after the parts'.
+        let paints = painting_attribute(dialect).is_some();
+        let colour = |s: &EffectivePrint| s.filament.get("filament_colour").map(|(v, _)| v.clone());
+        let paint_slots = parts
+            .iter()
+            .map(|p| {
+                if !paints {
+                    return Vec::new();
+                }
+                p.paints
+                    .iter()
+                    .map(|settings| {
+                        let same = slot_settings.iter().position(|s| {
+                            s.material == settings.material && colour(s) == colour(settings)
+                        });
+                        match same {
+                            Some(slot) => slot,
+                            None => {
+                                filaments.push((
+                                    settings.material.as_str(),
+                                    settings.appearance.as_deref(),
+                                ));
+                                slot_settings.push(settings);
+                                slot_settings.len() - 1
+                            }
+                        }
+                    })
+                    .collect()
             })
             .collect();
         for &settings in extra {
@@ -774,8 +1074,18 @@ impl<'a> Shared<'a> {
             overrides,
             purge,
             extruders: None,
+            preset_values: BTreeMap::new(),
+            preset_found: false,
             layer_changes: !extra.is_empty(),
+            paint_slots,
         }
+    }
+
+    /// The slots a part prints with: its own and its painted filaments'
+    /// (mitcad#4348).
+    pub(crate) fn part_slots(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.slots[part])
+            .chain(self.paint_slots.get(part).into_iter().flatten().copied())
     }
 
     /// The slot of a filament (its material and appearance), when it has
@@ -791,6 +1101,43 @@ impl<'a> Shared<'a> {
         self.parts.first().map(|p| p.settings)
     }
 
+    /// The warning about the slicer's own keys that the project does not
+    /// carry for every part (mitcad#7722): those of the parts' profiles
+    /// and levels, compared part by part (a material's are its slot's). The
+    /// project gets the first part's; a key that another part keeps with
+    /// another text, or that the first part has not, is in the warning. A
+    /// part without a key loses nothing. MitCad does not know whether the
+    /// slicer reads such a key from an object, a part or the project, and a
+    /// slicer drops one in the wrong place without a message, so none is
+    /// written on an object or a part.
+    fn kept_keys_differ(&self) -> Option<KeyedWarning> {
+        let (first, others) = self.parts.split_first()?;
+        let first = own_kept(first.settings, self.dialect);
+        let mut differ: BTreeSet<&str> = BTreeSet::new();
+        for part in others {
+            for (key, text) in own_kept(part.settings, self.dialect) {
+                let written = first.get(key);
+                // Without the first part's, the project's one text of its
+                // filaments is another part's, or left out with a warning
+                // of its own (`bambu::project_scalars`).
+                let scalar = written.is_none() && source::project_scalar(self.dialect, key);
+                if written != Some(&text) && !scalar {
+                    differ.insert(key);
+                }
+            }
+        }
+        (!differ.is_empty()).then(|| {
+            KeyedWarning::new(
+                differ.into_iter().map(str::to_owned).collect(),
+                "the bodies' print settings keep different values that MitCad has no setting \
+                 for, and the project gets one of each for all its bodies: the first body's, or \
+                 the slicer's own where the first body has none; send the bodies on separate \
+                 plates with a file per plate, or set the others in the slicer"
+                    .to_owned(),
+            )
+        })
+    }
+
     /// A slot's filament values.
     fn filament(&self, slot: usize) -> &BTreeMap<String, (Value, crate::document::PrintFrom)> {
         &self.slot_settings[slot].filament
@@ -803,6 +1150,24 @@ impl<'a> Shared<'a> {
             _ => None,
         }
     }
+}
+
+/// The slicer's own keys that settings keep from their profiles and levels,
+/// not from the material, with their texts: settings only, no bookkeeping
+/// of a preset and not the printers and processes it is for.
+fn own_kept(settings: &EffectivePrint, dialect: Dialect) -> BTreeMap<&str, &str> {
+    settings
+        .slicer
+        .get(dialect.id())
+        .into_iter()
+        .flatten()
+        .filter(|(key, (_, from))| {
+            !matches!(from, crate::document::PrintFrom::Material(_))
+                && user_preset::is_setting(key)
+                && !source::PRESET_APPLICABILITY.contains(&key.as_str())
+        })
+        .map(|(key, (text, _))| (key.as_str(), text.as_str()))
+        .collect()
 }
 
 /// A Mitcad value as the dialect's keys and texts: none when the dialect
@@ -872,7 +1237,25 @@ pub struct ExportPlate<'a> {
     pub name: &'a str,
     pub objects: Vec<usize>,
     pub values: &'a BTreeMap<String, Value>,
+    /// The nozzles its filaments are assigned to (mitcad#6676), which only
+    /// Bambu Studio's project keeps.
+    pub nozzles: &'a [NozzleAssignment],
+    /// The one build of an export without plates, which gets a plate only
+    /// to carry `nozzles` (mitcad#6676): when none of them is a written
+    /// filament's the file has no plate, as without them, and its parts
+    /// keep their own values either way.
+    pub build: bool,
 }
+
+/// The export's warning when a slicer whose project keeps no nozzle per
+/// filament and plate gets a design that assigns them (mitcad#6676).
+pub const NOZZLES_LEFT_OUT: &str = "the nozzle assignments are not sent: only a Bambu Studio \
+     project keeps the nozzles chosen for a plate's filaments";
+
+/// The export's warning when the bodies sent without the design's plates
+/// lie on plates whose nozzle assignments differ (mitcad#6676).
+pub const NOZZLES_DIFFER: &str = "the nozzle assignments are not sent: the bodies are on plates \
+     that assign nozzles differently; send the plates, or one plate at a time, to keep them";
 
 /// Writes the parts' settings for a slicer, with the design's purge
 /// volumes set by hand (mitcad#705), by the build's `objects` (mitcad#856;
@@ -910,18 +1293,51 @@ pub fn export_plates(
         purge,
         plates,
         &ChangeExport::default(),
-        None,
+        &SlicerPrinter::default(),
     )
 }
+
+/// What an export takes from the receiving slicer's own preset of the
+/// design's printer, when the document finds that preset among the
+/// installed slicers' (`installed::printer_extruders`,
+/// `installed::printer_preset_values`): its extruders (mitcad#2207) and
+/// its values of [`PRESET_PRINTER_KEYS`] (mitcad#5785).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SlicerPrinter {
+    pub extruders: Option<usize>,
+    pub values: BTreeMap<String, Value>,
+    /// Whether the preset was found when the document looked for the
+    /// design's missing [`PRESET_PRINTER_KEYS`] in it, also when it has
+    /// none of them (mitcad#6448: a slicer version whose presets no longer
+    /// have the key).
+    pub preset_found: bool,
+}
+
+/// Printer keys a Bambu Studio project takes from the slicer's own preset
+/// of the printer when the design's printer does not keep them
+/// (mitcad#5785). The file's keys are laid over the slicer's built-in
+/// defaults; a key the project leaves out is the printer preset's only
+/// where the loader fills it from the installed preset.
+///
+/// `nozzle_type`: Bambu Studio up to 02.08.03 reads it, a printer setting
+/// its presets have; left out and not filled, it is the default,
+/// undefined, a nozzle of hardness 0, below a filament's
+/// `required_nozzle_HRC`. From 02.08.04.57 on it is an obsolete key the
+/// loader drops, and the presets do not have it (mitcad#6448). It stays
+/// written when the design's printer or the preset has it. A printer
+/// imported from a preset without the key keeps none.
+pub const PRESET_PRINTER_KEYS: &[&str] = &["nozzle_type"];
 
 /// [`export_plates`] with the filament changes and pauses at print heights
 /// of its plates (mitcad#1596, `layer_events.rs`): the Bambu family gets a
 /// filament slot for each filament changed to that no part prints with,
 /// and its prime tower off when every plate's parts print with one
-/// filament (`bambu.rs`, `manual_changes_only`). `extruders`: the
-/// printer's extruders as the slicer's own preset of it has them
-/// (mitcad#2207), which the Bambu family's purge table and multiplier
-/// follow when the design's printer lists fewer nozzles.
+/// filament (`bambu.rs`, `manual_changes_only`). `printer`: what the
+/// slicer's own preset of the printer has ([`SlicerPrinter`]): its
+/// extruders (mitcad#2207), which the Bambu family's purge table and
+/// multiplier follow when the design's printer lists fewer nozzles, and
+/// the values of [`PRESET_PRINTER_KEYS`] a Bambu Studio project gets when
+/// the design's printer has none (mitcad#5785).
 #[allow(clippy::too_many_arguments)]
 pub fn export_print(
     dialect: Dialect,
@@ -931,7 +1347,7 @@ pub fn export_print(
     purge: &[PurgeOverride],
     plates: &[ExportPlate<'_>],
     changes: &ChangeExport,
-    extruders: Option<usize>,
+    printer: &SlicerPrinter,
 ) -> ExportOutput {
     let extra: Vec<&EffectivePrint> = match dialect {
         Dialect::BambuStudio | Dialect::OrcaSlicer | Dialect::QidiStudio => {
@@ -942,11 +1358,23 @@ pub fn export_print(
     // Nothing chosen: the geometry alone, the receiver's own printer,
     // process and filaments (mitcad#2008, `delivery.rs`).
     let events: usize = changes.plates.iter().map(|p| p.events.len()).sum();
-    if delivery_of(parts, changes.filaments.len() + events) == Delivery::Geometry {
+    let delivery = delivery_of(parts, changes.filaments.len() + events);
+    // The build's plate carries nozzles for Bambu Studio's filaments alone
+    // (mitcad#6676).
+    let plates = if plates.iter().any(|p| p.build)
+        && (delivery == Delivery::Geometry || dialect != Dialect::BambuStudio)
+    {
+        &plates[..0]
+    } else {
+        plates
+    };
+    if delivery == Delivery::Geometry {
         let mut shared = Shared::new(dialect, parts, purge, &[]);
-        // Every part in slot 1: no filament is sent.
+        // Every part in slot 1: no filament is sent, and no face painted
+        // (mitcad#4348).
         shared.slots = vec![0; parts.len()];
         shared.slot_settings.truncate(1);
+        shared.paint_slots = vec![Vec::new(); parts.len()];
         let mut out = match dialect {
             Dialect::BambuStudio | Dialect::OrcaSlicer | Dialect::QidiStudio => {
                 delivery::bambu_geometry(&shared, model_name, objects, plates)
@@ -957,10 +1385,18 @@ pub fn export_print(
         out.delivery = Delivery::Geometry;
         out.slots = shared.slots.clone();
         out.own_values = vec![0; parts.len()];
+        out.paint_slots = shared.paint_slots.clone();
+        // A material makes faces coloured on their own a print project's
+        // painting (mitcad#4348).
+        if painting_attribute(dialect).is_some() && parts.iter().any(|p| !p.paints.is_empty()) {
+            out.warnings.push(PAINTED_GEOMETRY_ONLY.to_owned());
+        }
         return out;
     }
     let mut shared = Shared::new(dialect, parts, purge, &extra);
-    shared.extruders = extruders;
+    shared.extruders = printer.extruders;
+    shared.preset_values.clone_from(&printer.values);
+    shared.preset_found = printer.preset_found;
     let mut out = match dialect {
         Dialect::BambuStudio | Dialect::OrcaSlicer | Dialect::QidiStudio => {
             bambu::export(&shared, model_name, objects, plates)
@@ -971,7 +1407,8 @@ pub fn export_print(
     // What Cura's export leaves out of the settings chosen (mitcad#2008).
     if dialect == Dialect::Cura {
         let settings: Vec<&EffectivePrint> = parts.iter().map(|p| p.settings).collect();
-        out.warnings.extend(readiness(dialect, &settings).left_out);
+        out.warnings
+            .extend(readiness(dialect, &settings, false).left_out);
     }
     let filaments = shared.slot_settings.len();
     if let Some(slots) = shared.printer_slots()
@@ -995,6 +1432,11 @@ pub fn export_print(
         .collect();
     layer_events::write(&shared, changes, &mut out);
     out.delivery = Delivery::Project;
+    // The painted faces' slots (mitcad#4348).
+    out.paint_slots = shared.paint_slots.clone();
+    if shared.paint_slots.iter().any(|s| !s.is_empty()) {
+        out.paint_attribute = painting_attribute(dialect);
+    }
     out
 }
 

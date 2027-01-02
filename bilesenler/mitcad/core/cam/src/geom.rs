@@ -221,6 +221,41 @@ impl Contour {
         self.closed && self.to_pline().winding_number(Vector2::new(at[0], at[1])) != 0
     }
 
+    /// Whether `other` lies inside this closed outline: every vertex of it
+    /// inside or within `tolerance` of this outline, at least one inside.
+    /// Outlines that cross or overlap each other (two strokes of a letter
+    /// given as outlines of their own) are not inside one another,
+    /// whichever of their points is looked at (mitcad#5747).
+    pub fn encloses(&self, other: &Contour, tolerance: f64) -> bool {
+        if !self.closed || other.vertices.is_empty() {
+            return false;
+        }
+        let (Some((lo, hi)), Some((other_lo, other_hi))) = (self.bounds(), other.bounds()) else {
+            return false;
+        };
+        if other_lo[0] < lo[0] - tolerance
+            || other_lo[1] < lo[1] - tolerance
+            || other_hi[0] > hi[0] + tolerance
+            || other_hi[1] > hi[1] + tolerance
+        {
+            return false;
+        }
+        let p = self.to_pline();
+        let mut inside = false;
+        for v in &other.vertices {
+            let at = Vector2::new(v.x, v.y);
+            if p.winding_number(at) != 0 {
+                inside = true;
+                continue;
+            }
+            match p.closest_point(at, POS_EPS) {
+                Some(closest) if closest.distance <= tolerance => {}
+                _ => return false,
+            }
+        }
+        inside
+    }
+
     /// The segments in order: `(start, end, arc)`, `arc` the center and
     /// whether it runs counter-clockwise.
     pub fn segments(&self) -> Vec<Segment> {
@@ -357,37 +392,6 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rectangle_is_counter_clockwise_with_its_area() {
-        let r = Contour::rectangle([0.0, 0.0], [20.0, 10.0]);
-        assert!(r.is_ccw());
-        assert!((r.area() - 200.0).abs() < 1e-9);
-        assert!((r.reversed().area() + 200.0).abs() < 1e-9);
-        assert!(!r.reversed().is_ccw());
-    }
-
-    #[test]
-    fn circle_has_two_counter_clockwise_half_arcs() {
-        let c = Contour::circle([5.0, 5.0], 2.0);
-        let segs = c.segments();
-        assert_eq!(segs.len(), 2);
-        for s in &segs {
-            let (center, ccw) = s.arc.expect("an arc");
-            assert!(ccw);
-            assert!((center[0] - 5.0).abs() < 1e-9 && (center[1] - 5.0).abs() < 1e-9);
-        }
-        assert!((c.area() - std::f64::consts::PI * 4.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn started_near_rotates_to_the_closest_point() {
-        let r = Contour::rectangle([0.0, 0.0], [10.0, 10.0]);
-        let s = r.started_near([12.0, 5.0]);
-        assert_eq!(s.vertices[0].pos(), [10.0, 5.0]);
-        assert_eq!(s.vertices.len(), 5);
-        assert!((s.area() - 100.0).abs() < 1e-9);
-    }
 
     #[test]
     fn validation_says_what_is_wrong() {

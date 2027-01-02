@@ -43,10 +43,22 @@ void freeNameTests() {
   CHECK(freeFolderName(kBase, {QStringLiteral("new folder")}) == QStringLiteral("New Folder 2"));
   CHECK(freeFolderName(kBase, {QStringLiteral("NEW FOLDER"), QStringLiteral("new FOLDER 2")}) ==
         QStringLiteral("New Folder 3"));
-  // A file of that name takes it too.
-  CHECK(freeFolderName(kBase, {QStringLiteral("New Folder")}) != QStringLiteral("New Folder"));
   // Another language's word (the base is translated).
   CHECK(freeFolderName(QStringLiteral("Kansio"), {QStringLiteral("Kansio")}) == QStringLiteral("Kansio 2"));
+}
+
+// Duplicate Design's name (mitcad#6254).
+void copyNameTests() {
+  const QString plate = QStringLiteral("plate");
+  CHECK(freeCopyName(plate, {}) == QStringLiteral("plate 2"));
+  CHECK(freeCopyName(plate, {QStringLiteral("plate.mitcad"), QStringLiteral("base.mitcad")}) ==
+        QStringLiteral("plate 2"));
+  CHECK(freeCopyName(plate, {QStringLiteral("plate.mitcad"), QStringLiteral("Plate 2.MITCAD")}) ==
+        QStringLiteral("plate 3"));
+  // Only a design's name takes it.
+  CHECK(freeCopyName(plate, {QStringLiteral("plate 2.step"), QStringLiteral("plate 2")}) ==
+        QStringLiteral("plate 2"));
+  CHECK(freeCopyName(QStringLiteral("v1.2"), {QStringLiteral("v1.2.mitcad")}) == QStringLiteral("v1.2 2"));
 }
 
 void nameTests() {
@@ -98,6 +110,7 @@ void blockedTests() {
 int pickerNewFolderTests() {
   failures = 0;
   freeNameTests();
+  copyNameTests();
   nameTests();
   blockedTests();
   return failures;

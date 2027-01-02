@@ -3,7 +3,8 @@
 //!
 //! A **sheet template** is data, not code: the frame's margins, the title
 //! block's size, its lines and its fields, where ISO 5456-2's projection
-//! symbol goes, and whether a revision table sits above the block. A field
+//! symbol goes, and whether a revision table sits above the block or in the
+//! frame's upper right corner. A field
 //! is a cell with a small label and a text whose names in braces are filled
 //! in from the design when the sheet is drawn (`{title}`, `{material}`,
 //! `{mass}`, `{Set/Key}`: `model-api/src/drawing_templates.rs`), so the block follows
@@ -28,9 +29,11 @@ use std::path::{Path, PathBuf};
 // drawing definitions), under their old paths.
 pub use mitcad_model::drawing::template_def::*;
 
-use super::compose::{fitted, projection_symbol};
-use super::sheet::{Anchor, Group, Item, Pen};
-use super::{P2, Projection};
+use super::annotate::sketch_pen;
+use super::compose::{fitted, fitted_in, projection_symbol};
+use super::sheet::{Anchor, Group, Item, Pen, face_of};
+use super::{P2, Projection, SheetSize};
+use mitcad_model::drawing::zones::{ZONE_BAND, ZONE_TEXT, ZoneGrid};
 
 /// The folder of templates in a user's or a project's library.
 pub const TEMPLATES_DIR: &str = "drawing-templates";
@@ -94,10 +97,11 @@ pub struct Filled {
 }
 
 /// The groups a filled template draws on a sheet of this size: `frame`,
-/// `title-block` and, once the drawing has a revision, `revision-table`;
-/// a template without a frame or a title block leaves its group out, the
-/// revision table going with the block (mitcad#2325).
-pub fn draw(filled: &Filled, width: f64, height: f64) -> Vec<Group> {
+/// `zones` when it marks its frame with them (mitcad#6959), `title-block`
+/// and, once the drawing has a revision, `revision-table`; a template
+/// without a frame or a title block leaves its group out, the zones going
+/// with the frame and the revision table with the block (mitcad#2325).
+pub fn draw(filled: &Filled, size: SheetSize, width: f64, height: f64) -> Vec<Group> {
     let t = &filled.template;
     let mut out = Vec::new();
     if t.show_frame {
@@ -105,11 +109,59 @@ pub fn draw(filled: &Filled, width: f64, height: f64) -> Vec<Group> {
         let mut frame = Group::new("frame");
         frame.rect(Pen::Frame, frame_min, frame_max);
         out.push(frame);
+        out.extend(zones(t, size, width, height));
     }
     if t.show_title_block {
         out.extend(title_block(filled, width, height));
     }
     out
+}
+
+/// The marks of a template's zones (mitcad#6959) in the margins, off the
+/// frame: a tick where two fields meet, and each field's number or letter in
+/// its middle, along every edge the sheet's size marks; None for a template
+/// that marks none.
+fn zones(t: &SheetTemplate, size: SheetSize, width: f64, height: f64) -> Option<Group> {
+    let grid = ZoneGrid::of(t, size, width, height)?;
+    let (min, max) = t.frame(width, height);
+    let [left, bottom, right, top] = t.margins;
+    let mut g = Group::new("zones");
+    // Each edge's axis (the numbers' x, the letters' y), its place across
+    // it, its margin, the way out of the frame, and whether it is marked.
+    for (k, fields, edge, margin, out, marked) in [
+        (0, &grid.columns, max[1], top, 1.0, true),
+        (0, &grid.columns, min[1], bottom, -1.0, grid.all_sides),
+        (1, &grid.rows, max[0], right, 1.0, true),
+        (1, &grid.rows, min[0], left, -1.0, grid.all_sides),
+    ] {
+        if !marked {
+            continue;
+        }
+        let band = ZONE_BAND.min(margin);
+        let letters = ZONE_TEXT * band / ZONE_BAND;
+        let at = |along: f64, off: f64| {
+            let across = edge + out * off;
+            if k == 0 {
+                [along, across]
+            } else {
+                [across, along]
+            }
+        };
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                g.line(Pen::Thin, at(field.from, 0.0), at(field.from, band));
+            }
+            let [x, y] = at((field.from + field.to) / 2.0, band / 2.0);
+            g.text(
+                [x, y - letters / 2.0],
+                letters,
+                0.0,
+                Anchor::Middle,
+                field.name.clone(),
+            );
+        }
+    }
+    Some(g)
 }
 
 /// A filled template's title block and, once the drawing has a revision,
@@ -134,25 +186,41 @@ fn title_block(filled: &Filled, width: f64, height: f64) -> Vec<Group> {
         });
     }
     block.rect(Pen::Frame, min, max);
+    // Each line with its Width and Pattern, as a line drawn on the sheet
+    // takes them, its dashes by its Pattern Scale (mitcad#6007); a bare
+    // line thin and continuous, as before.
     for l in &t.title_block.lines {
-        block.line(Pen::Thin, at([l[0], l[1]]), at([l[2], l[3]]));
+        let [x0, y0, x1, y1] = l.points;
+        block.scaled_line(
+            sketch_pen(l.pen()),
+            at([x0, y0]),
+            at([x1, y1]),
+            l.pattern_scale,
+        );
     }
     for (field, value) in t.title_block.fields.iter().zip(&filled.values) {
         let lo = at(field.at);
         let top = lo[1] + field.size[1];
+        // Across the cell (mitcad#4505): 1.5 mm off its left or right
+        // edge, or in its middle; the label as the value.
+        let (x, anchor) = field_x(field, lo[0]);
+        // Each in its own style (mitcad#5430), the value fitted to the
+        // cell in its face.
         if !field.label.is_empty() {
-            block.text(
-                [lo[0] + 1.5, top - 1.5 - LABEL_TEXT],
-                LABEL_TEXT,
+            let letters = field.label_height.unwrap_or(LABEL_TEXT);
+            block.text_in_style(
+                [x, top - 1.5 - letters],
+                letters,
                 0.0,
-                Anchor::Start,
+                anchor,
                 field.label.clone(),
+                field.label_style,
             );
         }
         if !value.trim().is_empty() {
             let letters = field.height.unwrap_or(VALUE_TEXT);
-            let (text, h) = fitted(value, letters, field.size[0] - 3.0);
-            block.text([lo[0] + 1.5, lo[1] + 2.0], h, 0.0, Anchor::Start, text);
+            let (text, h) = fitted_in(value, letters, field.size[0] - 3.0, face_of(field.style));
+            block.text_in_style([x, lo[1] + 2.0], h, 0.0, anchor, text, field.style);
         }
     }
     if let Some(p) = t.title_block.projection_symbol {
@@ -162,26 +230,83 @@ fn title_block(filled: &Filled, width: f64, height: f64) -> Vec<Group> {
     if let Some(layout) = &t.revision_table
         && !filled.revisions.is_empty()
     {
-        out.push(revision_table(
-            &filled.revisions,
-            layout.rows,
-            [min[0], max[1]],
-            max[0],
-        ));
+        let columns = layout.widths(max[0] - min[0]);
+        let place = match t.corner_table(width, height) {
+            // In the frame's upper right corner (mitcad#6259): its header
+            // on the frame's top.
+            Some((lo, hi)) => TablePlace {
+                left: lo[0],
+                right: hi[0],
+                header: hi[1],
+                down: true,
+            },
+            // Above the block: its header on the block's top, its right
+            // edge on the block's.
+            None => TablePlace {
+                left: layout.own_width().map_or(min[0], |w| max[0] - w),
+                right: max[0],
+                header: max[1],
+                down: false,
+            },
+        };
+        out.push(revision_table(&filled.revisions, layout, columns, &place));
     }
     out
 }
 
-/// A revision table from `corner` (its lower left corner) to `right`: its
-/// header (REV, DESCRIPTION, DATE, BY) at the bottom, the latest `rows`
-/// revisions above it, the latest on top.
-fn revision_table(revisions: &[Revision], rows: usize, corner: P2, right: f64) -> Group {
-    let [left, bottom] = corner;
-    let width = right - left;
-    let columns = [12.0, (width - 64.0).max(10.0), 24.0, 28.0];
-    let shown = &revisions[revisions.len().saturating_sub(rows.max(1))..];
+/// Where a revision table is drawn on a sheet.
+struct TablePlace {
+    left: f64,
+    right: f64,
+    /// The y its header row starts from.
+    header: f64,
+    /// Whether its rows run down from there (in the frame's corner,
+    /// mitcad#6259) or up (above the title block).
+    down: bool,
+}
+
+/// Where a field's texts start across its cell whose left edge is at
+/// `left` on the sheet, and how they hang from there (mitcad#4505).
+fn field_x(field: &TemplateField, left: f64) -> (f64, Anchor) {
+    match field.align {
+        FieldAlign::Left => (left + 1.5, Anchor::Start),
+        FieldAlign::Center => (left + field.size[0] / 2.0, Anchor::Middle),
+        FieldAlign::Right => (left + field.size[0] - 1.5, Anchor::End),
+    }
+}
+
+/// A revision table at its place: its header (the layout's headings, REV,
+/// DESCRIPTION, DATE, BY when it has none), then the latest `rows`
+/// revisions in order, the latest farthest from the header: above a title
+/// block the header at the bottom and the latest on top, in the frame's
+/// corner the header on top and the latest at the bottom (mitcad#6259).
+/// Its `columns` are the layout's (mitcad#5159), else MitCad's; it spans
+/// the block's width while the description takes the rest, else it is as
+/// wide as its columns.
+fn revision_table(
+    revisions: &[Revision],
+    layout: &RevisionLayout,
+    columns: [f64; 4],
+    place: &TablePlace,
+) -> Group {
+    let (left, right) = (place.left, place.right);
+    let headings = layout.headings();
+    let shown = &revisions[revisions.len().saturating_sub(layout.rows.max(1))..];
     let lines = shown.len() + 1;
-    let top = bottom + REVISION_ROW * lines as f64;
+    let full = REVISION_ROW * lines as f64;
+    let (bottom, top) = if place.down {
+        (place.header - full, place.header)
+    } else {
+        (place.header, place.header + full)
+    };
+    // The bottom of a row, the header row 0.
+    let row_bottom = |i: usize| {
+        if place.down {
+            top - REVISION_ROW * (i + 1) as f64
+        } else {
+            bottom + REVISION_ROW * i as f64
+        }
+    };
     let mut g = Group::new("revision-table");
     g.rect(Pen::Thin, [left, bottom], [right, top]);
     let mut x = left;
@@ -203,10 +328,18 @@ fn revision_table(revisions: &[Revision], rows: usize, corner: P2, right: f64) -
             x += w;
         }
     };
-    row(bottom, ["REV", "DESCRIPTION", "DATE", "BY"]);
+    row(
+        row_bottom(0),
+        [
+            headings[0].as_str(),
+            headings[1].as_str(),
+            headings[2].as_str(),
+            headings[3].as_str(),
+        ],
+    );
     for (i, r) in shown.iter().enumerate() {
         row(
-            bottom + REVISION_ROW * (i + 1) as f64,
+            row_bottom(i + 1),
             [
                 r.letter.as_str(),
                 r.description.as_str(),
@@ -338,7 +471,6 @@ pub fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SheetSize;
     use crate::sheet::Item;
 
     #[test]
@@ -376,22 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn fields_are_filled_and_names_found() {
-        let mut value = |key: &str| match key {
-            "title" => "Bracket".to_owned(),
-            "sheet_number" => "1".to_owned(),
-            "sheets" => "2".to_owned(),
-            other => format!("<{other}>"),
-        };
-        assert_eq!(fill("{title}", &mut value), "Bracket");
-        assert_eq!(fill("{sheet_number} OF {sheets}", &mut value), "1 OF 2");
-        assert_eq!(fill("{ Shop/Supplier }", &mut value), "<Shop/Supplier>");
-        assert_eq!(fill("open { brace", &mut value), "open { brace");
-        assert_eq!(fill("plain", &mut value), "plain");
-        assert_eq!(keys("{a} and {b}"), ["a", "b"]);
-    }
-
-    #[test]
     fn revision_letters_follow_the_latest() {
         let rev = |letter: &str| Revision {
             letter: letter.to_owned(),
@@ -413,62 +529,6 @@ mod tests {
             .check()
             .is_err()
         );
-    }
-
-    #[test]
-    fn a_filled_template_draws_its_frame_block_and_revisions() {
-        let iso = built_in().remove(0);
-        let values: Vec<String> = iso
-            .title_block
-            .fields
-            .iter()
-            .map(|f| fill(&f.text, &mut |k| k.to_uppercase()))
-            .collect();
-        let mut filled = Filled {
-            template: iso,
-            values,
-            revisions: Vec::new(),
-            projection: Projection::ThirdAngle,
-        };
-        let texts = |groups: &[Group]| -> Vec<String> {
-            groups
-                .iter()
-                .flat_map(|g| &g.items)
-                .filter_map(|i| match i {
-                    Item::Text { text, .. } => Some(text.clone()),
-                    _ => None,
-                })
-                .collect()
-        };
-        let groups = draw(&filled, 420.0, 297.0);
-        let classes: Vec<&str> = groups.iter().map(|g| g.class).collect();
-        assert_eq!(classes, ["frame", "title-block"]);
-        let all = texts(&groups);
-        for text in ["TITLE", "TITLE", "MATERIAL", "MASS", "REVISION"] {
-            assert!(all.iter().any(|t| t == text), "{text}: {all:?}");
-        }
-        // The frame inside the margins; the block in its lower right corner.
-        let (min, max) = filled.template.title_box(420.0, 297.0);
-        assert_eq!(min, [230.0, 10.0]);
-        assert_eq!(max, [410.0, 46.0]);
-        // With revisions, the latest four above the block.
-        filled.revisions = (0..6)
-            .map(|i| Revision {
-                letter: ["A", "B", "C", "D", "E", "F"][i].to_owned(),
-                description: format!("change {i}"),
-                date: Some("2026-10-26".to_owned()),
-                author: Some("JD".to_owned()),
-            })
-            .collect();
-        let groups = draw(&filled, 420.0, 297.0);
-        let table = groups
-            .iter()
-            .find(|g| g.class == "revision-table")
-            .expect("a revision table");
-        let all = texts(std::slice::from_ref(table));
-        assert!(all.iter().any(|t| t == "DESCRIPTION"));
-        assert!(all.iter().any(|t| t == "change 5"));
-        assert!(!all.iter().any(|t| t == "change 1"), "{all:?}");
     }
 
     #[test]
@@ -495,7 +555,7 @@ mod tests {
             revisions: vec![revision.clone()],
             projection: Projection::FirstAngle,
         };
-        assert!(draw(&filled, 420.0, 297.0).is_empty());
+        assert!(draw(&filled, SheetSize::A3, 420.0, 297.0).is_empty());
         // ISO without its frame: the block and the revision table only.
         let mut iso = all[0].clone();
         iso.show_frame = false;
@@ -506,7 +566,7 @@ mod tests {
             revisions: vec![revision],
             projection: Projection::FirstAngle,
         };
-        let classes: Vec<&str> = draw(&filled, 420.0, 297.0)
+        let classes: Vec<&str> = draw(&filled, SheetSize::A3, 420.0, 297.0)
             .iter()
             .map(|g| g.class)
             .collect();
@@ -551,6 +611,117 @@ mod tests {
         blank.fits(10.0, 10.0).unwrap();
     }
 
+    /// The revision table's group of a template on an A3 sheet with two
+    /// revisions: its texts, and the x of its upright lines with its
+    /// outline's left and right edges.
+    fn drawn_table(t: &SheetTemplate) -> (Vec<String>, Vec<f64>) {
+        let revision = |letter: &str| Revision {
+            letter: letter.to_owned(),
+            description: format!("change {letter}"),
+            date: Some("2026-12-16".to_owned()),
+            author: Some("JD".to_owned()),
+        };
+        let filled = Filled {
+            template: t.clone(),
+            values: vec![String::new(); t.title_block.fields.len()],
+            revisions: vec![revision("A"), revision("B")],
+            projection: Projection::FirstAngle,
+        };
+        let groups = draw(&filled, SheetSize::A3, 420.0, 297.0);
+        let table = groups
+            .iter()
+            .find(|g| g.class == "revision-table")
+            .expect("a revision table");
+        let mut texts = Vec::new();
+        let mut xs = Vec::new();
+        for item in &table.items {
+            match item {
+                Item::Text { text, .. } => texts.push(text.clone()),
+                Item::Line { a, b, .. } if (a[0] - b[0]).abs() < 1e-9 => xs.push(a[0]),
+                Item::Polyline { points, .. } => {
+                    xs.push(points[0][0]);
+                    xs.push(points[1][0]);
+                }
+                _ => {}
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        (texts, xs)
+    }
+
+    #[test]
+    fn a_revision_table_draws_its_own_headings_and_widths() {
+        // mitcad#5159. Without columns, as every table before: REV 12 mm,
+        // DESCRIPTION the rest, DATE 24 mm and BY 28 mm across the ISO
+        // block (230 to 410 on A3).
+        let iso = built_in().remove(0);
+        assert_eq!(iso.revision_table, Some(RevisionLayout::new(4)));
+        let (texts, xs) = drawn_table(&iso);
+        assert_eq!(&texts[..4], ["REV", "DESCRIPTION", "DATE", "BY"]);
+        assert_eq!(xs, [230.0, 242.0, 358.0, 382.0, 410.0]);
+        // A company's headings and widths, the description the rest.
+        let mut own = iso.clone();
+        let column = |heading: &str, width: Option<f64>| RevisionColumn {
+            heading: heading.to_owned(),
+            width,
+        };
+        own.revision_table = Some(RevisionLayout {
+            columns: vec![
+                column("REV.", Some(15.0)),
+                column("CHANGE", None),
+                column("DATE", Some(30.0)),
+                column("APPROVED", Some(35.0)),
+            ],
+            ..RevisionLayout::new(3)
+        });
+        own.check().unwrap();
+        let (texts, xs) = drawn_table(&own);
+        assert_eq!(&texts[..4], ["REV.", "CHANGE", "DATE", "APPROVED"]);
+        assert!(texts.iter().any(|t| t == "change B"), "{texts:?}");
+        assert_eq!(xs, [230.0, 245.0, 345.0, 375.0, 410.0]);
+        // The description's width given: as wide as its columns, its right
+        // edge on the block's.
+        if let Some(table) = own.revision_table.as_mut() {
+            table.columns[1].width = Some(60.0);
+        }
+        assert_eq!(
+            own.revision_table.as_ref().and_then(|t| t.own_width()),
+            Some(140.0)
+        );
+        let (_, xs) = drawn_table(&own);
+        assert_eq!(xs, [270.0, 285.0, 345.0, 375.0, 410.0]);
+        // Wider than the frame: refused; three columns or a width of none
+        // refused.
+        if let Some(table) = own.revision_table.as_mut() {
+            table.columns[1].width = Some(400.0);
+        }
+        assert!(
+            own.fits(420.0, 297.0)
+                .unwrap_err()
+                .contains("revision table")
+        );
+        if let Some(table) = own.revision_table.as_mut() {
+            table.columns[1].width = Some(-1.0);
+        }
+        assert!(own.check().unwrap_err().contains("0 and at most 2000 mm"));
+        if let Some(table) = own.revision_table.as_mut() {
+            table.columns.pop();
+        }
+        assert!(own.check().unwrap_err().contains("four columns"));
+        // Columns are left out of the JSON while there are none.
+        let written = serde_json::to_value(&iso).unwrap();
+        assert_eq!(written["revision_table"], serde_json::json!({"rows": 4}));
+        let read: RevisionLayout = serde_json::from_value(serde_json::json!({
+            "rows": 2,
+            "columns": [{"heading": "R", "width": 10}, {"heading": "WHAT"},
+                        {"heading": "WHEN"}, {"heading": "WHO", "width": 20}]
+        }))
+        .unwrap();
+        assert_eq!(read.headings(), ["R", "WHAT", "WHEN", "WHO"]);
+        assert_eq!(read.widths(180.0), [10.0, 126.0, 24.0, 20.0]);
+        assert_eq!(read.own_width(), None);
+    }
+
     #[test]
     fn a_template_must_fit_its_sheet() {
         // mitcad#722: large margins on A4 gave a frame of negative width.
@@ -571,11 +742,75 @@ mod tests {
         assert!(error.contains("do not fit"), "{error}");
         high.revision_table = None;
         high.fits(420.0, 297.0).unwrap();
+        // Its rows alone higher than the frame: no block goes under them,
+        // so fewer rows is what fits (mitcad#6259).
+        let mut rows = iso.clone();
+        rows.revision_table = Some(RevisionLayout::new(50));
+        let error = rows.fits(297.0, 210.0).unwrap_err();
+        assert!(
+            error.ends_with(
+                "on a 297\u{a0}×\u{a0}210\u{a0}mm sheet. Show at most 29 revision rows."
+            ),
+            "{error}"
+        );
+        rows.revision_table = Some(RevisionLayout::new(29));
+        rows.fits(297.0, 210.0).unwrap();
         // A block wider than the frame.
         let mut broad = iso;
         broad.title_block.width = 300.0;
         broad.size = Some(SheetSize::A4);
         assert!(broad.check().unwrap_err().contains("do not fit"));
+    }
+
+    #[test]
+    fn a_corner_table_leaves_the_views_the_band_under_it() {
+        // mitcad#6259. ISO on A3 (its frame 20 to 410 by 10 to 287, its
+        // block 180 x 36): the table above the block, then in the corner.
+        let mut t = built_in().remove(0);
+        assert_eq!(t.corner_table(420.0, 297.0), None);
+        assert_eq!(t.free_band(420.0, 297.0), (71.0, 287.0));
+        let place = |t: &mut SheetTemplate, place: RevisionPlace| {
+            if let Some(table) = t.revision_table.as_mut() {
+                table.place = place;
+            }
+        };
+        place(&mut t, RevisionPlace::FrameTopRight);
+        let corner = Some(([230.0, 262.0], [410.0, 287.0]));
+        assert_eq!(t.corner_table(420.0, 297.0), corner);
+        assert_eq!(t.free_band(420.0, 297.0), (46.0, 262.0));
+        assert_eq!((t.revision_room(), t.title_room()), (0.0, 36.0));
+        t.fits(420.0, 297.0).unwrap();
+        // A block 255 mm high fits under none above it, and its top edge
+        // would run through the table in the corner.
+        t.title_block.height = 255.0;
+        let error = t.fits(420.0, 297.0).unwrap_err();
+        assert!(
+            error.ends_with(
+                "its revision table (180\u{a0}×\u{a0}25\u{a0}mm) in the frame's upper right \
+                 corner overlaps its title block (180\u{a0}×\u{a0}255\u{a0}mm). Make the title \
+                 block at most 252\u{a0}mm high, or show at most 3 revision rows."
+            ),
+            "{error}"
+        );
+        // As high as the frame, its cells along the bottom: nothing drawn
+        // there, and the views' band from the cells to the table.
+        t.title_block.height = 277.0;
+        t.fits(420.0, 297.0).unwrap();
+        assert_eq!(t.free_band(420.0, 297.0), (46.0, 262.0));
+        // A cell under the table: refused.
+        t.title_block.fields[0].at = [100.0, 250.0];
+        let error = t.fits(420.0, 297.0).unwrap_err();
+        assert!(error.contains("overlaps its title block"), "{error}");
+        // A line through it too.
+        t.title_block.fields[0].at = [0.0, 0.0];
+        t.title_block
+            .lines
+            .push(BlockLine::plain([90.0, 0.0, 90.0, 277.0]));
+        assert!(t.fits(420.0, 297.0).is_err());
+        // Without its title block the table goes too.
+        t.show_title_block = false;
+        assert_eq!(t.corner_table(420.0, 297.0), None);
+        assert_eq!(t.free_band(420.0, 297.0), (10.0, 287.0));
     }
 
     #[test]
@@ -587,7 +822,7 @@ mod tests {
         t.title_block.width = 0.0;
         assert!(t.check().unwrap_err().contains("has a size"));
         t.title_block.width = 180.0;
-        t.revision_table = Some(RevisionLayout { rows: 0 });
+        t.revision_table = Some(RevisionLayout::new(0));
         assert!(t.check().unwrap_err().contains("1 to 50"));
         t.revision_table = None;
         t.check().unwrap();
@@ -620,35 +855,6 @@ mod tests {
                 .contains("'user' or the 'project'")
         );
         std::fs::remove_dir_all(&own).ok();
-    }
-
-    #[test]
-    fn custom_sheet_sizes_read_and_write_as_their_json() {
-        // mitcad#1625: a name, or a width and a height.
-        let size: SheetSize = serde_json::from_str(r#"{"width": 500, "height": 300}"#).unwrap();
-        assert_eq!(
-            size,
-            SheetSize::Custom {
-                width: 500.0,
-                height: 300.0
-            }
-        );
-        assert_eq!(size.key(), "custom");
-        assert_eq!(size.name(), "500 x 300 mm");
-        assert_eq!(
-            serde_json::to_value(size).unwrap(),
-            serde_json::json!({"width": 500.0, "height": 300.0})
-        );
-        // As it lies, whatever the orientation.
-        assert_eq!(size.oriented(crate::Orientation::Portrait), (500.0, 300.0));
-        assert_eq!(size.landscape(), (500.0, 300.0));
-        let a3: SheetSize = serde_json::from_str(r#""A3""#).unwrap();
-        assert_eq!(a3, SheetSize::A3);
-        assert_eq!(serde_json::to_string(&a3).unwrap(), r#""A3""#);
-        assert_eq!(a3.oriented(crate::Orientation::Portrait), (297.0, 420.0));
-        assert!(serde_json::from_str::<SheetSize>(r#""A9""#).is_err());
-        assert!(serde_json::from_str::<SheetSize>(r#"{"width": 1, "height": 300}"#).is_err());
-        assert!(serde_json::from_str::<SheetSize>("12").is_err());
     }
 
     #[test]

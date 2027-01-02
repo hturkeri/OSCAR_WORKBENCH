@@ -5,8 +5,11 @@
 #include <utility>
 #include <vector>
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
+
+class QSettings;
 
 namespace mitcad {
 class CommandLayout;
@@ -31,6 +34,11 @@ struct Candidate {
   // runs the same (Edit Parameters of the Manage tab and of SKETCH >
   // MODIFY, mitcad#2951).
   bool ofOpenMode = false;
+  // Starts a sketch tool of the same name in a new 3D sketch (mitcad#7918:
+  // Line of the 3D Curves menus): after every other command that matches as
+  // well, and no reason to leave out the hint that the tool itself waits for
+  // a sketch.
+  bool startsSketchTool = false;
 };
 
 // The text typed as the search compares it: trimmed, in lower case, without
@@ -78,8 +86,9 @@ Listing list(const std::vector<Candidate>& candidates, const QString& text, cons
 // Recent (mitcad#1685).
 constexpr int kRecentCommands = 10;
 QStringList recentCommands();
-// Puts a command just run first in the settings' list.
-void rememberRecentCommand(const QString& id);
+// Puts a command just run first in the settings' list. A command's start
+// calls it through rememberStart (RecentCommandGrid.hpp).
+void rememberRecentCommand(const QString& id, QSettings& settings);
 // The recent list with `id` first (moved there when it was in it), at most
 // `limit` long; an empty id changes nothing.
 QStringList withRecentCommand(const QStringList& recent, const QString& id, int limit = kRecentCommands);
@@ -109,6 +118,10 @@ struct PlaceCaptions {
 };
 QStringList placeTexts(const CommandLayout& layout, const QString& id, const PlaceCaptions& captions);
 QString placeLine(const CommandLayout& layout, const QString& id, const PlaceCaptions& captions);
+// The place line of every command of the layout, by its id, as placeLine
+// gives it; a command without one here is in no place (captions.nowhere).
+// One walk of the layout, each key's caption asked once (mitcad#6577).
+QHash<QString, QString> placeLines(const CommandLayout& layout, const PlaceCaptions& captions);
 
 // Recent Commands (R, mitcad#3492): the commands the user started last
 // outside sketch editing, the newest first, each once, at most
@@ -124,7 +137,7 @@ constexpr int kRecentCommandList = 20;
 bool recordsRecentStart(const QString& id, bool sketchEditing);
 QStringList recentCommandList();
 // Puts a command just started first in the settings' list.
-void rememberRecentListCommand(const QString& id);
+void rememberRecentListCommand(const QString& id, QSettings& settings);
 // Recent Commands' list. `used`: recentCommandList(); `recent`: the
 // search's own list for its order among equal matches. First the commands
 // of `used` that match `text`, in their order of use (each once, an id of
@@ -137,5 +150,20 @@ void rememberRecentListCommand(const QString& id);
 // otherwise the first row that can run.
 Listing listRecent(const std::vector<Candidate>& candidates, const QString& text, const QStringList& used,
                    const QStringList& recent = {});
+
+// Recent Commands in a sketch (mitcad#4127): the commands the user started
+// while a 2D or 3D sketch was edited (also over a sketch command's panel),
+// the newest first, each once, at most kRecentCommandList, kept in the
+// local settings ("recentSketchCommands", their ids), apart from the
+// model's list above, which stays as it is. Recent Commands opened in a
+// sketch lists these instead of the model's.
+// Whether a start that MainWindow::trigger takes goes into it: in sketch
+// editing, not Command Search and not Recent Commands themselves, and not
+// Finish Sketch (sketch.finish), which ends every sketch and would head
+// the next one's list.
+bool recordsRecentSketchStart(const QString& id, bool sketchEditing);
+QStringList recentSketchCommandList();
+// Puts a command just started in a sketch first in the settings' list.
+void rememberRecentSketchCommand(const QString& id, QSettings& settings);
 
 } // namespace mitcad::search

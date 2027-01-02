@@ -9,6 +9,8 @@
 #include <QJsonValue>
 #include <QTemporaryFile>
 
+#include "framework/Appearances.hpp"
+
 namespace mitcad::render {
 
 namespace {
@@ -39,7 +41,7 @@ QList<ReadyFinding> readyFindings(const ReadyInput& input) {
       continue;
     }
     ++shown;
-    if (body.value(QStringLiteral("appearance")).toString().isEmpty() &&
+    if (shownBodyAppearance(body).isEmpty() &&
         !body.contains(QStringLiteral("face_appearances"))) {
       ++defaultLook;
     }
@@ -76,7 +78,11 @@ QList<ReadyFinding> readyFindings(const ReadyInput& input) {
     }
   }
   if (input.allShots) {
-    if (input.settings.value(QStringLiteral("shots")).toArray().isEmpty()) {
+    if (input.rows == 0) {
+      findings.append({ReadyFinding::Level::Problem,
+                       QCoreApplication::translate("RenderReadyCheck",
+                                                   "Nothing is checked to render: check shots or views in the list.")});
+    } else if (input.rows < 0 && input.settings.value(QStringLiteral("shots")).toArray().isEmpty()) {
       findings.append({ReadyFinding::Level::Problem,
                        QCoreApplication::translate("RenderReadyCheck",
                                                    "There are no shots yet: save one in the Frame stage.")});

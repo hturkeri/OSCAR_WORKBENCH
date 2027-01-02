@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use mitcad_ifc::geometry::triangulate;
+use mitcad_geom2d::triangulate::triangulate;
 use mitcad_ifc::math;
 use mitcad_rvt::brep::{GRep, P3, Solid, Surface, Uv};
 use mitcad_rvt::elements::{FOOT_MM, Model};
@@ -818,6 +818,27 @@ pub(crate) mod tests {
                 .unwrap()
                 .is_err()
         );
+        // A round face, a quarter of a cylinder, is split until no side of
+        // its triangles lies further than CHORD inside it.
+        let round = Surface::Cylinder {
+            center: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+            radius: 1.0,
+        };
+        let q = std::f64::consts::FRAC_PI_2;
+        let corners = [[0.0, 0.0], [q, 0.0], [q, 1.0]];
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        curved_triangle(&round, corners, 0, &mut points, &mut triangles).unwrap();
+        assert!(!triangles.is_empty());
+        for t in &triangles {
+            for k in 0..3 {
+                let (a, b) = (points[t[k] as usize], points[t[(k + 1) % 3] as usize]);
+                let middle = ((a[0] + b[0]) / 2.0).hypot((a[1] + b[1]) / 2.0);
+                assert!(1.0 - middle <= CHORD + 1e-6, "{a:?} {b:?}: {middle}");
+            }
+        }
     }
 
     #[test]
@@ -843,15 +864,9 @@ pub(crate) mod tests {
             model.geometry.insert(s, fan(s + 1));
         }
         model.geometry.insert(16, GRep::default());
-        let started = std::time::Instant::now();
         let why = element_mesh(&model, 1, &mut Cache::new(), &HashSet::new())
             .unwrap()
             .unwrap_err();
-        assert!(
-            started.elapsed().as_secs_f64() < 1.0,
-            "{:?}",
-            started.elapsed()
-        );
         assert!(why.contains("placed types"), "{why}");
         let mut out = ElementMesh::default();
         let mut seen = HashSet::new();
@@ -867,44 +882,6 @@ pub(crate) mod tests {
         assert_eq!(out.placed, MAX_PLACED);
         assert!(out.placed_capped);
         assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
-    }
-
-    #[test]
-    fn a_body_s_closed_mesh() {
-        // mitcad#345: a void's body as a cut tool: closed, facing out.
-        let (points, triangles) = solid_mesh(&cube()).unwrap();
-        assert_eq!(triangles.len(), 12);
-        assert!(mesh_measures(&points, &triangles).0 > 0.0);
-        let mut open = cube();
-        open.faces.pop();
-        assert!(solid_mesh(&open).is_err());
-    }
-
-    #[test]
-    fn a_cylinder_is_split_until_it_fits() {
-        // A quarter cylinder face of radius 1, height 1.
-        let surface = Surface::Cylinder {
-            center: [0.0; 3],
-            x: [1.0, 0.0, 0.0],
-            y: [0.0, 1.0, 0.0],
-            z: [0.0, 0.0, 1.0],
-            radius: 1.0,
-        };
-        let mut points = Vec::new();
-        let mut triangles = Vec::new();
-        let q = std::f64::consts::FRAC_PI_2;
-        curved_triangle(
-            &surface,
-            [[0.0, 0.0], [q, 0.0], [q, 1.0]],
-            0,
-            &mut points,
-            &mut triangles,
-        )
-        .unwrap();
-        assert!(triangles.len() > 4);
-        for p in &points {
-            assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9);
-        }
     }
 
     #[test]

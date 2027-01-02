@@ -8,17 +8,22 @@
 # Windows counterpart is tools/ui-windows-projects-naming-test.ps1). A Cloud
 # project of the projects folder (a bare repository in a folder stands in
 # for the cloud, no network) with Design1 and Design2 recorded and
-# Design3.mitcad only on disk; a git of the test's own takes some seconds
-# for a project's fetch, so that a remote fetch runs while a name is typed:
+# Design3.mitcad only on disk; in Floating a git of the test's own takes some
+# seconds for a project's fetch after the first, so that a remote fetch runs
+# while a name is typed:
 #   1. Floating: New Design proposes Design4, also while a fetch runs; a
 #      design written after the rows were read (Design4, by this script) is
 #      not proposed (Design5); a name that is there already keeps the editor
 #      with the message below the row and no sheet, and a free name then
 #      makes the design; with the Projects card collapsed, New Design
 #      expands it, the editor has the focus, a name and Enter make that
-#      design, and the card collapses again.
+#      design, and the card collapses again. From the Start page
+#      (mitcad#4613): a canceled preset keeps the page; New Design leaves
+#      it before the name is asked, the editor is in sight, Esc collapses
+#      the card again, and a typed name makes Bracket.
 #   2. Docked: the hidden dock is shown for New Design, the proposed name
-#      is taken with Enter, and the dock is hidden again.
+#      is taken with Enter, and the dock is hidden again; from the Start
+#      page the dock comes back as it was (hidden or shown) around the name.
 #
 # git's configuration and HOME are the test's own. Runs headless on Xvfb
 # (see ui-test-lib.sh).
@@ -33,7 +38,7 @@ CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 real_git=$(command -v git)
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-projects-naming.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-projects-naming.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -68,11 +73,13 @@ cli run "$work/block.json" --save "$shop/Design3.mitcad"
 echo "ok   the project is made"
 
 # git for MitCad: a project's fetch (fetch --prune --progress, the remote
-# check's) takes some seconds; everything else as git does it.
+# check's) takes some seconds, but for the first, the check at the opening,
+# which the steps only wait for; everything else as git does it.
 cat > "$work/slow-git" << SLOW
 #!/bin/sh
 case " \$* " in
-  *" fetch --prune --progress "*) sleep 6 ;;
+  *" fetch --prune --progress "*)
+    if [ -e "$work/fetched-once" ]; then sleep 6; else : > "$work/fetched-once"; fi ;;
 esac
 exec "$real_git" "\$@"
 SLOW
@@ -84,7 +91,7 @@ export MITCAD_GIT=$work/slow-git
 mkdir -p "$UI_CONFIG/Mitcad"
 printf '[projects]\npanel=true\npanelTopBar=true\n[documents]\nopenInCurrentWindow=true\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work MITCAD_TEST_SHOP=$shop
 ui_start_display
 
 # run_script name script chrome: one start of MitCad with a driver script,
@@ -113,14 +120,18 @@ run_script() {
 echo "--- 1. Floating: the proposals, a refused name, the collapsed card"
 run_script "floating" projects-naming.mitcad-ui floating
 [ "$written" = 1 ] || ui_fail "Design4.mitcad was not written"
-for name in Plate Gear; do
+for name in Plate Gear Bracket; do
   [ -f "$shop/$name.mitcad" ] || ui_fail "$name.mitcad is not in the project"
 done
-echo "ok   Plate and Gear made"
+echo "ok   Plate, Gear and Bracket made"
+# No step of the Docked script needs a fetch that takes long.
+unset MITCAD_GIT
 
 echo "--- 2. Docked: the hidden dock shown for the name and hidden again"
-run_script "docked" projects-naming-docked.mitcad-ui docked
-[ -f "$shop/Design5.mitcad" ] || ui_fail "Design5.mitcad is not in the project"
-echo "ok   Design5 made"
+if ui_layout_part docked; then
+  run_script "docked" projects-naming-docked.mitcad-ui docked
+  [ -f "$shop/Design5.mitcad" ] || ui_fail "Design5.mitcad is not in the project"
+  echo "ok   Design5 made"
+fi
 
 ui_finish "UI projects naming test"

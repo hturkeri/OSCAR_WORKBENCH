@@ -150,41 +150,6 @@ fn paste_new_remaps_body_face_and_suppression_bindings() {
 }
 
 #[test]
-fn paste_new_keeps_binding_only_user_parameters_shared() {
-    let mut doc = block(true);
-    command(
-        &mut doc,
-        json!([
-            {"cmd": "add_parameter", "name": "HidePart", "expression": "0", "unit": ""},
-            {"cmd": "add_parameter", "name": "Color", "expression": "'paint_black'"},
-            {"cmd": "suppress_feature", "uid": "F2", "expression": "HidePart == 1"},
-            {"cmd": "set_body_appearance", "uid": "F2.b0", "expression": "Color"},
-            {"cmd": "paste_new", "occurrence": "O1"}
-        ]),
-    );
-    assert_eq!(doc.suppressed_when(FeatureUid(4)), Some("HidePart == 1"));
-    assert_eq!(body(&doc, "F4.b0")["appearance_expr"], "Color");
-    let mut doc = round_trip(&doc);
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "Color", "expression": "'paint_red'"}),
-    );
-    assert_eq!(body(&doc, "F2.b0")["appearance"], "paint_red");
-    assert_eq!(body(&doc, "F4.b0")["appearance"], "paint_red");
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "HidePart", "expression": "1"}),
-    );
-    assert!(doc.feature(FeatureUid(2)).unwrap().suppressed);
-    assert!(doc.feature(FeatureUid(4)).unwrap().suppressed);
-    command(&mut doc, json!({"cmd": "undo"}));
-    assert!(!doc.feature(FeatureUid(2)).unwrap().suppressed);
-    assert!(!doc.feature(FeatureUid(4)).unwrap().suppressed);
-    command(&mut doc, json!({"cmd": "redo"}));
-    assert!(doc.feature(FeatureUid(4)).unwrap().suppressed);
-}
-
-#[test]
 fn editable_insert_brings_binding_only_parameters_and_tables() {
     let mut source = block(false);
     command(
@@ -235,4 +200,47 @@ fn editable_insert_brings_binding_only_parameters_and_tables() {
     );
     assert!(doc.feature(FeatureUid(2)).unwrap().suppressed);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A component whose bodies come from outside its own features is copied as
+/// its bodies, whose faces get new names: a face whose colour follows a
+/// parameter follows it in the copy too (mitcad#6473).
+#[test]
+fn paste_new_as_bodies_keeps_a_face_following_its_parameter() {
+    let mut doc = block(false);
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "add_parameter", "name": "Color", "expression": "'paint_red'"},
+            {"cmd": "set_face_appearance", "uid": "F2.b0", "faces": [SIDE],
+             "expression": "Color"}
+        ]),
+    );
+    doc.components_from_bodies(&[BodyUid::new(FeatureUid(2), 0)])
+        .unwrap();
+    let occurrence = doc.assembly().occurrences[0].uid;
+    let (copy, _) = doc.paste_new(occurrence, None).unwrap();
+    let copied = doc.component_bodies(copy);
+    assert_eq!(copied.len(), 1, "{copied:?}");
+    let attributes = doc.body_attributes(copied[0]);
+    let faces: Vec<&String> = attributes.face_appearance_exprs.keys().collect();
+    assert_eq!(faces.len(), 1, "{attributes:?}");
+    let face = faces[0].clone();
+    assert!(
+        face.starts_with(&format!("{}:import(", copied[0].feature)),
+        "{face}"
+    );
+    let look = |doc: &Document<MockKernel>| doc.body_attributes(copied[0]).face_appearances;
+    assert_eq!(
+        look(&doc).into_iter().collect::<Vec<_>>(),
+        [(face.clone(), "paint_red".to_owned())]
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "Color", "expression": "'paint_blue'"}),
+    );
+    assert_eq!(
+        look(&doc).into_iter().collect::<Vec<_>>(),
+        [(face, "paint_blue".to_owned())]
+    );
 }

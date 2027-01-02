@@ -158,31 +158,6 @@ fn an_automatic_cut_leaves_alone_what_turns_against_it() {
 }
 
 #[test]
-fn a_cut_inside_a_turning_part_cuts_only_its_own_body() {
-    let mut rig = rig();
-    rig.joints();
-    // B's own cut, its tool through all four boxes: only B moves against
-    // the others, so it cuts its own body and leaves A, C and D alone.
-    rig.doc.activate_component(rig.components[1].0).unwrap();
-    let sketch = rig.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let region = rig
-        .doc
-        .add_rectangle(sketch, [2.0, 2.0], &num(4.0), &num(4.0))
-        .unwrap()
-        .region;
-    let b = rig.path(1);
-    let cut = json!({"type": "extrude", "profiles": [{"sketch": sketch, "region": region}],
-        "extent": {"type": "two_sides", "side1": {"type": "distance", "distance": 80},
-                   "side2": {"type": "distance", "distance": 80}},
-        "operation": "cut",
-        "cut_scope": {"context": {"component": rig.components[1].0, "occurrence": b},
-                      "targets": {"type": "automatic"}}});
-    let uid = rig.add(&cut);
-    assert_eq!(rig.doc.status(uid), Some(&FeatureStatus::Ok));
-    assert_eq!(rig.cut_bodies(), [false, true, false, false]);
-}
-
-#[test]
 fn an_explicit_scope_still_cuts_a_turning_part() {
     let mut rig = rig();
     rig.joints();
@@ -223,4 +198,28 @@ fn a_joint_added_later_takes_its_parts_out_of_an_earlier_cut() {
         .set_occurrence_grounded(rig.components[0].1, false)
         .unwrap();
     assert_eq!(rig.cut_bodies(), [false, false, true, false]);
+}
+
+/// One joint after the cut is enough, and so is its undo: the recompute
+/// does not go on after the cut with the result from before the joint
+/// (mitcad#7018). A feature that is no joint leaves the cut as it is.
+#[test]
+fn one_joint_after_a_cut_evaluates_it_again() {
+    let mut rig = rig();
+    let uid = rig.add(&rig.cut(json!({"type": "automatic"})));
+    assert_eq!(rig.cut_bodies(), [true; 4]);
+    let (a, b) = (rig.path(0), rig.path(1));
+    let joint = command(
+        &mut rig.doc,
+        json!({"cmd": "add_as_built_joint", "kind": "revolute", "a": b, "b": a}),
+    );
+    assert_eq!(joint["error"], Value::Null, "{joint}");
+    assert_eq!(rig.cut_bodies(), [true, false, true, true]);
+    rig.doc.undo().unwrap();
+    assert_eq!(rig.cut_bodies(), [true; 4]);
+    rig.doc.redo().unwrap();
+    assert_eq!(rig.cut_bodies(), [true, false, true, true]);
+    box_body(&mut rig.doc);
+    assert!(!rig.doc.stats().evaluated.contains(&uid));
+    assert_eq!(rig.cut_bodies(), [true, false, true, true]);
 }

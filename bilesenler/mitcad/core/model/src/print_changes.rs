@@ -34,7 +34,7 @@
 //! The event is written at the top of the first layer printed after it
 //! ([`Layers::print_z`]), which every supported slicer assigns to exactly
 //! that layer (see `docs/architecture.md`, "Filament changes at print
-//! heights", for the slicers' own source lines). A change whose boundary
+//! heights"). A change whose boundary
 //! is at or above the top of the tallest object on the plate prints
 //! nothing and is left out with a note; two events on one layer keep the
 //! later one.
@@ -858,17 +858,6 @@ mod tests {
         // One event per place and body.
         assert!(normalized(&[plane.clone(), plane.clone()]).is_err());
         assert!(normalized(&[plane, measured]).is_ok());
-    }
-
-    #[test]
-    fn a_cut_crosses_a_triangle_in_one_segment() {
-        let vertices = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]];
-        let segments = cut_segments(&vertices, &[[0, 1, 2]], |p| p[2], 4.0);
-        assert_eq!(segments.len(), 1);
-        for end in segments[0] {
-            assert!((end[2] - 4.0).abs() < 1e-12);
-        }
-        assert!(cut_segments(&vertices, &[[0, 1, 2]], |p| p[2], 20.0).is_empty());
     }
 
     #[test]

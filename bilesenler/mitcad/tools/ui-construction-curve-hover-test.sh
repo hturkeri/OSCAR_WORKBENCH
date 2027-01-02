@@ -5,6 +5,7 @@
 # check-all sources: core/model/src/features/helix_curve.rs core/model/src/features/intersection_curve.rs
 # check-all sources: tools/ui-scripts/construction-curve-hover.mitcad-ui
 # check-all sources: tools/ui-scripts/construction-curve-hover.json
+# check-all sources: app/framework/MenuKeepOpen.cpp
 # Construction curves in the view with no command (mitcad#3075, GitHub
 # mitcad/Mitcad#1081) through the real UI, the input script
 # tools/ui-scripts/construction-curve-hover.mitcad-ui on a design that
@@ -26,9 +27,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-construction-curve-hover.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-construction-curve-hover.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/construction-curve-hover.mitcad-ui
 "$cli" run "$here/ui-scripts/construction-curve-hover.json" --save "$work/curves.mitcad" || exit 1
 ui_start_display

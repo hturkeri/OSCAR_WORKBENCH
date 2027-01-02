@@ -7,7 +7,9 @@
 
 use super::extrude::ProfileRef;
 use super::mapping::map_params;
-use super::{CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References};
+use super::{
+    ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+};
 use crate::ids::BodyUid;
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
@@ -95,7 +97,7 @@ impl FeatureInfo for SheetPerforateDef {
         let mut r = References::default();
         r.body(self.body);
         r.features.extend(self.stationary.map(|s| s.feature));
-        r.features.extend(self.profiles().iter().map(|p| p.sketch));
+        super::extrude::profile_references(self.profiles(), &mut r);
         r
     }
     fn check(&self, c: &CheckContext<'_>) -> Result<(), String> {
@@ -132,6 +134,14 @@ impl FeatureInfo for SheetPerforateDef {
         self.outline
             .as_ref()
             .map_or(&[], |outline| outline.profiles.as_slice())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

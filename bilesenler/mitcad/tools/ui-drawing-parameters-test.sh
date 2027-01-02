@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/drawings app/view/AnnotationDialogs.cpp core/model/src/drawing core/model/src/document.rs
+# check-all sources: app/drawings app/view/AnnotationDialogs.cpp core/model/src/drawing core/model-leaves/src/drawing core/model/src/document.rs
 # check-all sources: core/model-api/src/drawings.rs core/model-api/src/drawing_annotations.rs
 # check-all sources: core/model-api/src/drawing_templates.rs tools/cli
 # Parameters in a drawing's texts (mitcad#2483) through the real UI, in the
@@ -16,8 +16,10 @@
 #     same: MADE BY ACME.
 #   - Edit Parameters: Length 150 mm: the text shows L=150 mm BY ACME.
 #   - The text's Edit Text… (the Note dialog): Insert Parameter in its menu
-#     (the Menu key), and a reference to a parameter the design lacks named
-#     under the text; cancelled.
+#     (the Menu key), Insert Property (O) lists the component's values and
+#     the title block's names (mitcad#5145) and puts in {Mass} (mitcad#5049), and
+#     a reference to a parameter the design lacks named under the text;
+#     cancelled.
 #   - Edit Title Block: a field MAKER whose Text gets {param:Maker} from a
 #     right-click's Insert Parameter, then {param:Finish} typed: the missing
 #     parameter named under the field; Done: the title block shows
@@ -48,19 +50,7 @@ EOF
 "$CLI" run "$WORK/block.json" --save "$FILE" > "$WORK/cli.log" 2>&1 ||
   { cat "$WORK/cli.log"; ui_fail "mitcad-cli"; }
 
-# The sheet's placement, logged as "Drawing sheet view x0,y0 x1,y1 x2,y2":
-# where the sheet points (0, 0), (100, 0) and (0, 100) mm are in the
-# window. sheet_at x y: the screen position of a sheet point (mm).
-sheet_at() {
-  local view
-  view=$(grep -o "Drawing sheet view [-0-9,]* [-0-9,]* [-0-9,]*" "$UI_LOG" | tail -1)
-  [ -n "$view" ] || ui_fail "the app did not log the drawing's sheet"
-  awk -v view="$view" -v x="$1" -v y="$2" -v wx="$X" -v wy="$Y" -v s="$UI_SCALE" 'BEGIN {
-    split(view, part, " "); split(part[4], o, ","); split(part[5], a, ","); split(part[6], b, ",")
-    px = o[1] + (a[1] - o[1]) * x / 100 + (b[1] - o[1]) * y / 100
-    py = o[2] + (a[2] - o[2]) * x / 100 + (b[2] - o[2]) * y / 100
-    printf "%d %d\n", wx + px * s + 0.5, wy + py * s + 0.5 }'
-}
+sheet_at() { ui_sheet_at "$@"; }
 sheet_click() { ui_sync; xdotool mousemove $(sheet_at "$1" "$2") click "${3:-1}"; ui_sync; }
 
 # settled "logged place": waits until the place logged last for it stays
@@ -120,8 +110,14 @@ no_refusal() {
   return 0
 }
 
+# A window high enough for the panel with a selected field's rows under the
+# revision table's Place (mitcad#6259): the application opens 1280 x 800 on
+# any screen, so the window is made higher too.
+UI_SCREEN_HEIGHT=1100
 ui_start_display
 ui_start_app --open "$FILE" --no-native-dialogs
+ui_step "a high window"                    xdotool windowsize "$UI_WINDOW" $((1280 * UI_SCALE)) $((1060 * UI_SCALE))
+eval "$(xdotool getwindowgeometry --shell "$UI_WINDOW")"
 ui_expect_log "block.mitcad" "the design opened"
 
 echo "--- Create Drawing with a front view"
@@ -202,7 +198,7 @@ echo "--- Edit Parameters: the text follows"
 ui_mark
 ui_step "Edit Parameters (search)"         ui_command "Edit Parameters"
 ui_expect_new "Parameters Length expression at" "the parameters' table"
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_double_click_logged "Parameters Length expression"
 ui_sync
 ui_key ctrl+a
@@ -225,6 +221,20 @@ ui_step "Insert Parameter (I)"             ui_key i
 ui_expect_new "Insert Parameter dialog opened: " "the parameters listed"
 ui_step "filter Mak, Enter"                choose_parameter Mak
 ui_expect_new "Parameter inserted in noteText: {param:Maker}" "the reference in the note's text"
+ui_focus_dialog '^Note$'
+# Insert Property (mitcad#5049): the component's values, Mass the first.
+ui_mark
+ui_step "the text's menu again (Menu key)" ui_key Menu
+ui_expect_new "Insert Parameter menu: noteText" "its menu with Insert Property"
+ui_step "Insert Property (O)"              ui_key o
+# The component's 9 values (File name after Kind, mitcad#6006), then the
+# title block's 21 names (mitcad#5145; the ISO template declares no own
+# properties).
+ui_expect_new "Insert Property dialog opened: 30 names" "the values a note shows listed"
+ui_focus_dialog '^Insert Property$'
+ui_step "Mass, the first (Enter)"          ui_key Return
+ui_expect_new "Insert Property dialog: Mass" "Mass chosen"
+ui_expect_new "Property inserted in noteText: {Mass}" "the property in the note's text"
 ui_focus_dialog '^Note$'
 ui_step "a parameter it lacks"             xdotool type --delay 40 -- " {param:Finish}"
 ui_expect_new "Missing parameters under noteMissingParameters: Finish" "the missing parameter named"
@@ -264,8 +274,10 @@ ui_expect_new "Missing parameters under titleBlockFieldMissing: Finish" "the mis
 ui_expect_new "label MAKER, text {param:Maker} {param:Finish}," "the field's text with both"
 # The warning under the field makes the panel higher than its room: Done
 # may have gone out of sight below. The panel scrolled down (the wheel over
-# the warning, which takes no wheel itself) until Done is logged in sight.
-ui_step "scroll the panel to Done"         scroll_to "Drawing panel titleBlockDone" "Drawing panel titleBlockFieldMissing"
+# the field's text, a line edit, which takes no wheel itself) until Done is
+# logged in sight. Not over the warning: laid out at its full height from
+# the first fill (mitcad#4968), its middle may be below the panel's room.
+ui_step "scroll the panel to Done"         scroll_to "Drawing panel titleBlockDone" "Drawing panel titleBlockFieldText"
 ui_mark
 settled "Drawing panel titleBlockDone"
 ui_step "Done"                             ui_click_logged "Drawing panel titleBlockDone"

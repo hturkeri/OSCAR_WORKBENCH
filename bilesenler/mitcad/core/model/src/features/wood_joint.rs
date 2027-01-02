@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Wood Joint (mitcad#2604; commands.md "Wood Joint"; the Build tab's
+//! Wood Joint (mitcad#2604; reference/build.md "Wood Joint"; the Build tab's
 //! Joint command): a woodworking joint between two parts, built on
 //! Mortise and Tenon's model ([`super::mortise_tenon`]); not an assembly
 //! joint ([`super::joint`]):
@@ -71,8 +71,8 @@ use super::mortise_tenon::{
     EndFace, SLACK, THROUGH_PAST, curve, extrude, one_shape, rectangle, through_length,
 };
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, OccurrencePath,
-    References, is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    OccurrencePath, RecomputeRole, References, is_false,
 };
 use crate::ids::BodyUid;
 use crate::kernel::{BooleanOp, Curve3, Kernel};
@@ -960,6 +960,24 @@ impl FeatureInfo for WoodJointDef {
     fn creates_bodies(&self) -> bool {
         // Loose pieces, and pieces of a part that the joint splits.
         true
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body, self.other]).making_own_bodies()
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
+
+    fn role(&self) -> RecomputeRole {
+        // Between parts placed in other components it changes their bodies
+        // (mitcad#2825).
+        if self.reaches_other_components() {
+            RecomputeRole::Barrier
+        } else {
+            RecomputeRole::Ahead
+        }
     }
 }
 

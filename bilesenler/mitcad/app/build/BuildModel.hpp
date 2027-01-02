@@ -2,7 +2,7 @@
 #pragma once
 
 // What the BUILD commands (mitcad#375) read of the model, through its
-// queries only (commands.md, "BUILD: profile assemblies"): occurrence
+// queries only (reference/build.md, "BUILD: profile assemblies"): occurrence
 // paths and placements, the BUILD parts and junctions, picks as `at`
 // fields, and the frames and lengths of `build_preview`'s answers.
 
@@ -22,6 +22,7 @@
 #include <gp_Trsf.hxx>
 
 #include "../framework/Command.hpp"
+#include "OccurrenceComponents.hpp"
 
 namespace mitcad::build {
 
@@ -89,6 +90,12 @@ std::optional<QJsonObject> atOf(const QString& key, const CommandState& state, c
 // first part on a chosen plane): the `datum` query's, moved by the item's
 // occurrence; none for another item or when the model cannot say.
 std::optional<gp_Ax3> planeOf(const SelectionItem& item, const CommandContext& context);
+// The face, frame or plane a length to a face (mitcad#1630) or a trimmed
+// end (mitcad#8196) goes to, as `length.face` and `build_trim` take it: {occurrence (from the BUILD host), geometry}.
+// An origin or construction plane above the host (the root's planes while
+// a new design's Component1 is the host) is the fixed plane it is there.
+// None, with the reason, when it cannot be given.
+std::optional<QJsonObject> faceTargetOf(const SelectionItem& item, const CommandContext& context, QString& problem);
 // The item a reference of the model's answers stands for in the view
 // (`{"occurrence", "geometry"}`, the occurrence from the BUILD
 // host): faces, edges and bodies.
@@ -130,10 +137,27 @@ struct BuildPart {
 };
 
 QVector<BuildPart> buildParts(const CommandContext& context);
+// The parts of a build_parts answer's `parts`.
+QVector<BuildPart> buildPartsOf(const QJsonArray& entries);
 // Whether the design has BUILD parts (false when the model cannot say).
 bool hasBuildParts(const CommandContext& context);
+// The BUILD parts of several items in one pass over an unchanged design, as a
+// context menu asks (mitcad#8052): the parts are read once, and the
+// occurrences once, only when the design has BUILD parts.
+class PartFinder {
+public:
+  explicit PartFinder(const CommandContext& context) : m_context(context), m_occurrences(context) {}
+  // As build::partOf.
+  std::optional<BuildPart> partOf(const SelectionItem& item);
+
+private:
+  const CommandContext& m_context;
+  OccurrenceComponents m_occurrences;
+  std::optional<QVector<BuildPart>> m_parts;
+  QSet<QString> m_components; // the parts'
+};
 // The BUILD part an item of the view belongs to: the component its
-// occurrence places.
+// occurrence places (for several items: PartFinder).
 std::optional<BuildPart> partOf(const SelectionItem& item, const CommandContext& context);
 // The BUILD parts of items, each once.
 QVector<BuildPart> partsOf(const Selection& items, const CommandContext& context);
@@ -141,7 +165,8 @@ QVector<BuildPart> partsOf(const Selection& items, const CommandContext& context
 QJsonArray junctions(const CommandContext& context);
 // Where a junction is in the design: its part A's frame there.
 std::optional<gp_Pnt> junctionPoint(const QJsonObject& junction);
-// "L junction of Part1 and Part2", with ", connected" when it has connectors.
+// "L junction of Part1 and Part2", with ", connected" when it has connectors
+// (many junctions: readDesign, build/DesignRead.hpp).
 QString junctionText(const QJsonObject& junction, const CommandContext& context);
 
 // --- Answers of build_preview
@@ -164,5 +189,15 @@ TopoDS_Shape boxAlong(const Frame& frame, double width, double height, double le
 // mitcad#1940); empty when OCCT cannot make it.
 TopoDS_Shape arrowAlong(const gp_Pnt& from, const gp_Dir& direction, double length);
 QJsonArray pointJson(const gp_Pnt& point);
+
+// --- End A and End B in the view (mitcad#6293)
+
+// An end (`a`, `b`) by the name the From and End choices give it, in the
+// interface language.
+QString endLabel(const QString& end);
+// The marks of the ends a From choice names, for a panel's previewMarkers
+// ([{label, point}]): of an answer's `from_ends` ({a, b} in the design), an
+// end it does not have left out.
+QJsonArray fromEndMarkers(const QJsonValue& fromEnds);
 
 } // namespace mitcad::build

@@ -11,23 +11,38 @@
 //! Lengths are millimetres and feeds millimetres per minute throughout;
 //! a post-processor writes inches when asked.
 
+pub mod clamp;
+pub mod containment;
 pub mod geom;
 pub mod machine;
 pub mod ops;
+pub mod pattern;
+#[cfg(test)]
+mod pattern_tests;
+#[cfg(test)]
+mod pattern_turn_tests;
 pub mod post;
 pub mod program;
+// Sort by tool (PT3).
+pub mod sort;
+#[cfg(test)]
+mod sort_tests;
+// The machine's table (FX1).
+pub mod table;
 pub mod tool;
 pub mod toolpath;
 // The spindle assembly and its collisions along a program (mitcad#1013,
 // phase 2).
 pub mod collision;
 pub mod spindle;
+// A Cancel while toolpaths are planned.
+pub mod stop;
 
 pub use geom::{Contour, Region, Vertex};
 pub use machine::{FindingKind, Machine, PlacedFinding, Placement, ToolChanger, check};
 pub use post::{PostProcessor, PostSettings, Units, dialect, dialects, post};
 pub use program::{Coolant, Program, ProgramOp, SpindleDirection};
-pub use tool::{Cutting, Tool, ToolLibrary, ToolShape};
+pub use tool::{Cutting, EntryFeeds, Tool, ToolLibrary, ToolShape};
 pub use toolpath::{CycleKind, DrillCycle, Move, Toolpath};
 // The spindle assembly and its collisions (mitcad#1013, phase 2).
 pub use collision::{
@@ -45,9 +60,14 @@ pub use stock::{
 // The G-code reader and the check of the tool changes' moves (mitcad#1013,
 // phase 3).
 pub mod gcode;
-pub use collision::{ChangeMove, check_tool_changes, check_with_tool_changes};
-pub use gcode::{GMove, GcodeError, GcodeReader};
+pub use collision::{
+    ChangeMove, UncheckedMove, UnknownPosition, check_tool_changes,
+    check_tool_changes_per_operation, check_with_tool_changes,
+};
+pub use gcode::{GMove, GcodeError, GcodeReader, ToolWord};
 pub use post::ChangeLines;
+// The way back to the work zero of a post that ends there (mitcad#8002).
+pub use post::work_zero_return;
 // Turning on a 2-axis lathe (mitcad#1869).
 pub mod turning;
 pub use turning::{Lathe, TurnPath, TurningProgram, TurningTool, turning_dialect, turning_post};
@@ -67,16 +87,38 @@ pub mod timeline;
 // Edge cuts in the model (mitcad#2604).
 pub mod router;
 pub use router::{BitSegment, RouterBit, RouterProfile};
+// The area faces cover seen down the tool axis: a 3-axis operation's
+// Boundary of curved or sloped faces (mitcad#5415).
+pub mod covered;
+#[cfg(test)]
+mod covered_tests;
 
 /// Why an operation or a post run could not be made: `message` says it
 /// in words for the person using the app; `at`, when the refusal is about
 /// a place (a lead or an extension that runs into the part, mitcad#3079),
 /// that place in work coordinates, for the caller to show (the message
-/// never gives coordinates).
+/// never gives coordinates); `detail` the same sentence for agents and the
+/// log, where theirs is worded otherwise (a height without its unit,
+/// mitcad#6648).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CamError {
     pub message: String,
     pub at: Option<[f64; 3]>,
+    pub detail: Option<String>,
+    /// There is only nothing to cut where the operation was asked to: of
+    /// several areas the others can still be cut.
+    pub nothing: bool,
+}
+
+/// What an operation that was made tells about a place in it (mitcad#6644):
+/// `message` for the person, without coordinates; `at` the place in work
+/// coordinates, for the caller to show; `detail` the same sentence with the
+/// coordinates, for agents and the log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedNote {
+    pub message: String,
+    pub detail: String,
+    pub at: [f64; 3],
 }
 
 // (A place's coordinates are finite numbers: an error equals itself.)
@@ -87,12 +129,28 @@ impl CamError {
         CamError {
             message: message.into(),
             at: None,
+            detail: None,
+            nothing: false,
+        }
+    }
+
+    /// The refusal of an area with nothing to cut in it.
+    pub fn nothing(message: impl Into<String>) -> Self {
+        CamError {
+            nothing: true,
+            ..CamError::new(message)
         }
     }
 
     /// The refusal about the place `at` (work coordinates).
     pub fn placed_at(mut self, at: [f64; 3]) -> Self {
         self.at = Some(at);
+        self
+    }
+
+    /// The refusal with `detail` for agents and the log (mitcad#6648).
+    pub fn detailed(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 }
@@ -120,10 +178,12 @@ mod tests {
             spindle_rpm: 18000.0,
             feed: 1200.0,
             plunge_feed: 300.0,
+            ramp_feed: None,
         };
         let heights = Heights {
             clearance: 10.0,
             retract: 2.0,
+            feed: None,
         };
         let pocket = PocketOp {
             region: Region::new(
@@ -163,6 +223,7 @@ mod tests {
             extension: 0.0,
             finishing: None,
             finish_feed: None,
+            slot_feed: None,
             repeat_finishing: false,
             finishing_overlap: 0.0,
             sides: Vec::new(),
@@ -178,12 +239,14 @@ mod tests {
             ("Contour 1", ops::contour(&outline, &tool).unwrap()),
         ] {
             program.operations.push(ProgramOp {
+                copy: None,
                 name: name.into(),
                 tool: tool.clone(),
                 spindle_rpm: 18000.0,
                 spindle: SpindleDirection::Cw,
                 coolant: Coolant::Off,
                 toolpath: path,
+                notes: String::new(),
             });
         }
         let machine = Machine {
@@ -213,7 +276,13 @@ mod tests {
             }],
             tool_changer: ToolChanger::Manual,
             park: None,
+            table: None,
             lathe: None,
+            tool_change_z: None,
+            acceleration: None,
+            corner_tolerance: None,
+            max_feed_z: None,
+            acceleration_z: None,
         };
         // The stock's corner at (100, 100), its top 100 mm down: the clamp
         // is 20 mm off the stock's left side and 20 mm above its top,

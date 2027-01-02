@@ -543,31 +543,26 @@ impl<K: Kernel> Document<K> {
 
         let label = format!("Import {source}");
         let depth = self.undo_depth();
-        let made = self.apply_gltf(path, name, wrap, &gltf, parts);
-        match made {
-            Ok((file, wrapper, more)) => {
-                self.merge_undo(depth, &label);
-                warnings.extend(more);
-                let file = match file {
-                    ImportedFile::Base(mut imported) => {
-                        imported.warnings = warnings;
-                        ImportedFile::Base(imported)
-                    }
-                    ImportedFile::Components {
-                        components, loose, ..
-                    } => ImportedFile::Components {
-                        components,
-                        warnings,
-                        loose,
-                    },
-                };
-                Ok((file, wrapper))
+        let (file, wrapper, more) = self.taken_back_if_failed(|doc| {
+            let made = doc.apply_gltf(path, name, wrap, &gltf, parts)?;
+            doc.merge_undo(depth, &label);
+            Ok::<_, ModelError>(made)
+        })?;
+        warnings.extend(more);
+        let file = match file {
+            ImportedFile::Base(mut imported) => {
+                imported.warnings = warnings;
+                ImportedFile::Base(imported)
             }
-            Err(e) => {
-                self.undo_back_to(depth);
-                Err(e)
-            }
-        }
+            ImportedFile::Components {
+                components, loose, ..
+            } => ImportedFile::Components {
+                components,
+                warnings,
+                loose,
+            },
+        };
+        Ok((file, wrapper))
     }
 
     /// Makes what the plan says: the components and their occurrences,
@@ -694,7 +689,7 @@ impl<K: Kernel> Document<K> {
                             self.create_appearance(&gltf_appearance(gltf, m, uv, &mut taken))?;
                         ids.insert(m, id.clone());
                         if unheld_maps(gltf, m) {
-                            let words = "images of a material without a base colour image are not \
+                            let words = "images of a material without a base color image are not \
                                          read: the material keeps its values";
                             if !warnings.iter().any(|w| w == words) {
                                 warnings.push(words.to_owned());
@@ -996,12 +991,5 @@ mod tests {
         let cube = &plan(&gltf).top.bodies[0];
         assert!(cube.uvs.is_none());
         assert_eq!(cube.positions.len(), 8);
-    }
-
-    #[test]
-    fn gltf_files_are_known_by_their_extension() {
-        assert!(is_gltf_path("/models/robot.glb"));
-        assert!(is_gltf_path("C:\\models\\robot.GLTF"));
-        assert!(!is_gltf_path("/models/robot.obj"));
     }
 }

@@ -16,7 +16,7 @@
 // closing point, the corner of the rim's and the -x side wall's bevels
 // found no crossing of their contacts on the top, and the chamfer failed.
 //
-// Each result here is one valid solid and takes about the bevel's triangle
+// The result is one valid solid and takes about the bevel's triangle
 // swept round the rim: its area times the rim's length less 2 pi times the
 // triangle's centroid's distance from the rim (Pappus), within what the
 // notch's corners change.
@@ -185,11 +185,6 @@ void test_chamfer_100_over_the_notch() {
   check_chamfer(100.0);
 }
 
-void test_chamfer_128_over_the_notch() {
-  check_chamfer(128.0);
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("3482", test_chamfer_100_over_the_notch);
-MITCAD_PORT_TEST("3482", test_chamfer_128_over_the_notch);

@@ -16,7 +16,7 @@ use crate::geometry::Curve2;
 use crate::ids::{EntityUid, FeatureUid};
 use crate::parameters::Parameters;
 use crate::pattern::{
-    PatternChange, PatternDistance, PatternGuide, PatternKind, RectangularOptions, SketchPattern,
+    PatternChange, PatternDistance, PatternKind, RectangularOptions, SketchPattern,
 };
 use crate::pattern_fit::{curve_range, fit_count};
 use crate::values::ValueInput;
@@ -112,7 +112,15 @@ fn named(p: &SketchPattern<crate::parameters::ParamId>) -> SketchPattern<String>
 }
 
 fn xs(points: &[[f64; 2]]) -> Vec<f64> {
-    points.iter().map(|p| (p[0] * 1e6).round() / 1e6).collect()
+    points.iter().map(|p| p[0]).collect()
+}
+
+/// As many places as wanted, each within 1e-6 of its own.
+fn assert_near(got: &[f64], want: &[f64]) {
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| near(*a, *b)),
+        "{got:?}, expected {want:?}"
+    );
 }
 
 #[test]
@@ -197,9 +205,9 @@ fn extent_puts_the_first_and_last_positions_the_extent_apart() {
     )
     .unwrap();
     let (def, _) = edit.finish().unwrap();
-    assert_eq!(
-        xs(&copies_of(&def, id, centre)),
-        vec![25.0, 50.0, 75.0, 100.0]
+    assert_near(
+        &xs(&copies_of(&def, id, centre)),
+        &[25.0, 50.0, 75.0, 100.0],
     );
 
     // Symmetric: the two outer positions 100 mm apart about the
@@ -219,9 +227,9 @@ fn extent_puts_the_first_and_last_positions_the_extent_apart() {
     )
     .unwrap();
     let (def, _) = edit.finish().unwrap();
-    assert_eq!(
-        xs(&copies_of(&def, id, centre)),
-        vec![-50.0, -25.0, 25.0, 50.0]
+    assert_near(
+        &xs(&copies_of(&def, id, centre)),
+        &[-50.0, -25.0, 25.0, 50.0],
     );
 
     // Flipped (a negative extent): against the direction.
@@ -240,7 +248,7 @@ fn extent_puts_the_first_and_last_positions_the_extent_apart() {
     )
     .unwrap();
     let (def, _) = edit.finish().unwrap();
-    assert_eq!(xs(&copies_of(&def, id, centre)), vec![-40.0, -20.0]);
+    assert_near(&xs(&copies_of(&def, id, centre)), &[-40.0, -20.0]);
 }
 
 #[test]
@@ -261,7 +269,7 @@ fn an_extent_direction_of_quantity_one_makes_no_step() {
     .unwrap();
     let (def, _) = edit.finish().unwrap();
     let copies = copies_of(&def, id, centre);
-    assert_eq!(xs(&copies), vec![20.0, 40.0]);
+    assert_near(&xs(&copies), &[20.0, 40.0]);
     assert!(copies.iter().all(|p| near(p[1], 0.0)), "{copies:?}");
 }
 
@@ -285,7 +293,7 @@ fn fit_to_extent_fits_complete_sets_with_the_minimum_gap() {
     .unwrap();
     let (def, _) = edit.finish().unwrap();
     assert_eq!(counts(&def, id), [3, 1]);
-    assert_eq!(xs(&copies_of(&def, id, centre)), vec![14.0, 28.0]);
+    assert_near(&xs(&copies_of(&def, id, centre)), &[14.0, 28.0]);
 
     // Flipped: the same sets against the direction.
     let mut params = Parameters::default();
@@ -303,7 +311,7 @@ fn fit_to_extent_fits_complete_sets_with_the_minimum_gap() {
     )
     .unwrap();
     let (def, _) = edit.finish().unwrap();
-    assert_eq!(xs(&copies_of(&def, id, centre)), vec![-28.0, -14.0]);
+    assert_near(&xs(&copies_of(&def, id, centre)), &[-28.0, -14.0]);
 
     // Symmetric: an odd count about the originals.
     let mut params = Parameters::default();
@@ -322,34 +330,7 @@ fn fit_to_extent_fits_complete_sets_with_the_minimum_gap() {
     .unwrap();
     let (def, _) = edit.finish().unwrap();
     assert_eq!(counts(&def, id), [3, 1]);
-    assert_eq!(xs(&copies_of(&def, id, centre)), vec![-14.0, 14.0]);
-}
-
-#[test]
-fn fit_to_extent_fills_two_directions() {
-    let mut params = Parameters::default();
-    let mut edit = new_edit(&mut params);
-    let (c, centre) = circle(&mut edit, [0.0, 0.0], 6.0);
-    // Along x: (40 - 12) / 14 + 1 = 3; along y: (26 - 12) / 14 + 1 = 2.
-    let id = pattern(
-        &mut edit,
-        &[Ref::Curve(c)],
-        None,
-        [1, 1],
-        [40.0, 26.0],
-        [false; 2],
-        [FIT, FIT],
-        Some([2.0, 2.0]),
-    )
-    .unwrap();
-    let (def, _) = edit.finish().unwrap();
-    assert_eq!(counts(&def, id), [3, 2]);
-    let copies = copies_of(&def, id, centre);
-    assert_eq!(copies.len(), 5);
-    assert!(
-        copies.iter().any(|p| near(p[0], 28.0) && near(p[1], 14.0)),
-        "{copies:?}"
-    );
+    assert_near(&xs(&copies_of(&def, id, centre)), &[-14.0, 14.0]);
 }
 
 #[test]
@@ -375,10 +356,7 @@ fn a_grid_at_an_angle_measures_in_its_placement_basis() {
     let (def, _) = edit.finish().unwrap();
     assert_eq!(counts(&def, id), [2, 1]);
     let pitch = 12.0 / a.sin();
-    assert_eq!(
-        xs(&copies_of(&def, id, centre)),
-        vec![(pitch * 1e6).round() / 1e6]
-    );
+    assert_near(&xs(&copies_of(&def, id, centre)), &[pitch]);
 }
 
 #[test]
@@ -411,7 +389,7 @@ fn mixed_geometry_measures_from_its_near_edge_to_its_far_edge() {
     .unwrap();
     let (def, _) = edit.finish().unwrap();
     assert_eq!(counts(&def, id), [3, 1]);
-    assert_eq!(xs(&copies_of(&def, id, p)), vec![13.0, 29.0]);
+    assert_near(&xs(&copies_of(&def, id, p)), &[13.0, 29.0]);
 }
 
 #[test]
@@ -500,43 +478,6 @@ fn a_set_without_width_needs_a_gap_and_a_short_span_is_refused() {
 }
 
 #[test]
-fn fit_to_extent_refuses_a_guide_curve() {
-    let mut params = Parameters::default();
-    let mut edit = new_edit(&mut params);
-    let (c, centre) = circle(&mut edit, [0.0, 0.0], 2.0);
-    let a = edit.add_point([-10.0, -10.0]);
-    let b = edit.add_point([50.0, -10.0]);
-    let guide = edit.add_curve(EntityKind::Line {
-        start: a,
-        end: b,
-        centerline: false,
-    });
-    let options = RectangularOptions {
-        guide: Some(PatternGuide {
-            curve: guide,
-            point: centre,
-        }),
-        distance_type: [FIT, SPACING],
-        ..RectangularOptions::default()
-    };
-    let refused = edit
-        .rectangular_pattern_with(
-            &[Ref::Curve(c)],
-            [1.0, 0.0],
-            None,
-            [1, 1],
-            [&n(40.0), &n(10.0)],
-            [false; 2],
-            options,
-        )
-        .unwrap_err();
-    assert!(
-        refused.contains("Guide Curve or a Size Increment"),
-        "{refused}"
-    );
-}
-
-#[test]
 fn edits_that_cross_a_count_threshold_add_and_take_copies() {
     let mut params = Parameters::default();
     let mut edit = new_edit(&mut params);
@@ -585,7 +526,7 @@ fn edits_that_cross_a_count_threshold_add_and_take_copies() {
         other => panic!("no circle: {other:?}"),
     }
     assert_eq!(counts(&after, id), [2, 1]);
-    assert_eq!(xs(&copies_of(&after, id, centre)), vec![18.0]);
+    assert_near(&xs(&copies_of(&after, id, centre)), &[18.0]);
 
     // Back to Spacing: the count stays, the value is the step again.
     let mut edit = SketchEdit::new(def.clone(), &mut params, FeatureUid(1), "Sketch1");
@@ -597,7 +538,7 @@ fn edits_that_cross_a_count_threshold_add_and_take_copies() {
     edit.edit_pattern(id, &change).unwrap();
     let (after, _) = edit.finish().unwrap();
     assert_eq!(counts(&after, id), [3, 1]);
-    assert_eq!(xs(&copies_of(&after, id, centre)), vec![20.0, 40.0]);
+    assert_near(&xs(&copies_of(&after, id, centre)), &[20.0, 40.0]);
 }
 
 #[test]

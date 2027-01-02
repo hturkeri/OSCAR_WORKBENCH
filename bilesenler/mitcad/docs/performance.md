@@ -124,7 +124,10 @@ Stack samples of every thread (gdb, every one or two seconds) and flat
 `MITCAD_BOOLEAN_TRACE=1` prints a line per boolean on standard error: the
 operands' face counts and the time of each phase of `run_operation`
 (`geometry/src/boolean.cpp`: copy, far features, OCCT's boolean, face
-merge, naming, checker, holes put back) and of the whole call. Since
+merge, naming, checker, holes put back) and of the whole call. Where
+OCCT's boolean took a second or more, the line also gives its own steps by
+their time, and `MITCAD_BOOLEAN_TRACE=steps` prints each phase and step at
+once (mitcad#6179). Since
 mitcad#855 each line also says what the checker saw after the face
 merge: `checked=<n>-faces` (and `+<m>-solids`, solids of several shells
 checked as solids) where only the changed faces were checked, or
@@ -180,6 +183,16 @@ and run again alone (results compared as BRep text):
 - **Glue options**: they assume the operands only share coinciding faces
   and never cross; the cuts and joins here cross, so a glue option would
   not be exact. Not used.
+- **Several bodies cut at once** (mitcad#8151): a cut or an intersection of
+  several targets (`boolean_as_given`) works on the targets whose boxes meet
+  the tool's beside each other, on OCCT's threads, each as an operation of
+  its own with its own trace line (`whole-cut targets=1`); before, a cut
+  through a pattern's 63 rings made 63 booleans one after another. Pieces,
+  names, order and the first error are those of the targets taken in turn.
+  A cut with a scope (an extrusion's Affected components, `CutScope::apply`)
+  hands the bodies of a component it reaches over in one call too
+  (`Kernel::cut_at_once`); it cuts them one by one only where that call
+  fails, to tell which body does.
 - **Local booleans** (only the faces near the tool, as for modelled
   threads, `local_boolean.hpp`): its shell is the far faces in the
   body's order followed by the kept pieces, not the order OCCT's boolean
@@ -193,9 +206,32 @@ and run again alone (results compared as BRep text):
   faces with 2 477 edges against 2 475, 6 at the same index). With no
   boolean on a large body on this design there is nothing for it to win
   either: kept global.
-- The reruns without the face merge (after the merge broke a result)
-  cost 0.6 s; reusing the first run's unmerged result is not safe (the
-  merge writes into the sub-shapes it shares).
+- Where the merge broke a result, the operation was made a second time
+  without it (0.6 s on the reference design in all), since the merge writes
+  into the edges its result shares with the first one. Since W-367 the merge
+  is undone instead: `KeepingOperation::simplify_result` first records each
+  edge's curves, their ranges and tolerance and each vertex's tolerance
+  (`detail::UnmergedCurves`, what the unions do since mitcad#7449) and the
+  operation's history, and `undo_simplify` puts them back; the steps after
+  the merge then run on the result as the operation made it, and the trace
+  says `the merge broke the result: taken as the operation made it`. Only
+  where the checker refuses that result too is the operation made once more
+  (`made again without the merge`). Before the merge is undone the trace
+  names the merged faces the checker refuses, the faces each was made of and
+  whether their surfaces close (`boolean-trace: broken merge: …`).
+  The flat wrapped tube cut by its copy was made twice for this in K56.2,
+  21.8 s of the cut's 43.5: arcs of an opening over a seam at which the
+  side's ends lie 0.00001 mm apart, made one edge. Such edges now stay in
+  pieces (`vertices kept beside open seams=<n>`), but the merge still breaks
+  that cut in one face, in both orders (K67's trace): beside two slivers at a
+  tube's end an opening 0.0018 mm wide touches the border at one point, and
+  the merged face has it as a wire of its own there. The merge is undone, and
+  the cut takes 23.6 s with one boolean of 21.8 s (12 bodies, 966.7285 mm3).
+- A join's check (`whole_join`, its line `join-check`) took 0.6 to 1.5 s for
+  joins of 1.1 to 2.8 s where a loop is swept onto a coil of 46.5 turns
+  (W-707, K98.2): few faces, but long free-form ones. Where the check refuses
+  the join, three more unions follow, 6 to 12 s in all. A body of many faces
+  was not measured.
 
 ## Healing while reading (mitcad#245)
 
@@ -478,7 +514,7 @@ projection a drawing command or the redrawn sheet asked for (mitcad#1033):
 `Drawing projection of view 1: 1 bodies, 2252.7 ms, projected exactly`
 when the kernel projected it with the exact algorithm, `…, projected
 from a triangulation` when on the quick path (or in the polygonal style),
-`…, 0.0 ms, from the cache` when the projection cache had it (the `projections` of the answers, `commands.md`). A user's
+`…, 0.0 ms, from the cache` when the projection cache had it (the `projections` of the answers, `reference/sketch-projections.md`). A user's
 debug log then says whether a slow step was a projection, of how many
 bodies, or something else.
 
@@ -488,7 +524,41 @@ polygonal …` or `compare exact …`, its lines thrown away), and
 `MITCAD_DRAWING_TRACE=parts` projects each part alone with the exact
 algorithm (`part <i> parts=1 faces=… … total=…`, `i` the body's index in
 the `project` line), to show which bodies the time goes to. They combine
-(`compare,parts`).
+(`compare,parts`). `MITCAD_DRAWING_TRACE=exact` (mitcad#5633) projects
+every view the exact algorithm takes (not one in the polygonal style or of
+mesh bodies) with it where the quick path would be taken, however slow
+(`quick-path-off` in the view's line): with `strokes` (`strokes,exact`),
+the exact lines of a view drawn on the quick path, to set beside those of
+a run without it. A quick-path view's line also gives
+`open-outline-segments-seen=` (phase `open-ends`): the hidden segments of
+outlines going on from where a seen one ends in the open, drawn seen where
+lines along the view just beside the true outline's points on their faces,
+on the side the face does not cover, meet no face in front of them
+(`open-ends-outlines=`: the outline segments read;
+`open-end=` notes: what was done at each such end, or why not, with
+`covered(front=…,other-shape=…)` where a face other than the outline's own
+lies in front of the true outline at the end itself; `open-moved=x0,y0,x1,y1`
+notes, mitcad#5771: each segment drawn seen, by its ends in the view's
+millimetres); the rays are cast
+only from such ends, so the phase costs little on views without them. Such
+a covered end is right: where two components overlap, an outline that goes
+into the other component goes behind its face with no line crossing it in
+the view (mitcad#5633: a housing's outline going into a neighbouring
+component's round face, which lies 0.02 mm in front of it two segments
+before the quick end and 2.7 mm thirteen millimetres on). OCCT's exact
+algorithm changes an edge's visibility only where its projection crosses a
+line of the face hiding it, and takes each piece between such crossings as
+seen or hidden as a whole by one point of it, so it drew that outline on
+seen behind the face (5.85 and 11.97 mm). Since mitcad#5771 the exact path
+looks for such stretches after hiding (phase `inside`, notes
+`inside-others-hidden=` the stretches hidden and `inside-others-tested=` the
+points looked at): on each shape whose box meets another's, 32 points along
+each seen piece of its lines, those inside another shape's box tested with
+a line along the view toward the eye against that shape's faces (a face
+met inside its boundary more than 0.01 mm in front, not along the line,
+hides the point), and the stretch between the first and the last point
+behind such a face hidden, its ends found by halving. A view whose shapes'
+boxes meet no other's costs nothing more; the quick path is unchanged.
 
 `MITCAD_DRAWING_TRACE=phases` (mitcad#3296) also prints a line as each
 phase of a projection ends (`drawing-trace: view started`, then `drawing-trace:
@@ -496,18 +566,22 @@ view phase <phase>=<ms> ms` with the phase's notes). A projection that does
 not finish (a crash in the kernel, which OCCT's handlers turn into the error
 `drawing view: SIGSEGV …` without the view's own line) so shows the phase it
 was in: the one after its last phase line, in the order `prepare`, `count`,
-`overlaps`, `split`, then the algorithm's own (`load`, `update`, `hide` of
-the exact one; `mesh`, `update`, `outlines`, `hide` of the quick path) and
+`overlaps`, `split`, then the algorithm's own (`load`, `update`, `hide`,
+`inside` of the exact one; `mesh`, `update`, `outlines`, `hide`, `edges` of the quick path) and
 the lines taken from it (`extract`, `contour`, `convert`).
 
 `MITCAD_DRAWING_TRACE=strokes` (mitcad#2539) prints every line of each
 view three times, `drawing-trace: stroke <stage> view=<id> seen=<0|1>
-kind=<kind> source=<body index> points=x,y;…` in the view's millimetres:
+kind=<kind> source=<body index> points=x,y;…
+curve=<line|arc|polyline|spline>` (the curve's kind last on the line since
+mitcad#4653) in the view's millimetres:
 as the kernel projected it (`kernel`), as the view shows it after its
 threads, detail circle and breaks (`shown`), and as the sheet draws it at
 the view's scale with its details smaller than the pen simplified
 (`sheet`). A line missing on a sheet is so traced to the step that lost
-it. The geometry test's probe `test_geometry_surfaces drawing
+it. `MITCAD_DRAWING_TRACE=drawn` (mitcad#6056) prints the `sheet` lines
+alone, once for each view of a sheet drawn or exported, not each time a
+command works its views out. The geometry test's probe `test_geometry_surfaces drawing
 --round-outlines <file.brep> <scale>` goes on from there for a front view
 at a scale: for each long round face seen from the side, its
 triangulation near the outline and the stretches of its outline lines
@@ -540,6 +614,48 @@ segment's ends' distance from the circle and the arc's sagitta over it
 within the tolerance together, so a hexagon stays six lines and a short
 line is not taken into the arc after it), polylines elsewhere, broken
 at corners sharper than 0.6 rad.
+
+Round edges are not fitted (mitcad#4961): each segment is traced back to
+the algorithm's chord it is a piece of, and so to the edge (its index among
+the loaded shapes' edges, as the outline flags of mitcad#2510 find it, also
+where the algorithm has pushed the chord off its edge, mitcad#7031; the
+chords by their ends, and a piece between two points where the chord goes
+out of sight and back by a grid of the chords' boxes), and
+each run of a round edge's segments is drawn as that edge's own projected
+curve between the run's ends, as the exact path draws it: a circle seen
+square as an arc of it (and any edge whose projection lies on a circle
+within the fitting's tolerance as arcs through its runs' ends; a closed
+run is the whole circle only when its points go once round it, and one that
+turns back, a hole's edge where it leaves through a round, is drawn once as
+the arc it covers, mitcad#6952), any other round edge (a
+circle seen at an angle, an ellipse, a B-spline) as the B-spline of its
+projection (the edge's curve
+converted, its poles taken into the view's plane). Fitted, a circle seen at
+an angle had become arcs of several circles that neither met nor shared a
+tangent, and a slot's round end, which no one circle fits, chords with
+corners. A run ends exactly on the triangulation's point where it ends on
+one (the next edge's run starts there), and where it goes out of sight
+inside a chord at the curve's point nearest that point, where the run on
+the other side starts too. The lines fitted after the runs (the outlines
+inside round faces, the runs left fitted) that end at such a point within
+0.0001 mm end at the curve's point instead, so a round face's outline meets
+the edge where the edge goes out of sight. A run whose ends or middle point lie off the
+edge's projection by more than the fitting's tolerance, an edge whose
+projection is a straight line within the fitting's tolerance (a circle seen
+edge on, a free-form one too, whose projection runs to one end and back over
+itself) and the outlines
+inside faces (on no edge) are fitted as above; there each arc now passes
+exactly through its run's ends (the least-squares circle through them), so
+that the pieces of one chain meet. The trace's `edges` phase, after
+`hide`, is the chords' lookup. Whether an edge lies on a circle is judged
+by the fitting's tolerance, one and a half times the triangulation's own
+deviation (the trace's `deflection=`), not by the view's finer deviation; a drawn B-spline's points (an export's line, what picks
+measure) are spaced to the fitting's tolerance, as the fitted lines are,
+each span between two of them halved while the curve's point at its
+middle lies farther from it (where a projection's derivative all but
+vanishes the tangential sampler can step past a turn). `MITCAD_DRAWING_TRACE`
+with `rounds` prints a line per run of a round edge: its mode (arc, curve,
+fitted), its ends and box, each curve drawn for it and the ends it moved.
 
 The drawn lines also follow the view's scale (mitcad#1671): the model
 passes it (`ViewSpec::scale`), and the triangulation's deviation is at
@@ -654,16 +770,365 @@ of the pipe in one piece for faces crossing each other. Two changes:
   cross for certain: the geometry goes straight to the pieces, without
   the sweep in one piece and its check (`Unfolder::crosses_for_certain`;
   the check runs only where that distance cannot decide, a square's or a
-  triangle's corners that may pass). For the case above that leaves the
+  triangle's corners that may pass; nor does it run for a profile in a plane
+  through a helix's axis no higher than the pitch, whose turns do not meet,
+  mitcad#8169: `turns clear of each other` in the trace). For the case above that leaves the
   pieces (0.65 s of the stages measured above, not measured again), and
   it holds for every path of mitcad#1697 that
   crosses itself (`geometry.pipe_folds`' loop back runs no check,
   `detail::faces_crossing_checks`).
 - The model refuses a pipe along a helix whose turns lie closer than its
-  section is wide before the geometry (`core/model-api/src/commands.md`,
+  section is wide before the geometry (`core/model-api/src/reference/sweeps-surfaces.md`,
   *pipe*): its joined turns are a ribbed sleeve, not a pipe along the
   helix, as a Coil refuses them.
 
 The faces-crossing check also stops on a cancel request now, as the
 booleans do, so a preview made obsolete by a newer value gives way there
 too.
+
+How near the path comes is looked at between points sampled along it, half
+a reach apart, and then between the stretches from one point to the next
+(`Unfolder::find_return_between`, mitcad#7739). The second look passes over
+the part of the path that cannot have come back yet, tells most of the rest
+from the stretches' chords, and works only the few near ones out on the
+curves. Stretches that touch, within a millionth of the section's width, do
+not come back near: such a sweep skips the check, as does a flat strip whose
+edges touch while its corners reach farther from the path.
+
+Where the pieces of a path that comes back make no sound solid, the path is
+cut at its corners as well (a second plan in the trace), before the sweep in
+one piece is tried: a piece that holds a slight kink and a real corner may not
+be built in one sweep. The trace names such a piece (`piece 3 of 4, with 4
+corners in it, not sound`).
+
+## Knurls against a modelled thread (mitcad#4861)
+
+A crossed knurl is many faces: with raised points (RGE) of pitch 1.0 on a
+shaft 20 across and 30 long it is 54 columns of teeth round the axis,
+each about thirty cells along it of four flanks and a flat, 8318 faces in
+all (`geometry/src/knurl.cpp`: one column built and sewn, the others that
+column turned about the axis and sewn to it, the band closed by its end
+walls and the core, the band's ring cut out of the body and the knurled
+band glued in its place). `geometry.knurl` prints its time: 8.4 s and
+10.6 s in the two check slots of the bundle that brought the knurl in,
+the geometry alone, against well under a second for each modelled M10
+thread in `cli.f1_thread`.
+
+`cli.knurl_thread_time` (`tools/cli/knurl-thread-time-test.py`) builds
+that knurl and a modelled M20x2.5 thread 30 mm long in one `mitcad-cli
+run --timings` and asks the knurl to take at most the thread's time (a
+share of times of the same run, so it does not depend on the machine;
+once more when it is over, the shorter times counting). It also checks
+the knurled shaft's volume from the standard's geometry.
+
+`MITCAD_TRACE_KNURL=1` prints a line per knurled face on standard error
+with the milliseconds of each phase since the one before (the phases as
+mitcad#4950 left them, below): `knurl trace: band_found=… pieces=<n>
+skin_built=… faces=<n> rims=… ring=… ring_cut=… ring_cut_checked=…
+assembled=… band=… whole=… total=…` when the knurled body is built at
+once, `… ring_cut_checked=… band=… band_volume=… joined=… whole=…
+total=…` when the band is glued in (`pieces` the faces of one column,
+`faces` the knurled surface's). `skin_built` is the knurled surface's
+faces and edges, `rims` its rims, `ring_cut` the ring taken out of the
+body (with `ring_cut_checked` its volume check, below), `assembled` the knurled
+body built and named, `band` the band alone (the preview), `band_volume`
+the check that the closed band has material and `joined` the glued join
+of the band into the body, whose own phases `MITCAD_BOOLEAN_TRACE` prints as
+`boolean-trace: glued-join total=… glued=… overlaps=… volumes=…
+same_surfaces=…` (`glued` the join it runs, whose own line
+`boolean-trace: join …` comes before it with its validity check and its
+merge of faces on one surface). `cli.knurl_thread_time` sets both
+variables and prints each timed step's milliseconds too, so its log shows
+where the time goes.
+
+Between `ring_cut` and `ring_cut_checked` the line also has what the check
+of the material under the face saw (mitcad#7290): `band_radius` and
+`band_length` (mm), `touched` (1 when the cut took part of the body), `left`
+(the pieces it left), `ring_volume` (the whole ring's, mm³) and `ring_off`
+(what the cut took by the faces it changed, less that). `whole_off` is the
+same by the whole body's volumes before and after with the kernel's
+fixed-point rule, worked out only for the trace: the check used it until a
+modelled thread elsewhere on the body made it refuse a whole head.
+
+The first measurement (a check of a bundle, in milliseconds of the
+knurl's 20 × 30 band): faces built 18, one column sewn 50, the columns
+turned 165–215 and sewn 560–640, the rims 75, the band oriented 430–500,
+its volume 925–1020, named 495–645, the glued join 5740–6430: 8.7–9.6 s
+in the geometry, 13.8–15.1 s for the whole feature, against 1.07–1.20 s
+for the modelled M20 thread. The band's volume is since measured once and
+kept on the band (`query.cpp` `mass_properties`), where the glued join's
+check of the volumes added up finds it instead of integrating the band
+again.
+
+The second measurement (the same test with the phases of the join and
+each step's time): the band's volume 200–250 ms; the glued join 6.2–7.1
+s, of it the join it runs 3.9–4.7 s (gluing 1.9–2.2 s, the merge of faces
+on one surface 0.8–0.9 s, the validity check of the band's faces 0.9–1.2
+s), the search for material in common 1.3–1.5 s, the volumes 0.16–0.31 s
+and the merge after it 0.2–0.3 s; and 5.3–5.7 s in the expectation after
+the feature, `count_faces` of the knurl's name, which went through
+`find_faces` and measured every one of the 8316 faces to order them. Since
+then:
+
+- `count_faces` (`core/cpp/bridge/query.cpp`) counts the faces a
+  reference matches without ordering them (`Shape::matching_faces`), for
+  every caller;
+- the knurl's glued join leaves out the search for material in common
+  (`glued_join`'s `apart`): its band lies in the ring the cut emptied,
+  checked by the cut's volume, and the volumes must still add up.
+
+What is left is the construction (about 2 s: the columns turned and sewn,
+the band oriented and named) and the glued join (about 5 s), against 1.1–1.8
+s for the thread; `cli.knurl_thread_time` allows 10 times the thread's
+time. Less than the thread's time, which the ticket asked for, is out of
+reach for a band of 8318 faces: each crossing's four flanks and its flat
+are faces of their own (the flanks of one groove are cut apart by the
+other set's grooves, so no two lie on one surface), and every pass over
+them (sewing, orienting, naming, gluing, merging, checking) costs a few
+hundred milliseconds or more.
+
+### The knurled body built at once (mitcad#4950)
+
+mitcad#4950 took out the passes rather than speeding them up:
+
+- The knurled surface is built without sewing (`knurled_skin`): the
+  first column's faces on surfaces of their own, the other columns those
+  surfaces and the first column's edge curves placed by turns about the
+  axis (`TopLoc_Location`, nothing copied). Each edge is made once, from
+  the global numbers of its two corners, and shared by its two faces: a
+  corner on a column's right-hand side is the next column's corner on its
+  left-hand side. Corners of one face that lie inside a neighbour's side
+  (the flats between sunken points run along two flanks) are first made
+  corners of that side too (`conform`). Every edge but the rims' must be
+  run once each way, the rims' once; the rims come out of the same pass
+  in order. Nothing is oriented afterwards: a face's corners run against
+  the clock in (theta, z), so its normal faces out of the material.
+- Where each end of the band meets one flat face across the axis (the
+  body ends with the band, as on the timed shaft, or a shoulder wider
+  than the knurl), the knurled body is built at once (`knurled_piece`):
+  the cut's piece without its faces on the core's cylinder, its end faces
+  with the knurled surface's rim in place of the core's circle, and the
+  knurled surface. Its rims are the edges both share, so there is no
+  gluing, no merge of faces on one surface and no second validity check
+  of the 8318 faces; the end faces keep their names. A band that ends
+  inside its face was still glued in (mitcad#4994 took that out, below).
+- The band alone (the preview) is closed by its ends and core as before,
+  without names, orienting or its volume when the body was built at once.
+
+`cli.knurl_thread_time` now asks the knurl to take at most the thread's
+time; the times of the passes left (the ring's cut, naming the body's
+faces) are in its log's trace lines.
+
+### A band that ends inside its face (mitcad#4994)
+
+A knurl with Full Length off, or on a face that runs on into a chamfer or
+a cone of the same radius, ends where the face goes on past the band. Its
+teeth's tops lie on the face's own cylinder and end on the circle where
+the end face meets the face going on; the end face between the rim and
+that circle falls apart into one wall per groove. Glued in, that took
+the glue, the merge of faces on one surface and the validity check of
+all the band's faces (about 4 to 5 s for a crossed knurl of pitch 1.0 on
+a 20 mm shaft). `knurled_piece` now builds it at once as well
+(`end_walls` in `geometry/src/knurl.cpp`):
+
+- the circle's edges (shared with the face going on) are split at the
+  ends of the tops' rim edges, which the circle's own vertices (a seam's
+  end) split in turn; each piece is an arc of the circle's own curve, on
+  the face going on by that edge's own curve there;
+- a piece under a top is the top's rim edge, with a curve on the tops'
+  cylinder too (a line at the band's end, the angle about the axis
+  growing as the circle's parameter does or against it), so the top and
+  the face going on share it; the two are not merged;
+- each groove's end wall is a flat face on the end face's plane, its
+  names kept, bounded by the rim's edges down the groove and the pieces
+  between two tops (the closed loops these make);
+- an end where no top reaches the circle (a crossed knurl's end between
+  its rows of points) keeps its end face, the rim its hole.
+
+The work is a pass over the rim's edges at the two ends and the faces
+they touch, not over the band's faces. A rim corner within 1e-4 mm of a
+vertex of the circle (a short edge) still sends the band to the glued
+join. `cli.knurl_thread_time` times the same crossed knurl on 15 mm of a
+third shaft against the thread too, at most the thread's time.
+
+## Sketches of thousands of linked curves (mitcad#5880)
+
+A design's plate with a large pattern of holes has three sketches on its
+face, each of about 4900 linked curves (the face's edges projected) and
+as many coincidences. Each took 47 to 61 s of the import. The trace
+showed 33 to 39 s of each in the snap's check that a snapped curve keeps
+the sketch's regions (`snap.rs`, `Contacts`): for each curve it moved, the
+check looked at every curve of the sketch twice, and every placed point
+was copied once per move. Other steps of the same sketches went through
+the whole sketch per curve as well. What changed (the answers are the
+same; only what is looked at is less):
+
+- The snap's check finds the curves near a moved one in a grid of the
+  curves' boxes (`snap/grid.rs`), entered as stored and wherever a snap
+  tried to move them, never taken out; the curves a move touches by their
+  points; a curve's contacts as stored once; a move's points over those
+  placed instead of a copy of them.
+- The touches the file's numbers hold (`sketch/touches.rs`, `implied`)
+  are looked for among the curves whose boxes come near, with the same
+  grid, and curve ends are paired only with those near in x, in the same
+  order as before.
+- The regions the file's coincidences hold (`linked.rs`, `held_regions`)
+  look points and curves up by id instead of through every entity per
+  coincidence; a sketch with no linked curve on a chain of edges no
+  longer finds them three times for nothing, and the regions' keys and
+  areas come from one finding each.
+- The projection rule's resolve and the lost links (`linked.rs`) look the
+  points of the linked curves up in a map of positions built once.
+
+## Flex routes: the nearest triangle (mitcad#6057)
+
+A Flex route is made as a line of points moved, pass after pass, until they
+rest (`relax`, `geometry/src/flex_route.cpp`), and each pass asks the
+obstacles' triangles (`FlexMesh`, `geometry/src/flex_mesh.cpp`) for the
+place nearest to each point and to two more in each stretch between two
+points. In the debug build a point took about 35 µs a pass onto the dense
+triangles of a swept wire, most of it in those searches from the root of the
+tree, though a point moves by micrometres between two passes. Now:
+
+- `FlexMesh::nearest` follows a point (`FlexFollowed`): it keeps the few
+  triangles that can be the nearest while the point stays within a margin of
+  where they were gathered, the margin a few times the point's last move, and
+  answers from them. Past the margin it searches the tree no farther than the
+  last answer's triangle. Of two triangles as near it answers the one the
+  search through the tree would, so the routes stay as they were
+  (`test_flex_route`'s "a followed point" compares the two).
+- The nearest place of a stretch between two points is not searched for where
+  its middle lies far enough off the bodies that nothing on the stretch can
+  be too near.
+
+`MITCAD_FLEX_TRACE` prints the times of a route's phases on standard error.
+
+## A rounding past narrow faces: far edges measured once (mitcad#6377)
+
+The second 2 mm rounding on the hub of a reported yoke
+(`core.fillet_rib_hub_reported`) took about a minute each time it was built,
+in the panel's preview and again as the design was evaluated. The tries of
+two failed bundle checks (`MITCAD_DRESSUP_TRIES`, `MITCAD_DRESSUP_TRACE`)
+show where the time of one build went, on a body of 207 edges with a chain of
+five:
+
+| Step | bundle-dev-1219 | bundle-dev-1221 |
+|---|---|---|
+| the kernel's rounding as asked, fails | 2.6 s | 2.3 s |
+| whether a face beside the edges is narrow | 5.8 s | 3.7 s |
+| four tries past the narrow faces, nothing to fill in any | 26.5 s | 32.0 s |
+| the same narrow faces again, for the words of the refusal | 3.3 s | 4.0 s |
+| 0.1 % smaller, fails | 2.8 s | 2.6 s |
+| the picked edge without its chain, every way again | 12 s | 7 s |
+| the chain from its other end, builds | 1.8 s | 1.3 s |
+| whole | 55.1 s | 54.0 s |
+
+Whether a face is narrow is asked of its far edges: does one lie within the
+rounding's reach of the selected edges, across the face. For that the
+distance of every far edge was measured, up to three times each, however far
+away it was, and all of it again in every try, each on its own copy of the
+body. Between two spline edges the geometry kernel searches every pair of
+their spans for the least distance, up to a hundred searches for one pair of
+edges, and the edges round such a hub are the splines of earlier roundings.
+
+The rest of a try is its search for the space past the far edges. In that
+search the distance from a region found to the selected edges was measured
+whole, also where the region lies along an edge: between two curves that run
+into one another the search takes longest. The booleans that fill the body
+take 0.1 to 0.2 s of a try (the search's times in bundle-dev-1229).
+
+The answers are the same, with less measured:
+
+- A far edge whose boxes (its curve's pieces, halved again and again) lie
+  farther from the selected edges than the reach is not measured
+  (`may_come_within`, `geometry/src/proximity.cpp`), nor is a point of a near
+  one.
+- A pair measured is kept by the bytes of its curves, ends and tolerances
+  (`nearest_places`, `geometry/src/cutouts.cpp`), so that the next tries, the
+  copies of the body, the same rounding at another radius and the design
+  opened again in the same program find it. Whether a face is reached across
+  is kept the same way for the try with walls.
+- Whether a region touches the edges only where a face ends in a point
+  (`touches_only_at`) is told by the edges' middles first, and where no face
+  ends in a point by its touching them at all; the whole distance is
+  measured last.
+- The surface's projection and the edges' side of the distance are set up
+  once for all the points of a face's far edges, not for each point.
+- The words of the refusal for a free-form face come from the search that
+  found the face (`overflow_failure`'s `freeform_words`).
+
+No way round a failure is left out or tried in another order. The chain from
+its other end, which builds here, stays the last: an earlier rounding of the
+same design is built past its narrow faces, and would come out by another way
+if it were tried first.
+
+The tests' times in the bundle checks, wall time with the processor time in
+parentheses. The rounding across the plane is the slow one in either order.
+`saved_first` builds it twice, for the preview and for the commit (which the
+test sends with an id of its own, so it does not take the preview's result),
+`across_first` once, and each reopening once more:
+
+| Test (`core.fillet_rib_hub_reported.*`) | Before (bundle-dev-1242) | Now |
+|---|---|---|
+| `saved_first` | 110.5 s (102.9 s) | 47.0 s (66.9 s) |
+| `saved_first_reopened` | 22.7 s (31.5 s) | 8.6 s (17.8 s) |
+| `across_first` | 59.3 s (56.4 s) | 27.0 s (39.4 s), 36.2 s (37.3 s) |
+| `across_first_reopened` | 19.7 s (28.4 s) | 13.1 s (21.4 s) |
+
+"Now" is bundle-dev-1237's second check, which held the change before
+bundle-dev-1242 ran without it, and bundle-dev-1245 (the second time of
+`across_first`, and `across_first_reopened`). In `saved_first_reopened` the
+whole test, with one build of the slow rounding, took less than 9 s.
+
+Tests: `geometry.overflow_found` (one far edge measured for the first try,
+none for the tries after it, a copy, another size and the words),
+`geometry.proximity` (the boxes never tell apart shapes within the limit; a
+kept projection's foot is a new one's) and `core.fillet_rib_hub_reported.*`,
+the volumes unchanged.
+
+## A wall that only touches a narrow floor is not split under it (mitcad#7909)
+
+A foot fillet of 1 mm on a post beside the rounded rim of a shelled box is
+refused (`mcp.fillet_foot_refused`, GitHub mitcad/Mitcad#2099). The report
+measured about 41 s for it in 0.98.0. The tries of one bundle check
+(bundle-dev-1377, `MITCAD_DRESSUP_TRIES`, `MITCAD_DRESSUP_TRACE`, a busy
+machine) show 7.0 s on dev:
+
+| Step | Time |
+|---|---|
+| the kernel's roundings, 18 tries, most of them left out as repeats | 0.9 s |
+| the box's walls continued under the floor beside the post, in four searches, refused each time | 4.3 s |
+| the rest of those searches (the body cut with their regions and more) | 1.4 s |
+
+A search past a narrow face takes a wall away and continues it under the
+face: the wall's sides are continued into the material and split it. Here a
+wall rises from the floor by the box's rounded rim, which is tangent to the
+floor. That side continued only touches the floor's plane, so the material
+under the wall and under the floor stays one piece, and the wall is refused
+after a split by up to 15 faces. `joined_beside_foot`
+(`geometry/src/cutouts.cpp`) tells this first, at a point of the wall's foot:
+the side is tangent to the plane there and curves out of the material, no
+other continued face comes near, and there is material on both sides. Only a
+wall the split refuses is left out so; where the check cannot tell, the split
+decides as before. It is told for planar narrow faces and cylinders, cones,
+spheres and tori beside them; the trace then says `only touches the face's
+plane`.
+
+With that the refusal took 5.4 s (bundle-dev-1429). The tries of a later run
+of the same test showed where its time goes:
+
+| Step | Time |
+|---|---|
+| the fillet of the three edges | 3.6 s |
+| of it, the searches past the narrow faces | 2.2 s |
+| of it, the kernel's roundings, five begun at other places of the chain | 1.0 s |
+| two of the three edges tried one at a time, before the 5 s for them were spent | 1.7 s |
+
+The three edges lie on one closed chain round the post. With Tangent Chain on,
+each of them alone selects that chain, so each try built the refused fillet
+again. The MCP servers now ask first (`Kernel::one_fillet_contour`,
+`geometry/src/tangent_chain.cpp`): the edges lie on one tangent chain, and the
+geometry kernel's contour begun at each of them holds them all. That is told
+from the contours alone, no rounding is built. Where the kernel's contour
+stops between two edges of a chain, one may be rounded without the other, and
+the edges are tried as before.

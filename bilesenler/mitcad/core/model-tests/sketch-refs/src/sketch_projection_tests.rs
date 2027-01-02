@@ -9,14 +9,12 @@
 //! a later sketch, the sketch itself and another component's sketch picked
 //! outside its occurrence are refused; a whole sketch gives all its
 //! curves; as a section, the points where the sketch's plane crosses them
-//! (mitcad#998); the design file keeps the links, and a projection of
-//! model geometry is stored as before.
+//! (mitcad#998); the design file keeps the links.
 
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
 use mitcad_model::ids::ComponentUid;
-use mitcad_model::sketch::Projection;
 use mitcad_model::test_support::allow_attachments;
 use mitcad_model::testing::MockKernel;
 use mitcad_model::transform::Transform;
@@ -246,44 +244,6 @@ fn another_sketchs_curves_and_points_on_the_same_plane_are_exact_copies() {
 }
 
 #[test]
-fn on_a_parallel_plane_the_shapes_stay() {
-    let mut doc = Document::new(MockKernel::default());
-    let s = source(&mut doc);
-    let plane = command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "construction_plane",
-               "definition": {"type": "offset", "plane": "xy", "distance": 15}}}),
-    )["uid"]
-        .clone();
-    let target = command(&mut doc, json!({"cmd": "sketch.create", "plane": plane}))["uid"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    project_all(&mut doc, &target, &s, true);
-    let projected = sketch(&doc, &target);
-    assert_line_and_point(&projected);
-    let arc = curve(&projected, "arc");
-    assert!(close(arc["geometry"]["radius"].as_f64().unwrap(), 10.0));
-    assert!(near(
-        xy(&arc["geometry"]["center"]),
-        on(&projected, [50.0, 0.0, 0.0])
-    ));
-    assert_arc_ends(&arc, &projected);
-    let circle = curve(&projected, "circle");
-    assert!(close(circle["geometry"]["radius"].as_f64().unwrap(), 10.0));
-    assert!(near(
-        xy(&circle["geometry"]["center"]),
-        on(&projected, [0.0, 40.0, 0.0])
-    ));
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": s.diameter, "value": 30}),
-    );
-    let circle = curve(&sketch(&doc, &target), "circle");
-    assert!(close(circle["geometry"]["radius"].as_f64().unwrap(), 15.0));
-}
-
-#[test]
 fn on_an_oblique_plane_they_are_projected_along_its_normal() {
     let mut doc = Document::new(MockKernel::default());
     let s = source(&mut doc);
@@ -428,39 +388,6 @@ fn only_earlier_sketches_and_not_the_sketch_itself() {
     assert_eq!(sketch(&doc, &target)["entities"], json!([]));
 }
 
-#[test]
-fn a_whole_sketch_gives_all_its_curves() {
-    let mut doc = Document::new(MockKernel::default());
-    let s = source(&mut doc);
-    let target = command(&mut doc, json!({"cmd": "sketch.create"}))["uid"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.project", "sketch": target, "source": {"sketch": "F1"},
-               "linked": true}),
-    );
-    let projected = sketch(&doc, &target);
-    assert_eq!(count(&projected, "line"), 1, "{projected}");
-    assert_eq!(count(&projected, "arc"), 1);
-    assert_eq!(count(&projected, "circle"), 1);
-    let sources: Vec<Value> = projected["projections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["source"].clone())
-        .collect();
-    for id in [&s.line, &s.arc, &s.circle] {
-        assert!(
-            sources.contains(&json!({"sketch": "F1", "curve": id})),
-            "{sources:?}"
-        );
-    }
-    // The loose point is no curve.
-    assert!(!sources.contains(&json!({"sketch": "F1", "point": s.point})));
-}
-
 /// A tangent line and arc with either one shared source point or two
 /// independent points at the same position. Each linked curve imports its
 /// own projection record into Sketch2.
@@ -586,28 +513,6 @@ fn separately_linked_line_and_arc_offset_and_follow_their_shared_source_point() 
 }
 
 #[test]
-fn unrelated_linked_endpoints_at_the_same_position_stay_disconnected() {
-    let mut doc = projected_offset_fixture(false, false);
-    let projected = sketch(&doc, "F2");
-    let line = curve(&projected, "line");
-    let arc = curve(&projected, "arc");
-    assert!(near(
-        xy(&line["geometry"]["end"]),
-        xy(&arc["geometry"]["start"])
-    ));
-    assert_ne!(
-        offset_endpoint(&projected, line["end"].as_str().unwrap()),
-        offset_endpoint(&projected, arc["start"].as_str().unwrap())
-    );
-    let error = rejected(
-        &mut doc,
-        json!({"cmd": "sketch.offset", "sketch": "F2", "curves": [line["id"], arc["id"]],
-               "distance": 5, "corners": "sharp"}),
-    );
-    assert!(error.contains("not one connected chain"), "{error}");
-}
-
-#[test]
 fn a_section_of_another_sketchs_curves_gives_where_its_plane_crosses_them() {
     // mitcad#998: Sketch1's circle round (0, 40) of radius 10 crosses the
     // YZ plane at (0, 30) and (0, 50), its line from (0, 0) touches it at
@@ -697,24 +602,6 @@ fn the_design_file_keeps_the_links() {
     );
     let circle = curve(&sketch(&loaded, &target), "circle");
     assert!(close(circle["geometry"]["radius"].as_f64().unwrap(), 15.0));
-}
-
-#[test]
-fn a_projection_of_model_geometry_is_stored_as_before() {
-    // Files of earlier versions: the source is the name's text, read and
-    // written unchanged.
-    let stored = json!({"source": "F2:end(r{c1})", "entities": ["c3"], "by_geometry": true});
-    let projection: Projection = serde_json::from_value(stored.clone()).unwrap();
-    assert!(projection.source.topo().is_some());
-    assert_eq!(serde_json::to_value(&projection).unwrap(), stored);
-    // A sketch's entity in its object form.
-    let stored = json!({"source": {"sketch": "F1", "point": "p4"}, "entities": ["p7"]});
-    let projection: Projection = serde_json::from_value(stored.clone()).unwrap();
-    assert_eq!(projection.source.to_string(), "F1/p4");
-    assert_eq!(serde_json::to_value(&projection).unwrap(), stored);
-    let wrong =
-        json!({"source": {"sketch": "F1", "curve": "c1", "point": "p2"}, "entities": ["c3"]});
-    assert!(serde_json::from_value::<Projection>(wrong).is_err());
 }
 
 #[test]

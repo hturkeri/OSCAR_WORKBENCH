@@ -4,11 +4,18 @@
 // Physical properties: volume, area, mass, centre of mass and inertia.
 
 #include <array>
+#include <memory>
 #include <vector>
+
+#include <gp_Trsf.hxx>
 
 #include "mitcad/analysis/common.hpp"
 
 namespace mitcad::analysis {
+
+namespace detail {
+struct BodySums; // (src/body_faces.hpp)
+} // namespace detail
 
 // Physical properties of one or several bodies.
 //
@@ -40,5 +47,43 @@ PhysicalProperties physical_properties(const TopoDS_Shape& shape, double density
 // (`densities` empty: all 1.0; otherwise one per body).
 PhysicalProperties physical_properties(const std::vector<TopoDS_Shape>& bodies,
                                        const std::vector<double>& densities = {});
+
+// A body's integrals kept from one measurement to the next (mitcad#7910:
+// each menu opened while a body was measured stopped the measuring, which
+// then began from the first face again). They are made face by face when
+// first asked for; a measurement that is stopped keeps the faces it
+// finished, and the next one goes on with the others. Kept with the body by
+// its owner (geometry::Shape::keep_integrals), of whose shape it holds a
+// handle. For one thread at a time.
+class BodyIntegrals {
+public:
+  explicit BodyIntegrals(const TopoDS_Shape& shape);
+  // Those of `shape`, a copy moved by the rigid `motion` of the body whose
+  // sums `source` are: moved along with it, none of its faces integrated
+  // (mitcad#8051).
+  BodyIntegrals(const TopoDS_Shape& shape, const std::shared_ptr<const detail::BodySums>& source,
+                const gp_Trsf& motion);
+  ~BodyIntegrals();
+  BodyIntegrals(const BodyIntegrals&) = delete;
+  BodyIntegrals& operator=(const BodyIntegrals&) = delete;
+
+  // Whether they are this shape's.
+  bool of(const TopoDS_Shape& shape) const;
+
+  // Their sums, for the body's rigid copies; null until every face is
+  // integrated.
+  std::shared_ptr<const detail::BodySums> sums() const;
+
+  // physical_properties of the body, the same to the last bit however often
+  // it was stopped on the way, but without its bounds, which are left empty:
+  // the exact box of curved faces takes long, and whoever measures a body's
+  // volume and area does not ask for it. Throws Stopped when `stop` asks,
+  // within a few milliseconds also inside a face.
+  PhysicalProperties properties(double density, const StopAsked& stop = {});
+
+private:
+  struct State;
+  std::unique_ptr<State> m_state;
+};
 
 } // namespace mitcad::analysis

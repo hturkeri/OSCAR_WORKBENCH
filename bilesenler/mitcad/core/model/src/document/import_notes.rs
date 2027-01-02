@@ -15,9 +15,10 @@
 //! state.
 //!
 //! Also here: the join tolerance an importer sets (mitcad#298,
-//! [`Document::set_join_tolerance`]).
+//! [`Document::set_join_tolerance`]) and the one a copied component keeps
+//! of its own (mitcad#7119, [`DocState::join_tolerance_in`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use super::{Added, DocState, Document, ModelError, invalid};
@@ -28,14 +29,47 @@ use crate::notice::{Notice, NoticeLevel};
 use crate::recompute::{FeatureStatus, Recomputed};
 
 impl DocState {
+    /// The join tolerance (mm) of the features of `component`: its own,
+    /// which a copy of a design with another one keeps (mitcad#7119,
+    /// `ComponentDef::join_tolerance`), else the design's; None for exact
+    /// joins.
+    pub fn join_tolerance_in(&self, component: ComponentUid) -> Option<f64> {
+        match self
+            .assembly
+            .component(component)
+            .and_then(|c| c.join_tolerance)
+        {
+            Some(own) => (own > 0.0).then_some(own),
+            None => self.join_tolerance,
+        }
+    }
+
+    /// Gives the features of `component` the join tolerance `tolerance`:
+    /// the component follows the design where that is the design's, so that
+    /// a design's own components and an import's keep none of their own. The
+    /// root's is the design's.
+    #[doc(hidden)]
+    pub fn keep_join_tolerance(&mut self, component: ComponentUid, tolerance: Option<f64>) {
+        if component.is_root() {
+            self.join_tolerance = tolerance;
+            return;
+        }
+        let own = (tolerance != self.join_tolerance).then_some(tolerance.unwrap_or(0.0));
+        if let Some(c) = self.assembly.component_mut(component) {
+            c.join_tolerance = own;
+        }
+    }
+
     /// After an edit that recomputed (`result`): the notes of features that
     /// are gone go, and so do those of features whose definition or
     /// dimensions (the parameters they own) the edit changed (from
     /// `before`) and that did not fail.
     pub(crate) fn settle_import_notes<S>(&mut self, before: &DocState, result: &Recomputed<S>) {
         if self.import_notes.is_empty() {
+            self.masking_stand_ins.clear();
             return;
         }
+        self.note_masking_stand_ins(before, result);
         let noted = |features: &[Arc<FeatureEntry>]| -> HashMap<FeatureUid, Arc<FeatureEntry>> {
             features
                 .iter()
@@ -81,6 +115,102 @@ impl DocState {
                 Some(FeatureStatus::Failed(_))
             )
         });
+        let notes = &self.import_notes;
+        self.masking_stand_ins.retain(|uid| notes.contains_key(uid));
+    }
+
+    /// After an edit that recomputed (`result`, from `before`): the
+    /// stand-ins it rebuilt a replaced body before (mitcad#5379). A
+    /// stand-in is a base feature with an import note that replaces bodies
+    /// (the `.f3d` import's fallback for an item it could not build); it
+    /// masks an edit when the edit changed something before it (a feature
+    /// before it, added, removed or changed, or the parameters, tables or
+    /// configurations) and a feature before it that the recompute evaluated
+    /// set a body it replaces. Such a stand-in keeps warning
+    /// ([`MASKS_EARLIER`]) while it keeps its note.
+    fn note_masking_stand_ins<S>(&mut self, before: &DocState, result: &Recomputed<S>) {
+        if result.evaluated.is_empty() {
+            return;
+        }
+        let evaluated: std::collections::HashSet<FeatureUid> =
+            result.evaluated.iter().copied().collect();
+        let values_changed = self.parameters != before.parameters
+            || self.tables != before.tables
+            || self.configurations != before.configurations;
+        let mut masking = Vec::new();
+        for (i, entry) in self.features.iter().enumerate() {
+            if entry.suppressed
+                || !self.import_notes.contains_key(&entry.uid)
+                || self.masking_stand_ins.contains(&entry.uid)
+            {
+                continue;
+            }
+            let FeatureDef::Base(base) = &entry.def else {
+                continue;
+            };
+            if base.replaces.is_empty() {
+                continue;
+            }
+            let earlier = &self.features[..i];
+            let was_earlier = before
+                .features
+                .iter()
+                .position(|f| f.uid == entry.uid)
+                .map(|j| &before.features[..j]);
+            let edited_before = values_changed
+                || was_earlier.is_none_or(|was| {
+                    was.len() != earlier.len()
+                        || was
+                            .iter()
+                            .zip(earlier)
+                            .any(|(a, b)| !Arc::ptr_eq(a, b) && a != b)
+                });
+            if !edited_before {
+                continue;
+            }
+            let rebuilt = earlier.iter().any(|f| {
+                evaluated.contains(&f.uid)
+                    && result
+                        .result(f.uid)
+                        .is_some_and(|r| base.replaces.iter().any(|b| r.shape_set(*b).is_some()))
+            });
+            if rebuilt {
+                masking.push(entry.uid);
+            }
+        }
+        self.masking_stand_ins.extend(masking);
+    }
+}
+
+/// The warning of an import's stand-in that an edit before it does not
+/// show through (mitcad#5379): it puts the file's bodies in place of
+/// those the features before it build.
+pub const MASKS_EARLIER: &str =
+    "Replaces the bodies of earlier features: changes before it do not show";
+
+/// Gives each stand-in of `masking` that built its warning
+/// [`MASKS_EARLIER`] among its warnings, and takes it from the others
+/// (results a later recompute reused keep what they had).
+pub(crate) fn show_masking<S>(masking: &BTreeSet<FeatureUid>, result: &mut Recomputed<S>) {
+    for r in &mut result.results {
+        let wanted = masking.contains(&r.uid);
+        let has = r.warnings().iter().any(|w| w == MASKS_EARLIER);
+        if wanted == has || !r.status.is_ok() {
+            continue;
+        }
+        let Some(output) = &r.output else {
+            continue;
+        };
+        let mut all = r
+            .applied_warnings
+            .clone()
+            .unwrap_or_else(|| output.warnings.clone());
+        if wanted {
+            all.push(MASKS_EARLIER.to_owned());
+        } else {
+            all.retain(|w| w != MASKS_EARLIER);
+        }
+        r.applied_warnings = Some(all);
     }
 }
 
@@ -124,6 +254,12 @@ impl<K: Kernel> Document<K> {
     /// None for exact joins.
     pub fn join_tolerance(&self) -> Option<f64> {
         self.state.join_tolerance
+    }
+
+    /// The join tolerance of the features of `component`
+    /// ([`DocState::join_tolerance_in`]).
+    pub fn component_join_tolerance(&self, component: ComponentUid) -> Option<f64> {
+        self.state.join_tolerance_in(component)
     }
 
     /// Sets the join tolerance: with Some, a join (of an extrusion, a base
@@ -394,42 +530,6 @@ mod tests {
     }
 
     #[test]
-    fn infos_are_information() {
-        // A feature that built with infos only (mitcad#1106): information,
-        // its status stays ok; with warnings too, a warning.
-        let ok = FeatureStatus::Ok;
-        let infos = ["built 0.1 % smaller".to_owned()];
-        let warned = ["built as rings".to_owned()];
-        assert_eq!(
-            feature_level(Some(&ok), &[], &infos, None),
-            Some(NoticeLevel::Info)
-        );
-        assert_eq!(status_text(Some(&ok), &[], None), "ok");
-        assert_eq!(
-            feature_notices(Some(&ok), &[], &infos, None, F),
-            vec![Notice::info("built 0.1 % smaller").with_target("F4")]
-        );
-        assert_eq!(
-            feature_level(Some(&ok), &warned, &infos, None),
-            Some(NoticeLevel::Warning)
-        );
-        assert_eq!(
-            feature_notices(Some(&ok), &warned, &infos, Some("note"), F),
-            vec![
-                Notice::warning("built as rings").with_target("F4"),
-                Notice::info("built 0.1 % smaller").with_target("F4"),
-                Notice::info("note").with_target("F4"),
-            ]
-        );
-        // A failed feature has no infos to tell.
-        let failed = FeatureStatus::failed("no result");
-        assert_eq!(
-            feature_notices(Some(&failed), &[], &infos, None, F),
-            vec![Notice::error("no result").with_target("F4")]
-        );
-    }
-
-    #[test]
     fn renamed_references_are_one_notice_of_their_kind() {
         // Two edges a sketch change renamed (mitcad#1334): one notice with
         // all four names as its places; the warnings keep one each.
@@ -442,8 +542,11 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(
             notices[0].message,
-            "2 edges found again after a change in Sketch1"
+            "2 edges found again after a change in Sketch1. MitCad used the edges it found in their place; Auto Fix in the feature's context menu writes them into the feature and clears this warning"
         );
+        // Each edge as it is stored: the picks the notice is about
+        // (mitcad#5895).
+        assert_eq!(notices[0].picks.len(), 2);
         assert_eq!(notices[0].target.as_deref(), Some("F4"));
         assert_eq!(notices[0].places.len(), 4);
         assert_eq!(

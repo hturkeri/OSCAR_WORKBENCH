@@ -56,3 +56,18 @@ mod sketch_offset_construction_3835_tests;
 // source in the same step and construction results, with every direction,
 // round corners and a derived offset (mitcad#3860).
 mod sketch_offset_kind_3860_tests;
+// Deleting a derived offset's whole result: all of its curves, with or
+// without their points, go with its record in one undo step; a part alone
+// is refused in words, a two-sided offset's other side stays (mitcad#4525).
+mod sketch_offset_delete_whole_4525_tests;
+// Offsets of the curves an offset of an ellipse or a spline computes: they
+// follow the first offset, its source and what vanishes, after reopening
+// too (mitcad#6368, GitHub mitcad/Mitcad#1895).
+mod sketch_offset_of_derived_6368_tests;
+// The distance labels of offsets of ellipses and splines, which have no
+// dimension: one per distance in every direction, a value set on one edits
+// the offset (mitcad#7206, GitHub mitcad/Mitcad#2005).
+mod sketch_offset_derived_labels_7206_tests;
+// Offsets inward farther than fits: refused in words, with the outline
+// painted, however the distance came about (mitcad#8031).
+mod sketch_offset_nothing_left_8031_tests;

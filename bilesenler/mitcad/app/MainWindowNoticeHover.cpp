@@ -8,7 +8,8 @@
 // Faces, edges and vertices are drawn as the selection preview draws them,
 // in the hover's colour and seen through what hides them; a point as a
 // ball; a segment (two points, mitcad#1979) as a line between them; a
-// sketch region as its profile; a joint as the pointer over its
+// sketch region as its profile; a whole sketch as its curves and points
+// (mitcad#4947, a sketch's Browser row); a joint as the pointer over its
 // Browser row draws it (mitcad#1753). Nothing is selected, picked or
 // framed; moving away clears them. While a job computes the model they are
 // kept and drawn once it has ended (mitcad#1600). A message shown in place
@@ -33,13 +34,7 @@
 #include <vector>
 
 #include <BRepBndLib.hxx>
-#include <BRepBuilderAPI_MakeEdge.hxx>
-#include <BRepBuilderAPI_MakeVertex.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
 #include <Bnd_Box.hxx>
-#include <TopoDS_Compound.hxx>
-#include <BRep_Builder.hxx>
-#include <gp_Pnt.hxx>
 
 #include <QEvent>
 #include <QJsonArray>
@@ -48,54 +43,16 @@
 #include <QLabel>
 #include <QtLogging>
 
+#include "drawings/DrawingSketchEditor.hpp"
+#include "framework/BodyParts.hpp"
 #include "framework/JointHighlight.hpp"
+#include "framework/NoticePlaceShapes.hpp"
 #include "framework/NoticePlaces.hpp"
 #include "framework/Theme.hpp"
 
 namespace mitcad {
 
 namespace {
-
-// A point of a place's three numbers; false when they are not.
-bool pointOf(const QJsonValue& value, gp_Pnt& point) {
-  const QJsonArray xyz = value.toArray();
-  if (xyz.size() != 3) {
-    return false;
-  }
-  point.SetCoord(xyz.at(0).toDouble(), xyz.at(1).toDouble(), xyz.at(2).toDouble());
-  return true;
-}
-
-// The faces, edges or vertices of a named shape by a name, in one shape
-// (null for none).
-TopoDS_Shape namedPart(const geometry::Shape& shape, SelectKind kind, const std::string& name) {
-  std::vector<int> found;
-  try {
-    found = kind == SelectKind::Face   ? shape.find_faces(name)
-            : kind == SelectKind::Edge ? shape.find_edges(name)
-                                       : shape.find_vertices(name);
-  } catch (const std::exception&) {
-    return TopoDS_Shape();
-  }
-  if (found.empty()) {
-    return TopoDS_Shape();
-  }
-  if (found.size() == 1) {
-    const int i = found.front();
-    return kind == SelectKind::Face ? TopoDS_Shape(shape.face(i))
-           : kind == SelectKind::Edge ? TopoDS_Shape(shape.edge(i))
-                                      : TopoDS_Shape(shape.vertex(i));
-  }
-  TopoDS_Compound compound;
-  BRep_Builder builder;
-  builder.MakeCompound(compound);
-  for (const int i : found) {
-    builder.Add(compound, kind == SelectKind::Face   ? TopoDS_Shape(shape.face(i))
-                          : kind == SelectKind::Edge ? TopoDS_Shape(shape.edge(i))
-                                                     : TopoDS_Shape(shape.vertex(i)));
-  }
-  return compound;
-}
 
 // Calls `hovered` with true while the pointer moves over a widget and with
 // false when it leaves it (or the widget hides).
@@ -140,6 +97,12 @@ private:
 
 void MainWindow::hoverNoticePlaces(const QString& source, const QJsonArray& places,
                                    const std::vector<BodyDisplay>& preview) {
+  if (m_commandOnSheet && sheetSketchOpen()) {
+    // A panel's places in the drawing sketch (mitcad#6318: Check Sketch's
+    // rows), marked on the sheet.
+    m_sheetSketch->markPlaces(places);
+    return;
+  }
   // Another notice's pointer leaving does not take these away.
   if (places.isEmpty() && !m_noticeHoverSource.isEmpty() && source != m_noticeHoverSource) {
     return;
@@ -169,7 +132,7 @@ void MainWindow::hoverNoticePlaces(const QString& source, const QJsonArray& plac
     }
     return;
   }
-  const std::vector<HighlightDisplay> highlights = noticeHighlights();
+  const std::vector<HighlightDisplay> highlights = noticePlaceHighlights();
   const QString logged = noticeHoverText(source, places, static_cast<int>(highlights.size()));
   if (logged != m_loggedNoticeHover) {
     m_loggedNoticeHover = logged;
@@ -208,11 +171,12 @@ void MainWindow::hoverNoticePlaces(const QString& source, const QJsonArray& plac
 
 void MainWindow::sketchConflict(const QStringList& items, bool hovered) {
   // The command panel's refusal (mitcad#1566): in the sketch being edited.
-  if (m_sketch == nullptr) {
+  sketch::SketchController* sketch = commandSketch();
+  if (sketch == nullptr) {
     return;
   }
-  m_sketch->setConflict(QStringLiteral("panel"), items);
-  m_sketch->setConflictHovered(QStringLiteral("panel"), hovered);
+  sketch->setConflict(QStringLiteral("panel"), items);
+  sketch->setConflictHovered(QStringLiteral("panel"), hovered);
 }
 
 void MainWindow::previewNoticePlaces(const QString& source, const QString& feature) {
@@ -232,10 +196,20 @@ void MainWindow::hoverMessagePlaces(const QString& source, const QString& featur
 }
 
 std::vector<HighlightDisplay> MainWindow::noticeHighlights() const {
+  std::vector<HighlightDisplay> drawn = noticePlaceHighlights();
+  drawn.insert(drawn.end(), m_usedGeometry.begin(), m_usedGeometry.end());
+  return drawn;
+}
+
+std::vector<HighlightDisplay> MainWindow::noticePlaceHighlights() const {
   std::vector<HighlightDisplay> drawn;
-  if (m_noticeHover.isEmpty()) {
+  // Copies: the shapes' reads may wait with the window's events running
+  // (mitcad#7748, SelectionPasses.hpp).
+  const QJsonArray places = m_noticeHover;
+  if (places.isEmpty()) {
     return drawn;
   }
+  const std::vector<BodyDisplay> previewed = m_noticeHoverBodies;
   const QColor color = viewColor(ColorRole::Hover, false);
   const auto add = [&drawn, &color](const SelectionItem& item, const TopoDS_Shape& shape) {
     if (shape.IsNull()) {
@@ -250,9 +224,10 @@ std::vector<HighlightDisplay> MainWindow::noticeHighlights() const {
     drawn.push_back(std::move(shown));
   };
   // Points are in the coordinates of the body the notice is about, placed
-  // as it is placed (the first place that names one).
+  // as it is placed (the first place that names one), unless a point names
+  // its own occurrence (mitcad#5965, noticePlaceShape).
   QString noticeBody;
-  for (const QJsonValue& value : m_noticeHover) {
+  for (const QJsonValue& value : places) {
     noticeBody = value.toObject().value(QStringLiteral("body")).toString();
     if (!noticeBody.isEmpty()) {
       break;
@@ -260,41 +235,17 @@ std::vector<HighlightDisplay> MainWindow::noticeHighlights() const {
   }
   const QString placing = noticeBody.isEmpty() ? QString() : bodyOccurrence(noticeBody);
   const TopLoc_Location placed = placing.isEmpty() ? TopLoc_Location() : placementOf(placing);
-  for (const QJsonValue& value : m_noticeHover) {
+  for (const QJsonValue& value : places) {
     const QJsonObject place = value.toObject();
     const QString kind = place.value(QStringLiteral("kind")).toString();
-    if (kind == QStringLiteral("point")) {
-      gp_Pnt at;
-      if (pointOf(place.value(QStringLiteral("at")), at)) {
-        add(SelectionItem{SelectKind::Point, noticeBody, QString(), QString(), QString()},
-            BRepBuilderAPI_MakeVertex(at).Vertex().Moved(placed));
-      }
-      continue;
-    }
-    if (kind == QStringLiteral("segment")) {
-      // A straight line between two points (mitcad#1979: a Measure row's
-      // distance between its points), a point where they meet.
-      gp_Pnt from;
-      gp_Pnt to;
-      if (pointOf(place.value(QStringLiteral("from")), from) && pointOf(place.value(QStringLiteral("to")), to)) {
-        if (from.Distance(to) > 1e-9) {
-          add(SelectionItem{SelectKind::Edge, noticeBody, QString(), QString(), QString()},
-              BRepBuilderAPI_MakeEdge(from, to).Edge().Moved(placed));
-        } else {
-          add(SelectionItem{SelectKind::Point, noticeBody, QString(), QString(), QString()},
-              BRepBuilderAPI_MakeVertex(from).Vertex().Moved(placed));
-        }
-      }
-      continue;
-    }
-    if (kind == QStringLiteral("box")) {
-      gp_Pnt low;
-      gp_Pnt high;
-      if (pointOf(place.value(QStringLiteral("min")), low) && pointOf(place.value(QStringLiteral("max")), high) &&
-          high.X() > low.X() && high.Y() > low.Y() && high.Z() > low.Z()) {
-        add(SelectionItem{SelectKind::Body, noticeBody, QString(), QString(), QString()},
-            BRepPrimAPI_MakeBox(low, high).Shape().Moved(placed));
-      }
+    // A point, a segment (mitcad#1979: a Measure row's distance) or a box:
+    // where the place's own occurrence puts it (mitcad#5965: a failed
+    // Affected components row's point, in that row's component), else the
+    // body's.
+    const NoticePlaceShape numbers =
+        noticePlaceShape(place, placed, [this](const QString& at) { return placementOf(at); });
+    if (numbers.kind != SelectKind::None) {
+      add(SelectionItem{numbers.kind, noticeBody, QString(), QString(), QString()}, numbers.shape);
       continue;
     }
     if (kind == QStringLiteral("occurrence")) {
@@ -346,6 +297,21 @@ std::vector<HighlightDisplay> MainWindow::noticeHighlights() const {
       if (!sketch.isEmpty() && !name.isEmpty()) {
         const SelectionItem item{SelectKind::Profile, sketch, name, QString(), placingOccurrence(sketch)};
         add(item, itemShape(item));
+      }
+      continue;
+    }
+    if (kind == QStringLiteral("sketch")) {
+      // A whole sketch, 2D or 3D, shown or hidden (mitcad#4947: the pointer
+      // over its Browser row): its curves and points, no profile filled,
+      // where the place's occurrence puts it, else where the view shows the
+      // sketch; read once per document state (browserSketchShape). A failed
+      // or rolled-back sketch and the one sketch mode edits draw nothing.
+      const QString sketch = place.value(QStringLiteral("sketch")).toString();
+      if (!sketch.isEmpty()) {
+        const QString at = place.value(QStringLiteral("occurrence")).toString();
+        const QString sketchPlacing = at.isEmpty() ? placingOccurrence(sketch) : at;
+        add(SelectionItem{SelectKind::Sketch, sketch, QString(), QString(), sketchPlacing},
+            browserSketchPlaced(sketch, sketchPlacing));
       }
       continue;
     }
@@ -404,7 +370,7 @@ std::vector<HighlightDisplay> MainWindow::noticeHighlights() const {
     }
     // A command preview's bodies first: a warning's made faces are there.
     bool found = false;
-    for (const BodyDisplay& shown : m_noticeHoverBodies) {
+    for (const BodyDisplay& shown : previewed) {
       if (!shown.shape || (!body.isEmpty() && QString::fromStdString(shown.uid) != body)) {
         continue;
       }

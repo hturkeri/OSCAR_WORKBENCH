@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Names of faces (commands.md "Named faces") from the design to STEP and
+# Names of faces (mihad-additions.md "Named faces") from the design to STEP and
 # back: a rounded and bevelled block whose 11 faces are named by
 # `name_faces`, among them the extrusion's top face, which has a location of
 # its own; every name is in the STEP file. A design file with `named_faces`

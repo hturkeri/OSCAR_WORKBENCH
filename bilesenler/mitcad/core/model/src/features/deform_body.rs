@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::face_refs::kernel_error;
 use super::geom_ref::{AxisRef, GeomRef, Want};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
-    is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References, is_false,
 };
 use crate::datum::Vec3;
 use crate::deform_body::{DeformKind, DeformRange, DeformSpec, KeptBox, PullFalloff, PulledPoint};
@@ -414,6 +414,14 @@ impl FeatureInfo for DeformBodyDef {
             check_length(value(keep.transition), "transition round a kept box")?;
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 

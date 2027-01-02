@@ -17,13 +17,10 @@
 # saved: ...", checked by the runner with the Projects choice in the
 # settings).
 # Run by tools/ui-settings-transfer-docked-test.sh (Linux),
-# tools/ui-windows-settings-transfer-docked-test.ps1 (Windows) and
-# tools/ui-macos-settings-transfer-docked-test.sh (macOS), all Docked.
+# all Docked.
 expect-ever '^Dock state restored: ' 20
 expect-ever 'View area' 30
 expect-ever '^Projects panel at the start: shown [(]as chosen[)]$' 30
-wait-idle
-sleep 300
 wait-idle
 
 # 1. As kept.
@@ -43,17 +40,15 @@ dock-area timelineDock left
 expect-dock-area timelineDock left
 expect-dock timelineDock shown
 wait-idle
-sleep 300
 
 # 3. Import Settings… of the older file.
 mark
-command tools.preferences.display
+command tools.preferences.appearance
 focus-dialog '^(Preferences|Settings)$'
 button '^Import Settings$' preferencesImportSettings
 focus-dialog '^Choose a Settings File$'
 key ctrl+a
 type '${MITCAD_TEST_WORK}/older.mitcad-settings'
-sleep 300
 key Return
 wait-log '^Preferences import settings asked: .*older[.]mitcad-settings: .*\blayout [(][0-9]+[)]'
 focus-dialog '^Import Settings$'

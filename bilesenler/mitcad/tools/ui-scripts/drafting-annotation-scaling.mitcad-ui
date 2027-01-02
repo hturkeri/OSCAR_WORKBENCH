@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT
+# Annotation scaling of 2D drafting (mitcad#4901) on
+# drafting-annotation-scaling.json (Drawing1, one empty A3 sheet) and the
+# DXF file the wrapper writes (MITCAD_DRAFTING_DXF) from
+# drafting-annotation-scaling.groups: a text annotative at 1:50 and 1:5,
+# read as the drawing Notes with two model space viewports of it.
+#   1. The sheet draws its viewports at 1:50 and 1:5.
+#   2. The Model tab draws the text 125 high (1:50 is current): ink at
+#      half its height. Annotation Scale typed (cannoscale) in the model
+#      space makes 1:5 current: the Model tab draws the text 12.5 high, no
+#      ink there any more.
+# (The height in each viewport and Scale List typed:
+# core/model-tests/api/src/drafting_annotation_4901_tests.rs and
+# core/drafting/src/annotation/tests.rs.)
+# Windows' session 0 paints a widget only when it is grabbed: each frame is
+# waited for after the drawing area's picture, not before it.
+# Run by tools/ui-drafting-annotation-scaling-test.sh (Linux, hidden Xvfb).
+wait-idle
+mark
+model-command '{"cmd":"drafting_import_dxf","path":"${MITCAD_DRAFTING_DXF}","name":"Notes"}'
+wait-log '^TestDriver model command: drafting_import_dxf'
+wait-idle
+mark
+model-command '{"cmd":"add_drawing_view","drawing":"D2","type":"base","subject":{"type":"model_space","window":{"min":[-100,-100],"max":[700,200]},"scale":0.02},"at":[100,150]}'
+wait-log '^TestDriver model command: add_drawing_view'
+wait-idle
+mark
+model-command '{"cmd":"add_drawing_view","drawing":"D2","type":"base","subject":{"type":"model_space","window":{"min":[-100,-100],"max":[700,200]},"scale":0.2},"at":[300,150]}'
+wait-log '^TestDriver model command: add_drawing_view'
+wait-idle
+
+# 1. The sheet draws both viewports.
+expect-model-text '{"query":"drafting_scales","drawing":"D2"}' 'current.name' '^1:50$'
+mark
+dblclick-logged '^Browser Root/Drawings/Notes at '
+wait-log '^Drawing opened: D2 Notes, sheet 1 of 1'
+wait-log '^Drawing Model tab at '
+wait-log '^Drawing command line at '
+wait-log '^Drawing sheet drafting: [0-9]+ tiles, 2 viewports'
+wait-idle
+
+# 2. The text at 1:50: its letters cross the line at half its height.
+mark
+click-logged '^Drawing Model tab at '
+wait-log '^Drawing model space shown: D2'
+wait-log '^Drafting view origin '
+wait-idle
+screenshot-widget draftingCanvas '${MITCAD_TEST_WORK}/model-1-50.png'
+wait-log '^Drafting frame: '
+expect-drafting-ink '${MITCAD_TEST_WORK}/model-1-50.png' 20 100 10,60 250,60
+
+# Annotation Scale typed in the model space.
+click-logged '^Drawing command line at '
+focus-widget draft_command_field
+key shift
+expect-focus-widget draft_command_field
+wait-log '^Drafting commands: (?=.*Annotation Scale)(?=.*Scale List)'
+type cannoscale
+key Return
+wait-log '^Drafting command line: (?=.*"command":"cannoscale")(?=.*"prompt":"Annotation scale")'
+type 1:5
+expect-no-log '^Drawing command refused'
+mark
+key Return
+wait-log '^Drafting command line: (?=.*"ended":"finished")'
+wait-idle
+expect-model-text '{"query":"drafting_scales","drawing":"D2"}' 'current.name' '^1:5$'
+expect-model-text '{"query":"drafting_view","drawing":"D2","window":[[-100,-100],[700,200]],"pixel":0.01}' 'tiles.0.groups.0.texts.0.height' '^12\.(5|49999)'
+screenshot-widget draftingCanvas '${MITCAD_TEST_WORK}/model-1-5.png'
+wait-log '^Drafting frame: '
+expect-drafting-ink '${MITCAD_TEST_WORK}/model-1-5.png' 0 0 10,60 250,60
+expect-no-log '^Drawing command refused'
+expect-never 'TestDriver: FAIL'

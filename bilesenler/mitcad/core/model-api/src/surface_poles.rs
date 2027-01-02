@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The `surface_poles` query (see `commands.md`, "Edit Surface and Rebuild
+//! The `surface_poles` query (see `mihad-additions.md`, "Edit Surface and Refit
 //! Surface"): the control net of a face of a surface body, its degrees,
 //! knots, weights and control points, with a rebuild, moves and locks as
 //! Edit Surface has them, or those of an Edit Surface. The points are in

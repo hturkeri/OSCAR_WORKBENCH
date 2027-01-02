@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
 
 use gix::bstr::ByteSlice;
 use mitcad_model::features::Brep;
@@ -65,6 +64,57 @@ mod conversation_3289;
 mod part_numbers_3538;
 // Releases of designs (mitcad#3548).
 mod releases_3548;
+// Milestones of designs (mitcad#8118).
+mod milestones_8118;
+// A project's design policy and its own presets (mitcad#4973).
+mod design_policy_4973;
+// A part cut to length whose design has no length option offers its
+// length all the same (mitcad#4462).
+mod cut_length_4462;
+// A drawing's 2D drafting chunk files under version control (mitcad#4734).
+mod drafting_4734;
+// The git program chosen in the application, held under a lock instead of
+// in the process environment (mitcad#6034).
+mod git_choice_6034;
+// Project Instructions for AI assistants (mitcad#5776).
+mod instructions_5776;
+// A library's index: what the lists read from the designs, in a file
+// (mitcad#6102).
+mod library_index_6102;
+// What a project's earlier reads found and still holds (mitcad#6128).
+mod project_reads_6128;
+// The user's own part numbers against a fetched library (mitcad#6168).
+mod part_numbers_6168;
+// MitCad's libraries for Pro and Enterprise subscribers (mitcad#6093).
+mod subscriber_libraries_6093;
+// A library version's manifest is read once in the process (mitcad#6629).
+mod library_manifest_6629;
+// The parameters' numbers of a design an older version is restored or saved
+// over (mitcad#6878).
+mod parameter_numbers_6878;
+// The numbers of its features, occurrences and components likewise
+// (mitcad#6880).
+mod next_numbers_6880;
+// One component of a library asked for, and the designs read once
+// (mitcad#7269).
+mod library_show_7269;
+// Libraries and versions for a newer MitCad (mitcad#7272).
+mod library_needs_7272;
+// A design's history walks only the versions since its last read
+// (mitcad#7379).
+mod kept_history_7379;
+// The flow data of a library's designs: their check and the index
+// (mitcad#7193).
+mod flow_data_7193;
+// Piping components: their ends checked, indexed and listed (mitcad#7161).
+mod library_piping_7161;
+// Metric and inch components (mitcad#7713).
+mod library_units_7713;
+// Components by the region of their standards (mitcad#7833).
+mod library_regions_7833;
+// Component links of closed designs when a linked file moves, in MitCad and
+// outside it (mitcad#7826).
+mod moved_links_7826;
 
 /// A fresh folder in the temporary directory, removed afterwards.
 struct Scratch(PathBuf);
@@ -251,25 +301,6 @@ fn has_git() -> bool {
 }
 
 #[test]
-fn identities_are_name_and_email() {
-    let identity = Identity::parse(" Ada Lovelace <ada@example.invalid> ").unwrap();
-    assert_eq!(
-        identity,
-        Identity::new("Ada Lovelace", "ada@example.invalid").unwrap()
-    );
-    assert_eq!(identity.to_string(), "Ada Lovelace <ada@example.invalid>");
-    for bad in [
-        "Ada",
-        "<ada@example.invalid>",
-        "Ada <>",
-        "Ada <a<b>",
-        "A\nda <a@b>",
-    ] {
-        assert!(Identity::parse(bad).is_err(), "{bad}");
-    }
-}
-
-#[test]
 fn init_makes_a_repository_with_the_project_files() {
     let scratch = Scratch::new("init");
     let (repo, outcome) = ProjectRepo::init(&scratch.join("bracket"), Some(&author())).unwrap();
@@ -377,7 +408,7 @@ fn a_version_has_the_saved_paths_and_their_brep_files() {
         .unwrap();
     let raw = raw.message_raw().unwrap().to_str_lossy().into_owned();
     assert!(raw.ends_with("Mitcad-Format: 3\n"), "{raw}");
-    assert!(raw.contains(&format!("Mitcad-Version: {MITCAD_VERSION}\n")));
+    assert!(raw.contains(&format!("Mitcad-Version: {}\n", mitcad_version())));
 }
 
 #[test]
@@ -594,79 +625,6 @@ fn design_extension_casing_preserves_store_history_and_restore() {
         assert_eq!(summaries.len(), 3);
         assert!(summaries[0].is_some());
         assert!(summaries.iter().flatten().all(Result::is_ok));
-    }
-}
-
-#[test]
-fn an_external_case_only_rename_keeps_referenced_geometry() {
-    if !has_git() {
-        return;
-    }
-    let scratch = Scratch::new("case-rename-store");
-    let (repo, mut doc, original) = project(&scratch);
-    repo.commit(std::slice::from_ref(&original), "First", &author())
-        .unwrap();
-    // An intermediate filename also works on case-insensitive filesystems.
-    git(repo.root(), &["mv", "part.mitcad", "temporary.mitcad"]).unwrap();
-    git(repo.root(), &["mv", "temporary.mitcad", "part.MITCAD"]).unwrap();
-    git(repo.root(), &["commit", "-m", "Case-only rename"]).unwrap();
-    let part = repo.root().join("part.MITCAD");
-    set_parameter(&mut doc, "d3", 25.0);
-    doc.save_file(&part, FileFormat::Auto).unwrap();
-    let outcome = repo
-        .commit(std::slice::from_ref(&part), "Save uppercase", &author())
-        .unwrap();
-    assert!(outcome.removed.is_empty(), "{outcome:?}");
-    assert!(outcome.deleted.is_empty(), "{outcome:?}");
-    for data in ["6 bolt", "4 wedge"] {
-        assert!(tree_files(&repo).contains(&brep_file(data)));
-        assert!(repo.root().join(brep_file(data)).is_file());
-    }
-    let mut reopened = Document::load_design(&part, MockKernel::default()).unwrap();
-    assert!(reopened.load_warnings().is_empty());
-    assert_eq!(bodies(&mut reopened), bodies(&mut doc));
-    let history = repo.history(&part).unwrap();
-    assert_eq!(history.len(), 3);
-    assert_eq!(history[1].renamed_from.as_deref(), Some("part.mitcad"));
-}
-
-#[test]
-fn unrecorded_uppercase_designs_protect_referenced_store_files() {
-    for extension in ["MITCAD", "MiTcAd"] {
-        let scratch = Scratch::new("unrecorded-case-store");
-        let (repo, mut doc, part) = project(&scratch);
-        let first = repo
-            .commit(std::slice::from_ref(&part), "First", &author())
-            .unwrap()
-            .commit
-            .unwrap();
-        let draft = repo.root().join(format!("drafts/other.{extension}"));
-        doc.save_file(&draft, FileFormat::Auto).unwrap();
-        doc.command(r#"{"cmd": "delete_feature", "uid": "F3"}"#)
-            .unwrap();
-        doc.save_file(&part, FileFormat::Auto).unwrap();
-        let removed = repo
-            .commit(std::slice::from_ref(&part), "Remove bolt", &author())
-            .unwrap();
-        assert!(removed.removed.contains(&brep_file("6 bolt")));
-        assert!(removed.deleted.is_empty(), "{removed:?}");
-        assert!(repo.root().join(brep_file("6 bolt")).is_file());
-        let mut draft_doc = Document::load_design(&draft, MockKernel::default()).unwrap();
-        assert!(draft_doc.load_warnings().is_empty());
-        assert_eq!(bodies(&mut draft_doc).len(), 3);
-        fs::remove_file(&draft).unwrap();
-        repo.restore(&part, &first, None, &author()).unwrap();
-        doc.save_file(&part, FileFormat::Auto).unwrap();
-        let removed = repo
-            .commit(
-                std::slice::from_ref(&part),
-                "Remove unreferenced bolt",
-                &author(),
-            )
-            .unwrap();
-        assert!(removed.deleted.contains(&brep_file("6 bolt")));
-        assert!(!repo.root().join(brep_file("6 bolt")).exists());
-        assert!(repo.root().join(brep_file("4 wedge")).is_file());
     }
 }
 
@@ -1283,7 +1241,7 @@ fn a_project_is_created_before_its_first_version() {
 fn a_file_renamed_outside_mitcad_takes_its_display_state_along() {
     let scratch = Scratch::new("rename");
     let (repo, mut doc, part) = project(&scratch);
-    doc.command(r#"{"cmd": "set_origin_visible", "visible": true}"#)
+    doc.command(r#"{"cmd": "set_isolation", "items": [{"body": "F2.b0"}]}"#)
         .unwrap();
     doc.save_file(&part, FileFormat::Auto).unwrap();
     repo.commit(std::slice::from_ref(&part), "First", &author())
@@ -1317,7 +1275,7 @@ fn a_file_renamed_outside_mitcad_takes_its_display_state_along() {
     );
     assert!(!local(&part).exists() && local(&plate).is_file());
     let opened = Document::load_design(&plate, MockKernel::default()).unwrap();
-    assert!(opened.display().origin);
+    assert_eq!(opened.display().isolated.len(), 1);
     // A version records the rename: the old path with the new one, the
     // content as it was (the history follows such renames); then the
     // change.
@@ -1484,136 +1442,6 @@ fn the_system_git_agrees() {
     );
     let author_line = git(&root, &["log", "-1", "--format=%an <%ae>", "HEAD~1"]).unwrap();
     assert_eq!(author_line.trim(), author().to_string());
-}
-
-/// Times of commits and of the history (run in release builds:
-/// `cargo test -p mitcad-vcs --release -- --ignored --nocapture`).
-#[test]
-#[ignore]
-fn measure_commits_and_history() {
-    let scratch = Scratch::new("measure");
-    let (repo, mut doc, part) = project(&scratch);
-    // A large B-rep file (about 1.2 MB compressed), as big imported bodies
-    // give.
-    let mut state = 0x2545_f491_4f6c_dd1d_u64;
-    let big: String = (0..2_000_000)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            char::from(b'a' + ((state >> 33) % 26) as u8)
-        })
-        .collect();
-    doc.command(&format!(
-        r#"{{"cmd": "add_feature", "def": {{"type": "base", "bodies": [{{"name": "Big", "brep": {}}}]}}}}"#,
-        brep(&format!("8 {big}"))
-    ))
-    .unwrap();
-    doc.save_file(&part, FileFormat::Auto).unwrap();
-    let start = Instant::now();
-    repo.commit(std::slice::from_ref(&part), "First", &author())
-        .unwrap();
-    println!("first commit (B-rep files written): {:?}", start.elapsed());
-    let commits = 1000;
-    let mut all = std::time::Duration::ZERO;
-    let mut slowest = std::time::Duration::ZERO;
-    for i in 0..commits {
-        set_parameter(&mut doc, "d3", 21.0 + f64::from(i));
-        doc.save_file(&part, FileFormat::Auto).unwrap();
-        let one = Instant::now();
-        assert!(
-            repo.commit(std::slice::from_ref(&part), "", &author())
-                .unwrap()
-                .commit
-                .is_some()
-        );
-        all += one.elapsed();
-        slowest = slowest.max(one.elapsed());
-    }
-    println!(
-        "{commits} commits: {:?} each, slowest {slowest:?}",
-        all / commits
-    );
-    let start = Instant::now();
-    let history = repo.history(&part).unwrap();
-    println!(
-        "history of {} versions: {:?}",
-        history.len(),
-        start.elapsed()
-    );
-    assert_eq!(history.len(), commits as usize + 1);
-    let start = Instant::now();
-    let mut old = repo
-        .load_version("HEAD~500", &part, MockKernel::default())
-        .unwrap();
-    println!("version 500 back read: {:?}", start.elapsed());
-    assert!(old.load_warnings().is_empty());
-    bodies(&mut old);
-}
-
-/// Times of commits of a large design file of version 3 that
-/// `MITCAD_VCS_LARGE` names, with its B-rep files, copied into a project
-/// with history (release builds: `MITCAD_VCS_LARGE=<file> cargo test -p
-/// mitcad-vcs --release -- --ignored --nocapture large`).
-#[test]
-#[ignore]
-fn measure_a_large_project() {
-    let Some(source) = std::env::var_os("MITCAD_VCS_LARGE").map(PathBuf::from) else {
-        eprintln!("MITCAD_VCS_LARGE is not set");
-        return;
-    };
-    let scratch = Scratch::new("large");
-    let (repo, _) = ProjectRepo::init(&scratch.join("project"), Some(&author())).unwrap();
-    let text = fs::read_to_string(&source).unwrap();
-    let references = mitcad_model::file::brep_references(&text).unwrap();
-    let from = Project::find(&source).unwrap().store();
-    let to = Project::open(repo.root()).unwrap().store();
-    let mut bytes = 0;
-    for sha256 in &references {
-        use mitcad_model::BlobStore;
-        let content = from.get(sha256).unwrap().unwrap();
-        bytes += content.len();
-        to.put(sha256, &content).unwrap();
-    }
-    let part = repo.root().join("large.mitcad");
-    fs::write(&part, &text).unwrap();
-    println!(
-        "{} bytes of JSON, {} B-rep files of {bytes} bytes",
-        text.len(),
-        references.len()
-    );
-    let start = Instant::now();
-    repo.commit(std::slice::from_ref(&part), "First", &author())
-        .unwrap();
-    println!("first commit (all B-rep files): {:?}", start.elapsed());
-    // Saves that change the design file only, as a parameter change does.
-    let saves = 50;
-    let mut all = std::time::Duration::ZERO;
-    for i in 1..=saves {
-        fs::write(&part, format!("{text}{}", "\n".repeat(i))).unwrap();
-        let one = Instant::now();
-        let outcome = repo
-            .commit(std::slice::from_ref(&part), "", &author())
-            .unwrap();
-        all += one.elapsed();
-        assert_eq!(outcome.written, ["large.mitcad"]);
-    }
-    println!(
-        "{saves} commits of the design file: {:?} each",
-        all / saves as u32
-    );
-    let start = Instant::now();
-    assert_eq!(repo.history(&part).unwrap().len(), saves + 1);
-    println!("history of {} versions: {:?}", saves + 1, start.elapsed());
-    let start = Instant::now();
-    let old = repo
-        .load_version("HEAD~25", &part, MockKernel::default())
-        .unwrap();
-    assert!(old.load_warnings().is_empty(), "{:?}", old.load_warnings());
-    println!(
-        "an older version read with its B-rep data: {:?}",
-        start.elapsed()
-    );
 }
 
 #[test]

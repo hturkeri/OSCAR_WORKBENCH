@@ -78,13 +78,28 @@ impl TurnStock {
     /// or a boring bar covers its nose's circle and, behind it, its edge as
     /// far as it cuts deep; a grooving or parting insert its width.
     pub(super) fn cut(&mut self, tool: &TurningTool, tip: PXZ) -> f64 {
+        if let TurningToolKind::Drill {
+            diameter,
+            point_angle,
+            tip_diameter,
+        } = tool.kind
+        {
+            return self.cut_drill([0.5 * diameter, 0.5 * tip_diameter], point_angle, tip);
+        }
+        // A tap opens a narrower hole to its tap drill, its thread not shown.
+        if let TurningToolKind::Tap { drill, .. } = tool.kind {
+            return self.cut_drill([0.5 * drill, 0.0], 180.0, tip);
+        }
         let r = tool.nose_radius;
         let half = 0.5 * self.step();
         let round = r > half;
         let edge = tool.max_depth.max(2.0 * r).max(2.0 * half);
         let mut deepest: f64 = 0.0;
         let (hi_z, outside) = match tool.kind {
-            TurningToolKind::Threading { .. } | TurningToolKind::Live => return 0.0,
+            TurningToolKind::Threading { .. }
+            | TurningToolKind::Drill { .. }
+            | TurningToolKind::Tap { .. }
+            | TurningToolKind::Live => return 0.0,
             TurningToolKind::Turning => (tip[1] + edge, true),
             TurningToolKind::Boring { .. } => (tip[1] + edge, false),
             TurningToolKind::Grooving { width, inside } => (tip[1] + width, !inside),
@@ -150,6 +165,43 @@ impl TurnStock {
             } else if reach > self.inner[i] {
                 deepest = deepest.max(reach.min(self.outer[i]) - self.inner[i]);
                 self.inner[i] = reach.min(self.outer[i]);
+            }
+        }
+        deepest
+    }
+}
+
+impl TurnStock {
+    /// [`TurnStock::cut`] for a drill `r` in radius, `flat` its tip's, at
+    /// `tip`, its body behind it: on the axis it opens the hole to its
+    /// point's cone and its radius; off the axis it takes what is outside
+    /// its near side, as the part turns past it.
+    fn cut_drill(&mut self, [r, flat]: [f64; 2], point_angle: f64, tip: PXZ) -> f64 {
+        let slope = (0.5 * point_angle).to_radians().tan();
+        let off = tip[0].abs();
+        let mut deepest: f64 = 0.0;
+        for i in self.nodes(tip[1], f64::INFINITY) {
+            let (inner, outer) = (self.inner[i], self.outer[i]);
+            if outer <= inner {
+                continue;
+            }
+            let wide = if point_angle >= 180.0 - 1e-9 {
+                r
+            } else {
+                (flat + (self.z[i] - tip[1]).max(0.0) * slope).min(r)
+            };
+            if off <= 1e-6 {
+                if wide > inner {
+                    let to = wide.min(outer);
+                    deepest = deepest.max(to - inner);
+                    self.inner[i] = to;
+                }
+            } else {
+                let near = (off - wide).max(inner);
+                if near < outer {
+                    deepest = deepest.max(outer - near);
+                    self.outer[i] = near;
+                }
             }
         }
         deepest
@@ -276,6 +328,45 @@ fn cut_operation(
         }
         from = Some(m.to());
     }
+}
+
+/// How far a tool in a bore stands in front of its bar at least (mm): what
+/// it cuts last at the bottom, the bar does not go into.
+const BAR_BEHIND: f64 = 1.0;
+
+/// The narrowest bore (radius, mm) the tool of each operation goes into, as
+/// the operations before it leave the stock and it starts: from the face to
+/// where it ends, less [`BAR_BEHIND`]. None for a tool that does not cut in
+/// a bore, one that stays at the face, and the operations from the first on
+/// the sub-spindle.
+pub fn bores_entered(part: &TurnPart, operations: &[super::TurningProgramOp]) -> Vec<Option<f64>> {
+    const STEP: f64 = 0.25;
+    let lowest = |op: &super::TurningProgramOp| op.path.bounds().map(|(min, _)| min[1]);
+    let mut out = vec![None; operations.len()];
+    let main = operations.iter().take_while(|o| !o.sub).count();
+    let Some(last) = operations[..main].iter().rposition(|o| o.tool.inside()) else {
+        return out;
+    };
+    let z_min = operations[..=last]
+        .iter()
+        .filter_map(lowest)
+        .fold(part.stock_face - STEP, f64::min);
+    let mut stock = TurnStock::new(part, z_min, STEP);
+    for (i, op) in operations[..=last].iter().enumerate() {
+        if op.tool.inside()
+            && let Some(low) = lowest(op)
+        {
+            out[i] = stock
+                .z
+                .iter()
+                .zip(stock.inner.iter().zip(&stock.outer))
+                .filter(|&(&z, (&inner, &outer))| z >= low + BAR_BEHIND && inner < outer - 1e-9)
+                .map(|(_, (&inner, _))| inner)
+                .reduce(f64::min);
+        }
+        cut_operation(&mut stock, i, op, STEP, &mut Vec::new(), None);
+    }
+    out
 }
 
 /// Cuts the program's toolpaths out of the part's stock, from `z_min`

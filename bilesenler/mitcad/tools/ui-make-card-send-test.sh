@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/print/MakeBodyCard.cpp app/MainWindowMake.cpp app/files/MainWindowPrint.cpp
-# check-all sources: app/files/Print3d.cpp app/framework/TestDriver.cpp core/model/src/exchange tools/cli
+# check-all sources: app/files/Print3d.cpp app/framework/TestDriver.cpp core/model/src/exchange core/model-leaves/src/exchange tools/cli
 # The Make card's Send to Slicer (mitcad#1377), the shared input script
-# tools/ui-scripts/make-card-send.mitcad-ui (also run by
-# tools/ui-windows-make-card-send-test.ps1) on two shown boxes: a face of
-# Body2 selected on the Make tab shows the card with its Send to Slicer
-# button, a face of Body1 added takes the card away, and with Body2's face
-# alone again the button opens Send to Slicer's panel with Body2 alone in
-# Bodies; Send (a fixture slicer that does nothing, STL) writes Body2.stl
-# and nothing else in the design's folder for the slicer.
+# tools/ui-scripts/make-card-send.mitcad-ui on two shown boxes: a face of Body2
+# selected on the Make tab shows the card with its Send to Slicer button, a
+# face of Body1 added takes the card away, and with Body2's face alone again
+# the button opens Send to Slicer's panel with Body2 alone in Bodies; Send (a
+# fixture slicer that does nothing, STL) writes Body2.stl and nothing else in
+# the design's folder for the slicer.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-make-card-send-test.sh
@@ -19,10 +18,9 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-make-card-send.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-make-card-send.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
 export MITCAD_TEST_WORK=$WORK
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/make-card-send.mitcad-ui
 # The app's temporary folder, where the files for the slicer go.
 export TMPDIR=$WORK/tmp

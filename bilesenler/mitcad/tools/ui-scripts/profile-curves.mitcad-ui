@@ -9,8 +9,9 @@
 # radius 10 (F5/c2) and a chord across it at y 11 (F6/c3) whose ends lie
 # on it. The circle's region is the only profile: each command that takes
 # one by itself starts with it.
-#   1. Extrude: the four lines clicked. The first sets Thin Extrude and
-#      leaves the circle out, the second (of Sketch2) sets Extrude back;
+#   1. Extrude: the four lines clicked. The first shows a note, whose Use
+#      Thin Extrude takes it and leaves the circle out (mitcad#8067), the
+#      second (of Sketch2) sets Extrude back;
 #      the distance arrow stands in the curves' middle. 10 mm: 2000 mm3,
 #      as the rectangle in one sketch. Edited, Profiles hold the curves.
 #   2. Revolve about the axis line: the four lines clicked in Profiles
@@ -27,9 +28,7 @@
 #      click taken out and the arc below clicked fills the rest of the disc
 #      (269.4 mm2); edited again, the arc below is kept.
 # Each feature is undone after its checks, so the next command finds the
-# sketches as they were. Run by tools/ui-profile-curves-test.sh (Linux,
-# Floating and Docked) and tools/ui-windows-profile-curves-test.ps1
-# (Windows, both layouts).
+# sketches as they were.
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -44,6 +43,9 @@ wait-log '^Sketch entity F1/c4 at ' 30
 wait-idle
 mark
 click-logged '^Sketch entity F1/c4 at '
+wait-log '^Extrude Profiles: open sketch curve beside 1 picks left out' 30
+wait-idle
+button '^Use Thin Extrude$' note_action_0
 wait-log '^Extrude Profiles: open sketch curve taken, Type set to Thin Extrude \(1 other picks left out\)$' 30
 wait-idle
 mark
@@ -219,7 +221,9 @@ wait-log '^Boundary Surface Boundary Curves: 2 sketch curves' 30
 wait-log '^Preview Boundary Surface: failed: .*more than one way' 60
 wait-idle
 mark
-click-logged '^Panel Boundary Surface input portions at '
+# By its name, not at its logged place: the floating card moves its rows when
+# the hint's message band fades, at any time here.
+button '.*' select_portions
 wait-idle
 click-view-point 70,15,0
 wait-log '^Boundary Surface Portions to Keep: 1 sketch curve' 30

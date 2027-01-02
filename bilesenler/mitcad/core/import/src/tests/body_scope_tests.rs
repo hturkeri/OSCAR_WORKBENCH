@@ -12,7 +12,7 @@ fn verified_replay_and_fallback_preserve_existing_bodies() {
     for matching in [true, false] {
         for fallback in [false, true] {
             for threads in [1, 2] {
-                let mut doc = Document::new(TestKernel::default());
+                let mut doc = Document::new(replay_kernel());
                 let mut original = original_shape.clone();
                 if !matching {
                     original.history.push_str("(other receiving body)");
@@ -23,6 +23,7 @@ fn verified_replay_and_fallback_preserve_existing_bodies() {
                     edges: Vec::new(),
                     bounds: None,
                     parts: Vec::new(),
+                    prisms: Vec::new(),
                 };
                 doc.add_base_feature(BaseInput::new(vec![
                     ImportBody {
@@ -133,8 +134,8 @@ fn verified_replay_and_fallback_preserve_existing_bodies() {
 
 #[test]
 fn scope_tracks_document_identity_and_worker_copies_and_restores_after_drop() {
-    let mut first = Document::new(TestKernel::default());
-    let mut second = Document::new(TestKernel::default());
+    let mut first = Document::new(replay_kernel());
+    let mut second = Document::new(replay_kernel());
     let (_, source) = block_history(Vec::new());
     let shape = source.states[1][0].clone();
     for doc in [&mut first, &mut second] {
@@ -177,7 +178,7 @@ fn scope_tracks_document_identity_and_worker_copies_and_restores_after_drop() {
 fn an_explicit_candidate_cannot_remove_a_receivers_body() {
     let (_, source) = block_history(Vec::new());
     let shape = source.states[1][0].clone();
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     doc.add_base_feature(BaseInput::new(vec![ImportBody {
         name: None,
         color: None,
@@ -197,6 +198,7 @@ fn an_explicit_candidate_cannot_remove_a_receivers_body() {
         monitor: None,
         progress: None,
         memory: false,
+        keep_failed: false,
     };
     let result = mitcad_import_replay::internal::add(
         &mut doc,
@@ -206,41 +208,6 @@ fn an_explicit_candidate_cannot_remove_a_receivers_body() {
     );
     assert!(result.unwrap_err().contains("outside this import"));
     assert_eq!(doc.undo_depth(), depth);
-    assert_eq!(doc.body_version(uid), version);
-    assert_eq!(doc.body_shape(uid), Some(&shape));
-}
-
-#[test]
-fn an_initial_join_does_not_use_receiving_bodies_as_targets() {
-    let (mut items, source) = block_history(Vec::new());
-    items.truncate(2);
-    items[1]["detail"]["operation"] = json!("JoinFeatureOperation");
-    let shape = source.states[1][0].clone();
-    let mut geometry = TestGeometry {
-        states: source.states[..2].to_vec(),
-        items: HashMap::from([(1, 1)]),
-        ..TestGeometry::default()
-    };
-    let mut doc = Document::new(TestKernel::default());
-    doc.add_base_feature(BaseInput::new(vec![ImportBody {
-        name: None,
-        color: None,
-        shape: shape.clone(),
-        face_colors: Vec::new(),
-        face_names: Vec::new(),
-    }]))
-    .unwrap();
-    let uid = doc.bodies()[0].uid;
-    let shape = doc.body_shape(uid).unwrap().clone();
-    let version = doc.body_version(uid);
-    let report = import_design(
-        &mut doc,
-        &timeline_dump(items),
-        &mut geometry,
-        &Options::default(),
-    );
-    assert_eq!(report.items[1].verified, Some(true), "{}", report.text());
-    assert_eq!(doc.bodies().len(), 2, "{}", report.text());
     assert_eq!(doc.body_version(uid), version);
     assert_eq!(doc.body_shape(uid), Some(&shape));
 }

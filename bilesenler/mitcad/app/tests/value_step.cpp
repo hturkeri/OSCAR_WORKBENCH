@@ -72,6 +72,39 @@ void factorTests() {
         QString::fromUtf8("Steps the value; Shift ×10, Option ×0.1; hold to repeat"));
 }
 
+// An angle with steps of its own (mitcad#7161: a pipe fitting's by 45°,
+// finely by 5°; a flange's by its bolt holes): to the next multiple, from a
+// typed angle too; Shift is a plain step.
+void ownStepTests() {
+  ValueStepLimit fitting;
+  fitting.step = 45.0;
+  fitting.fine = 5.0;
+  EXPECT_LIMITED("0 deg", ParameterKind::Angle, 1.0, fitting, "45 deg");
+  EXPECT_LIMITED("0 deg", ParameterKind::Angle, -1.0, fitting, "-45 deg");
+  EXPECT_LIMITED("0 deg", ParameterKind::Angle, 0.1, fitting, "5 deg");
+  EXPECT_LIMITED("45 deg", ParameterKind::Angle, 10.0, fitting, "90 deg");
+  EXPECT_LIMITED("12 deg", ParameterKind::Angle, 1.0, fitting, "45 deg");
+  EXPECT_LIMITED("12 deg", ParameterKind::Angle, -1.0, fitting, "0 deg");
+  EXPECT_LIMITED("12.5", ParameterKind::Angle, 0.1, fitting, "15");
+  EXPECT_LIMITED("90 deg", ParameterKind::Angle, -0.1, fitting, "85 deg");
+  EXPECT_LIMITED("d1", ParameterKind::Angle, 1.0, fitting, "-");
+  ValueStepLimit flange; // sixteen bolts, no finer step
+  flange.step = 22.5;
+  flange.fine = 22.5;
+  EXPECT_LIMITED("0 deg", ParameterKind::Angle, 1.0, flange, "22.5 deg");
+  EXPECT_LIMITED("22.5 deg", ParameterKind::Angle, 0.1, flange, "45 deg");
+  ValueStepLimit odd; // twenty-eight bolts
+  odd.step = 360.0 / 28.0;
+  EXPECT_LIMITED("0 deg", ParameterKind::Angle, 1.0, odd, "12.857143 deg");
+  EXPECT_LIMITED("12.857143 deg", ParameterKind::Angle, 1.0, odd, "25.714286 deg");
+  EXPECT_LIMITED("12.857143 deg", ParameterKind::Angle, -1.0, odd, "0 deg");
+  CHECK(mitcad::valueStepHint(false, fitting) == QString::fromUtf8("Up/Down steps by 45°; Ctrl by 5°"));
+  CHECK(mitcad::valueStepHint(true, fitting) == QString::fromUtf8("Up/Down steps by 45°; Option by 5°"));
+  CHECK(mitcad::valueStepHint(false, flange) == QString::fromUtf8("Up/Down steps by 22.5°"));
+  CHECK(mitcad::valueStepButtonHint(false, fitting) ==
+        QString::fromUtf8("Steps by 45°; Ctrl by 5°; hold to repeat"));
+}
+
 // The step buttons are enabled for a plain value of the field's kind only
 // (mitcad#2327): an expression, a parameter's name, an empty field or a
 // unit of another kind shows them disabled.
@@ -96,6 +129,11 @@ void unitTests() {
   EXPECT_STEP("4", ParameterKind::Unitless, 10.0, "14");
   EXPECT_STEP("4", ParameterKind::Unitless, 0.1, "4.1");
   EXPECT_STEP(" 4 ", ParameterKind::Unitless, 1.0, "5");
+  // A ratio in percent (mitcad#6184): by 1 %, also as the plain fraction.
+  EXPECT_STEP("12 %", ParameterKind::Ratio, 1.0, "13 %");
+  EXPECT_STEP("12,5%", ParameterKind::Ratio, -0.1, "12.4 %");
+  EXPECT_STEP("Thick = 12 %", ParameterKind::Ratio, 10.0, "Thick = 22 %");
+  EXPECT_STEP("0.12", ParameterKind::Ratio, 1.0, "0.13");
   // Lengths in the unit shown: mm, inches (an inch design's 0.5 in), cm.
   EXPECT_STEP("10 mm", ParameterKind::Length, 1.0, "11 mm");
   EXPECT_STEP("10 mm", ParameterKind::Length, 10.0, "20 mm");
@@ -139,6 +177,9 @@ void minimumTests() {
   // A positive length: Down from 0.5 mm stays, the fine step goes on.
   const ValueStepLimit positive{0.0, true};
   EXPECT_LIMITED("0.5 mm", ParameterKind::Length, -1.0, positive, "0.5 mm");
+  ValueStepLimit share; // of a ratio, 0 the least (mitcad#6184)
+  share.minimum = 0.0;
+  EXPECT_LIMITED("3 %", ParameterKind::Ratio, -10.0, share, "0 %");
   EXPECT_LIMITED("0.5 mm", ParameterKind::Length, -0.1, positive, "0.4 mm");
   EXPECT_LIMITED("0.1 mm", ParameterKind::Length, -0.1, positive, "0.1 mm");
   EXPECT_LIMITED("5 mm", ParameterKind::Length, -1.0, positive, "4 mm");
@@ -212,6 +253,9 @@ void leftAloneTests() {
   EXPECT_STEP("4 mm", ParameterKind::Unitless, 1.0, "-");
   // A text field.
   EXPECT_STEP("4", ParameterKind::Text, 1.0, "-");
+  // A ratio's formula (mitcad#6184).
+  EXPECT_STEP("Thick / 2", ParameterKind::Ratio, 1.0, "-");
+  EXPECT_STEP("Thick % 2", ParameterKind::Ratio, 1.0, "-");
 }
 
 } // namespace
@@ -219,6 +263,7 @@ void leftAloneTests() {
 int valueStepTests() {
   factorTests();
   steppableTests();
+  ownStepTests();
   unitTests();
   minimumTests();
   leftAloneTests();

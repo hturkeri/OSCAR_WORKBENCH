@@ -51,3 +51,23 @@ mod sketch_linear_diameter_text_2999_tests;
 // Mirror holds each point's symmetry once; Auto Fix rewrites what it wrote
 // before (mitcad#3491).
 mod sketch_mirror_3491_tests;
+// Cancel Block and the sketch beside the block: a line trimmed meanwhile
+// stays, a text made meanwhile goes (mitcad#6914).
+mod sketch_block_cancel_6914_tests;
+// What is made in an open block after the sketch's newest curve or text was
+// deleted is the block's (mitcad#6922).
+mod sketch_block_numbers_6922_tests;
+// Finish and Cancel Block and the edits of the sketch beside the block: the
+// pieces of a trimmed line stay the sketch's, a pattern made meanwhile goes
+// (mitcad#6916).
+mod sketch_block_beside_6916_tests;
+// Finish Block and what the sketch computes: no pattern or offset is left on
+// the block's geometry, a fillet beside the block stays the sketch's
+// (mitcad#6919).
+mod sketch_block_records_6919_tests;
+// Create Block and what the sketch computes: no pattern or offset is left on
+// the curves that went into the block (mitcad#6921).
+mod sketch_block_create_6921_tests;
+// Create Block while another block is open in place: an instance of the
+// sketch's curves beside it stays the sketch's, whole (mitcad#6928).
+mod sketch_block_instance_6928_tests;

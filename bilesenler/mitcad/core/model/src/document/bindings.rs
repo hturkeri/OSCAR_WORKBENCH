@@ -10,7 +10,7 @@
 //!   two, gives the body a warning and the default look: no appearance of
 //!   its own (its material's), or no material of its own (its component's).
 //! - Suppression and visibility follow a condition: a number, true when it
-//!   is not zero (`Color = 'Black'`, `Length > 1 m`). A condition that
+//!   is not zero (`Color == 'Black'`, `Length > 1 m`). A condition that
 //!   cannot be evaluated (a parameter it names is gone) leaves the value as
 //!   it was, with a warning.
 //! - The expression is kept beside the value it gives (`appearance_expr`
@@ -19,20 +19,25 @@
 //!   edit (`Document::apply`), so undo, the design file and every reader
 //!   see the value as if it were set by hand. A changed suppression
 //!   recomputes from that feature on, as `suppress_feature` does;
-//!   appearance, material and visibility recompute nothing.
+//!   appearance, material and visibility recompute nothing: an edit whose
+//!   parameters no feature's evaluation reads keeps the results and
+//!   evaluates no feature (mitcad#5094, `history_reuse.rs`).
 //! - A material that follows an expression gives the body the new
 //!   material's appearance by the rule of mitcad#640 (`materials.rs`):
 //!   unless the body's appearance was set by hand or follows an expression
 //!   of its own.
 //! - Setting the value by hand removes the expression, in the same undo
 //!   step; an empty expression removes it and keeps the value it gave.
-//!   Renames rewrite the expressions, and a parameter that one uses cannot
-//!   be deleted.
+//!   Renames rewrite the expressions, and a parameter or a table that one
+//!   uses cannot be deleted. A deleted feature's own parameter that one uses
+//!   stays as a user parameter, unless what is bound goes with the feature
+//!   (mitcad#6713).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::bodies::faces_label;
+use super::face_look_entries::FaceLookChange;
 use super::{BodyAttributes, DocState, Document, ModelError, invalid};
 use crate::appearance;
 use crate::expr::{Expr, Value, replace_references, with_decimal_points};
@@ -376,32 +381,80 @@ impl DocState {
     }
 
     /// The parameters that bindings use: a feature's own that a binding
-    /// uses stays, as a user parameter, when the feature is deleted.
+    /// uses stays, as a user parameter, when the feature is deleted. The
+    /// binding of a body, a feature or an occurrence that is no longer in
+    /// the design uses none (mitcad#6713): it goes too.
     pub(crate) fn binding_param_ids(&self) -> BTreeSet<ParamId> {
+        let features: BTreeSet<FeatureUid> = self.features.iter().map(|f| f.uid).collect();
         let texts = self
             .body_attributes
-            .values()
-            .flat_map(BodyAttributes::binding_texts)
-            .chain(self.bindings.suppressed_when.values().map(String::as_str))
+            .iter()
+            .filter(|(body, _)| features.contains(&body.feature))
+            .flat_map(|(_, attributes)| attributes.binding_texts())
+            .chain(
+                self.bindings
+                    .suppressed_when
+                    .iter()
+                    .filter(|(uid, _)| features.contains(*uid))
+                    .map(|(_, text)| text.as_str()),
+            )
             .chain(
                 self.bindings
                     .occurrence_visible_when
-                    .values()
-                    .map(String::as_str),
+                    .iter()
+                    .filter(|(uid, _)| self.assembly.occurrence(**uid).is_some())
+                    .map(|(_, text)| text.as_str()),
             )
             // And the purchased items' quantities and lengths (mitcad#2913).
-            .chain(self.purchased_items.iter().flat_map(|item| item.texts()));
-        Self::expression_parameters(texts)
+            .chain(self.purchased_items.iter().flat_map(|item| item.texts()))
+            // And the tolerance stacks' typed values (mitcad#7237).
+            .chain(self.tolerance_stack_texts());
+        // And the flow data's values (mitcad#7193).
+        let flow: Vec<String> = self
+            .flow_blocks()
+            .flat_map(|(_, block)| block.texts())
+            .collect();
+        Self::expression_parameters(texts.chain(flow.iter().map(String::as_str)))
             .iter()
             .filter_map(|name| self.parameters.find(name))
             .collect()
     }
 
+    /// Before the features `removed` go and new bodies take the bindings of
+    /// theirs (Discard History, Replace with a Link; mitcad#6713): the
+    /// features' own parameters that the bindings of `carried` use become
+    /// user parameters.
+    #[doc(hidden)]
+    pub fn keep_carried_binding_params<'a>(
+        &mut self,
+        removed: &BTreeSet<FeatureUid>,
+        carried: impl IntoIterator<Item = &'a BodyAttributes>,
+    ) {
+        let texts = carried.into_iter().flat_map(BodyAttributes::binding_texts);
+        for name in Self::expression_parameters(texts) {
+            if let Some(id) = self.parameters.find(&name)
+                && self
+                    .parameters
+                    .owner(id)
+                    .is_some_and(|owner| removed.contains(&owner))
+            {
+                self.parameters.set_owner(id, None);
+            }
+        }
+    }
+
     /// The bindings that use a parameter, for refusing its delete: `the
     /// appearance of Body1`, `the suppression of Extrude2`.
-    pub(crate) fn binding_users(&self, name: &str) -> Vec<String> {
-        let uses =
-            |text: &String| Expr::parse(text).is_ok_and(|expr| expr.references().contains(&name));
+    #[doc(hidden)]
+    pub fn binding_users(&self, name: &str) -> Vec<String> {
+        self.binding_users_where(&|expr| expr.references().contains(&name))
+    }
+
+    /// The bindings and purchased items with an expression for which `uses`
+    /// holds, in words, as [`DocState::binding_users`] names them.
+    pub(super) fn binding_users_where(&self, uses: &dyn Fn(&Expr) -> bool) -> Vec<String> {
+        let by_expression = uses;
+        let uses = |text: &String| Expr::parse(text).is_ok_and(|expr| by_expression(&expr));
         let mut users = Vec::new();
         for (uid, a) in &self.body_attributes {
             let body = self
@@ -439,7 +492,11 @@ impl DocState {
             }
         }
         // The purchased items (mitcad#2913).
-        users.extend(self.purchased_item_users(name));
+        users.extend(self.purchased_item_users(by_expression));
+        // The flow data (mitcad#7193).
+        users.extend(self.flow_users_where(by_expression));
+        // The tolerance stacks (mitcad#7237).
+        users.extend(self.tolerance_stack_users(by_expression));
         users
     }
 
@@ -474,6 +531,11 @@ impl DocState {
         for item in &mut self.purchased_items {
             item.edit_texts(&mut edit);
         }
+        // The flow data's values (mitcad#7193).
+        self.edit_flow_texts(&mut edit);
+        // The tolerance stacks' expressions and picked dimensions
+        // (mitcad#7237).
+        self.edit_tolerance_stack_texts(&mut edit);
     }
 
     /// A binding's expression as it is kept (trimmed, decimal points), or
@@ -621,15 +683,21 @@ impl<K: Kernel> Document<K> {
         let text = self
             .state
             .checked_binding(BindingKind::Appearance, expression)?;
-        let names = self.checked_faces(uid, faces)?;
-        let what = faces_label(names.len());
+        let change = if text.is_some() {
+            FaceLookChange::Lay { plain: false }
+        } else {
+            FaceLookChange::Unbind
+        };
+        let claimed = self.claim_face_looks(uid, faces, change)?;
+        let what = faces_label(claimed.given);
         let verb = if text.is_some() {
             format!("Set Appearance of {what} of")
         } else {
             format!("Clear Appearance Expression of {what} of")
         };
         self.bind_body(uid, &verb, |a| {
-            for name in names {
+            *a = claimed.attributes;
+            for name in claimed.names {
                 match &text {
                     Some(text) => {
                         a.face_appearance_exprs.insert(name, text.clone());
@@ -647,8 +715,16 @@ impl<K: Kernel> Document<K> {
     /// features from it on recompute when the suppression changes.
     pub fn bind_suppressed(&mut self, uid: FeatureUid, expression: &str) -> Result<(), ModelError> {
         let position = self.state.require(uid)?;
-        self.state
-            .editable(self.state.features[position].component)?;
+        // A linked design's features too (mitcad#7370): what is suppressed
+        // here is this design's, as `set_suppressed` by hand and an
+        // occurrence's Show When have it; the link's file and its Update
+        // Link are not concerned. Only the assembly around a design edited
+        // in place stays as it is.
+        let component = self.state.features[position].component;
+        let around = self.state.assembly.component(component);
+        if around.is_some_and(|c| c.in_place) {
+            self.state.editable(component)?;
+        }
         let text = self
             .state
             .checked_binding(BindingKind::Condition, expression)?;

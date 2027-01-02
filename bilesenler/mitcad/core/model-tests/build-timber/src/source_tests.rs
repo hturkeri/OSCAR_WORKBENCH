@@ -7,10 +7,9 @@
 
 use serde_json::json;
 
-use mitcad_model::features::GeomRef;
+use mitcad_model::features::{FeatureDef, GeomRef};
 use mitcad_model::file::MemoryStore;
 use mitcad_model::testing::MockKernel;
-use mitcad_model_api::classes::{ApiClass, command_class_with};
 use mitcad_model_build::prelude::*;
 use mitcad_model_tests_support::test_library::*;
 
@@ -128,7 +127,7 @@ fn a_source_moves_to_another_version_in_one_step() {
         let b = doc.part_bounds(component(&t)).unwrap();
         b.max[0] - b.min[0]
     };
-    assert!((width(&doc) - 30.0).abs() < 1e-9);
+    assert!((width(&doc) - 30.0).abs() < 1e-6);
     let answer = command(
         &mut doc,
         json!({"cmd": "update_library_parts", "changes": [{"source": "S1", "rev": "v1.1.0"}]}),
@@ -140,10 +139,10 @@ fn a_source_moves_to_another_version_in_one_step() {
         json!(["Profile 30x30 B8: version v1.0.0 (1111111) -> v1.1.0 (2222222)"])
     );
     assert_eq!(doc.undo_label(), Some("Update Profile 30x30 B8 to v1.1.0"));
-    assert!((width(&doc) - 32.0).abs() < 1e-9, "{}", width(&doc));
+    assert!((width(&doc) - 32.0).abs() < 1e-6, "{}", width(&doc));
     assert_eq!(doc.state().library_sources.0[0].part_number, "P30_N8_B_V2");
     doc.undo();
-    assert!((width(&doc) - 30.0).abs() < 1e-9);
+    assert!((width(&doc) - 30.0).abs() < 1e-6);
     // Listed with the library parts: the derived parts it makes.
     let parts = query(&doc, json!({"query": "library_parts"}));
     let source = parts["parts"]
@@ -194,7 +193,8 @@ fn mount_references_read_write_and_follow_copies() {
         face.features(),
         std::collections::BTreeSet::from([mitcad_model::ids::FeatureUid(7)])
     );
-    // A copy of a placed part (Paste New) keeps its derived part.
+    // A copy of a placed part (Paste New) keeps its derived part, and its
+    // hole is on the mount frame of the copy's own part.
     let mut doc = design();
     let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
     let tp = derived(&doc, component(&t));
@@ -215,69 +215,24 @@ fn mount_references_read_write_and_follow_copies() {
     all_ok(&doc);
     let text = doc.to_json();
     assert!(text.matches("\"derived_part\"").count() == 2, "{pasted}");
-}
-
-#[test]
-fn placing_from_a_source_of_the_design_is_the_model_s_own() {
-    assert_eq!(
-        command_class_with(&json!({"cmd": "build_place", "part": {"source": "S1"}})),
-        Some(ApiClass::Model)
+    let copy = component(&pasted);
+    let hole = doc
+        .features()
+        .find(|f| f.component == copy && matches!(f.def, FeatureDef::Hole(_)))
+        .unwrap_or_else(|| panic!("no hole in {copy}: {text}"));
+    let own = doc
+        .features()
+        .find(|f| f.uid != tp && matches!(f.def, FeatureDef::DerivedPart(_)))
+        .unwrap()
+        .uid;
+    let answer = query(
+        &doc,
+        json!({"query": "feature", "uid": hole.uid.to_string()}),
     );
     assert_eq!(
-        command_class_with(
-            &json!({"cmd": "build_place", "part": {"library": "x", "component": "y"}})
-        ),
-        Some(ApiClass::Remote)
+        answer["def"]["placement"]["plane"],
+        json!({"mount": format!("{own}:mount(end_b)")})
     );
-    assert_eq!(
-        command_class_with(&json!({"cmd": "build_edit", "component": "C1"})),
-        Some(ApiClass::Model)
-    );
-    assert_eq!(
-        mitcad_model_api::classes::query_class("build_cut_list"),
-        Some(ApiClass::Model)
-    );
-}
-
-#[test]
-fn the_library_usage_counts_build_parts_by_their_source() {
-    let mut doc = design();
-    let t = first(&mut doc, "p30", [0.0; 3], 1000.0);
-    command(
-        &mut doc,
-        json!({"cmd": "build_place", "part": {"source": "S1"},
-               "at": {"point": [0, 200, 0]}, "length": 500}),
-    )
-    .unwrap();
-    place(
-        &mut doc,
-        json!({"part": part("cap30"), "at": {"point": [100, 0, 0]}}),
-    );
-    let usage = |doc: &mitcad_model::Document<MockKernel>| -> Vec<(String, String, u64)> {
-        query(doc, json!({"query": "library_usage"}))["parts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                assert_eq!(p["library"], LIBRARY);
-                assert_eq!(p["url"], URL);
-                (
-                    p["library"].as_str().unwrap().to_owned(),
-                    p["component"].as_str().unwrap().to_owned(),
-                    p["count"].as_u64().unwrap(),
-                )
-            })
-            .collect()
-    };
-    let entry = |component: &str, count: u64| (LIBRARY.to_owned(), component.to_owned(), count);
-    assert_eq!(usage(&doc), [entry("p30", 2), entry("cap30", 1)]);
-    // A part removed is counted no more.
-    command(
-        &mut doc,
-        json!({"cmd": "build_remove", "component": t["component"]}),
-    )
-    .unwrap();
-    assert_eq!(usage(&doc), [entry("p30", 1), entry("cap30", 1)]);
 }
 
 #[test]

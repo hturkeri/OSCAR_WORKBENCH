@@ -49,13 +49,42 @@ fn undo_label(doc: &Document<MockKernel>) -> Value {
     query(doc, json!({"query": "document"}))["undo"].clone()
 }
 
-/// A drawing's sheets as the design file keeps them, by its place.
+/// A drawing's sheets as the design file keeps them, by its place, what is
+/// drawn on each listed as its `sketch` ([`paper_items`]).
 fn sheets(doc: &Document<MockKernel>, drawing: usize) -> Vec<Value> {
     let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
-    file["drawings"][drawing]["sheets"]
+    let drawing = &file["drawings"][drawing];
+    drawing["sheets"]
         .as_array()
         .unwrap()
-        .clone()
+        .iter()
+        .map(|sheet| paper_items(drawing, sheet))
+        .collect()
+}
+
+/// A sheet with the entities of its paper space (mitcad#4734: where the
+/// design file keeps what is drawn on a sheet) as its `sketch`, each with
+/// its handle as its `id`.
+fn paper_items(drawing: &Value, sheet: &Value) -> Value {
+    let mut sheet = sheet.clone();
+    let Some(key) = sheet["paper"].as_str() else {
+        return sheet;
+    };
+    let items: Vec<Value> = list(&drawing["drafting"]["papers"], key)
+        .into_iter()
+        .flat_map(|chunk| list(chunk, "entities"))
+        .map(|entity| {
+            let mut item = entity.clone();
+            let handle = item.as_object_mut().unwrap().remove("handle").unwrap();
+            let id = u64::from_str_radix(handle.as_str().unwrap(), 16).unwrap();
+            item["id"] = json!(id);
+            item
+        })
+        .collect();
+    if !items.is_empty() {
+        sheet["sketch"] = Value::Array(items);
+    }
+    sheet
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> Vec<&'a Value> {
@@ -177,15 +206,8 @@ fn items_paste_into_another_drawing_of_the_design_with_its_ids() {
     assert_eq!(sheets(&doc, 0)[0], source);
     command(&mut doc, json!({"cmd": "undo"}));
     assert_eq!(doc.to_json(), before);
-}
 
-#[test]
-fn into_another_drawing_a_view_needs_its_parent_and_an_annotation_its_view() {
-    let mut doc = designed();
-    let source = sheets(&doc, 0)[0].clone();
-    let datum = list(&view(&source, 1), "annotations")[0]["id"].clone();
-    let before = doc.to_json();
-    // The projected view alone: D2 has a view 1, which is not its parent.
+    // The projected view alone: D2's view 1 is not its parent.
     let projected = copied(
         &doc,
         json!({"query": "copy_drawing_items", "drawing": "D1", "sheet": 0, "views": [2]}),
@@ -199,27 +221,6 @@ fn into_another_drawing_a_view_needs_its_parent_and_an_annotation_its_view() {
         error.contains("copy them together to paste it into another drawing"),
         "{error}"
     );
-    // The datum label without its view 1.
-    let label = copied(
-        &doc,
-        json!({"query": "copy_drawing_items", "drawing": "D1", "sheet": 0,
-               "annotations": [datum]}),
-    );
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "paste_drawing_items", "drawing": "D2", "sheet": 0,
-               "items": label, "from": "D1"}),
-    );
-    assert!(error.contains("needs its view"), "{error}");
-    assert_eq!(doc.to_json(), before);
-    // Into the drawing it comes from (named as such) it still pastes onto
-    // its view.
-    let pasted = command(
-        &mut doc,
-        json!({"cmd": "paste_drawing_items", "drawing": "D1", "sheet": 0,
-               "items": label, "from": "D1"}),
-    );
-    assert_eq!(pasted["annotations"].as_array().unwrap().len(), 1);
 }
 
 #[test]

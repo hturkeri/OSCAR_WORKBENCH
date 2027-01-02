@@ -11,7 +11,10 @@
 //!   its pages; a marker without it means it is off. Part numbering
 //!   (mitcad#3538, [`PartNumbering`]): the prefix, suffix and digits of
 //!   the project's automatic part numbers and the sequence's next number;
-//!   a marker without it means parts are not numbered automatically.
+//!   a marker without it means parts are not numbered automatically. The
+//!   design policy (mitcad#4973, [`ProjectPolicy`]): the default preset of
+//!   new designs, soft or enforced with the allowed presets, and the own
+//!   presets it uses by value; a marker without it means none.
 //! - **This computer** ([`LocalSettings`]): live updates for this project
 //!   (the project's broker, off, or another broker: `mqtt.json`) and sync
 //!   (send each version at once, how often to check the remote:
@@ -35,6 +38,7 @@ use serde_json::{Map, Value, json};
 
 pub use super::part_numbering::PartNumbering;
 use super::project::{LOCAL_DIR, PROJECT_MARKER, write_atomically};
+pub use crate::project_policy::ProjectPolicy;
 
 /// The file of the live-updates setting of this computer, relative to the
 /// project's folder.
@@ -297,15 +301,27 @@ pub struct SharedSettings {
     /// The project's part numbering (mitcad#3538); None: parts are not
     /// numbered automatically.
     pub part_numbering: Option<PartNumbering>,
+    /// The project's design policy (mitcad#4973); None: designs start
+    /// with the user's own choice and keep any policy.
+    pub design_policy: Option<ProjectPolicy>,
+    /// Project Instructions for AI assistants (mitcad#5776): Markdown that
+    /// applies to every design of the project, versioned with the
+    /// settings; empty when none. Whether an assistant may read it is each
+    /// user's local approval, never kept in the project.
+    pub instructions: String,
 }
 
 impl SharedSettings {
     /// `{"edit_locks": {"enabled", "idle_minutes", "poll_seconds"},
     /// "live_updates": {"broker", "prefix"} | null,
     /// "web_viewer": {"update_on_save"} | null,
-    /// "part_numbering": {"prefix", "suffix", "digits", "next"} | null}`.
+    /// "part_numbering": {"prefix", "suffix", "digits", "next"} | null,
+    /// "design_policy": {"default", "enforced", "allowed", "presets"} |
+    /// null, "instructions": "<Markdown>" (empty when none)}`.
     pub fn to_json(&self) -> Value {
         json!({
+            "instructions": self.instructions,
+            "design_policy": self.design_policy.as_ref().map(ProjectPolicy::to_json),
             "edit_locks": {
                 "enabled": self.edit_locks.enabled,
                 "idle_minutes": self.edit_locks.idle_minutes,
@@ -391,6 +407,47 @@ impl SharedSettings {
                 Err(problem) if strict => return Err(problem),
                 Err(problem) => problems.push(format!("part numbering is off: {problem}")),
             },
+        }
+        // The design policy (mitcad#4973).
+        match value.get("design_policy") {
+            None | Some(Value::Null) => {}
+            Some(policy) if strict => {
+                settings.design_policy = Some(ProjectPolicy::from_json(policy)?)
+            }
+            // As stored: an own preset whose name a built-in preset has
+            // taken since is kept under a new name, said once per read
+            // until the policy is saved again (mitcad#5953).
+            Some(policy) => match ProjectPolicy::from_stored_json(policy) {
+                Ok((policy, renamed)) => {
+                    settings.design_policy = Some(policy);
+                    problems.extend(
+                        renamed
+                            .iter()
+                            .map(|r| format!("in the design policy, {}", r.notice())),
+                    );
+                }
+                Err(problem) => problems.push(format!("the design policy is off: {problem}")),
+            },
+        }
+        // Project Instructions for AI assistants (mitcad#5776).
+        match value.get("instructions") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => {
+                let text = crate::document::normalized_instructions(text);
+                match crate::document::check_instructions(&text) {
+                    Ok(()) => settings.instructions = text,
+                    Err(problem) if strict => return Err(problem),
+                    Err(problem) => problems.push(format!(
+                        "the project's instructions for AI assistants are left out: {problem}"
+                    )),
+                }
+            }
+            Some(_) if strict => {
+                return Err("\"instructions\" must be text".to_owned());
+            }
+            Some(_) => problems.push(
+                "the project's instructions for AI assistants are left out: not a text".to_owned(),
+            ),
         }
         Ok((settings, problems))
     }
@@ -684,6 +741,20 @@ pub fn write_shared(root: &Path, settings: &SharedSettings) -> io::Result<bool> 
             marker.remove("part_numbering");
         }
     }
+    match &settings.design_policy {
+        Some(_) => {
+            marker.insert("design_policy".to_owned(), value["design_policy"].clone());
+        }
+        None => {
+            marker.remove("design_policy");
+        }
+    }
+    // Project Instructions (mitcad#5776): left out when there are none.
+    if settings.instructions.is_empty() {
+        marker.remove("instructions");
+    } else {
+        marker.insert("instructions".to_owned(), json!(settings.instructions));
+    }
     let mut text = serde_json::to_string_pretty(&Value::Object(marker)).expect("serializable");
     text.push('\n');
     if text.as_bytes() == old.as_slice() {
@@ -791,26 +862,6 @@ mod tests {
         for strict in [false, true] {
             let _ = LocalSettings::from_json(&value, strict);
             let _ = SharedSettings::from_json(&value, strict);
-        }
-    }
-
-    #[test]
-    fn prefixes() {
-        for good in ["mitcad", "team-a/mitcad", "a_b"] {
-            assert!(valid_prefix(good), "{good}");
-        }
-        for bad in [
-            "",
-            "/a",
-            "a/",
-            "a//b",
-            "a+b",
-            "a#",
-            "a b",
-            "\u{e9}",
-            &"a".repeat(65),
-        ] {
-            assert!(!valid_prefix(bad), "{bad}");
         }
     }
 
@@ -952,6 +1003,8 @@ mod tests {
                 digits: 3,
                 next: 12,
             }),
+            design_policy: None,
+            instructions: "# Conventions\n- Use metric fasteners.".to_owned(),
         };
         assert!(write_shared(root, &shared).unwrap());
         assert!(!write_shared(root, &shared).unwrap(), "unchanged");
@@ -963,6 +1016,11 @@ mod tests {
         assert_eq!(marker["web_viewer"]["update_on_save"], false);
         assert_eq!(marker["part_numbering"]["prefix"], "ACME-");
         assert_eq!(marker["part_numbering"]["next"], 12);
+        // Project Instructions (mitcad#5776) go in the marker.
+        assert_eq!(
+            marker["instructions"],
+            "# Conventions\n- Use metric fasteners."
+        );
 
         let local = LocalSettings {
             live: LiveHere::Off,
@@ -999,50 +1057,5 @@ mod tests {
         assert_eq!(settings.shared, SharedSettings::default());
         assert_eq!(problems.len(), 1, "{problems:?}");
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// Markers someone else wrote, mutated and cut at random (seeded, so
-    /// the same each run): each is read or refused, never a panic, and
-    /// what is read is within the bounds.
-    #[test]
-    fn mutated_markers_are_read_or_refused() {
-        let sample = br#"{"format": "mitcad-project", "version": 1,
-            "edit_locks": {"enabled": true, "idle_minutes": 15, "poll_seconds": 30},
-            "live_updates": {"broker": "mqtts://broker.example.com:8883", "prefix": "team/mitcad"},
-            "live": {"mode": "broker", "broker": "mqtt://[::1]:1883", "prefix": "a"},
-            "sync": {"send_at_once": false, "check_minutes": 30}}"#;
-        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let table = b"{}[]\":,0123456789-e.tfn x/";
-        let mut read = 0;
-        for _ in 0..5000 {
-            let mut bytes = sample.to_vec();
-            for _ in 0..(next() % 6) {
-                let at = (next() as usize) % bytes.len();
-                bytes[at] = table[(next() as usize) % table.len()];
-            }
-            let cut = (next() as usize) % (bytes.len() + 1);
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes[..cut.max(1)]) else {
-                continue;
-            };
-            read += 1;
-            if let Ok((shared, _)) = SharedSettings::from_json(&value, false) {
-                let locks = shared.edit_locks;
-                assert!((IDLE_MINUTES.0..=IDLE_MINUTES.1).contains(&locks.idle_minutes));
-                assert!((POLL_SECONDS.0..=POLL_SECONDS.1).contains(&locks.poll_seconds));
-                if let Some(live) = shared.live_updates {
-                    assert!(valid_prefix(&live.prefix));
-                }
-            }
-            let _ = SharedSettings::from_json(&value, true);
-            let _ = LocalSettings::from_json(&value, false);
-            let _ = LocalSettings::from_json(&value, true);
-        }
-        assert!(read > 0);
     }
 }

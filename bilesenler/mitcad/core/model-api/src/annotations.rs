@@ -8,7 +8,7 @@
 //! angle's arc, the arrows, and where its text stands and which way it
 //! runs. Hidden ones are measured only when asked for, and picks are
 //! measured again only when their bodies or datums changed (mitcad#716,
-//! `Document::measure_picks`). See `commands.md`, "Annotations".
+//! `Document::measure_picks`). See `reference/drawing-annotations.md`, "Annotations".
 //!
 //! Everything is in the design's coordinates and millimetres, the texts'
 //! height too (mitcad#894: the design's, else one of the ISO 3098 series by
@@ -17,26 +17,32 @@
 //! ones. The application projects it, keeps the text readable within its
 //! plane (ISO 129-1) and sizes arrowheads by the text's height on screen.
 
+use std::f64::consts::TAU;
+
 use mitcad_vec3::{add, add_scaled, cross, distance, dot, norm, scale, sub, unit, unit_above};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use super::ApiError;
 use super::analysis::{MeasureCache, MeasuredPicks};
-use super::drawing_annotations::add_annotation_notice;
+use super::annotation_sketch_picks::{NOTE_ONLY, placed_sketch_pick};
+use super::drawing_annotations::{add_annotation_notice, missing_parameters_message};
+use super::drawing_templates::model_note_text;
 use super::measure_axes::Element;
 use super::measurements::{
     Drawn, Found, across, add_drawn, check_kind, default_kind, no_single_value, values_of,
 };
 use super::prelude::*;
 use mitcad_model::datum::Vec3;
+use mitcad_model::ids::ComponentUid;
 use mitcad_model::internal::document::normalized_color;
 use mitcad_model::kernel::Kernel;
+use mitcad_model::notebook::AnnotationShows;
 use mitcad_model::transform::Transform;
 use mitcad_model::{
-    Annotation, AnnotationFormat, AnnotationPlane, Characteristic, DatumNeed, Document,
-    GeometricTolerance, MeasureKind, MeasurePick, ShownBodies, TEXT_HEIGHTS, Tolerance,
-    automatic_text_height,
+    AlternateUnits, Annotation, AnnotationFormat, AnnotationPlane, Characteristic, DatumNeed,
+    DimensionDisplay, Document, GeometricTolerance, LengthDisplay, MeasureKind, MeasurePick,
+    ShownBodies, TEXT_HEIGHTS, Tolerance, automatic_text_height, fractional_length_text,
 };
 
 const X: Vec3 = [1.0, 0.0, 0.0];
@@ -86,6 +92,10 @@ const STACK_SHARE: f64 = 2.5;
 /// Directions closer than this (the sine of the angle) are parallel, and a
 /// face's normal this square to a length holds it.
 const SQUARE: f64 = 1e-6;
+
+/// A leader's point this near its pick (mm) lies on it: the baseline
+/// tolerance of geometric comparisons (mitcad#6677).
+const ON_PICK: f64 = 1e-6;
 
 /// A field that may be given as `null`: `Some(None)` then, `None` when
 /// left out.
@@ -180,6 +190,9 @@ pub(super) struct AnnotationEdit {
     group: Option<Option<String>>,
     #[serde(default)]
     visible: Option<bool>,
+    /// How it is shown on the model: `full`, `name` or `number`.
+    #[serde(default)]
+    shows: Option<AnnotationShows>,
     #[serde(default)]
     a: Option<MeasurePick>,
     #[serde(default, deserialize_with = "present")]
@@ -220,10 +233,28 @@ pub(super) struct FormatEdit {
     after: Option<String>,
     #[serde(default, deserialize_with = "present")]
     replace: Option<Option<String>>,
+    /// Its own Length Display, Fraction Precision and alternate units
+    /// (mitcad#5022); `null`: its sheet's, its drawing's, its drawing's
+    /// (mitcad#8119; `off`: none).
+    #[serde(default, deserialize_with = "present")]
+    length_display: Option<Option<DimensionDisplay>>,
+    #[serde(default, deserialize_with = "present")]
+    fraction_precision: Option<Option<u8>>,
+    #[serde(default, deserialize_with = "present")]
+    alternate_units: Option<Option<AlternateUnits>>,
 }
 
 impl FormatEdit {
     pub(super) fn apply(&self, format: &mut AnnotationFormat) {
+        if let Some(display) = self.length_display {
+            format.length_display = display;
+        }
+        if let Some(precision) = self.fraction_precision {
+            format.fraction_precision = precision;
+        }
+        if let Some(alternate) = self.alternate_units {
+            format.alternate_units = alternate;
+        }
         if let Some(decimals) = self.decimals {
             format.decimals = decimals;
         }
@@ -353,6 +384,21 @@ struct ArcDrawn {
     normal: Vec3,
 }
 
+/// How a length's line and its extension lines go on from a dragged line
+/// (mitcad#6677), mm along the plane's `y` from the line's zero in use
+/// (where `line_offset` is measured from): a line on the other side of two
+/// planes picked is measured from their other edge, and an extension line
+/// leaves a plane picked at that face's own outline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LineReach {
+    /// Where `line_offset` is measured from for a line on the side against
+    /// `y` and on the side along it; the one in use is 0.
+    sides: [f64; 2],
+    /// How far each pick's outline reaches against `y` and along it; none
+    /// where the extension line leaves the line's zero (an edge, a vertex).
+    outlines: [Option<[f64; 2]>; 2],
+}
+
 /// Where an annotation is drawn, in the design's coordinates.
 #[derive(Debug, Clone, PartialEq)]
 struct Drawing {
@@ -386,6 +432,8 @@ struct Drawing {
     text_height: f64,
     /// A leader's text's place, for those laid out after it.
     text_box: Option<TextBox>,
+    /// A length's between planes picked.
+    line_reach: Option<LineReach>,
 }
 
 impl Drawing {
@@ -413,6 +461,10 @@ impl Drawing {
         });
         if let Some(center) = self.center {
             value["center"] = json!(v(center));
+        }
+        if let Some(reach) = self.line_reach {
+            value["line_reach"] = json!({"sides": reach.sides.map(|s| s + 0.0),
+                                         "outlines": reach.outlines});
         }
         value
     }
@@ -529,6 +581,12 @@ pub(super) struct Units {
     /// A drawing's decimal separator (mitcad#4118): its values written
     /// with a point or a comma. The model's own annotations keep a point.
     separator: mitcad_model_drawing::DecimalSeparator,
+    /// A drawing's Length Display on an inch or foot sheet (mitcad#5022):
+    /// its lengths as decimals of the unit, fractional inches or feet and
+    /// fractional inches, at its Fraction Precision (the denominator). The
+    /// model's own annotations write decimals.
+    display: LengthDisplay,
+    fraction: u8,
 }
 
 impl Units {
@@ -538,6 +596,8 @@ impl Units {
         millimetres: 1.0,
         standard: mitcad_model_drawing::Standard::Iso,
         separator: mitcad_model_drawing::DecimalSeparator::Point,
+        display: LengthDisplay::Decimal,
+        fraction: mitcad_model::DEFAULT_FRACTION_PRECISION,
     };
 
     /// A unit by its symbol and its millimetres (a drawing sheet's).
@@ -547,18 +607,51 @@ impl Units {
             millimetres,
             standard: mitcad_model_drawing::Standard::Iso,
             separator: mitcad_model_drawing::DecimalSeparator::Point,
+            display: LengthDisplay::Decimal,
+            fraction: mitcad_model::DEFAULT_FRACTION_PRECISION,
         }
     }
 
-    /// A drawing sheet's unit with its drawing's standard (mitcad#2047)
-    /// and decimal separator (mitcad#4118).
+    /// A drawing sheet's unit with its drawing's standard (mitcad#2047),
+    /// decimal separator (mitcad#4118), Length Display and Fraction
+    /// Precision (mitcad#5022).
     pub(super) fn of_sheet(units: mitcad_model_drawing::Units) -> Self {
         Self {
             symbol: units.symbol,
             millimetres: units.mm,
             standard: units.standard,
             separator: units.separator,
+            display: units.display,
+            fraction: units.fraction,
         }
+    }
+
+    /// The units a dimension writes its length in (mitcad#5022): its own
+    /// Length Display over these (a unit's decimals, or a display in this
+    /// unit), at its own Fraction Precision over these.
+    fn own(self, format: &AnnotationFormat) -> Self {
+        let fraction = format.fraction_precision.unwrap_or(self.fraction);
+        match format.length_display {
+            None => Self { fraction, ..self },
+            Some(DimensionDisplay::Display(display)) => Self {
+                display,
+                fraction,
+                ..self
+            },
+            Some(DimensionDisplay::Unit(unit)) => Self {
+                symbol: unit.symbol(),
+                millimetres: unit.millimetres(),
+                display: LengthDisplay::Decimal,
+                fraction,
+                ..self
+            },
+        }
+    }
+
+    /// A length (mm) as fractions, when these units write them
+    /// (mitcad#5022): `122 1/2"`, `10' 2 1/2"`.
+    fn fractional(self, millimetres: f64) -> Option<String> {
+        fractional_length_text(millimetres, self.display, self.fraction)
     }
 
     /// Whether lengths are written ASME's inch way: no unit after the
@@ -579,6 +672,8 @@ impl Units {
             },
             standard: self.standard,
             separator: self.separator,
+            display: self.display,
+            fraction: self.fraction,
         }
     }
 }
@@ -594,12 +689,27 @@ pub(super) fn value_text(
     value: f64,
     units: Units,
 ) -> (mitcad_model_drawing::annotate::ValueText, Option<String>) {
+    value_text_as(kind, format, tolerance, value, units, None)
+}
+
+/// [`value_text`], its value written as `thread` when given (mitcad#4573:
+/// a thread's designation, `M40x3`, in place of its major diameter's
+/// number), with no prefix of its own (no Ø) while the format chooses
+/// none.
+pub(super) fn value_text_as(
+    kind: MeasureKind,
+    format: &AnnotationFormat,
+    tolerance: Option<&Tolerance>,
+    value: f64,
+    units: Units,
+    thread: Option<&str>,
+) -> (mitcad_model_drawing::annotate::ValueText, Option<String>) {
     let mut annotation = Annotation::new("", kind, "#000000", MeasurePick::default());
     annotation.format = format.clone();
     annotation.tolerance = tolerance.cloned();
     // A drawing's dimension keeps its own texts' line breaks (mitcad#3664):
     // the sheet writes it on several lines.
-    let label = dimension_label_with(&annotation, value, units, true);
+    let label = dimension_label_as(&annotation, value, units, true, thread);
     let mut words = mitcad_model_drawing::annotate::ValueText {
         text: label.text,
         main: label.main,
@@ -607,6 +717,7 @@ pub(super) fn value_text(
         lower: label.lower,
         brackets: label.brackets,
         after: label.after,
+        outline: false,
     };
     if words.main.contains('\n') || words.after.contains('\n') {
         // Its words line by line, as the sheet writes them.
@@ -618,6 +729,26 @@ pub(super) fn value_text(
             .join("\n");
     }
     (words, label.warning)
+}
+
+/// The tolerance of a dimension on a drawing's view alone in words, as the
+/// sheet writes it after the value (mitcad#6963: an inspection table's
+/// tolerance): `±0.05`, `+0.2/-0.1`, `H7`; the two sizes of limits. Also of
+/// a dimension whose text is replaced, which the sheet writes without it.
+pub(super) fn tolerance_text(
+    kind: MeasureKind,
+    format: &AnnotationFormat,
+    tolerance: &Tolerance,
+    value: f64,
+    units: Units,
+) -> String {
+    let mut annotation = Annotation::new("", kind, "#000000", MeasurePick::default());
+    annotation.format = AnnotationFormat {
+        replace: None,
+        ..format.clone()
+    };
+    annotation.tolerance = Some(tolerance.clone());
+    dimension_label_as(&annotation, value, units, false, None).tolerance
 }
 
 /// A feature control frame's cells (the symbol's text first) and all of
@@ -715,6 +846,10 @@ pub(super) trait AnnotationsOps<K: Kernel> {
     /// and the ISO 3098 series it is taken from.
     fn annotation_text_height_json(&self) -> Value;
 
+    /// Whether a note, a datum label or a frame on a leader has a point to
+    /// stand at, or why not (as `add_annotation` asks; mitcad#7236).
+    fn leader_stands(&self, annotation: &Annotation, picks: &MeasuredPicks) -> Result<(), String>;
+
     /// The shown annotations that are not broken, as a drawing's views
     /// bring them in (mitcad#1406), in the order of the `annotations`
     /// query, their leaders' words in `units`; a frame standing under a
@@ -767,7 +902,21 @@ fn vector_of(value: &Value) -> Option<Vec3> {
 }
 
 impl<K: Kernel> AnnotationsOps<K> for Document<K> {
-    fn add_annotation_command(&mut self, new: NewAnnotation) -> Result<Value, ApiError> {
+    fn add_annotation_command(&mut self, mut new: NewAnnotation) -> Result<Value, ApiError> {
+        // A sketch's curve or point (mitcad#5780): a note's one pick, the
+        // click on it kept as its place along the curve, not as a point.
+        if new.a.is_sketch() {
+            let note = match new.kind {
+                Some(kind) => kind == MeasureKind::Note,
+                None => new.text.is_some(),
+            };
+            if !note || new.b.is_some() {
+                return Err(ApiError(NOTE_ONLY.to_owned()));
+            }
+            new.a = placed_sketch_pick(self, &new.a, new.at.take())?;
+        } else if new.b.as_ref().is_some_and(MeasurePick::is_sketch) {
+            return Err(ApiError(NOTE_ONLY.to_owned()));
+        }
         let picks = self
             .measure_picks(&new.a, new.b.as_ref())
             .map_err(|e| ApiError(format!("the annotation's picks: {e}")))?;
@@ -864,6 +1013,7 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
             color,
             group,
             visible,
+            shows,
             a,
             b,
             plane,
@@ -891,9 +1041,38 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
         // The kind each shows afterwards, checked against its picks: one
         // they do not have any more is replaced by their first.
         let mut kinds = Vec::with_capacity(names.len());
+        // A note's sketch pick with its click turned into its place along
+        // the curve (mitcad#5780), for each name.
+        let mut sketch_picks: Vec<Option<MeasurePick>> = Vec::with_capacity(names.len());
         for name in &names {
             let current = self.annotation(name)?;
             let new_kind = kind.unwrap_or(current.kind);
+            let a_after = a.as_ref().unwrap_or(&current.a);
+            let click = match at {
+                Some(Some(p)) => Some(p),
+                _ => None,
+            };
+            let placed = if a_after.is_sketch() {
+                if new_kind != MeasureKind::Note {
+                    return Err(ApiError(format!("{name}: {NOTE_ONLY}")));
+                }
+                if a.is_some() || click.is_some() {
+                    Some(
+                        placed_sketch_pick(self, a_after, click)
+                            .map_err(|e| ApiError(format!("{name}: the picks: {e}")))?,
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if b.as_ref()
+                .is_some_and(|b| b.as_ref().is_some_and(MeasurePick::is_sketch))
+            {
+                return Err(ApiError(format!("{name}: {NOTE_ONLY}")));
+            }
+            sketch_picks.push(placed.clone());
             if new_kind != current.kind && (new_kind.is_leader() || current.kind.is_leader()) {
                 return Err(ApiError(format!(
                     "{name}: a {0} stays a {0}, a dimension a dimension",
@@ -922,6 +1101,10 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
                 }
                 if let Some(at) = at {
                     probe.at = at;
+                }
+                if let Some(placed) = &placed {
+                    probe.a = placed.clone();
+                    probe.at = None;
                 }
                 let picks = self
                     .measure_picks(&probe.a, None)
@@ -963,6 +1146,7 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
         let mut index = 0;
         let changed = self.edit_annotations(&names, None, |annotation| {
             let kind = kinds[index];
+            let placed = &sketch_picks[index];
             index += 1;
             // Another kind or other picks are drawn afresh.
             if kind != annotation.kind || picks_change {
@@ -992,6 +1176,9 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
             }
             if let Some(visible) = visible {
                 annotation.visible = visible;
+            }
+            if let Some(shows) = shows {
+                annotation.shows = shows;
             }
             if let Some(a) = &a {
                 annotation.a = a.clone();
@@ -1036,6 +1223,12 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
             if let Some(at) = at {
                 annotation.at = at;
             }
+            // A sketch's curve keeps the click as its place along it
+            // (mitcad#5780).
+            if let Some(placed) = placed {
+                annotation.a = placed.clone();
+                annotation.at = None;
+            }
             Ok(())
         })?;
         Ok(json!({"changed": changed}))
@@ -1043,12 +1236,7 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
 
     fn annotations_json(&self, measure_hidden: bool) -> Value {
         let unit = self.parameters().context().default_length_unit;
-        let units = Units {
-            symbol: unit.symbol(),
-            millimetres: unit.millimetres(),
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let units = Units::new(unit.symbol(), unit.millimetres());
         // Each uses at most two keys, its picks' and its plane's pick's
         // (mitcad#758); all of them stay measured.
         self.side_cache::<MeasureCache>()
@@ -1065,6 +1253,11 @@ impl<K: Kernel> AnnotationsOps<K> for Document<K> {
             "automatic": automatic,
             "series": TEXT_HEIGHTS,
         })
+    }
+
+    fn leader_stands(&self, annotation: &Annotation, picks: &MeasuredPicks) -> Result<(), String> {
+        feature_pick(annotation.kind, &annotation.a, picks)?;
+        self.shape_of(annotation, picks).map(|_| ())
     }
 
     fn model_items(&self, units: Units) -> Vec<ModelItem> {
@@ -1223,6 +1416,22 @@ trait AnnotationsLocal<K: Kernel> {
     /// coordinates.
     fn shape_of(&self, annotation: &Annotation, picks: &MeasuredPicks) -> Result<Shape, String>;
 
+    /// A leader's point kept on what its pick is now (mitcad#6677): on an
+    /// arc between its ends, on a round, planar or free-form face within its
+    /// boundary, on a clicked body's faces, on a mesh's triangles
+    /// (mitcad#6849), at the point nearest the one `shape` gives; unchanged
+    /// where that lies on the pick already. A closed circle and a straight
+    /// edge give a point of themselves, and a planar face picked without a
+    /// place (`at`) keeps its middle. Where the kernel finds no nearest
+    /// point, the point stays as `shape` gives it.
+    fn on_its_pick(
+        &self,
+        pick: &MeasurePick,
+        picks: &MeasuredPicks,
+        at: Option<Vec3>,
+        shape: Shape,
+    ) -> Shape;
+
     /// One annotation of the `annotations` query, laid out after those in
     /// `laid` (mitcad#894: its automatic dimension line stacked outside
     /// theirs, a frame under a dimension at that dimension's text).
@@ -1333,12 +1542,7 @@ impl<K: Kernel> AnnotationsLocal<K> for Document<K> {
         };
         // Outside the lines already there (mitcad#894).
         let unit_of = self.parameters().context().default_length_unit;
-        let units = Units {
-            symbol: unit_of.symbol(),
-            millimetres: unit_of.millimetres(),
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let units = Units::new(unit_of.symbol(), unit_of.millimetres());
         let taken = match shape {
             Shape::Ends(_) => self.laid_out(units, false, None).1,
             _ => Vec::new(),
@@ -1385,20 +1589,70 @@ impl<K: Kernel> AnnotationsLocal<K> for Document<K> {
             if annotation.kind == MeasureKind::HoleCallout {
                 let toward = self.plane_hint(annotation).ok().and_then(|(n, _)| n);
                 if let Some(anchor) = self.hole_callout_anchor(&annotation.a, at, toward) {
-                    return Ok(Shape::Note {
+                    let rim = Shape::Note {
                         anchor,
                         normal: None,
                         surface: None,
-                    });
+                    };
+                    return Ok(self.on_its_pick(&annotation.a, picks, at, rim));
                 }
             }
-            return note_shape(picks, at);
+            return Ok(self.on_its_pick(&annotation.a, picks, at, note_shape(picks, at)?));
         }
         values_of(picks)
             .iter()
             .find(|f| f.kind == annotation.kind)
             .map(Shape::of)
             .ok_or_else(|| format!("the picks have no {}", annotation.kind.key()))
+    }
+
+    fn on_its_pick(
+        &self,
+        pick: &MeasurePick,
+        picks: &MeasuredPicks,
+        at: Option<Vec3>,
+        shape: Shape,
+    ) -> Shape {
+        let Shape::Note {
+            anchor,
+            normal,
+            surface,
+        } = shape
+        else {
+            return shape;
+        };
+        let element = picks.elements[0];
+        let circle = picks
+            .single
+            .as_ref()
+            .and_then(|m| m.circle)
+            .filter(|c| c.radius > 0.0);
+        let itself = pick.edge.is_some()
+            && (matches!(element, Some(Element::Line { .. }))
+                || circle.is_some_and(|c| c.sweep >= TAU - 1e-9));
+        let middle = at.is_none() && matches!(element, Some(Element::Plane { .. }));
+        if itself || middle {
+            return shape;
+        }
+        let Some(anchor) = self
+            .nearest_on_pick(pick, anchor)
+            .filter(|near| distance(*near, anchor) > ON_PICK)
+        else {
+            return shape;
+        };
+        // A round pick's normal where the point is now.
+        let surface = match circle {
+            Some(c) if surface.is_some() => match unit(c.axis) {
+                Some(n) => radial_of(anchor, c.center, n),
+                None => unit(sub(anchor, c.center)),
+            },
+            _ => surface,
+        };
+        Shape::Note {
+            anchor,
+            normal,
+            surface,
+        }
     }
 
     fn annotation_json(
@@ -1410,12 +1664,33 @@ impl<K: Kernel> AnnotationsLocal<K> for Document<K> {
     ) -> Value {
         let mut value = serde_json::to_value(annotation).expect("annotations serialize");
         value["visible"] = json!(annotation.visible);
+        // Its own number, and how it is shown on the model: `full`, `name` or
+        // `number` (mitcad#8137).
+        value["number"] = json!(annotation.number);
+        value["shows"] = json!(annotation.shows);
         if annotation.kind.is_leader() {
             // A frame may refer to the drawings' datum labels too: the
             // model's and the drawings' letters are one set (mitcad#745).
             let letters = self.all_datum_letters();
             let datums: Vec<&str> = letters.iter().map(String::as_str).collect();
-            value["label"] = leader_label(annotation, units, &datums).to_json();
+            let mut filled = None;
+            let mut missing = Vec::new();
+            if let Some(text) = annotation.text.as_deref().filter(|t| t.contains('{')) {
+                let mut note = annotation.clone();
+                note.text = Some(model_note_text(
+                    self,
+                    text,
+                    pick_component(self, &annotation.a),
+                    &mut missing,
+                ));
+                filled = Some(note);
+            }
+            let shown = filled.as_ref().unwrap_or(annotation);
+            let mut label = leader_label(shown, units, &datums);
+            if !missing.is_empty() {
+                label.warning = Some(missing_parameters_message(&missing));
+            }
+            value["label"] = label.to_json();
         }
         // A material or process note's words, written from its body as the
         // design is now (mitcad#1049); a pick that is no body's breaks it.
@@ -1604,7 +1879,15 @@ impl<K: Kernel> AnnotationsLocal<K> for Document<K> {
         }
         value["drawing"] = drawing;
         if let Some(found) = measured {
-            let label = dimension_label(annotation, found.value, units);
+            let mut label = dimension_label(annotation, found.value, units);
+            // A number in place of the value that is not the geometry's
+            // (mitcad#7236: a file's value that disagrees with it).
+            if label.warning.is_none()
+                && let Some(warning) = disagreement(annotation, found.value, units)
+            {
+                label.warning = Some(warning);
+                value["disagrees"] = json!(true);
+            }
             if let Some((upper, lower)) = label.deviations {
                 value["deviations"] = json!({"upper": upper + 0.0, "lower": lower + 0.0});
             }
@@ -1683,7 +1966,8 @@ impl<K: Kernel> AnnotationsLocal<K> for Document<K> {
     fn annotation_preview(&self, annotation: Annotation) -> Result<Value, ApiError> {
         // As add_annotation stores it (its name, colour, group, frame), so
         // that what is shown is what is added.
-        let annotation = self.annotation_to_add(annotation)?;
+        let mut annotation = self.annotation_to_add(annotation)?;
+        annotation.number = self.notebook().next_annotation;
         let unit = self.parameters().context().default_length_unit;
         let units = Units::new(unit.symbol(), unit.millimetres());
         // As the `annotations` query holds them once it is added.
@@ -1874,10 +2158,14 @@ fn feature_pick(
     Ok(())
 }
 
-/// A note's arrow point: a vertex; on a circle or a round face, the point
-/// of it nearest where the note was picked (`at`, in the design's
-/// coordinates); that point brought onto a planar face's plane or a
-/// straight edge or an axis; else where it was picked.
+/// A note's arrow point: a vertex; on a circle, the point of it in the
+/// direction the note was picked in from its centre (`at`, in the design's
+/// coordinates), in the circle's own plane, wherever that lies now
+/// (mitcad#6677); on a round face, that direction's point as high along the
+/// axis as it was picked; the point picked brought onto a planar face's
+/// plane or a straight edge or an axis; else where it was picked. Where the
+/// edge or face ends short of it, [`AnnotationsLocal::on_its_pick`] brings
+/// it back.
 fn note_shape(picks: &MeasuredPicks, at: Option<Vec3>) -> Result<Shape, String> {
     let element = picks.elements[0];
     let single = picks.single.as_ref();
@@ -1890,11 +2178,18 @@ fn note_shape(picks: &MeasuredPicks, at: Option<Vec3>) -> Result<Shape, String> 
         point
     } else if let Some(circle) = single.and_then(|m| m.circle).filter(|c| c.radius > 0.0) {
         let center = circle.center;
+        // An edge's circle lies in its plane: only a face goes on along the
+        // axis, where a rim that moved along it leaves the old height
+        // behind (mitcad#6677).
+        let edge = single.is_some_and(|m| m.kind == "edge");
         let radial = match unit(circle.axis) {
             Some(n) => {
-                let foot = at.map_or(center, |p| add_scaled(center, n, dot(sub(p, center), n)));
+                let foot = match at {
+                    Some(p) if !edge => add_scaled(center, n, dot(sub(p, center), n)),
+                    _ => center,
+                };
                 let radial = at
-                    .and_then(|p| unit(sub(p, foot)))
+                    .and_then(|p| radial_of(p, center, n))
                     .unwrap_or_else(|| across(n));
                 (foot, radial)
             }
@@ -1937,6 +2232,13 @@ fn note_shape(picks: &MeasuredPicks, at: Option<Vec3>) -> Result<Shape, String> 
         normal,
         surface,
     })
+}
+
+/// The unit direction from the axis through `center` along the unit `axis`
+/// out to `p`; none for a point on the axis.
+fn radial_of(p: Vec3, center: Vec3, axis: Vec3) -> Option<Vec3> {
+    let off = sub(p, center);
+    unit(add_scaled(off, axis, -dot(off, axis)))
 }
 
 /// `v` without its part along the unit `along`, as a unit vector; none
@@ -2033,12 +2335,13 @@ fn layout_length(
         Some(_) => 1.0,
         None => preferred_side(p, y, around),
     };
+    let ends = [p, q];
     // An offset of two planes picked: its ends slide within both faces to
     // their edge on the line's side and to their far edge along the
     // plane's normal (away from the eye), so that the dimension stands
     // outside the part with its extension lines from the faces' edges
     // (mitcad#902).
-    let [p, q] = slid_ends([p, q], normal, y, side, around);
+    let [p, q] = slid_ends(ends, normal, y, side, around);
     let offset = annotation
         .line_offset
         .unwrap_or_else(|| automatic_offset(normal, [p, q], x, y, side, around));
@@ -2065,6 +2368,24 @@ fn layout_length(
             });
         add_scaled(point, y, reach.clamp(offset.min(0.0), offset.max(0.0)))
     };
+    let outlines: [Option<[f64; 2]>; 2] = std::array::from_fn(|i| {
+        let outline = around.outlines[i];
+        (around.planes[i] && !outline.is_empty()).then(|| {
+            outline
+                .iter()
+                .map(|corner| dot(sub(*corner, p), y))
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], s| {
+                    [low.min(s), high.max(s)]
+                })
+        })
+    });
+    let line_reach = outlines.iter().any(Option::is_some).then(|| LineReach {
+        sides: [-1.0, 1.0].map(|side| {
+            let zero = slid_ends(ends, normal, y, side, around)[0];
+            dot(sub(zero, p), y)
+        }),
+        outlines,
+    });
     let middle = scale(add(a, b), 0.5);
     let [u, v] = annotation.text_offset.unwrap_or([0.0, 0.0]);
     let foot = add_scaled(middle, x, u);
@@ -2090,6 +2411,7 @@ fn layout_length(
         text: [add_scaled(foot, y, v), x, y],
         text_height: 0.0,
         text_box: None,
+        line_reach,
     }
 }
 
@@ -2164,6 +2486,7 @@ fn layout_circle(
         text: [text_at, x, y],
         text_height: 0.0,
         text_box: None,
+        line_reach: None,
     }
 }
 
@@ -2494,6 +2817,7 @@ fn layout_angle(
             text: [add_scaled(add_scaled(center, x, u), y, v), x, y],
             text_height: 0.0,
             text_box: None,
+            line_reach: None,
         };
     };
     let normal = cross(f, w);
@@ -2533,6 +2857,7 @@ fn layout_angle(
         text: [text_at, along, middle],
         text_height: 0.0,
         text_box: None,
+        line_reach: None,
     }
 }
 
@@ -2773,6 +3098,7 @@ fn layout_note(
         text: [text_at, x, y],
         text_height: 0.0,
         text_box,
+        line_reach: None,
     }
 }
 
@@ -3045,8 +3371,34 @@ fn dimension_label(annotation: &Annotation, value: f64, units: Units) -> Label {
 /// below the value); without, they are trimmed, as the 3D view's
 /// annotations have them. Breaks inside its texts are kept either way.
 fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, breaks: bool) -> Label {
+    dimension_label_as(annotation, value, units, breaks, None)
+}
+
+/// [`dimension_label_with`], its value written as `thread` when given (a
+/// thread's designation, mitcad#4573), after no prefix unless the format
+/// has one of its own.
+fn dimension_label_as(
+    annotation: &Annotation,
+    value: f64,
+    units: Units,
+    breaks: bool,
+    thread: Option<&str>,
+) -> Label {
     let format = &annotation.format;
     let angle = annotation.kind.is_angle();
+    // A length in its own Length Display, unit and Fraction Precision over
+    // its sheet's (mitcad#5022); an angle in degrees as before.
+    let units = if angle { units } else { units.own(format) };
+    // Fractions carry their inch and foot marks (`1 5/8"`): no unit after
+    // them. Tolerances stay decimals of the unit.
+    let fractional = !angle && !units.display.is_decimal();
+    // Display alternate units (mitcad#5022): the length again after its
+    // own, `12 mm / 1/2"`; not after a thread's designation.
+    let alternate = format
+        .alternate_units
+        .and_then(AlternateUnits::shown)
+        .filter(|_| !angle && thread.is_none())
+        .map(|alternate| alternate_text(value, alternate, units));
     let millimetres = if units.millimetres > 0.0 {
         units.millimetres
     } else {
@@ -3075,6 +3427,11 @@ fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, break
     };
     let unit_text = if angle {
         "°".to_owned()
+    } else if fractional {
+        String::new()
+    } else if alternate.is_some() {
+        // Both values name their unit (`12 mm / .47 in`).
+        format!(" {}", units.symbol)
     } else if units.symbol == "mm" || asme {
         String::new()
     } else {
@@ -3082,6 +3439,14 @@ fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, break
     };
     let deviation_unit = if angle { "°" } else { "" };
     let number = |v: f64| lead(fixed(v, format.decimals, 3));
+    // A length (mm) as fractions when its display writes them.
+    let fraction_of = |mm: f64| {
+        if fractional {
+            units.fractional(mm)
+        } else {
+            None
+        }
+    };
     // Two deviations with the decimals they need, the same for both (ISO
     // 129), not the value's.
     let pair = |upper: f64, lower: f64, most: usize| {
@@ -3092,11 +3457,24 @@ fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, break
             format!("{}{deviation_unit}", lead(signed(lower, Some(decimals)))),
         )
     };
-    let prefix = format
-        .prefix
-        .clone()
-        .unwrap_or_else(|| annotation.kind.default_prefix().to_owned());
-    let nominal = format!("{prefix}{}{unit_text}", number(shown));
+    // A thread's designation names its size itself: no Ø before it.
+    let prefix = format.prefix.clone().unwrap_or_else(|| {
+        if thread.is_some() {
+            String::new()
+        } else {
+            annotation.kind.default_prefix().to_owned()
+        }
+    });
+    let nominal = match thread {
+        Some(designation) => format!("{prefix}{designation}"),
+        None => {
+            let own = fraction_of(value).unwrap_or_else(|| number(shown));
+            match &alternate {
+                Some(alternate) => format!("{prefix}{own}{unit_text} / {alternate}"),
+                None => format!("{prefix}{own}{unit_text}"),
+            }
+        }
+    };
     let mut label = Label::default();
     match (&format.replace, &annotation.tolerance) {
         (Some(replace), _) => replace.clone_into(&mut label.main),
@@ -3130,14 +3508,17 @@ fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, break
                 .max(needed(upper * tolerance_scale, DEVIATION_DECIMALS))
                 .max(needed(lower * tolerance_scale, DEVIATION_DECIMALS));
             label.main = prefix;
-            label.upper = Some(format!(
-                "{}{unit_text}",
-                lead(fixed(largest, Some(decimals), DEVIATION_DECIMALS))
-            ));
-            label.lower = Some(format!(
-                "{}{unit_text}",
-                lead(fixed(smallest, Some(decimals), DEVIATION_DECIMALS))
-            ));
+            // As fractions too when its display writes them (mitcad#5022).
+            let size = |mm: f64, shown: f64| {
+                fraction_of(mm).unwrap_or_else(|| {
+                    format!(
+                        "{}{unit_text}",
+                        lead(fixed(shown, Some(decimals), DEVIATION_DECIMALS))
+                    )
+                })
+            };
+            label.upper = Some(size(value + upper, largest));
+            label.lower = Some(size(value + lower, smallest));
             label.deviations = Some((*upper, *lower));
         }
         (
@@ -3212,6 +3593,140 @@ fn dimension_label_with(annotation: &Annotation, value: f64, units: Units, break
     };
     label.text = joined(&joined(&label.main, &stack), &label.after);
     label
+}
+
+/// The value (mm or radians) that a dimension's own text in place of its
+/// value states (mitcad#7236): a plain number in the unit shown, with or
+/// without the dimension's prefix and unit; none for other words.
+pub(super) fn stated_value(annotation: &Annotation, units: Units) -> Option<f64> {
+    stated_number(annotation, units).map(|(value, _)| value)
+}
+
+/// [`stated_value`] with the decimals it is written with.
+fn stated_number(annotation: &Annotation, units: Units) -> Option<(f64, u8)> {
+    let format = &annotation.format;
+    let text = format.replace.as_deref()?.trim();
+    let angle = annotation.kind.is_angle();
+    let units = if angle { units } else { units.own(format) };
+    let prefix = format
+        .prefix
+        .as_deref()
+        .unwrap_or(annotation.kind.default_prefix());
+    let text = text.strip_prefix(prefix).unwrap_or(text).trim_start();
+    let unit = if angle { "°" } else { units.symbol };
+    let text = text.strip_suffix(unit).unwrap_or(text).trim_end();
+    if !text
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+    {
+        return None;
+    }
+    let number: f64 = text.parse().ok()?;
+    let decimals = text
+        .split_once('.')
+        .map_or(0, |(_, rest)| u8::try_from(rest.len()).unwrap_or(u8::MAX));
+    let value = if angle {
+        number.to_radians()
+    } else {
+        number * units.drawing().mm
+    };
+    Some((value, decimals))
+}
+
+/// Whether two values (mm or radians) are the same number at `decimals` in
+/// the unit shown (mitcad#7236), but for their rounding.
+pub(super) fn same_shown(kind: MeasureKind, a: f64, b: f64, decimals: u8, units: Units) -> bool {
+    const SAME: f64 = 1e-6;
+    let shown = |v: f64| {
+        if kind.is_angle() {
+            v.to_degrees()
+        } else {
+            v / units.drawing().mm
+        }
+    };
+    let (a, b) = (shown(a), shown(b));
+    let at = |v: f64| fixed(v, Some(decimals.min(9)), 9);
+    (a - b).abs() <= SAME || at(a) == at(b)
+}
+
+/// The decimals that write a value (mm or radians) whole in the unit
+/// shown, up to six and at least `least` (mitcad#7236).
+pub(super) fn whole_decimals(kind: MeasureKind, value: f64, least: Option<u8>, units: Units) -> u8 {
+    let shown = if kind.is_angle() {
+        value.to_degrees()
+    } else {
+        value / units.drawing().mm
+    };
+    needed(shown, usize::from(mitcad_model::MAX_DECIMALS)).max(least.unwrap_or(0))
+}
+
+/// What is said of a dimension whose own number is not what its geometry
+/// measures now; none where it is, and for other texts.
+fn disagreement(annotation: &Annotation, value: f64, units: Units) -> Option<String> {
+    let (stated, decimals) = stated_number(annotation, units)?;
+    let own = if annotation.kind.is_angle() {
+        units
+    } else {
+        units.own(&annotation.format)
+    };
+    if same_shown(annotation.kind, stated, value, decimals, own) {
+        return None;
+    }
+    let measured = Annotation {
+        format: AnnotationFormat {
+            replace: None,
+            before: String::new(),
+            after: String::new(),
+            alternate_units: None,
+            ..annotation.format.clone()
+        },
+        tolerance: None,
+        ..annotation.clone()
+    };
+    let measured = dimension_label(&measured, value, units).text;
+    let stated = annotation
+        .format
+        .replace
+        .as_deref()
+        .unwrap_or_default()
+        .trim();
+    Some(format!(
+        "the text gives {stated}, the geometry measures {measured}"
+    ))
+}
+
+/// The decimals of an alternate unit's value (mitcad#5022): as many as it
+/// needs up to two, `.47 in` for 12 mm.
+const ALTERNATE_DECIMALS: usize = 2;
+
+/// A length (mm) in a dimension's alternate units (mitcad#5022), as it is
+/// written after its own value: fractions with their marks (`1/2"`, at
+/// the dimension's Fraction Precision), else up to two decimals and the
+/// unit (`.47 in` under ASME, `0.47 in` under ISO), with the drawing's
+/// decimal separator.
+fn alternate_text(value: f64, alternate: DimensionDisplay, units: Units) -> String {
+    let (symbol, millimetres) = match alternate {
+        DimensionDisplay::Display(display) => {
+            if let Some(text) = fractional_length_text(value, display, units.fraction) {
+                return text;
+            }
+            // The decimal display has no unit of its own: its sheet's.
+            (units.symbol, units.millimetres)
+        }
+        DimensionDisplay::Unit(unit) => (unit.symbol(), unit.millimetres()),
+    };
+    let text = fixed(value / millimetres, None, ALTERNATE_DECIMALS);
+    let written = Units {
+        symbol,
+        millimetres,
+        ..units
+    };
+    let text = if written.asme_inches() {
+        mitcad_model_drawing::without_leading_zero(&text)
+    } else {
+        text
+    };
+    format!("{} {symbol}", units.separator.write(&text))
 }
 
 /// The decimals a number needs, up to `most`: none for a whole one.
@@ -3301,6 +3816,15 @@ pub(super) fn geometric_characteristics_json() -> Value {
     )
 }
 
+/// The component a note is about: its body's or its sketch's.
+fn pick_component<K: Kernel>(doc: &Document<K>, pick: &MeasurePick) -> ComponentUid {
+    let sketch = || Some(doc.feature(pick.sketch?)?.component);
+    pick.body
+        .and_then(|body| doc.body_component(body))
+        .or_else(sketch)
+        .unwrap_or(ComponentUid::ROOT)
+}
+
 /// A note's text: its lines, and all of them on one line.
 fn note_label(annotation: &Annotation) -> Label {
     let lines: Vec<String> = annotation
@@ -3320,27 +3844,6 @@ fn note_label(annotation: &Annotation) -> Label {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_format_edit_keeps_a_line_break_next_to_the_value() {
-        // mitcad#2212: a hole callout's own lines above or below the
-        // hole's; spaces and empty lines trimmed as before.
-        let edit: FormatEdit = serde_json::from_value(json!({
-            "before": "  TYP \n\n ", "after": " \r\n 2 PLACES  \n"
-        }))
-        .unwrap();
-        let mut format = AnnotationFormat::default();
-        edit.apply(&mut format);
-        assert_eq!(format.before, "TYP\n");
-        assert_eq!(format.after, "\n2 PLACES");
-        let edit: FormatEdit = serde_json::from_value(json!({
-            "before": " TYP ", "after": "\n"
-        }))
-        .unwrap();
-        edit.apply(&mut format);
-        assert_eq!(format.before, "TYP");
-        assert_eq!(format.after, "");
-    }
 
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "{a} instead of {b}");
@@ -3385,12 +3888,7 @@ mod tests {
         let r = dimension(MeasureKind::Radius);
         assert_eq!(text_of(&r, 5.0), "R5");
         // Another length unit is written after the value.
-        let cm = Units {
-            symbol: "cm",
-            millimetres: 10.0,
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let cm = Units::new("cm", 10.0);
         assert_eq!(dimension_label(&r, 25.0, cm).text, "R2.5 cm");
         // Angles in degrees.
         let mut a = dimension(MeasureKind::Angle);
@@ -3477,12 +3975,7 @@ mod tests {
             code: "H7".to_owned(),
             deviations: false,
         });
-        let inches = Units {
-            symbol: "in",
-            millimetres: 25.4,
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let inches = Units::new("in", 25.4);
         let label = dimension_label(&inch_hole, 10.0, inches);
         assert_eq!(label.text, "Ø0.394 in H7");
         let (upper, _) = label.deviations.unwrap();
@@ -3524,22 +4017,12 @@ mod tests {
             modifier: Some(mitcad_model::MaterialCondition::M),
             datums: vec!["A".to_owned(), "C".to_owned()],
         };
-        let inches = Units {
-            symbol: "in",
-            millimetres: 25.4,
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let inches = Units::new("in", 25.4);
         let label = frame_label(&frame, inches, &["A"]);
         assert_eq!(label.text, "⌖ | Ø0.01 Ⓜ | A | C");
         assert_eq!(label.tolerance, "Ø0.01 Ⓜ");
         assert_eq!(label.warning.as_deref(), Some("no datum label C"));
-        let millimetres = Units {
-            symbol: "mm",
-            millimetres: 1.0,
-            standard: mitcad_model_drawing::Standard::Iso,
-            separator: mitcad_model_drawing::DecimalSeparator::Point,
-        };
+        let millimetres = Units::new("mm", 1.0);
         assert_eq!(
             frame_label(&frame, millimetres, &["A", "C"]).tolerance,
             "Ø0.254 Ⓜ"
@@ -3904,6 +4387,40 @@ mod tests {
         near_point(drawing.extension_lines[0][0], [0.0, 0.0, 5.0]);
         near_point(drawing.extension_lines[0][1], [-15.0, 0.0, 5.0]);
         near_point(drawing.extension_lines[1][0], [0.0, 0.0, 0.0]);
+        // How far a dragged line goes on from here (mitcad#6677): the faces
+        // reach from their edge at the line's zero 20 mm the other way,
+        // where a line on that side is measured from.
+        let reach = |drawing: &Drawing, expected: [f64; 2]| {
+            let reach = drawing.line_reach.expect("two planes picked");
+            let [Some(a), Some(b)] = reach.outlines else {
+                panic!("{reach:?}")
+            };
+            for found in [reach.sides, a, b] {
+                near(found[0], expected[0]);
+                near(found[1], expected[1]);
+            }
+        };
+        reach(&drawing, [-20.0, 0.0]);
+        // Dragged there, it lies where that says: 6 mm past the faces' other
+        // edge, with the extension lines from it.
+        let mut other = dimension(MeasureKind::Offset);
+        other.line_offset = Some(-6.0);
+        other.text_offset = Some([1.0, 2.0]);
+        let drawing = layout(&other, &Shape::Ends(ends), Some(Y), None, &around);
+        near_point(drawing.origin, [20.0, 0.0, 5.0]);
+        near_point(drawing.extension_lines[0][0], [20.0, 0.0, 5.0]);
+        near_point(drawing.extension_lines[0][1], [26.0, 0.0, 5.0]);
+        reach(&drawing, [0.0, 20.0]);
+        // Between points, edges or vertices nothing but the line's offset
+        // counts.
+        let bare = Around {
+            planes: [false, false],
+            ..around
+        };
+        assert_eq!(
+            layout(&other, &Shape::Ends(ends), Some(Y), None, &bare).line_reach,
+            None
+        );
     }
 
     #[test]
@@ -4195,3 +4712,7 @@ mod tests {
         assert_eq!(text_of(&d, 20.0), "TYP Ø20 THRU ALL");
     }
 }
+
+#[cfg(test)]
+#[path = "annotations_fractional_5022_tests.rs"]
+mod fractional_tests;

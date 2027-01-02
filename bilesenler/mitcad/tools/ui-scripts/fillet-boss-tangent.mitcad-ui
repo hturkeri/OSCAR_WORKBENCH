@@ -17,8 +17,7 @@
 #      0.49.0 failed at every radius: "fillet produced an invalid shape
 #      (face: BRepCheck_UnorientableShape)" (OCCT port patches 1570 to 1572).
 #   4. Saved, for the second part: fillet-boss-tangent-crash.mitcad-ui.
-# Run by tools/ui-fillet-boss-tangent-test.sh (Linux) and
-# tools/ui-windows-fillet-boss-tangent-test.ps1 (Windows).
+# Run by tools/ui-fillet-boss-tangent-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 dblclick-logged '^Timeline Sketch1 at '
@@ -46,6 +45,7 @@ command solid.extrude
 wait-log '^Command Extrude started'
 wait-log '^Extrude Profiles: 1 profile '
 type-in '^Panel Extrude input distance at ' '15 mm'
+wait-log '^Preview Extrude tool drawn as: new body$' 30
 wait-log '^Preview Extrude: ok' 30
 button '^OK$'
 wait-log '^Added extrude \(New Body\), distance 15' 30
@@ -79,7 +79,13 @@ mark
 # The circle's region: bounded by the slot's end arc c2 and the circle.
 click-pick 'profile F1/r\{c2\['
 wait-log '^Extrude Profiles: 1 profile '
+# Sketch1 is on the bottom of the 15 mm plate. Choose Join so the cylinder
+# passes through the plate and adds the 15 mm boss above it.
+qt-choice input_operation 'Join'
+wait-log '^Extrude: Operation = Join$' 30
+mark
 type-in '^Panel Extrude input distance at ' '30 mm'
+wait-log '^Preview Extrude tool drawn as: add$' 30
 wait-log '^Preview Extrude: ok' 30
 button '^OK$'
 wait-log '^Added extrude \(Join\), distance 30' 30

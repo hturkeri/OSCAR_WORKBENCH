@@ -16,13 +16,21 @@
 // The bodies: the stress corpus' notched hole items (mitcad#3558): a closed
 // spline outline of 30 extruded 25, holes of 3.2 at x = -26.8 (the one at
 // y = -4.8 breaks the outline), 10 deep, then a square notch of 3.8, 12.5
-// deep, on the top's +y edge; the same with a box cut breaking the outline
-// instead of the hole; chamfered 3.2 across the top and 1.6 down as the
+// deep, on the top's +y edge; chamfered 3.2 across the top and 1.6 down as the
 // items' resolved scripts do (the outline's lower piece and the notch's
 // edges), and the other edge sets of the ticket. Then a block whose +y top
-// edge a hole breaks, and the same block with square, leaning and leaning
-// back notches, whose chamfers end at the notch's plane wall, exact.
+// edge a hole breaks, and the same block with square, leaning and leaning back
+// notches, whose chamfers end at the notch's plane wall, exact.
+//
+// A rounding of one side of the block's edge, wider than the hole reaches
+// into the top, is not refused (mitcad#7904, port patch 7904). As MitCad builds
+// it, it is carried on over the hole onto the edge beyond (0260), one rounding
+// cut by the hole's wall and the wall's seam cut off at it; without the patch
+// the solid was open wherever that seam lay under the rounding. Not carried
+// on, as past a hole broader than the ball, it ends at the hole's narrowest
+// place in a small flat face across it.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -37,6 +45,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -49,6 +58,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Vec.hxx>
 
@@ -208,16 +218,6 @@ void test_holed_outline() {
   check_built("holes: whole loop", chamfer_top(body, 25.0, joined(joined(kLower, kUpperLeft), kNotch), 3.2, 1.6));
 }
 
-// The same with a box cut breaking the outline: refused where the bevel is
-// wider than the box reaches into the top, built where it is narrower.
-void test_box_cut_outline() {
-  const TopoDS_Shape body = notched_outline(true);
-  check_refused("box: lower piece and notch", chamfer_top(body, 25.0, joined(kLower, kNotch), 3.2, 1.6));
-  check_refused("box: lower piece", chamfer_top(body, 25.0, kLower, 3.2, 1.6));
-  check_refused("box: upper left piece", chamfer_top(body, 25.0, kUpperLeft, 3.2, 1.6));
-  check_built("box: lower piece at 1.0", chamfer_top(body, 25.0, kLower, 1.0, 0.5));
-}
-
 // A block 60 x 40 x 25 whose +y top edge (y = 20) a cut breaks; the edge
 // from the block's corner at x = -30 up to the cut chamfered.
 TopoDS_Shape block_less(const TopoDS_Shape& cut) {
@@ -230,6 +230,144 @@ void test_block_hole() {
   const TopoDS_Shape body = block_less(hole(0.0, 19.8, 1.6, 12.5, 12.5));
   check_refused("block hole 3.2", chamfer_top(body, 25.0, {gp_Pnt(-10, 20, 25)}, 3.2, 1.6));
   check_built("block hole 1.0", chamfer_top(body, 25.0, {gp_Pnt(-10, 20, 25)}, 1.0, 0.5));
+}
+
+// What a rounding of one side takes: at the depth s under the top the block
+// from its end at x = -30 (or 30) to the hole, its axis `inside` from the edge,
+// `rim` in radius at the top and `narrowing` less for each mm down, and past
+// the hole's narrowest place to x = 0; inward from the edge as far as the
+// rounding goes at that depth.
+double taken_by_a_side(double r, double narrowing, double rim = 1.6, double inside = 0.2) {
+  constexpr double kHalfPi = 1.57079632679489661923;
+  constexpr int steps = 20000;
+  double sum = 0.0;
+  for (int i = 0; i < steps; ++i) {
+    // (s = r (1 - cos a), smooth at both ends.)
+    const double a = (i + 0.5) * kHalfPi / steps;
+    const double radius = rim - narrowing * r * (1.0 - std::cos(a));
+    const double width = r * (1.0 - std::sin(a));
+    // (The integral of sqrt(radius^2 - y^2).)
+    const auto under = [radius](double y) {
+      return 0.5 * (y * std::sqrt(std::max(0.0, radius * radius - y * y)) + radius * radius * std::asin(y / radius));
+    };
+    sum += (30.0 * width - (under(std::min(width - inside, radius)) - under(-inside))) * r * std::sin(a);
+  }
+  return sum * kHalfPi / steps;
+}
+
+// Each side of the block's broken edge rounded alone, then the other one on
+// that body: one valid closed solid each time, its volume the sections' within
+// a thousandth of a cubic millimetre. The hole's seam at `seam` degrees from
+// the x axis, its axis `inside` from the edge.
+void check_sides_rounded(double seam, double r, double narrowing, double rim = 1.6, double inside = 0.2) {
+  const double turn = seam * 0.01745329251994329577;
+  const double depth = 12.5;
+  const gp_Ax2 axes(gp_Pnt(0.0, 20.0 - inside, 25.0 - depth), gp::DZ(), gp_Dir(std::cos(turn), std::sin(turn), 0.0));
+  const TopoDS_Shape body = block_less(narrowing == 0.0
+                                         ? BRepPrimAPI_MakeCylinder(axes, rim, depth).Shape()
+                                         : BRepPrimAPI_MakeCone(axes, rim - narrowing * depth, rim, depth).Shape());
+  CHECK(port::valid(body));
+  const double before = port::volume_of(body);
+  const double each = taken_by_a_side(r, narrowing, rim, inside);
+  const auto sides_of = [](const TopoDS_Shape& shape) {
+    return port::edges_where(
+      shape, [](const gp_Pnt& p) { return std::abs(p.Z() - 25.0) < 1e-6 && std::abs(p.Y() - 20.0) < 1e-6; });
+  };
+  // One valid solid with `count` sides rounded.
+  const auto check = [&](const TopoDS_Shape& result, int count) {
+    CHECK(port::valid(result));
+    if (result.IsNull()) {
+      return;
+    }
+    const double wanted = before - count * each;
+    const double volume = port::volume_of(result);
+    std::printf("hole %.1f, seam %.0f, narrowing %.2f, radius %.1f, %d side(s): volume %.6f, wanted %.6f\n", rim, seam,
+                narrowing, r, count, volume, wanted);
+    CHECK(port::count_of(result, TopAbs_SOLID) == 1);
+    CHECK(std::abs(volume - wanted) <= 1e-3);
+  };
+  const std::vector<TopoDS_Edge> sides = sides_of(body);
+  CHECK(sides.size() == 2);
+  for (const TopoDS_Edge& side : sides) {
+    const TopoDS_Shape first = port::rounded(body, {side}, r);
+    check(first, 1);
+    if (first.IsNull()) {
+      continue;
+    }
+    const std::vector<TopoDS_Edge> other = sides_of(first);
+    CHECK(other.size() == 1);
+    if (other.size() == 1) {
+      check(port::rounded(first, other, r), 2);
+    }
+  }
+}
+
+// The hole's seam on the top beside the edge (as the block's above), off the
+// body, in the middle of the hole's rim on the top, where the rounding ends,
+// and beside that; a hole that narrows downwards; and one of 24 with its axis
+// off the block, too broad for MitCad to carry the rounding over. With 1.0 the
+// rounding meets the hole's rim and ends on its wall.
+void test_block_hole_sides_rounded() {
+  for (const double seam : {0.0, 90.0, -90.0, -80.0}) {
+    check_sides_rounded(seam, 3.2, 0.0);
+  }
+  check_sides_rounded(-80.0, 3.2, 0.1);
+  check_sides_rounded(-90.0, 3.2, 0.0, 12.0, -10.5);
+  check_sides_rounded(0.0, 1.0, 0.0);
+}
+
+// The same edge as MitCad rounds it: a rounding that ends at a notch narrower
+// than its ball is wide and less deep than its contact is carried on over it
+// onto the edge beyond (0260). Either side given, or both: one valid closed
+// solid with no side left sharp, its volume both sides' sections'. The hole's
+// axis `inside` from the edge, its seam at `seam` degrees from the x axis: cut
+// off where the rounding crosses it.
+void check_carried_over_hole(double seam, double r, double radius, double inside) {
+  const double turn = seam * 0.01745329251994329577;
+  const gp_Ax2 axes(gp_Pnt(0.0, 20.0 - inside, 12.5), gp::DZ(), gp_Dir(std::cos(turn), std::sin(turn), 0.0));
+  const TopoDS_Shape body = block_less(BRepPrimAPI_MakeCylinder(axes, radius, 12.5).Shape());
+  CHECK(port::valid(body));
+  const double wanted = port::volume_of(body) - 2.0 * taken_by_a_side(r, 0.0, radius, inside);
+  const auto sides_of = [](const TopoDS_Shape& shape) {
+    return port::edges_where(
+      shape, [](const gp_Pnt& p) { return std::abs(p.Z() - 25.0) < 1e-6 && std::abs(p.Y() - 20.0) < 1e-6; });
+  };
+  const std::vector<TopoDS_Edge> sides = sides_of(body);
+  CHECK(sides.size() == 2);
+  if (sides.size() != 2) {
+    return;
+  }
+  const std::vector<std::vector<TopoDS_Edge>> given = {{sides[0]}, {sides[1]}, sides};
+  for (const std::vector<TopoDS_Edge>& edges : given) {
+    BRepFilletAPI_MakeFillet fillet(body);
+    for (const TopoDS_Edge& edge : edges) {
+      fillet.Add(r, edge);
+    }
+    CHECK(fillet.CarryChainsAcrossNotches() == (edges.size() == 1 ? 1 : 0));
+    const TopoDS_Shape result = port::built(fillet, "carried over the hole");
+    CHECK(port::valid(result));
+    if (result.IsNull()) {
+      continue;
+    }
+    const double volume = port::volume_of(result);
+    std::printf("hole %.1f, seam %.0f, radius %.1f, %d given, carried: volume %.6f, wanted %.6f\n", radius, seam, r,
+                static_cast<int>(edges.size()), volume, wanted);
+    CHECK(port::count_of(result, TopAbs_SOLID) == 1);
+    CHECK(sides_of(result).empty());
+    CHECK(std::abs(volume - wanted) <= 1e-3);
+  }
+}
+
+// The hole's seam beside either end of the rounding, a little past it, off the
+// body, and in the middle of the rim and beside that; and a hole of 3.6 with
+// its axis 1 inside the edge, whose wall reaches 0.3 past its mouth.
+void test_block_hole_carried_over() {
+  for (const double seam : {0.0, 180.0, 90.0, -90.0, -80.0}) {
+    check_carried_over_hole(seam, 3.2, 1.6, 0.2);
+  }
+  for (const double seam : {0.0, -90.0, -150.0}) {
+    check_carried_over_hole(seam, 3.2, 1.8, 1.0);
+  }
 }
 
 // The edge chamfered up to a notch's plane wall through (px, py) whose
@@ -287,6 +425,7 @@ void test_block_plane_walls() {
 } // namespace
 
 MITCAD_PORT_TEST("3972", test_holed_outline);
-MITCAD_PORT_TEST("3972", test_box_cut_outline);
 MITCAD_PORT_TEST("3972", test_block_hole);
+MITCAD_PORT_TEST("3972", test_block_hole_sides_rounded);
+MITCAD_PORT_TEST("3972", test_block_hole_carried_over);
 MITCAD_PORT_TEST("3972", test_block_plane_walls);

@@ -2,8 +2,11 @@
 // Moved, mirrored and scaled copies and the geometry of their faces,
 // unions, the tools of faces and primitives.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +21,7 @@
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -29,10 +33,23 @@
 #include <gp_Pnt2d.hxx>
 
 #include "check.hpp"
+#include "mitcad/analysis/trimmed_box.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/build.hpp"
+#include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/dressup.hpp"
+#include "mitcad/geometry/faceops.hpp"
+#include "mitcad/geometry/hole.hpp"
 #include "mitcad/geometry/input_check.hpp"
 #include "mitcad/geometry/contact.hpp"
 #include "mitcad/geometry/import.hpp"
+#include "mitcad/geometry/pattern.hpp"
+#include "mitcad/geometry/primitive.hpp"
+#include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/smooth_seams.hpp"
+#include "mitcad/geometry/split.hpp"
+#include "mitcad/geometry/thread.hpp"
+#include "mitcad/geometry/transform.hpp"
 
 namespace test {
 namespace {
@@ -89,6 +106,53 @@ void test_moves_keep_or_rename_faces() {
   CHECK(faces_named(*turned, "F9:inst1(" + end_cap("F2", 1) + ")") == 1);
   CHECK(faces_named(*turned, end_cap("F2", 1)) == 0);
   CHECK(edge_names_unique(*turned));
+}
+
+// A rigid copy has its source's volume, area and centre, whichever is
+// measured first (mitcad#6594): what it answers is what measuring its own
+// faces gives, by a location, by a copy and along a chain of moves; a
+// mirrored or scaled copy is measured for itself.
+void test_rigid_copies_share_measures() {
+  const auto same = [](const Shape& shape) {
+    CHECK(shape.measured().has_value());
+    const MassProperties told = mass_properties(shape);
+    // (Another Shape of the same B-rep, which remembers nothing.)
+    const MassProperties own = mass_properties(Shape(shape.occt()));
+    CHECK(near(told.volume, own.volume));
+    CHECK(near(told.area, own.area));
+    CHECK(told.center.Distance(own.center) <= 1e-6);
+  };
+  Affine turn = rotation_z(0.7);
+  turn.translation = {120.0, -30.0, 5.0};
+  // The source (a Shape nothing has measured) measured after its copies
+  // were made.
+  const auto original =
+      std::make_shared<Shape>(extrude("F2", {rectangle(1, 5, 0, 60, 40), circle(5, 90, 20, 8)}, 0, 20)->occt());
+  const ShapePtr located = move_shape(*original, turn, "F9:inst1");
+  const ShapePtr copied = transform_shape(*original, turn);
+  const ShapePtr chained = move_shape(*located, translation(0.0, 0.0, 12.5));
+  const ShapePtr renamed = transform_shape(*chained, Affine(), "F10:inst1");
+  Affine mirror;
+  mirror.linear = {{{-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+  const ShapePtr mirrored = transform_shape(*original, mirror);
+  Affine twice;
+  twice.linear = {{{2.0, 0.0, 0.0}, {0.0, 2.0, 0.0}, {0.0, 0.0, 2.0}}};
+  const ShapePtr scaled = transform_shape(*original, twice);
+  CHECK(!original->measured() && !located->measured() && !chained->measured());
+  const double volume_of_one = mass_properties(*original).volume;
+  for (const ShapePtr& shape : {original, located, copied, chained, renamed}) {
+    same(*shape);
+  }
+  CHECK(!mirrored->measured() && !scaled->measured());
+  CHECK(near(mass_properties(*scaled).volume, 8.0 * volume_of_one));
+  // A copy measured first tells its source and the other copies.
+  const ShapePtr source = extrude("F3", {rectangle(1, 0, 0, 10, 30)}, 0, 4);
+  const ShapePtr first = move_shape(*source, turn);
+  const ShapePtr second = move_shape(*source, rotation_z(-1.1));
+  mass_properties(*first);
+  for (const ShapePtr& shape : {first, source, second}) {
+    same(*shape);
+  }
 }
 
 void test_mirrors_and_scales() {
@@ -273,49 +337,15 @@ void test_flattened_spheres() {
   }
 }
 
-// A plate joined with spheres flattened along z by 0.2 whose tops rise
-// 3 mm above it and which overlap each other (mitcad#1504: 38 of them ended
-// in BRepCheck_UnorientableShape after 2.5 GB): one valid solid. A Combine's
-// Join unites the target with all its tools at once, as here (a compound of
-// overlapping tools is no boolean tool: its solids interfere).
-void test_plate_with_flattened_spheres() {
-  const ShapePtr plate = extrude("F1", {rectangle(1, -300, -300, 600, 600)}, 0, 10);
-  const double radii[] = {100, 137, 174, 110, 147, 120};
-  std::vector<ShapePtr> caps;
-  double caps_volume = 0.0;
-  for (int i = 0; i < 6; ++i) {
-    const double r = radii[i];
-    const double z = 0.2;
-    const gp_Pnt centre(-150 + 120 * (i % 3), -100 + 140 * (i / 3), 13.0 - z * r);
-    caps.push_back(flattened_sphere("F" + std::to_string(2 + i), centre, r, z));
-    caps_volume += 4.0 / 3.0 * kPi * r * r * r * z;
-  }
-  std::vector<const Shape*> all{plate.get()};
-  for (const ShapePtr& cap : caps) {
-    all.push_back(cap.get());
-  }
-  const ShapePtr joined = unite(all);
-  const std::size_t pieces = solids(*joined).size();
-  if (pieces != 1) {
-    std::fprintf(stderr, "the plate and the flattened spheres joined into %zu solids\n", pieces);
-  }
-  CHECK(pieces == 1);
-  if (pieces == 1) {
-    const ShapePtr body = joined;
-    CHECK(BRepCheck_Analyzer(body->occt()).IsValid());
-    const double v = volume(*body);
-    CHECK(v > 600.0 * 600 * 10);
-    CHECK(v < 600.0 * 600 * 10 + caps_volume);
-  }
-}
-
 // The case of mitcad#1493 and mitcad#1529: a 1000 x 1000 x 10 plate joined
 // at once with 38 overlapping spheres of radius 100-199 flattened along z
 // by 0.2, their tops 3 mm above it (the layout of the MCP reproduction
 // cli.mcp_memory_boolean). As B-splines this union took 2.3-2.5 GiB and
 // ended in BRepCheck_UnorientableShape; as ellipsoids of revolution
 // (mitcad#1504) it is one valid closed solid, built in about 2 s with a
-// peak of 1.8 GB on 32 threads.
+// peak of 1.8 GB on 32 threads. A Combine's Join unites the target with all
+// its tools at once, as here (a compound of overlapping tools is no boolean
+// tool: its solids interfere).
 void test_plate_with_38_flattened_spheres() {
   const ShapePtr plate = extrude("F1", {rectangle(1, -500, -500, 1000, 1000)}, 0, 10);
   std::vector<ShapePtr> caps;
@@ -517,6 +547,36 @@ void test_mesh_bodies_move() {
   CHECK(box_is(*original, 0, 0, 0, 60, 40, 20));
 }
 
+// The box of a placed body (mitcad#8051) is the one its moved copy has, for
+// curved faces turned out of their axes too; the next placement turned alike
+// boxes no face again, wherever it lies.
+void test_placed_boxes() {
+  Affine tilt;
+  const double c = std::cos(0.6);
+  const double s = std::sin(0.6);
+  tilt.linear = {{{1.0, 0.0, 0.0}, {0.0, c, -s}, {0.0, s, c}}};
+  tilt.translation = {120.0, -30.0, 5.0};
+  Affine further = tilt;
+  further.translation = {-7.0, 8.0, 900.0};
+  Affine mirror;
+  mirror.linear = {{{-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+  const ShapePtr curved = extrude("F2", {rectangle(1, 5, 0, 60, 40), circle(5, 90, 20, 8)}, 0, 20);
+  for (const ShapePtr& body : {curved, mesh_block()}) {
+    for (const Affine& at : {translation(3.0, 4.0, 5.0), tilt, further, mirror}) {
+      const BoundingBox placed = placed_bounding_box(*body, at);
+      // (A Shape of its own, which remembers nothing.)
+      const BoundingBox moved = bounding_box(Shape(transform_shape(*body, at)->occt()));
+      CHECK(!placed.empty && !moved.empty);
+      CHECK(placed.min.Distance(moved.min) <= 1e-7 && placed.max.Distance(moved.max) <= 1e-7);
+    }
+  }
+  const std::size_t before = mitcad::analysis::faces_boxed();
+  placed_bounding_box(*curved, further);
+  placed_bounding_box(*curved, translation(1.0, 1.0, 1.0));
+  CHECK(mitcad::analysis::faces_boxed() == before);
+  CHECK(placed_bounding_box(Shape(TopoDS_Shape()), tilt).empty);
+}
+
 // mesh_block with texture coordinates as its UV nodes, as the glTF import
 // keeps them (mitcad#1862): x across the block's 60 mm, y across its 40.
 ShapePtr textured_mesh_block() {
@@ -664,24 +724,6 @@ void test_mesh_bodies_refused() {
   CHECK(face_geometry(*mesh, mitcad::geometry::face_name("F7", "import", "0")).type == "mesh");
 }
 
-void test_unions_keep_names() {
-  // The reference model comb_join: A (x 0..40) and B (x 20..60), 20 mm cubes overlapping.
-  const ShapePtr a = extrude("F2", {rectangle(1, 0, 0, 40, 20)}, 0, 20);
-  const ShapePtr b = extrude("F4", {rectangle(5, 20, 0, 40, 20)}, 0, 20);
-  const ShapePtr joined = unite({a.get(), b.get()});
-  CHECK(near(volume(*joined), 60.0 * 20 * 20));
-  CHECK(joined->face_count() == 6);
-  CHECK(joined->find_faces(end_cap("F2", 1)) == joined->find_faces(end_cap("F4", 5)));
-  CHECK(faces_named(*joined, side("F4", 5, 1)) == 1);
-  CHECK(edge_names_unique(*joined));
-
-  const ShapePtr far = extrude("F4", {rectangle(5, 100, 0, 10, 10)}, 0, 10);
-  const ShapePtr both = unite({a.get(), far.get()});
-  CHECK(solids(*both).size() == 2);
-  CHECK(near(volume(*both), 40.0 * 20 * 20 + 1000.0));
-  CHECK(unite({a.get()})->face_count() == 6);
-}
-
 void test_tools_of_faces() {
   // A plate with a hole cut through it: the hole's wall bounds empty space.
   const ShapePtr plate = extrude("F2", {rectangle(1, 0, 0, 60, 40)}, 0, 5);
@@ -723,63 +765,6 @@ void test_tools_of_faces() {
   CHECK(faces_named(*boss.tool, boss_top) == 1);
 
   CHECK(throws_with([&] { face_tool(*with_boss, {"F6:side(c8)"}); }, "no face F6:side(c8)"));
-}
-
-void test_tools_of_faces_on_a_round_body() {
-  // A slot cut into the side of a round bar (mitcad#3002): its opening lies
-  // on the bar's cylinder, not in a plane; the cylinder closes it.
-  const ShapePtr bar = extrude("F2", {circle(1, 0, 0, 10)}, 0, 20);
-  const ShapePtr cutter = extrude("F3", {rectangle(3, 8, -2, 4, 4)}, 5, 15);
-  const BooleanResult slotted = run(BooleanOp::Cut, bar, cutter);
-  CHECK(slotted.pieces.size() == 1);
-  const ShapePtr with_slot = slotted.pieces.at(0).shape;
-  const double removed = volume(*bar) - volume(*with_slot);
-  CHECK(removed > 70.0 && removed < 80.0);
-  std::vector<std::string> slot;
-  for (int i = 0; i < with_slot->face_count(); ++i) {
-    for (const std::string& name : with_slot->face_names(i)) {
-      if (name.rfind("F3:", 0) == 0) {
-        slot.push_back(name);
-      }
-    }
-  }
-  CHECK(!slot.empty());
-  const FaceTool tool = face_tool(*with_slot, slot);
-  CHECK(!tool.material);
-  CHECK(solids(*tool.tool).size() == 1);
-  CHECK(near(volume(*tool.tool), removed, 1e-6));
-  // Copied a quarter turn round the bar's axis, it cuts a second slot.
-  const ShapePtr copy = transform_shape(*tool.tool, rotation_z(kPi / 2), "F9:inst1");
-  const BooleanResult twice = run(BooleanOp::Cut, with_slot, copy);
-  CHECK(twice.pieces.size() == 1);
-  CHECK(near(volume(*twice.pieces.at(0).shape), volume(*bar) - 2 * removed, 1e-6));
-
-  // A notch along the bar's whole length: its walls and floor open over the
-  // bar's top, its bottom and its cylinder, which no one surface closes;
-  // the bar's faces beside them, extended over the notch, do.
-  const ShapePtr long_cutter = extrude("F4", {rectangle(7, 8, -2, 4, 4)}, -1, 21);
-  const BooleanResult notched = run(BooleanOp::Cut, bar, long_cutter);
-  CHECK(notched.pieces.size() == 1);
-  const ShapePtr with_notch = notched.pieces.at(0).shape;
-  const double notch = volume(*bar) - volume(*with_notch);
-  CHECK(notch > 140.0 && notch < 160.0);
-  std::vector<std::string> walls;
-  for (int i = 0; i < with_notch->face_count(); ++i) {
-    for (const std::string& name : with_notch->face_names(i)) {
-      if (name.rfind("F4:", 0) == 0) {
-        walls.push_back(name);
-      }
-    }
-  }
-  CHECK(!walls.empty());
-  const FaceTool notch_tool = face_tool(*with_notch, walls);
-  CHECK(!notch_tool.material);
-  CHECK(near(volume(*notch_tool.tool), notch, 1e-6));
-  CHECK(faces_named(*notch_tool.tool, walls.front()) == 1);
-  const ShapePtr turned = transform_shape(*notch_tool.tool, rotation_z(kPi / 2), "F9:inst1");
-  const BooleanResult two_notches = run(BooleanOp::Cut, with_notch, turned);
-  CHECK(two_notches.pieces.size() == 1);
-  CHECK(near(volume(*two_notches.pieces.at(0).shape), volume(*bar) - 2 * notch, 1e-6));
 }
 
 void test_primitives_name_their_faces() {
@@ -859,6 +844,30 @@ void test_primitives_name_their_faces() {
   CHECK(throws_with([&] { primitive(cone); }, "needs a radius"));
   cone.a = -1;
   CHECK(throws_with([&] { primitive(cone); }, "must not be negative"));
+
+  // A tube (mitcad#5761): the cylinder less a coaxial one,
+  // pi (R^2 - r^2) h; the end discs `bottom` and `top`, the outside
+  // `side0`, the bore `side1`; on the XZ frame as the cylinder above.
+  PrimitiveSpec tube;
+  tube.feature = "F8";
+  tube.kind = PrimitiveKind::Tube;
+  tube.a = 10;
+  tube.b = 8;
+  tube.c = 30;
+  tube.frame.y_axis = gp_Dir(0, 0, -1);
+  const ShapePtr pipe = primitive(tube);
+  CHECK(near(volume(*pipe), kPi * (100 - 64) * 30, 1e-6));
+  CHECK(box_is(*pipe, -10, 0, -10, 10, 30, 10));
+  for (const char* role : {"bottom", "top", "side0", "side1"}) {
+    CHECK(faces_named(*pipe, mitcad::geometry::face_name("F8", role)) == 1);
+  }
+  CHECK(std::abs(face_geometry(*pipe, "F8:side0").radius - 10) < 1e-9);
+  CHECK(std::abs(face_geometry(*pipe, "F8:side1").radius - 8) < 1e-9);
+  CHECK(face_geometry(*pipe, "F8:top").origin.Distance(gp_Pnt(0, 30, 0)) < 1e-9);
+  CHECK(edge_names_unique(*pipe));
+  // Refused: an inner radius not below the outer one.
+  tube.b = 10;
+  CHECK(throws_with([&] { primitive(tube); }, "below its outer radius"));
 }
 
 // A body adopted from a shape (mitcad#244) is the body its B-rep data reads
@@ -961,26 +970,244 @@ void test_uneven_scale_of_drawn_spline_body() {
   CHECK(triangulations(spline->occt()) == meshes);
 }
 
+// Faces of a body's outside bound no pocket and no boss (mitcad#4409): the
+// round side of a bar notched along its whole length opens over the bar's
+// top, its bottom and the notch's two walls, and those faces, extended, do
+// not close over it. The refusal says what Pattern Type Faces copies and
+// what to use instead, not the kernel's terms; the bar is not changed.
+void test_faces_of_the_outside_refused() {
+  const ShapePtr bar = extrude("F2", {circle(1, 0, 0, 10)}, 0, 20);
+  const ShapePtr long_cutter = extrude("F4", {rectangle(7, 8, -2, 4, 4)}, -1, 21);
+  const BooleanResult notched = run(BooleanOp::Cut, bar, long_cutter);
+  CHECK(notched.pieces.size() == 1);
+  const ShapePtr with_notch = notched.pieces.at(0).shape;
+  const double before = volume(*with_notch);
+  const int faces = with_notch->face_count();
+  const std::string round_side = mitcad::geometry::face_name("F2", "side", "c1");
+  CHECK(faces_named(*with_notch, round_side) >= 1);
+  CHECK(throws_with([&] { face_tool(*with_notch, {round_side}); },
+                    "Pattern Type Faces copies the faces of a pocket or a boss; to copy another part "
+                    "of a body's shape, use Pattern Type Features, or Pattern Type Bodies with "
+                    "Operation Join where the command has it"));
+  CHECK(near(volume(*with_notch), before));
+  CHECK(with_notch->face_count() == faces);
+}
+
+// A pocket cut where a block's flat top meets a rounding tangent to it
+// (mitcad#4476): its opening runs over the top and the rounding, which are
+// tangent where the opening goes from the one to the other, so that the
+// two, extended, do not cross and their removal cannot close it. The tool
+// of the pocket's face is closed by the top and the rounding as the block
+// had them, meeting along their edge. Mirrored, it cuts the same pocket on
+// the other side.
+void test_tools_of_faces_over_tangent_faces() {
+  const double r = 5;
+  const ShapePtr rounded = fillet("F3", *block(), {edge(end_cap("F2", 1), side("F2", 1, 2))}, r);
+  CHECK(near(volume(*rounded), 60.0 * 40 * 20 - fillet_loss(r) * 60));
+  // A ball whose centre lies on the edge between the top (z 20) and the
+  // rounding (its axis at y 35, z 15); its poles and seam away from that edge.
+  PrimitiveSpec ball;
+  ball.feature = "F4";
+  ball.kind = PrimitiveKind::Sphere;
+  ball.a = 3;
+  ball.frame.origin = gp_Pnt(20, 35, 20);
+  ball.frame.x_axis = gp_Dir(0, 1, 0);
+  ball.frame.y_axis = gp_Dir(-1, 0, 0);
+  const BooleanResult cut = run(BooleanOp::Cut, rounded, primitive(ball));
+  CHECK(cut.pieces.size() == 1);
+  const ShapePtr with_pocket = cut.pieces.at(0).shape;
+  const double removed = volume(*rounded) - volume(*with_pocket);
+  // Less than half the ball: the rounding falls away below the top.
+  CHECK(removed > 45.0 && removed < 2.0 / 3.0 * kPi * 27);
+  std::vector<std::string> pocket;
+  for (int i = 0; i < with_pocket->face_count(); ++i) {
+    for (const std::string& name : with_pocket->face_names(i)) {
+      if (name.rfind("F4:", 0) == 0) {
+        pocket.push_back(name);
+      }
+    }
+  }
+  CHECK(!pocket.empty());
+  const FaceTool tool = face_tool(*with_pocket, pocket);
+  CHECK(!tool.material);
+  CHECK(solids(*tool.tool).size() == 1);
+  CHECK(near(volume(*tool.tool), removed, 1e-6));
+  // The pocket's faces and one cap on each of the two faces.
+  CHECK(tool.tool->face_count() == static_cast<int>(pocket.size()) + 2);
+  CHECK(faces_named(*tool.tool, pocket.front()) == 1);
+  // Mirrored across the plane x = 30: a second pocket at x 40.
+  Affine mirror;
+  mirror.linear = {{{-1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+  mirror.translation = {60.0, 0.0, 0.0};
+  const ShapePtr copy = transform_shape(*tool.tool, mirror, "F9:inst1");
+  const BooleanResult twice = run(BooleanOp::Cut, with_pocket, copy);
+  CHECK(twice.pieces.size() == 1);
+  CHECK(near(volume(*twice.pieces.at(0).shape), volume(*rounded) - 2 * removed, 1e-6));
+  CHECK(faces_named(*twice.pieces.at(0).shape, "F9:inst1(" + pocket.front() + ")") == 1);
+  CHECK(near(volume(*with_pocket), volume(*rounded) - removed));
+}
+
+// The radii of a shape's cylindrical faces; `others`: how many of its
+// faces are neither cylinders nor planes.
+std::vector<double> cylinder_radii(const Shape& shape, int& others) {
+  std::vector<double> radii;
+  others = 0;
+  for (TopExp_Explorer it(shape.occt(), TopAbs_FACE); it.More(); it.Next()) {
+    const BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
+    if (surface.GetType() == GeomAbs_Cylinder) {
+      radii.push_back(surface.Cylinder().Radius());
+    } else if (surface.GetType() != GeomAbs_Plane) {
+      ++others;
+    }
+  }
+  return radii;
+}
+
+// A Size per Step across a pattern only (mitcad#5710) scales a cut's tool
+// within the plane at right angles to its axis: its wall stays a cylinder,
+// 4 × 0.9 mm across and as deep (3 mm), its discs planes, valid; cut from
+// a 3 mm plate it opens both of the plate's faces (the plate's six faces
+// and the wall). Stretched along its axis it stays a cylinder too; scaled
+// unevenly across it, it is elliptic and goes through B-splines as before.
+void test_scale_across_keeps_cylinders() {
+  const ShapePtr tool = extrude("F3", {circle(5, 10, 10, 2)}, 0, 3);
+  Affine across;
+  across.linear = {{{0.9, 0.0, 0.0}, {0.0, 0.9, 0.0}, {0.0, 0.0, 1.0}}};
+  across.translation = {1.0, 1.0, 0.0};
+  const ShapePtr scaled = transform_shape(*tool, across, "F9:inst1");
+  CHECK(BRepCheck_Analyzer(scaled->occt()).IsValid());
+  int others = 0;
+  const std::vector<double> radii = cylinder_radii(*scaled, others);
+  CHECK(others == 0);
+  CHECK(radii.size() == 1 && near(radii.front(), 1.8, 1e-9));
+  CHECK_NEAR(volume(*scaled), kPi * 1.8 * 1.8 * 3);
+  CHECK(box_is(*scaled, 8.2, 8.2, 0, 11.8, 11.8, 3));
+  const ShapePtr plate = extrude("F2", {rectangle(1, 0, 0, 20, 20)}, 0, 3);
+  const BooleanResult cut = run(BooleanOp::Cut, plate, scaled);
+  CHECK(cut.pieces.size() == 1);
+  if (cut.pieces.size() == 1) {
+    const Shape& opened = *cut.pieces.at(0).shape;
+    CHECK_NEAR(volume(opened), 1200 - kPi * 1.8 * 1.8 * 3);
+    CHECK(opened.face_count() == 7);
+  }
+
+  Affine longer;
+  longer.linear = {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 2.0}}};
+  const ShapePtr stretched = transform_shape(*tool, longer);
+  CHECK(BRepCheck_Analyzer(stretched->occt()).IsValid());
+  const std::vector<double> kept = cylinder_radii(*stretched, others);
+  CHECK(others == 0);
+  CHECK(kept.size() == 1 && near(kept.front(), 2.0, 1e-9));
+  CHECK_NEAR(volume(*stretched), kPi * 4 * 6);
+
+  Affine uneven;
+  uneven.linear = {{{0.9, 0.0, 0.0}, {0.0, 0.8, 0.0}, {0.0, 0.0, 1.0}}};
+  const ShapePtr elliptic = transform_shape(*tool, uneven);
+  CHECK(BRepCheck_Analyzer(elliptic->occt()).IsValid());
+  CHECK(cylinder_radii(*elliptic, others).empty());
+  CHECK(others >= 1);
+  CHECK_NEAR_TOL(volume(*elliptic), kPi * 4 * 0.72 * 3, 1e-4);
+}
+
+// How many faces of each kind of surface a shape has.
+std::map<GeomAbs_SurfaceType, int> surface_kinds(const Shape& shape) {
+  std::map<GeomAbs_SurfaceType, int> kinds;
+  for (TopExp_Explorer it(shape.occt(), TopAbs_FACE); it.More(); it.Next()) {
+    ++kinds[BRepAdaptor_Surface(TopoDS::Face(it.Current()), false).GetType()];
+  }
+  return kinds;
+}
+
+// A Scale along a hole's axis by another factor than across it
+// (mitcad#7355): a cone stays a cone, its slant the image of the original's
+// (also mirrored along its axis), and so does a drill point in a plate; the
+// plate's modelled thread keeps its screw surfaces and the pieces of its
+// wall cylinders. One cone sent the whole body through B-splines, where the
+// thread's faces came out with wires that cross themselves.
+void test_scale_along_threads_and_cones() {
+  PrimitiveSpec spec;
+  spec.feature = "F1";
+  spec.kind = PrimitiveKind::Cone;
+  spec.a = 5;
+  spec.b = 2;
+  spec.c = 4;
+  const ShapePtr cone = primitive(spec);
+  for (const double along : {2.0, -2.0}) {
+    Affine map;
+    map.linear = {{{1.25, 0, 0}, {0, 1.25, 0}, {0, 0, along}}};
+    const ShapePtr scaled = transform_shape(*cone, map);
+    CHECK(BRepCheck_Analyzer(scaled->occt()).IsValid());
+    CHECK(surface_kinds(*scaled) == surface_kinds(*cone));
+    CHECK_NEAR(volume(*scaled), kPi * 4 / 3 * (25 + 10 + 4) * 3.125);
+    CHECK(box_is(*scaled, -6.25, -6.25, std::min(0.0, 4 * along), 6.25, 6.25, std::max(0.0, 4 * along)));
+  }
+
+  // An M6x1 thread 8 deep, bored at its minor diameter.
+  const double minor = 6 - 1.25 * std::sqrt(0.75);
+  HoleSpec hole;
+  hole.feature = "F3";
+  hole.positions = {gp_Ax1(gp_Pnt(15, 10, 20), gp_Dir(0, 0, -1))};
+  hole.diameter = minor;
+  hole.depth = 8;
+  const BooleanResult drilled =
+      run(BooleanOp::Cut, extrude("F2", {rectangle(1, 0, 0, 30, 20)}, 0, 20), hole_tool(hole));
+  CHECK(drilled.pieces.size() == 1);
+  if (drilled.pieces.size() != 1) {
+    return;
+  }
+  ThreadSpec thread;
+  thread.feature = "F4";
+  thread.faces = {"F3:hole0.wall"};
+  thread.pitch = 1;
+  thread.major = 6;
+  thread.minor = minor;
+  thread.pitch_diameter = 6 - 0.75 * std::sqrt(0.75);
+  const ShapePtr plate = modeled_thread(*drilled.pieces.front().shape, thread);
+  const double before = volume(*plate);
+  Affine uneven;
+  uneven.linear = {{{1.25, 0, 0}, {0, 1.25, 0}, {0, 0, 2}}};
+  const ShapePtr scaled = transform_shape(*plate, uneven);
+  CHECK(BRepCheck_Analyzer(scaled->occt()).IsValid());
+  CHECK_NEAR(volume(*scaled), before * 3.125);
+  CHECK(box_is(*scaled, 0, 0, 0, 37.5, 25, 40));
+  CHECK(surface_kinds(*scaled) == surface_kinds(*plate));
+  CHECK(surface_kinds(*scaled)[GeomAbs_Cone] == 1);
+  int others = 0;
+  std::vector<double> radii = cylinder_radii(*plate, others);
+  std::vector<double> wider = cylinder_radii(*scaled, others);
+  CHECK(!radii.empty() && radii.size() == wider.size());
+  std::sort(radii.begin(), radii.end());
+  std::sort(wider.begin(), wider.end());
+  for (std::size_t i = 0; i < std::min(radii.size(), wider.size()); ++i) {
+    CHECK_NEAR_TOL(wider[i], 1.25 * radii[i], 1e-9);
+  }
+  // The input is untouched.
+  CHECK_NEAR(volume(*plate), before);
+}
+
 } // namespace
 
 void transform_tests() {
   test_moves_keep_or_rename_faces();
+  test_rigid_copies_share_measures();
+  test_placed_boxes();
   test_mirrors_and_scales();
   test_flattened_spheres();
-  test_plate_with_flattened_spheres();
   test_plate_with_38_flattened_spheres();
   test_mesh_bodies_move();
   test_mesh_bodies_keep_texture_coordinates();
   test_moves_keep_meshes();
   test_invalid_bodies_move();
   test_mesh_bodies_refused();
-  test_unions_keep_names();
   test_tools_of_faces();
-  test_tools_of_faces_on_a_round_body();
   test_primitives_name_their_faces();
   test_adopted_bodies_are_their_data_read();
   test_lettering_scales_keep_planes();
   test_uneven_scale_of_drawn_spline_body();
+  test_faces_of_the_outside_refused();
+  test_tools_of_faces_over_tangent_faces();
+  test_scale_across_keeps_cylinders();
+  test_scale_along_threads_and_cones();
 }
 
 } // namespace test

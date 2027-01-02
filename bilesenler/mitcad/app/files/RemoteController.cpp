@@ -37,6 +37,7 @@
 #include "VersionDialogs.hpp"
 #include "VersionQueue.hpp"
 #include "../framework/UiSizes.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -126,6 +127,18 @@ void warn(QWidget* parent, const QString& title, const QString& text, const QStr
 
 } // namespace
 
+// Of framework/AppSettings.hpp, here with the bridge it calls (the unit
+// tests' program compiles AppSettings.cpp without the bridge). Held under a
+// lock in core/vcs, not set in the process environment: remote work looks
+// git up on other threads, and a setenv while another thread reads the
+// environment is undefined behaviour (mitcad#6034). None chosen:
+// MITCAD_GIT as the user's environment has it, else PATH.
+void RemoteSettings::apply() const {
+  const QString chosen = git.trimmed();
+  const QByteArray program = chosen.isEmpty() ? QByteArray() : QDir::toNativeSeparators(chosen).toUtf8();
+  set_git_program(rustStr(program));
+}
+
 // The notice under the toolbar of a newer version of the open file on the
 // remote (R4): Sync Now or Dismiss. Its state is logged ("Remote notice:
 // ..."), the UI tests read it, and where its buttons are.
@@ -152,7 +165,7 @@ public:
 
   void present(const QString& text) {
     m_text->setText(text);
-    qInfo().noquote() << QStringLiteral("Remote notice: %1 [Sync Now, Dismiss]").arg(text);
+    qInfo().noquote() << QStringLiteral("Remote notice: %1 [Sync Now, Dismiss]").arg(logname::text(text));
     TestSync::singleShot(50, this, [this] {
       QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
       for (const QPushButton* button : {sync, dismiss}) {
@@ -357,7 +370,7 @@ std::optional<QString> RemoteController::versionAuthor(const QString& root) {
     const rust::Box<Project> repo = open_project(rustStr(root.toUtf8()));
     return m_host.author(*repo);
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Remote: %1").arg(errorText(e));
+    qWarning().noquote() << QStringLiteral("Remote: %1").arg(logname::text(errorText(e)));
     return std::nullopt;
   }
 }
@@ -454,7 +467,7 @@ QJsonObject RemoteController::local(const QString& path, const QJsonObject& comm
     return parseObject(repo->command(rustStr(compactJson(command))));
   } catch (const std::exception& e) {
     qWarning().noquote() << QStringLiteral("Remote: %1: %2").arg(command.value(QStringLiteral("cmd")).toString(),
-                                                                 errorText(e));
+                                                                 logname::text(errorText(e)));
     return {};
   }
 }
@@ -469,7 +482,7 @@ void RemoteController::refreshStatus() {
                        .toString();
       info = parseObject((*repo)->command(rustStr(compactJson(named("remote_info")))));
     } catch (const std::exception& e) {
-      qWarning().noquote() << QStringLiteral("Remote: %1").arg(errorText(e));
+      qWarning().noquote() << QStringLiteral("Remote: %1").arg(logname::text(errorText(e)));
     }
   }
   if (state.root != m_syncRoot) {
@@ -623,7 +636,7 @@ void RemoteController::taskFinished() {
   const QString cls = errorClass(answer);
   qInfo().noquote() << (cls.isEmpty() ? QStringLiteral("Remote task %1 done").arg(task->name())
                                       : QStringLiteral("Remote task %1 failed (%2): %3")
-                                            .arg(task->name(), cls, errorMessage(answer)));
+                                            .arg(task->name(), cls, logname::text(errorMessage(answer))));
   task->deleteLater();
   publishState();
   if (m_branchWait) {
@@ -711,7 +724,7 @@ QJsonObject RemoteController::runModal(RemoteTask* task, const QString& label, i
   const QString cls = errorClass(answer);
   qInfo().noquote() << (cls.isEmpty() ? QStringLiteral("Remote task %1 done").arg(task->name())
                                       : QStringLiteral("Remote task %1 failed (%2): %3")
-                                            .arg(task->name(), cls, errorMessage(answer)));
+                                            .arg(task->name(), cls, logname::text(errorMessage(answer))));
   delete task;
   publishState();
   return answer;
@@ -780,11 +793,12 @@ void RemoteController::waitForBranch(const QString& root) {
   m_host.whenIdle([this] { runWaiting(); });
 }
 
-void RemoteController::shutDown() {
+void RemoteController::shutDown(bool wait) {
   m_holding = true;
   m_checkTimer->stop();
   m_retryTimer->stop();
-  if (m_task != nullptr && (m_task->name() == QLatin1String("push") || m_task->name() == QLatin1String("sync"))) {
+  if (wait && m_task != nullptr &&
+      (m_task->name() == QLatin1String("push") || m_task->name() == QLatin1String("sync"))) {
     // Versions on their way (mitcad#1895): waited for briefly, saying so;
     // what is not sent by then goes at the next start.
     const int seconds = closeWaitSeconds();
@@ -814,7 +828,7 @@ void RemoteController::shutDown() {
       const QString cls = errorClass(answer);
       qInfo().noquote() << (cls.isEmpty() ? QStringLiteral("Remote task %1 done before closing").arg(pending->name())
                                           : QStringLiteral("Remote task %1 failed (%2): %3")
-                                                .arg(pending->name(), cls, errorMessage(answer)));
+                                                .arg(pending->name(), cls, logname::text(errorMessage(answer))));
     }
   }
   if (m_task != nullptr) {
@@ -830,7 +844,8 @@ void RemoteController::shutDown() {
 }
 
 void RemoteController::logFailure(const QString& what, const QJsonObject& answer) {
-  qWarning().noquote() << QStringLiteral("%1 failed (%2): %3").arg(what, errorClass(answer), errorMessage(answer));
+  qWarning().noquote() << QStringLiteral("%1 failed (%2): %3")
+                              .arg(what, errorClass(answer), logname::text(errorMessage(answer)));
 }
 
 // ---------------------------------------------------------------------------
@@ -973,7 +988,7 @@ void RemoteController::push() {
                           answer.value(QStringLiteral("head")).toString());
       }
       for (const QString& warning : texts(answer.value(QStringLiteral("warnings")))) {
-        qWarning().noquote() << QStringLiteral("Remote push warning: %1").arg(warning);
+        qWarning().noquote() << QStringLiteral("Remote push warning: %1").arg(logname::text(warning));
         m_host.status(warning, true);
       }
       return;
@@ -1009,7 +1024,8 @@ void RemoteController::takeNewerIfFree() {
   const QString blocked = m_host.takeBlocked ? m_host.takeBlocked(root, changed) : QString();
   if (!blocked.isEmpty()) {
     // The notice of a newer version stays, as before.
-    qInfo().noquote() << QStringLiteral("Background sync: %1 left: %2 (open)").arg(name, blocked);
+    qInfo().noquote() << QStringLiteral("Background sync: %1 left: %2 (open)")
+                             .arg(logname::project(name), logname::text(blocked));
     return;
   }
   auto* task = RemoteTask::command(root,
@@ -1023,7 +1039,8 @@ void RemoteController::takeNewerIfFree() {
     if (m_state.root != root) {
       return; // another project's design is open now
     }
-    qInfo().noquote() << QStringLiteral("Background sync: %1 %2 (open)").arg(name, background::logged(answer));
+    qInfo().noquote() << QStringLiteral("Background sync: %1 %2 (open)")
+                             .arg(logname::project(name), background::logged(answer));
     const QJsonObject pushed = answer.value(QStringLiteral("push")).toObject();
     if (pushed.value(QStringLiteral("pushed")).toBool()) {
       emit versionsSent(root, pushed.value(QStringLiteral("branch")).toString(),
@@ -1199,7 +1216,7 @@ void RemoteController::sync() {
   const QString file = m_host.filePath();
   const QString name = QFileInfo(file).fileName();
   if (inFolder(file, m_state.root) && m_host.modified()) {
-    qInfo().noquote() << QStringLiteral("Sync: %1 has unsaved changes: asked to save").arg(name);
+    qInfo().noquote() << QStringLiteral("Sync: %1 has unsaved changes: asked to save").arg(logname::file(name));
     QMessageBox box(QMessageBox::Question, tr("Sync"), tr("Save %1 before the sync?").arg(name),
                     QMessageBox::Cancel, &m_window);
     box.setInformativeText(tr("A sync shares versions: the open design's changes are recorded as a version "
@@ -1333,7 +1350,8 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
     refreshStatus();
     const QString cls = errorClass(fetched);
     if (cls == QLatin1String("cancelled")) {
-      qInfo().noquote() << QStringLiteral("Edit in Place: looking for newer versions of %1 cancelled").arg(name);
+      qInfo().noquote() << QStringLiteral("Edit in Place: looking for newer versions of %1 cancelled")
+                               .arg(logname::file(name));
       result.allowed = false;
       return result;
     }
@@ -1341,7 +1359,7 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
       // As a design opened while the remote is out of reach: edited as it
       // is here.
       qInfo().noquote() << QStringLiteral("Edit in Place: %1 not brought up to date (fetch: %2): %3")
-                               .arg(name, cls, errorMessage(fetched));
+                               .arg(logname::file(name), cls, logname::text(errorMessage(fetched)));
       m_host.status(tr("Newer versions of %1 could not be looked for (%2); it is edited as it is here.")
                         .arg(name, errorMessage(fetched)),
                     true);
@@ -1356,13 +1374,13 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
                        !incoming.value(QStringLiteral("file_versions")).toArray().isEmpty();
   if (!differs) {
     // Newer versions of other files only wait for Sync, as for a tab.
-    qInfo().noquote() << QStringLiteral("Edit in Place: %1 is up to date").arg(name);
+    qInfo().noquote() << QStringLiteral("Edit in Place: %1 is up to date").arg(logname::file(name));
     return result;
   }
   if (incoming.value(QStringLiteral("changed_here")).toBool()) {
     qInfo().noquote() << QStringLiteral("Edit in Place: %1 has newer versions on the remote and changed here too: "
                                         "not started")
-                             .arg(name);
+                             .arg(logname::file(name));
     result.allowed = false;
     result.refusal = tr("A newer version of %1 is on the remote, and your versions not sent yet change it too: Sync "
                         "asks which to keep. Sync first, then edit it in place.")
@@ -1372,7 +1390,7 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
   if (kept) {
     qInfo().noquote() << QStringLiteral("Edit in Place: %1 has newer versions on the remote and unsaved changes made "
                                         "in place: not started")
-                             .arg(name);
+                             .arg(logname::file(name));
     result.allowed = false;
     result.refusal = tr("A newer version of %1 is on the remote, and the changes made in place before are not saved: "
                         "save them first (Sync then asks which version to keep), then edit it in place.")
@@ -1380,11 +1398,12 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
     return result;
   }
   // A sync, as the design's own tab runs one when its lock is taken.
-  qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date (sync)").arg(name);
+  qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date (sync)").arg(logname::file(name));
   const std::optional<rust::Box<Project>> repo = project();
   const std::optional<QString> author = repo ? m_host.author(**repo) : std::nullopt;
   if (!author) {
-    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date cancelled (no author)").arg(name);
+    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date cancelled (no author)")
+                             .arg(logname::file(name));
     result.allowed = false;
     return result;
   }
@@ -1413,7 +1432,8 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
   const QString own = m_host.filePath();
   if (!own.isEmpty() && inFolder(own, root) &&
       texts(answer.value(QStringLiteral("changed_paths"))).contains(QDir(root).relativeFilePath(own))) {
-    qInfo().noquote() << QStringLiteral("Sync: %1 changed, kept open as it was").arg(QFileInfo(own).fileName());
+    qInfo().noquote() << QStringLiteral("Sync: %1 changed, kept open as it was")
+                             .arg(logname::file(QFileInfo(own).fileName()));
     m_host.status(tr("%1 changed with the sync; it stays open as it was, and Save asks how to keep it.")
                       .arg(QFileInfo(own).fileName()),
                   true);
@@ -1422,7 +1442,8 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
   if (cls == QLatin1String("conflict")) {
     m_state.conflict = true;
     publishState();
-    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date needs a choice: not started").arg(name);
+    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date needs a choice: not started")
+                             .arg(logname::file(name));
     result.allowed = false;
     result.refusal =
         tr("%1 cannot be brought up to date: Sync needs your choice first. Sync, then edit it in place.").arg(name);
@@ -1430,13 +1451,13 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
   }
   publishState();
   if (cls == QLatin1String("cancelled")) {
-    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date cancelled").arg(name);
+    qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date cancelled").arg(logname::file(name));
     result.allowed = false;
     return result;
   }
   if (cls == QLatin1String("local_changes") || cls == QLatin1String("unsupported")) {
     qInfo().noquote() << QStringLiteral("Edit in Place: bringing %1 up to date stopped (%2): not started")
-                             .arg(name, cls);
+                             .arg(logname::file(name), cls);
     result.allowed = false;
     result.refusal = tr("%1 cannot be brought up to date: %2").arg(name, errorMessage(answer));
     return result;
@@ -1444,13 +1465,13 @@ RemoteController::UpToDate RemoteController::bringUpToDate(const QString& path, 
   if (!cls.isEmpty()) {
     // The remote out of reach: edited as it is here.
     qInfo().noquote() << QStringLiteral("Edit in Place: %1 not brought up to date (sync: %2): %3")
-                             .arg(name, cls, errorMessage(answer));
+                             .arg(logname::file(name), cls, logname::text(errorMessage(answer)));
     m_host.status(tr("%1 could not be brought up to date (%2); it is edited as it is here.")
                       .arg(name, errorMessage(answer)),
                   true);
     return result;
   }
-  qInfo().noquote() << QStringLiteral("Edit in Place: %1 brought up to date").arg(name);
+  qInfo().noquote() << QStringLiteral("Edit in Place: %1 brought up to date").arg(logname::file(name));
   return result;
 }
 
@@ -1505,7 +1526,7 @@ void RemoteController::syncFinished(const QString& author, const QJsonObject& an
       const QJsonObject conflict = value.toObject();
       const QString path = conflict.value(QStringLiteral("path")).toString();
       qInfo().noquote() << QStringLiteral("Sync conflict: %1 (%2): %3")
-                               .arg(path, conflict.value(QStringLiteral("kind")).toString(),
+                               .arg(logname::file(path), conflict.value(QStringLiteral("kind")).toString(),
                                     choices->value(path).toString());
     }
     m_state.conflict = false;
@@ -1568,12 +1589,12 @@ void RemoteController::syncFinished(const QString& author, const QJsonObject& an
   }
   const QStringList warnings = texts(answer.value(QStringLiteral("warnings")));
   for (const QString& warning : warnings) {
-    qWarning().noquote() << QStringLiteral("Sync warning: %1").arg(warning);
+    qWarning().noquote() << QStringLiteral("Sync warning: %1").arg(logname::text(warning));
   }
   if (!warnings.isEmpty()) {
     text += QLatin1Char(' ') + warnings.join(QStringLiteral(" "));
   }
-  qInfo().noquote() << QStringLiteral("Sync done: %1").arg(text);
+  qInfo().noquote() << QStringLiteral("Sync done: %1").arg(logname::text(text));
   m_host.status(text, !warnings.isEmpty());
 }
 
@@ -1586,23 +1607,24 @@ void RemoteController::afterSync(const QJsonObject& answer) {
     return;
   }
   const QString name = QFileInfo(file).fileName();
-  if (m_host.modified()) {
+  if (m_host.modified() || (m_host.titleBlockChanged && m_host.titleBlockChanged())) {
     // Changed meanwhile: Save compares the file and asks.
-    qInfo().noquote() << QStringLiteral("Sync: %1 changed, the open design has unsaved changes").arg(name);
+    qInfo().noquote() << QStringLiteral("Sync: %1 changed, the open design has unsaved changes")
+                             .arg(logname::file(name));
     m_host.status(tr("%1 changed with the sync; your unsaved changes stay open, and Save asks how to keep them.")
                       .arg(name),
                   true);
     return;
   }
   if (!QFileInfo::exists(file)) {
-    qInfo().noquote() << QStringLiteral("Sync: %1 was deleted on the remote").arg(name);
+    qInfo().noquote() << QStringLiteral("Sync: %1 was deleted on the remote").arg(logname::file(name));
     m_host.versionsChanged();
     m_host.status(tr("The sync removed %1, deleted on the remote; the design stays open, and Save keeps it.")
                       .arg(name),
                   true);
     return;
   }
-  qInfo().noquote() << QStringLiteral("Sync: opening %1 again").arg(name);
+  qInfo().noquote() << QStringLiteral("Sync: opening %1 again").arg(logname::file(name));
   m_skipCheck = true;
   QString error;
   if (!m_host.open(file, error)) {
@@ -1637,7 +1659,7 @@ bool RemoteController::recordBeforeSync(const QString& author, const QJsonObject
     return false;
   }
   qInfo().noquote() << QStringLiteral("Sync: changes no version holds in %1: asked to record them")
-                           .arg(names.join(QStringLiteral(", ")));
+                           .arg(logname::file(names).join(QStringLiteral(", ")));
   QMessageBox box(QMessageBox::Question, tr("Sync"), errorMessage(answer), QMessageBox::Cancel, &m_window);
   box.setInformativeText(tr("Record %1 as a version and sync again?").arg(names.join(QStringLiteral(", "))));
   QPushButton* record = box.addButton(tr("&Record and Sync"), QMessageBox::AcceptRole);
@@ -1654,7 +1676,8 @@ bool RemoteController::recordBeforeSync(const QString& author, const QJsonObject
   if (committed.isEmpty()) {
     return false;
   }
-  qInfo().noquote() << QStringLiteral("Sync: recorded %1 before the sync").arg(names.join(QStringLiteral(", ")));
+  qInfo().noquote() << QStringLiteral("Sync: recorded %1 before the sync")
+                           .arg(logname::file(names).join(QStringLiteral(", ")));
   return true;
 }
 

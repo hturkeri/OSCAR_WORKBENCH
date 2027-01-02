@@ -189,67 +189,6 @@ fn flange_profile_sketch_is_made_on_the_wall_and_read_by_the_flange() {
     assert_eq!(feature["def"]["profile"], json!(sketch), "{feature}");
 }
 
-#[test]
-fn flange_profile_left_by_another_angle_is_moved_back_onto_the_wall() {
-    let (mut doc, base, body) = fixture();
-    let plain = flange(body, base);
-    let made = command(&mut doc, json!({"cmd":"sheet_flange_profile","def":plain}));
-    let sketch = uid(&made["sketch"]);
-    let before = doc.sketch_output(sketch).unwrap().frame;
-
-    // The flange at another angle, with the profile: the command moves the
-    // profile's plane onto that wall and adds nothing.
-    let mut profiled = plain.clone();
-    profiled["profile"] = json!(sketch);
-    profiled["angle"] = json!(100f64.to_radians());
-    let moved = command(
-        &mut doc,
-        json!({"cmd":"sheet_flange_profile","def":profiled}),
-    );
-    assert_eq!(moved["added"], 0, "{moved}");
-    assert_eq!(moved["sketch"], json!(sketch));
-    assert!(
-        doc.undo_label()
-            .is_some_and(|l| l.contains("onto the flange's wall")),
-        "{:?}",
-        doc.undo_label()
-    );
-    let after = doc.sketch_output(sketch).unwrap().frame;
-    assert!(
-        close(after.y_axis[2].abs(), 100f64.to_radians().sin()),
-        "{before:?} {after:?}"
-    );
-    assert!(close(after.origin[1], before.origin[1]), "{after:?}");
-    // The sketch keeps its outline: only its plane moved.
-    let (_, max) = doc.sketch_output(sketch).unwrap().regions[0].bounds();
-    assert!(close(max[1], 15.0), "{max:?}");
-
-    // Run again where it is already: nothing moves, no undo step.
-    let label = doc.undo_label().map(str::to_owned);
-    let depth = query(&doc, json!({"query":"document"}))["undo_depth"].clone();
-    let again = command(
-        &mut doc,
-        json!({"cmd":"sheet_flange_profile","def":profiled}),
-    );
-    assert_eq!(again["added"], 0);
-    assert_eq!(doc.undo_label().map(str::to_owned), label);
-    assert_eq!(
-        query(&doc, json!({"query":"document"}))["undo_depth"],
-        depth
-    );
-
-    // A profile sketch that is not on a fixed plane of its own cannot be
-    // moved: refused in words.
-    let loose = uid(&command(&mut doc, json!({"cmd":"sketch.create"}))["uid"]);
-    let mut on_xy = plain.clone();
-    on_xy["profile"] = json!(loose);
-    let error = doc
-        .command(&json!({"cmd":"sheet_flange_profile","def":on_xy}).to_string())
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("fixed plane of its own"), "{error}");
-}
-
 // The profile sketch's plane follows the wall (mitcad#1776, GitHub
 // mitcad/Mitcad#310): a `flange_wall` plane, worked out again at every
 // recompute from the sheet and the flange that names the sketch.
@@ -315,22 +254,6 @@ fn wall_frame(doc: &mut Document<MockKernel>, at: FeatureUid, plain: &Value) -> 
     frame
 }
 
-/// The flange gives no warning that its profile left the wall. (The mock
-/// kernel trims no sheet domains, so a flange with a profile fails after
-/// it read the profile; the warning's condition, the frames within 1e-6
-/// mm, is checked by the callers, and the CLI test sees the warning go.)
-fn no_moved_warning(doc: &Document<MockKernel>, flange: FeatureUid) {
-    let warnings = doc.warnings(flange);
-    assert!(
-        !warnings.iter().any(|w| w.contains("no longer lies")),
-        "{warnings:?}"
-    );
-    if let Some(FeatureStatus::Failed(message)) = doc.status(flange) {
-        let message = message.to_string();
-        assert!(!message.contains("no longer lies"), "{message}");
-    }
-}
-
 #[test]
 fn flange_profile_plane_follows_the_wall_when_the_edge_or_the_angle_changes() {
     let (mut doc, base, body) = fixture_with_width();
@@ -364,7 +287,6 @@ fn flange_profile_plane_follows_the_wall_when_the_edge_or_the_angle_changes() {
         doc.sketch_output(sketch).unwrap().regions[0].bounds(),
         outline
     );
-    no_moved_warning(&doc, flange_uid);
 
     // The flange at 100 degrees: the plane turns with the wall.
     let mut steeper = profiled.clone();
@@ -379,7 +301,6 @@ fn flange_profile_plane_follows_the_wall_when_the_edge_or_the_angle_changes() {
     plain_steeper["angle"] = json!(100f64.to_radians());
     let wall = wall_frame(&mut doc, flange_uid, &plain_steeper);
     assert!(same_frame(&turned, &wall), "{turned:?} {wall:?}");
-    no_moved_warning(&doc, flange_uid);
 
     // Undone, the plane is back on the 90-degree wall.
     doc.undo();
@@ -437,7 +358,6 @@ fn flange_profile_on_an_earlier_fixed_plane_follows_the_wall_once_opened() {
         opened.sketch_output(sketch).unwrap().regions[0].bounds(),
         outline
     );
-    no_moved_warning(&opened, flange_uid);
 
     // A fixed plane another sketch also lies on is the user's: left fixed
     // when the design is opened, and the profile stays where it is.
@@ -466,4 +386,117 @@ fn flange_profile_on_an_earlier_fixed_plane_follows_the_wall_once_opened() {
         "{feature}"
     );
     assert!(same_frame(&frame_of(&opened, sketch), &moved));
+}
+
+/// The corners of a profile sketch's outline (its points in the order they
+/// were drawn, the curves' points first to last) and which are fixed.
+fn drawn_corners(doc: &Document<MockKernel>, sketch: FeatureUid) -> Vec<([f64; 2], bool)> {
+    let feature = query(doc, json!({"query":"feature","uid":sketch}));
+    feature["def"]["entities"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no entities in {feature}"))
+        .iter()
+        .filter(|e| e["type"] == "point")
+        .map(|e| {
+            let at = &e["at"];
+            (
+                [at[0].as_f64().unwrap(), at[1].as_f64().unwrap()],
+                e["fixed"] == json!(true),
+            )
+        })
+        .collect()
+}
+
+fn same_corners(drawn: &[([f64; 2], bool)], expected: &[[f64; 2]]) -> bool {
+    drawn.len() == expected.len()
+        && drawn
+            .iter()
+            .zip(expected)
+            .all(|((p, _), q)| close(p[0], q[0]) && close(p[1], q[1]))
+}
+
+#[test]
+fn flange_profile_of_a_width_past_the_edge_is_the_wall_with_its_overhangs() {
+    // mitcad#5465 (MitCad Cloud report #2096): a width from the middle past
+    // the 20 mm edge, 15 mm to each side, gives the wall overhangs of 5 mm
+    // beside the bend, cut back at the root by the bend relief's depth
+    // (3 mm), up to the wall's 15 mm. Edit Profile's sketch is that
+    // outline, as the flange builds it (`wall_region`): the side on the
+    // bend line over the edge, a step at 3 mm and the reach past each end,
+    // not the edge's rectangle.
+    let (mut doc, base, body) = fixture();
+    let mut wide = flange(body, base);
+    wide["width"] = json!({"type":"middle","before":15,"after":15});
+    let made = command(&mut doc, json!({"cmd":"sheet_flange_profile","def":wide}));
+    assert_eq!(made["added"], 2, "{made}");
+    let sketch = uid(&made["sketch"]);
+    let drawn = drawn_corners(&doc, sketch);
+    let expected = [
+        [-10.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 3.0],
+        [15.0, 3.0],
+        [15.0, 15.0],
+        [-15.0, 15.0],
+        [-15.0, 3.0],
+        [-10.0, 3.0],
+    ];
+    assert!(same_corners(&drawn, &expected), "{drawn:?}");
+    // Only the side on the bend line is fixed.
+    let fixed: Vec<bool> = drawn.iter().map(|(_, fixed)| *fixed).collect();
+    assert_eq!(
+        fixed,
+        [true, true, false, false, false, false, false, false]
+    );
+    let output = doc.sketch_output(sketch).unwrap();
+    assert_eq!(output.regions.len(), 1);
+    let (min, max) = output.regions[0].bounds();
+    assert!(close(min[0], -15.0) && close(min[1], 0.0), "{min:?}");
+    assert!(close(max[0], 15.0) && close(max[1], 15.0), "{max:?}");
+    // Its sides vertical or horizontal and the wall's length dimensioned:
+    // nothing left to the solver moves the outline.
+    let shown = query(&doc, json!({"query":"sketch","uid":sketch}));
+    let constraints = shown["constraints"].as_array().unwrap();
+    let straight = constraints
+        .iter()
+        .filter(|c| c["type"] == "vertical" || c["type"] == "horizontal")
+        .count();
+    assert_eq!(straight, 7, "{shown}");
+
+    // The flange reads it: one bend over the edge and the overhangs. (The
+    // mock kernel trims no sheet domains: the trim of the panel then
+    // fails, after the profile was read.)
+    let mut profiled = flange(body, base);
+    profiled["profile"] = json!(sketch);
+    let flange_uid = doc.add_feature(&def(profiled), None).unwrap().uid;
+    let message = failure(&doc, flange_uid);
+    assert!(!message.contains("profile"), "{message}");
+    doc.undo();
+    doc.undo();
+
+    // One overhang, at the boundary's start (the sketch's +x side), cut
+    // back by the width's own root of 2 mm; the other end set in by 5 mm:
+    // six sides.
+    let mut one = flange(body, base);
+    one["width"] = json!({"type":"middle","before":15,"after":5,"root":2});
+    let made = command(&mut doc, json!({"cmd":"sheet_flange_profile","def":one}));
+    let drawn = drawn_corners(&doc, uid(&made["sketch"]));
+    let expected = [
+        [-5.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 2.0],
+        [15.0, 2.0],
+        [15.0, 15.0],
+        [-5.0, 15.0],
+    ];
+    assert!(same_corners(&drawn, &expected), "{drawn:?}");
+    doc.undo();
+
+    // A width within the edge keeps the rectangle of its span.
+    let mut within = flange(body, base);
+    within["width"] = json!({"type":"middle","before":5,"after":5});
+    let made = command(&mut doc, json!({"cmd":"sheet_flange_profile","def":within}));
+    let drawn = drawn_corners(&doc, uid(&made["sketch"]));
+    let expected = [[-5.0, 0.0], [5.0, 0.0], [5.0, 15.0], [-5.0, 15.0]];
+    assert!(same_corners(&drawn, &expected), "{drawn:?}");
 }

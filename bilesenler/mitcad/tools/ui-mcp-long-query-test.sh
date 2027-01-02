@@ -5,7 +5,8 @@
 # check-all sources: core/model-api/src/analysis.rs core/model-api/src/assembly_path.rs
 # check-all sources: geometry/analysis/src/interference.cpp core/cpp/bridge/analysis.cpp tools/cli
 # check-all sources: app/commands/InspectCommands.cpp app/framework/CommandSession.cpp
-# check-all sources: geometry/analysis/src/measure.cpp core/model/src/assembly_path.rs
+# check-all sources: geometry/analysis/src/measure.cpp core/model-leaves/src/assembly_path.rs
+# check-all alone: a cancelled probe has a second to end
 # Long live MCP model queries (mitcad#2540), through the real UI on Xvfb and
 # the actual MCP bridge (`mitcad-cli mcp --connect`), two clients at once. A
 # design of two 60 x 40 x 20 blocks that overlap by half (24000 mm³). The
@@ -56,7 +57,7 @@ jq -cn --arg r "$RECT" '[{cmd: "sketch.create"},
 # Long enough to see the job, show the dialog and cancel; the end of
 # part 3 waits for the whole interference delay. Part 4's command runs
 # its check as the job "interference" too.
-export MITCAD_TEST_RECOMPUTE_DELAY_MS="interference=15000,assembly_path=15000"
+export MITCAD_TEST_RECOMPUTE_DELAY_MS="interference=8000,assembly_path=15000"
 
 # ---------------------------------------------------------------------------
 # Two bridges: JSON-RPC lines through two FIFOs each (as
@@ -152,7 +153,7 @@ bridge_start second 5 6
 SECOND=$LAST_PID
 wait_idle
 tool model_query '{"query": {"query": "bodies"}}'
-expect 'length == 2' "the design has its two blocks"
+expect '(.result | length) == 2' "the design has its two blocks"
 MOVING=$(jq -r '.result[0].uid' "$WORK/result.json")
 AGAINST=$(jq -r '.result[1].uid' "$WORK/result.json")
 
@@ -184,7 +185,7 @@ echo "ok   the call answered $((ANSWERED - REQUESTED)) ms after the cancellation
 ui_expect_new "MCP: mitcad-long-query-first cancelled its running call" "the window logged the cancellation"
 wait_idle
 tool model_query '{"query": {"query": "bodies"}}'
-expect 'length == 2' "the next query runs once the design is idle"
+expect '(.result | length) == 2' "the next query runs once the design is idle"
 
 echo "--- 2. An assembly path cancelled with the progress dialog's Esc"
 ui_mark
@@ -209,7 +210,7 @@ echo "ok   the probe ended $((ENDED - REQUESTED)) ms after the cancel"
 ui_focus_main
 wait_idle
 tool model_query '{"query": {"query": "bodies"}}'
-expect 'length == 2' "the next query runs once the design is idle"
+expect '(.result | length) == 2' "the next query runs once the design is idle"
 
 echo "--- 3. Interference to its end keeps its result"
 tool model_query "$INTERFERENCE"
@@ -225,13 +226,13 @@ ui_mark
 ui_command "Interference"
 ui_expect_new "Progress dialog shown: interference" "the command's check runs as a model job with the progress" 10
 # The window keeps answering while the check runs: the sync key is
-# handled long before the check's 15 s end (a window frozen by the check
+# handled long before the check's 8 s end (a window frozen by the check
 # answers only after it), and the job still runs then.
 STARTED=$(now_ms)
 ui_sync
 ANSWERED=$(now_ms)
 ui_busy || ui_fail "the check ended before the window answered"
-[ $((ANSWERED - STARTED)) -lt 8000 ] || ui_fail "the window answered $((ANSWERED - STARTED)) ms later, not while the check runs"
+[ $((ANSWERED - STARTED)) -lt 5000 ] || ui_fail "the window answered $((ANSWERED - STARTED)) ms later, not while the check runs"
 echo "ok   the window answered after $((ANSWERED - STARTED)) ms while the check runs"
 ui_focus_dialog '^Computing$'
 ui_key Escape # not a step: it waits for the job
@@ -247,4 +248,4 @@ wait "$SECOND" || ui_fail "the second bridge ended with an error: $(cat "$WORK/s
 SECOND=""
 exec 8<&- 6<&-
 ui_stop_app
-echo "PASS"
+ui_finish "MCP long query"

@@ -40,3 +40,20 @@ mod vertex_chamfer_3943_tests;
 mod setback_distances_3952_tests;
 // Vertex chamfers among a pattern's features (mitcad#4022).
 mod vertex_chamfer_pattern_4022_tests;
+// Setback Corners refused by the geometry with nothing changed, and every
+// body's corners in the preview (mitcad#4000).
+mod setback_refusal_4000_tests;
+// A Combine Join whose union lost a body names it (mitcad#4219).
+mod combine_lost_body_4219_tests;
+// What a Combine Cut leaves of its target and tools: a cut, no material
+// removed, or refused with no body changed (mitcad#4589).
+mod combine_cut_outcomes_4589_tests;
+// A Combine Join that leaves tool bodies apart says which and where
+// (mitcad#5701).
+mod combine_left_apart_5701_tests;
+// Bend Board: a board cut by Kerf Cuts bent around its kerfs.
+mod bend_board_tests;
+// Flatten Board: a bent board laid flat with what changed while it was bent.
+mod flatten_board_tests;
+// Bend Again: a flattened board bent back with what changed while it was flat.
+mod bend_again_tests;

@@ -9,7 +9,8 @@ mitcad/Mitcad#574), through the real UI on a design of one block:
    checks its picks again; Move starts on it once Measure closes;
 2. the same download with Extrude open waits: the browser's note says that it
    comes in when Extrude is finished or canceled, nothing is inserted, and
-   after Cancel it comes in with Move started;
+   after Cancel it comes in with Move started, as `<name> (2)` with no error
+   in the message band (mitcad#6698: the design has its name already);
 3. a STEP file dropped on the 3D view with Measure open comes in at once
    (Where to Import asked), Measure staying open;
 4. the same drop with Extrude open waits, said, and comes in after Cancel.
@@ -24,6 +25,9 @@ import subprocess
 import sys
 import tempfile
 
+from ui_design_locks import fresh_folder
+from ui_own_folders import own_folders
+
 # The download: the component's name and its part number PA100.
 WEB_FILE = "PA100_pin.step"
 DROPPED = "drop_block.step"
@@ -32,7 +36,8 @@ DROPPED = "drop_block.step"
 def prepare(cli, directory, environment=None):
     """The design (a 20 mm cube), the download (a 10 mm cube) and the file
     to drop (5 x 10 x 10 mm), written by mitcad-cli; the driver's steps."""
-    directory.mkdir(parents=True, exist_ok=True)
+    # Without the lock of a run stopped while design.mitcad was open (mitcad#6030).
+    fresh_folder(directory)
     box = lambda corner, length: {"cmd": "add_feature", "def": {
         "type": "box", "plane": {"type": "origin", "plane": "xy"}, "corner": corner,
         "length": length, "width": 10 if length < 20 else 20, "height": 10 if length < 20 else 20,
@@ -60,8 +65,9 @@ def workflow(directory):
     # macOS message boxes expose the question instead of the window title.
     import_place = (rf"^Where to Import$|^Import {dropped} into a new component named "
                     rf"{Path(DROPPED).stem}, or into the active component\?$")
-    inserted = ("expect-log '^Component from Web: inserted %s as component .* \\(C[0-9]+, occurrence O[0-9]+, "
+    inserted = ("expect-log '^Component from Web: inserted %s as component %%s \\(C[0-9]+, occurrence O[0-9]+, "
                 "1 body\\(ies\\)\\), part number PA100$' 60" % web)
+    name = WEB_FILE[:-len(".step")]
     lines = [
         "wait-idle",
         "expect-model-bodies 1 8000",
@@ -73,7 +79,7 @@ def workflow(directory):
         "expect-log '^Command Measure started' 20",
         "command test.component_web_file",
         "expect-log '^%s comes in beside Measure, which stays open$' 20" % web,
-        inserted,
+        inserted % name,
         "expect-log '^Measure checks its picks again after the insert of %s$' 20" % web,
         "expect-log '^Component from Web: Move on .* waits until Measure closes$' 20",
         "wait-idle",
@@ -105,7 +111,8 @@ def workflow(directory):
         "key Escape",
         "expect-log '^Command Extrude cancelled$' 20",
         "expect-log '^%s comes in now that Extrude closed$' 20" % web,
-        inserted,
+        inserted % (name + " \\(2\\)"),
+        "expect-no-log '^Message band: error'",
         "expect-log '^Command Move/Copy started$' 20",
         "expect-model-bodies 3 10000",
         "expect-undo-depth ${before} 2",
@@ -166,10 +173,11 @@ def run(app, cli, directory, qt_bin=None):
     with tempfile.TemporaryDirectory(prefix="settings-", dir=directory) as temporary:
         for variable in ("SETTINGS", "AUTOSAVE", "PROJECTS", "THUMBNAIL", "CRASH"):
             environment["MITCAD_" + variable + "_DIR"] = str(Path(temporary) / variable.lower())
+        own_folders(environment, temporary, directory)
         environment.update(MITCAD_TEST_INPUT=str(directory / "insert-during-command.mitcad-ui"),
                            MITCAD_RESULT_STORE="off", MITCAD_START_PAGE="0", MITCAD_NEW_DESIGN_VIEW="0",
                            MITCAD_LANGUAGE="en", MITCAD_NO_UPDATE_CHECK="1", QT_FORCE_STDERR_LOGGING="1",
-                           MITCAD_TEST_STEP_MS="100", MITCAD_TEST_WEB_FILE=str(directory / WEB_FILE),
+                           MITCAD_TEST_WEB_FILE=str(directory / WEB_FILE),
                            # The download's kept copy while it waits.
                            MITCAD_WEB_DOWNLOADS_DIR=str(directory / "downloads"))
         log_path = directory / "insert-during-command.log"

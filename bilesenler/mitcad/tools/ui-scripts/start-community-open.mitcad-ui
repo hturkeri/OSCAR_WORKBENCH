@@ -15,7 +15,8 @@
 #      Copy to My Projects and Open.
 #   5. Open: the publication is fetched into the cache of Community parts
 #      and its design opens read-only in the window, its tab saying so;
-#      nothing is copied into Ada's projects.
+#      nothing is copied into Ada's projects (the wrappers also compare the
+#      service's projects and forks, mitcad#2983).
 #   6. An edit (the timeline's Extrude1) is refused in words, with Copy to
 #      My Projects in the message band.
 #   7. Open again from the Start tab: from the cache, its tab brought
@@ -24,9 +25,7 @@
 #      shows the Start page's Community.
 #   9. Signed out (MitCad Cloud off): Open Project… has no Browse
 #      Community… again.
-# Run by tools/ui-start-community-open-test.sh (Linux),
-# tools/ui-windows-start-community-open-test.ps1 (Windows) and
-# tools/ui-macos-start-community-open-test.sh (macOS).
+# Run by tools/ui-start-community-open-test.sh (Linux).
 expect-ever '^Start page at launch: shown$' 30
 expect-ever '^Start page shown$' 30
 wait-idle
@@ -48,7 +47,6 @@ focus-main
 wait-idle
 
 # 2. Turned on: the sign-in, then the row and the card's link.
-sleep 300
 mark
 click-logged '^Start page cloud turn on at '
 focus-dialog '^Sign In to MitCad Cloud$'
@@ -64,7 +62,6 @@ wait-log '^Start page cloud browse community at ' 10
 
 # 3. Browse Community on the card: the row chosen, the gallery.
 wait-idle
-sleep 300
 mark
 click-logged '^Start page cloud browse community at '
 wait-log '^Start page community: browse from the cloud card$' 10
@@ -75,7 +72,7 @@ expect-setting start/browseRow community
 
 # 4. The hex key holder's details.
 wait-idle
-sleep 300
+wait-log '^Start page search at ' 10
 mark
 click-logged '^Start page search at '
 type hex
@@ -83,7 +80,6 @@ wait-log '^Cloud community: search "hex"$' 10
 wait-log '^Start page community cards: 1 of 1 \(p4 Hex key holder\)$' 30
 wait-log '^Start page community card p4 at ' 10
 wait-idle
-sleep 300
 mark
 click-logged '^Start page community card p4 at '
 expect-log '^Start page community: card p4$'
@@ -93,7 +89,6 @@ wait-log '^Start page community open at ' 10
 
 # 5. Open: fetched into the cache, read-only in the window, nothing copied.
 wait-idle
-sleep 300
 mark
 click-logged '^Start page community open at '
 wait-log '^Start page community open: p4$' 10
@@ -109,7 +104,6 @@ expect-no-log '^Open Project: '
 # 6. An edit refused in words, Copy to My Projects offered.
 wait-log '^Timeline Extrude1 at ' 30
 wait-idle
-sleep 300
 mark
 dblclick-logged '^Timeline Extrude1 at '
 wait-log '^Read-only: refused ' 10
@@ -123,7 +117,7 @@ mark
 click-logged '^Ribbon tab START at '
 wait-log '^Start page shown$' 10
 wait-idle
-sleep 300
+wait-log '^Start page community open at ' 10
 mark
 click-logged '^Start page community open at '
 wait-log '^Start page community open: p4$' 10
@@ -134,7 +128,6 @@ expect-no-log '^Cloud community: part p4 fetched$'
 
 # 8. Open Project… lists Browse Community… while MitCad Cloud is on.
 wait-idle
-sleep 300
 mark
 command file.open_project
 focus-dialog '^Open a Project$' 30
@@ -147,13 +140,11 @@ wait-log '^Start page filter: community$' 10
 wait-idle
 
 # 9. Off: no Browse Community… in Open Project….
-sleep 300
 mark
 command cloud.sign_out
 wait-log '^Cloud: signed out$' 10
 wait-log '^Start page community row: hidden$' 10
 wait-idle
-sleep 300
 mark
 command file.open_project
 focus-dialog '^Open a Project$' 30

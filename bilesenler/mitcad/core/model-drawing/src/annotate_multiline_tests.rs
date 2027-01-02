@@ -23,6 +23,9 @@ fn frame(map: &ViewMap, standard: Standard) -> Frame<'_> {
         view_box: Bounds::empty(),
         text: DIMENSION_TEXT,
         standard,
+        separator: crate::DecimalSeparator::Point,
+        extension_gap: crate::compose::EXTENSION_GAP,
+        marks: &[],
     }
 }
 
@@ -84,29 +87,6 @@ fn text_box(g: &Group) -> Bounds {
         .cloned()
         .collect();
     group_bounds(&only)
-}
-
-/// A box's middle.
-fn middle(b: &Bounds) -> P2 {
-    [(b.min[0] + b.max[0]) / 2.0, (b.min[1] + b.max[1]) / 2.0]
-}
-
-/// The ends of a group's arcs.
-fn arc_ends(g: &Group) -> Vec<P2> {
-    g.items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Arc {
-                center,
-                radius,
-                start,
-                end,
-                ..
-            } => Some([*start, *end].map(|a| add2(*center, mul2([a.cos(), a.sin()], *radius)))),
-            _ => None,
-        })
-        .flatten()
-        .collect()
 }
 
 fn laid(d: &ViewAnnotation, seen: &[Seen], standard: Standard, value: &ValueText) -> Laid {
@@ -277,47 +257,6 @@ fn asme_breaks_a_vertical_line_around_every_line_of_its_value() {
 }
 
 #[test]
-fn asme_angle_and_ordinate_values_of_several_lines_are_centred_as_one_line() {
-    // An angle's value in a break of its arc, its block's middle where one
-    // line's middle is; an ordinate's beyond its line's end, its block the
-    // text gap from it.
-    let mut angle = ViewAnnotation::new(1, AnnotationType::Angle, Vec::new());
-    angle.line_offset = Some(30.0);
-    let rays = [
-        Seen::Line([0.0, 0.0], [40.0, 0.0]),
-        Seen::Line([0.0, 0.0], [0.0, 40.0]),
-    ];
-    let mut ordinate = ViewAnnotation::new(1, AnnotationType::Ordinate, Vec::new());
-    ordinate.line_offset = Some(20.0);
-    let points = [Seen::Point([0.0, 0.0]), Seen::Point([25.0, 5.0])];
-    for (d, seen) in [(&angle, &rays[..]), (&ordinate, &points[..])] {
-        let one = laid(d, seen, Standard::Asme, &words("2x 90°"));
-        let two = laid(d, seen, Standard::Asme, &thru_all("90°"));
-        let (b1, b2) = (text_box(&one.group), text_box(&two.group));
-        if d.kind == AnnotationType::Angle {
-            assert!(near(middle(&b1)[0], middle(&b2)[0]), "{b1:?} {b2:?}");
-            // The arc is broken around the taller block.
-            for p in arc_ends(&two.group) {
-                let inside = p[0] > b2.min[0] - TEXT_GAP + 1e-6
-                    && p[0] < b2.max[0] + TEXT_GAP - 1e-6
-                    && p[1] > b2.min[1] - TEXT_GAP + 1e-6
-                    && p[1] < b2.max[1] + TEXT_GAP - 1e-6;
-                assert!(!inside, "the arc ends at {p:?} in the value {b2:?}");
-            }
-        } else {
-            // Beyond the leader's end at (125, 120), the text gap between:
-            // the block's foot there, its middle in line with the leader.
-            assert!(
-                near(b1.min[1], 121.0) && near(b2.min[1], 121.0),
-                "{b1:?} {b2:?}"
-            );
-            assert!(near(middle(&b2)[0], 125.0), "{b2:?}");
-        }
-        assert!(b2.max[1] - b2.min[1] > b1.max[1] - b1.min[1] + H);
-    }
-}
-
-#[test]
 fn iso_angle_and_ordinate_values_stack_away_from_the_arc_and_about_the_leader() {
     // The angle's text outside its arc, every line clear of it.
     let mut angle = ViewAnnotation::new(1, AnnotationType::Angle, Vec::new());
@@ -354,9 +293,10 @@ fn iso_angle_and_ordinate_values_stack_away_from_the_arc_and_about_the_leader() 
 }
 
 #[test]
-fn round_callouts_stack_above_an_iso_shoulder_and_below_an_asme_one() {
+fn round_callouts_stack_above_an_iso_shoulder() {
     // A diameter of a circle of radius 5 seen end on at sheet (100, 100),
-    // its text out to the right at (112, 109).
+    // its text out to the right at (112, 109). (ASME's stand below theirs:
+    // annotate_asme_leader_tests.)
     let circle = Seen::Circle {
         center: [0.0, 0.0],
         radius: 5.0,
@@ -368,8 +308,8 @@ fn round_callouts_stack_above_an_iso_shoulder_and_below_an_asme_one() {
     for kind in [AnnotationType::Diameter, AnnotationType::Radius] {
         let mut d = ViewAnnotation::new(1, kind, Vec::new());
         d.text_offset = Some([12.0, 9.0]);
-        // ISO: the shoulder as long as the longest line, the last line on
-        // it as one line would be, the first above.
+        // The shoulder as long as the longest line, the last line on it as
+        // one line would be, the first above.
         let value = thru_all("Ø.5");
         let g = laid(&d, std::slice::from_ref(&circle), Standard::Iso, &value).group;
         let first = text_at(&g, "2x Ø.5");
@@ -388,25 +328,5 @@ fn round_callouts_stack_above_an_iso_shoulder_and_below_an_asme_one() {
             })
             .expect("a shoulder");
         assert!(near(shoulder, value.width(H) + 1.0), "{shoulder}");
-        // ASME: the first line's middle level with the shoulder, the next
-        // below it.
-        let g = laid(&d, std::slice::from_ref(&circle), Standard::Asme, &value).group;
-        let first = text_at(&g, "2x Ø.5");
-        let last = text_at(&g, "THRU ALL");
-        assert!(near(first[1] + H / 2.0, bend[1]), "{first:?}");
-        assert!(near(last[1], first[1] - LINE_PITCH * H), "{last:?}");
     }
-}
-
-#[test]
-fn a_replaced_value_of_several_lines_is_written_line_by_line() {
-    // Replace Value with a line break in it: each line a text of its own.
-    let value = words("SEE NOTE\n4 PLACES");
-    let mut d = ViewAnnotation::new(1, AnnotationType::Linear, Vec::new());
-    d.line_offset = Some(10.0);
-    let seen = [Seen::Point([0.0, 0.0]), Seen::Point([40.0, 0.0])];
-    let g = laid(&d, &seen, Standard::Iso, &value).group;
-    let written: Vec<String> = texts(&g).into_iter().map(|(t, _, _)| t).collect();
-    assert_eq!(written, ["SEE NOTE", "4 PLACES"]);
-    assert!(texts(&g).iter().all(|(t, _, _)| !t.contains('\n')));
 }

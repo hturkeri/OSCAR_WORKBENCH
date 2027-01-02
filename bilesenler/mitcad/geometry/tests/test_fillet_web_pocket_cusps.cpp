@@ -21,25 +21,44 @@
 //   narrower than the dressup reaches, three edges picked at its corner).
 // - The pockets' rims (the walls' inner top edges, convex) rounded with 1.5:
 //   one valid closed solid, less material.
+// - Each rim alone (mitcad#7758): one valid closed solid each, and the four
+//   take what the rims together do. The lower side's two end at the large
+//   boss, whose foot the rounding's contact with the web's top never meets
+//   (port patch 7758). One after the other, in either order, they are what the
+//   two are in one Fillet: the second ends on the first one's end, whose small
+//   flat face goes (mitcad#7813, port patch 7813).
 // - The pockets' floors picked as faces (their concave edges) rounded with
 //   1.5: one valid closed solid, more material.
 // - Rims and floors together: one valid closed solid.
-// - The web's top strips picked as faces, alone and all together, and the
-//   rims with the web's outer edges (each strip's both long edges, which
-//   take its 3 mm top away exactly), with and without Tangent Chain: built
-//   as one valid closed solid, or refused in a Fillet's words (no bevel),
-//   placed. Where a strip's outer edge runs tangentially into a boss's foot
-//   and both are rounded, a convex and a concave rounding meet in a cusp of
-//   the strip: no rounding of that size joins them there, and where the
-//   kernel stops at that corner the refusal says so, never a narrow face's
-//   words. A refusal that the result would be open (one strip picked as a
-//   face) is placed at what was picked.
-// - Why the right strip picked as a face comes out open (mitcad#3817): the
-//   large boss's seam cuts the strip's foot in two beside the cusp. That
-//   open result is refused as the cusp's corner where the outer edge's and
-//   the foot's roundings meet, in words, placed there.
-// Each outcome is printed. The input is never changed.
+// - The web's right top strip (along its side c17) picked as a face: one valid
+//   closed solid at its size, its top gone. The large boss's seam cuts the
+//   strip's foot in two beside the cusp, which the kernel leaves open
+//   (mitcad#3817, refused until W-536): it is built with the seam moved away.
+//   Its ends are like those of the strip along c9, so its volume is that
+//   strip's and what the half round takes along the length between them.
+//   Tangent Chain adds no edge to the selection, so it is rounded once.
+// - The web's top strip along its side c9 picked as a face, and each of the
+//   web's outer edges alone (tangent to a boss's foot): one valid closed
+//   solid with less material each. That strip is built at its size since port
+//   patch 7717 (0.1 % smaller before, with a sliver left and said): its top
+//   gone, one rounding of 1.5 in its place, no note.
+// - Rounded 0.1 % smaller by hand it leaves that sliver, whose removal is not
+//   asked of the kernel (mitcad#7245): the convex
+//   roundings beside it lie under its plane and the feet's concave ones over
+//   it, so no body closes without it, and the kernel refused it after 108 to
+//   661 s. A sliver between two convex roundings and two end walls is.
+// - The pockets' rims with the web's outer edges (each strip's both long
+//   edges, which take its 3 mm top away exactly): one valid closed solid that
+//   has lost what the two take apart (mitcad#7309: the left boss's seam steps
+//   along the left pocket's edge to the corner where the upper rim ends, and
+//   was lost where the rim's rounding cuts that corner off; port patch 7309).
+//   The strips are wider than twice the radius by 3e-15 to 3e-14 mm: the
+//   edges of one are rounded as one group all the same, as their roundings
+//   touch.
+// Each outcome is printed with its seconds. The input is never changed.
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -49,20 +68,32 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Torus.hxx>
+#include <gp_Vec2d.hxx>
 
 #include "bundled_test.hpp"
 #include "check.hpp"
 #include "../src/cutouts.hpp"
+#include "../src/dressup_strips.hpp"
+#include "../src/face_select.hpp"
 #include "mitcad/geometry/boolean.hpp"
 #include "mitcad/geometry/dressup.hpp"
 #include "mitcad/geometry/extrude.hpp"
@@ -79,6 +110,16 @@ constexpr double kRadius = 1.5;
 constexpr double kWebTop = 12.0;
 constexpr double kFloor = 3.0;
 constexpr double kBossTop = 20.0;
+// What the rims' and the outer edges' roundings take together: 67.901 by the
+// four rims in one, 26.523, 42.965 and 13.734 by each outer edge alone.
+constexpr double kRimsAndOuterTake = 151.12;
+// What the four rims' take, by the integral over the web's top of the
+// rounding's depth 1.5 - sqrt(1.5^2 - s^2), s from the contact line on.
+constexpr double kRimsTake = 67.9004;
+// The volume with the strip along c9 rounded with 1.5. The same strip rounded
+// with 1.490 and 1.495 has 24505.9252 and 24505.6481, which lead to 24505.371;
+// 0.1 % smaller it had 24505.520.
+constexpr double kStripRounded = 24505.370;
 
 double volume_of(const TopoDS_Shape& shape) {
   GProp_GProps props;
@@ -277,26 +318,26 @@ std::vector<std::string> faces_up_at(const Shape& body, double z) {
   return names;
 }
 
-std::vector<std::string> both(std::vector<std::string> a, const std::vector<std::string>& b) {
-  a.insert(a.end(), b.begin(), b.end());
-  return a;
-}
-
 struct Outcome {
   ShapePtr shape;
   std::string error;
 };
 
 Outcome rounded(const Shape& body, const std::vector<std::string>& edges, const std::vector<std::string>& faces,
-                bool chain, const char* what) {
+                bool chain, const char* what, const char* feature = "F8") {
   FilletSet set;
   set.edges = edges;
   set.faces = faces;
   set.radius = kRadius;
   set.tangent_chain = chain;
   Outcome out;
+  const auto start = std::chrono::steady_clock::now();
+  const auto seconds = [&start] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  };
   try {
-    out.shape = fillet("F8", body, {set}, true);
+    out.shape = fillet(feature, body, {set}, true);
+    std::printf("%.1f s, ", seconds());
     if (out.shape) {
       std::printf("%s: built, volume %.6f (the input %.6f), %d solid(s), valid %d\n", what,
                   volume_of(out.shape->occt()), volume_of(body.occt()), solid_count(out.shape->occt()),
@@ -306,7 +347,7 @@ Outcome rounded(const Shape& body, const std::vector<std::string>& edges, const 
     }
   } catch (const std::exception& error) {
     out.error = error.what();
-    std::printf("%s: refused: %s\n", what, out.error.c_str());
+    std::printf("%.1f s, %s: refused: %s\n", seconds(), what, out.error.c_str());
   }
   return out;
 }
@@ -322,21 +363,23 @@ void check_solid(const Outcome& out, const char* what) {
   CHECK(BRepCheck_Analyzer(out.shape->occt()).IsValid());
 }
 
-// Built as one valid closed solid, or refused in a Fillet's words, placed.
-void check_built_or_worded(const Outcome& out, const char* what) {
+// Built as one valid closed solid with less material than the input.
+void check_taken(const Outcome& out, double before, const char* what) {
+  check_solid(out, what);
   if (out.shape) {
-    check_solid(out, what);
-    return;
+    CHECK(volume_of(out.shape->occt()) < before);
   }
-  CHECK(!out.error.empty());
-  const std::string said = error_message(out.error);
-  CHECK(said.find("bevel") == std::string::npos);
-  CHECK(out.error.find(kPlacedTail) != std::string::npos);
-  // (A convex and a concave rounding meeting in a cusp: those words alone,
-  // never a narrow face's after them.)
-  if (said.find("a convex edge and a concave edge meet") != std::string::npos) {
-    CHECK(said.find("would take that face away") == std::string::npos);
+}
+
+// Tangent Chain adds no edge to the selection: rounded with it and without
+// it are the same rounding.
+void check_chain_adds_nothing(const Shape& body, const std::vector<std::string>& edges,
+                              const std::vector<std::string>& faces) {
+  std::vector<int> owner(static_cast<std::size_t>(body.edge_count()), -1);
+  for (const int e : detail::resolve_edges(body, edges, faces)) {
+    owner[static_cast<std::size_t>(e)] = 0;
   }
+  CHECK(detail::follow_tangent_chains(body, owner, std::vector<char>{1}) == 0);
 }
 
 void test_corner_words_follow_the_command() {
@@ -391,22 +434,6 @@ void test_corner_words_follow_the_command() {
   CHECK(chamfer_said.find("rounding") == std::string::npos);
 }
 
-void test_link_is_as_reported() {
-  const ShapePtr body = link();
-  CHECK(solid_count(body->occt()) == 1);
-  CHECK(BRepCheck_Analyzer(body->occt()).IsValid());
-  // Two rims of R83 along each pocket's sides, with the web's three outer
-  // top edges of R80 and its two top strips' faces past the pockets.
-  const std::vector<std::string> rims = circles_at(*body, kWebTop, {80.0 + kLower, 80.0 + kUpper, 80.0 + kRight});
-  const std::vector<std::string> outer = circles_at(*body, kWebTop, {80.0});
-  std::printf("rims %zu, outer edges %zu, top strips %zu, floors %zu\n", rims.size(), outer.size(),
-              faces_up_at(*body, kWebTop).size(), faces_up_at(*body, kFloor).size());
-  CHECK(rims.size() == 4);
-  CHECK(outer.size() == 3);
-  CHECK(!faces_up_at(*body, kWebTop).empty());
-  CHECK(faces_up_at(*body, kFloor).size() == 2);
-}
-
 void test_rims_rounded() {
   const ShapePtr body = link();
   const double before = volume_of(body->occt());
@@ -415,6 +442,52 @@ void test_rims_rounded() {
   check_solid(out, "rims");
   if (out.shape) {
     CHECK(volume_of(out.shape->occt()) < before);
+  }
+  CHECK_NEAR(volume_of(body->occt()), before);
+}
+
+// Each rim alone (mitcad#7758): the four together take what they take one by
+// one. The two along the lower side end at the large boss, whose foot lies
+// nearer to them than 1.5 all the way to the other pocket: each rounding runs
+// on beside the boss to the middle of that foot, where it is nearest.
+void test_each_rim_rounded_alone() {
+  const ShapePtr body = link();
+  const double before = volume_of(body->occt());
+  const std::vector<std::string> rims = circles_at(*body, kWebTop, {80.0 + kLower, 80.0 + kUpper, 80.0 + kRight});
+  CHECK(rims.size() == 4);
+  double taken = 0.0;
+  // The lower side's two, on both sides of the large boss, and each rounded.
+  std::vector<std::string> lower;
+  std::vector<ShapePtr> first;
+  for (const std::string& rim : rims) {
+    const std::string what = "rim " + rim;
+    const Outcome out = rounded(*body, {rim}, {}, true, what.c_str());
+    check_taken(out, before, what.c_str());
+    if (out.shape) {
+      taken += before - volume_of(out.shape->occt());
+    }
+    if (rim.find("side(c48[") != std::string::npos || rim.find("side(c25[") != std::string::npos) {
+      lower.push_back(rim);
+      first.push_back(out.shape);
+    }
+  }
+  std::printf("the rims one by one take %.6f\n", taken);
+  CHECK(std::abs(taken - kRimsTake) < 0.01);
+  CHECK(lower.size() == 2);
+  if (lower.size() == 2 && first.at(0) && first.at(1)) {
+    const Outcome together = rounded(*body, lower, {}, true, "the lower side's rims together");
+    check_taken(together, before, "the lower side's rims together");
+    for (std::size_t i = 0; i < 2 && together.shape; ++i) {
+      const std::string what = "rim " + lower.at(1 - i) + " after the other";
+      const Outcome out = rounded(*first.at(i), {lower.at(1 - i)}, {}, true, what.c_str(), "F9");
+      check_solid(out, what.c_str());
+      if (out.shape) {
+        CHECK(std::abs(volume_of(out.shape->occt()) - volume_of(together.shape->occt())) <= 0.02);
+        // (The first one's flat end is gone: the second rounding is a face more,
+        // or one with the first's.)
+        CHECK(out.shape->face_count() <= first.at(i)->face_count());
+      }
+    }
   }
   CHECK_NEAR(volume_of(body->occt()), before);
 }
@@ -437,107 +510,389 @@ void test_rims_and_floors_rounded() {
   check_solid(out, "rims and floors");
 }
 
-void test_top_strips_built_or_worded() {
+// The area of the body's tori of these radii.
+double torus_area(const Shape& body, double major, double minor) {
+  double area = 0.0;
+  for (int f = 0; f < body.face_count(); ++f) {
+    const BRepAdaptor_Surface surface(body.face(f));
+    if (surface.GetType() != GeomAbs_Torus) {
+      continue;
+    }
+    const gp_Torus torus = surface.Torus();
+    if (std::abs(torus.MajorRadius() - major) < 1e-6 && std::abs(torus.MinorRadius() - minor) < 1e-6) {
+      GProp_GProps props;
+      BRepGProp::SurfaceProperties(body.face(f), props);
+      area += std::abs(props.Mass());
+    }
+  }
+  return area;
+}
+
+// The web's top strip whose outer edge lies on the web's side `side`.
+std::string strip_along(const Shape& body, const std::string& side) {
+  const std::vector<std::string> outer = circles_at(body, kWebTop, {80.0});
+  std::string found;
+  for (const std::string& strip : faces_up_at(body, kWebTop)) {
+    if (std::any_of(outer.begin(), outer.end(), [&](const std::string& edge) {
+          return edge.find(strip + "|") != std::string::npos &&
+                 edge.find("F3:side(" + side + "[") != std::string::npos;
+        })) {
+      CHECK(found.empty());
+      found = strip;
+    }
+  }
+  CHECK(!found.empty());
+  return found;
+}
+
+// A strip rounded at its size: nothing is said of 0.1 % smaller, and its top is
+// gone with no sliver left.
+void check_strip_gone(const Shape& body, const Shape& made) {
+  const auto smaller = [](const std::string& said) { return said.find("0.1 % smaller") != std::string::npos; };
+  const std::vector<std::string>& notes = made.notes();
+  const std::vector<std::string>& infos = made.infos();
+  CHECK(std::none_of(notes.begin(), notes.end(), smaller));
+  CHECK(std::none_of(infos.begin(), infos.end(), smaller));
+  CHECK(faces_up_at(made, kWebTop).size() + 1 == faces_up_at(body, kWebTop).size());
+}
+
+// How much longer the strip along c9 is than the one along c17, on their middle
+// line. Their ends are alike, one at a boss of R20 and one at a boss of R10, each
+// boss touching the side's R80: they differ in the length between them alone.
+double longer_by() {
+  const double upper = std::abs(gp_Vec2d(p12, p4).Angle(gp_Vec2d(p12, p1)));
+  const double right = std::abs(gp_Vec2d(p20, p1).Angle(gp_Vec2d(p20, p8)));
+  return (80.0 + kRadius) * (upper - right);
+}
+
+// The height at which with_sharp_foot cuts: 0.05 over the web's top, as the
+// half round touches the top's plane itself.
+constexpr double kFootCut = kWebTop + 0.05;
+
+// The space of a foot: a box round the boss of radius `boss` about `c`, from
+// kFootCut to 14, over the foot's end at 13.5.
+TopoDS_Shape foot_space(const gp_Pnt2d& c, double boss) {
+  const double half = boss + 2.0;
+  return BRepPrimAPI_MakeBox(gp_Pnt(c.X() - half, c.Y() - half, kFootCut), gp_Pnt(c.X() + half, c.Y() + half, 14.0))
+      .Shape();
+}
+
+// Whether the surface is a rounding's. The input has only planes and upright
+// cylinders, and so has a body with a sharp foot beside its roundings.
+bool is_blend(const BRepAdaptor_Surface& surface) {
+  if (surface.GetType() == GeomAbs_Plane) {
+    return false;
+  }
+  return surface.GetType() != GeomAbs_Cylinder ||
+         std::abs(std::abs(surface.Cylinder().Axis().Direction().Z()) - 1.0) > 1e-9;
+}
+
+// Whether the surface is the outer wall of the boss of radius `boss` about `c`.
+bool is_boss_wall(const BRepAdaptor_Surface& surface, const gp_Pnt2d& c, double boss) {
+  if (surface.GetType() != GeomAbs_Cylinder || is_blend(surface)) {
+    return false;
+  }
+  const gp_Pnt axis = surface.Cylinder().Axis().Location();
+  return std::abs(surface.Cylinder().Radius() - boss) < 1e-6 && gp_Pnt2d(axis.X(), axis.Y()).Distance(c) < 1e-6;
+}
+
+// The rounding of a foot, measured by its faces. By volume, as what the body
+// has over the web's top in foot_space, one and the same body gave 1.464 to
+// 1.524, depending on where the boss's seam lies (small differences of two
+// booleans' volumes of 1072).
+struct FootBlend {
+  // The highest point of the edges that a blend face shares with the boss's
+  // wall; 0 where there is none. A blend on another wall does not count.
+  double reach = 0.0;
+  // The area of all blend faces at the boss: those whose centre of mass lies
+  // within 2 of its wall (the feet's lie within 0.7, the long roundings' 8 and
+  // more away). Of any number and kind of surface.
+  double area = 0.0;
+};
+
+FootBlend foot_blend(const TopoDS_Shape& made, const gp_Pnt2d& c, double boss) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> wall;
+  for (TopExp_Explorer ex(made, TopAbs_FACE); ex.More(); ex.Next()) {
+    if (is_boss_wall(BRepAdaptor_Surface(TopoDS::Face(ex.Current())), c, boss)) {
+      TopExp::MapShapes(ex.Current(), TopAbs_EDGE, wall);
+    }
+  }
+  FootBlend found;
+  for (TopExp_Explorer ex(made, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face face = TopoDS::Face(ex.Current());
+    if (!is_blend(BRepAdaptor_Surface(face))) {
+      continue;
+    }
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(face, props, 1e-10);
+    const gp_Pnt middle = props.CentreOfMass();
+    if (std::abs(gp_Pnt2d(middle.X(), middle.Y()).Distance(c) - boss) < 2.0) {
+      found.area += std::abs(props.Mass());
+    }
+    for (TopExp_Explorer of_face(face, TopAbs_EDGE); of_face.More(); of_face.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(of_face.Current());
+      if (BRep_Tool::Degenerated(edge) || !wall.Contains(edge)) {
+        continue;
+      }
+      const BRepAdaptor_Curve curve(edge);
+      const double first = curve.FirstParameter();
+      const double last = curve.LastParameter();
+      constexpr int kSteps = 200; // (Less than 0.1 apart.)
+      for (int i = 0; i <= kSteps; ++i) {
+        found.reach = std::max(found.reach, curve.Value(first + (last - first) * i / kSteps).Z());
+      }
+    }
+  }
+  return found;
+}
+
+// What the test asks of a foot: a ball of the radius rolled in the corner of
+// the web's top and the boss's wall touches that wall a radius over the top.
+bool foot_is_round(const FootBlend& foot) { return std::abs(foot.reach - (kWebTop + kRadius)) <= 0.01; }
+
+// What the test asks of the same foot on the two strips: blend faces of the
+// same area.
+bool feet_alike(const FootBlend& foot, const FootBlend& other) { return std::abs(foot.area - other.area) <= 0.01; }
+
+// `made` with the foot at that boss left sharp: all of it in foot_space is cut
+// away and the input's boss put back there. The rest of `made` stays, its half
+// round too: the whole input would touch that along its crest. So its blend
+// faces still reach kFootCut on the boss's wall, 12.05 and not 12.
+TopoDS_Shape with_sharp_foot(const TopoDS_Shape& made, const TopoDS_Shape& body, const gp_Pnt2d& c, double boss) {
+  const TopoDS_Shape space = foot_space(c, boss);
+  const TopoDS_Shape rest = BRepAlgoAPI_Cut(BRepBuilderAPI_Copy(made).Shape(), space).Shape();
+  const TopoDS_Shape whole = BRepAlgoAPI_Common(BRepBuilderAPI_Copy(body).Shape(), space).Shape();
+  return BRepAlgoAPI_Fuse(rest, whole).Shape();
+}
+
+// foot_blend of `made` with that foot left sharp. The booleans can be wrong
+// without an error, and a "no" to a wrong body proves nothing: it is one valid
+// closed solid and has lost what a foot holds over kFootCut, 1 to 2 mm3.
+FootBlend sharp_foot_blend(const Shape& made, const Shape& body, const gp_Pnt2d& c, double boss) {
+  const TopoDS_Shape sharp = with_sharp_foot(made.occt(), body.occt(), c, boss);
+  if (sharp.IsNull()) {
+    throw std::runtime_error("the body with a sharp foot was not made");
+  }
+  CHECK(solid_count(sharp) == 1);
+  CHECK(closed_shells(sharp));
+  CHECK(BRepCheck_Analyzer(sharp).IsValid());
+  const double lost = volume_of(made.occt()) - volume_of(sharp);
+  std::printf("the foot at R%.0f left sharp: %.6f mm3 less\n", boss, lost);
+  CHECK(lost > 1.0);
+  CHECK(lost < 2.0);
+  const FootBlend foot = foot_blend(sharp, c, boss);
+  // (Its blend is still found on the wall, under the cut.)
+  CHECK(foot.reach > kWebTop);
+  return foot;
+}
+
+// The blend faces of the body, for the log: tori with their radii, others by
+// the number of their kind of surface.
+void print_blends(const Shape& body, const char* what) {
+  for (int f = 0; f < body.face_count(); ++f) {
+    const BRepAdaptor_Surface surface(body.face(f));
+    if (surface.GetType() == GeomAbs_Plane || surface.GetType() == GeomAbs_Cylinder) {
+      continue;
+    }
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(body.face(f), props);
+    const gp_Pnt middle = props.CentreOfMass();
+    const bool torus = surface.GetType() == GeomAbs_Torus;
+    std::printf("%s: blend face %d, kind %d, R%.4f r%.4f, area %.4f about (%.2f, %.2f, %.2f)\n", what, f,
+                static_cast<int>(surface.GetType()), torus ? surface.Torus().MajorRadius() : 0.0,
+                torus ? surface.Torus().MinorRadius() : 0.0, std::abs(props.Mass()), middle.X(), middle.Y(),
+                middle.Z());
+  }
+}
+
+// The strip picked as a face, rounded 0.1 % smaller as the retry does: its
+// sliver, between roundings under and over its plane, is left and not given to
+// the kernel's removal (mitcad#7245).
+void check_sliver_stays(const Shape& body, const std::string& strip) {
+  FilletSet set;
+  set.faces = {strip};
+  set.radius = kRadius * 0.999;
+  const ShapePtr smaller = fillet("F8", body, {set}, true);
+  CHECK(smaller != nullptr);
+  if (!smaller) {
+    return;
+  }
+  const detail::Strips found = detail::strips_to_remove(*smaller, body, kRadius);
+  std::printf("sliver of %s: %zu to remove, %zu left\n", strip.c_str(), found.faces.size(), found.left.size());
+  CHECK(found.faces.empty());
+  CHECK(found.left.size() == 1);
+  CHECK(detail::without_strips(*smaller, body, kRadius) == nullptr);
+}
+
+// The top of a bar 3 wide rounded along both sides 0.1 % smaller than half its
+// width: both roundings lie under the sliver's plane and end walls close it, so
+// its removal is asked of the kernel as before.
+void test_sliver_between_convex_roundings_is_removed() {
+  PrimitiveSpec bar;
+  bar.feature = "F1";
+  bar.a = 20.0;
+  bar.b = 3.0;
+  bar.c = 10.0;
+  const ShapePtr body = primitive(bar);
+  const std::vector<std::string> tops = faces_up_at(*body, 10.0);
+  CHECK(tops.size() == 1);
+  FilletSet set;
+  set.radius = kRadius * 0.999;
+  for (int e = 0; e < body->edge_count(); ++e) {
+    const gp_Pnt a = BRep_Tool::Pnt(TopExp::FirstVertex(body->edge(e)));
+    const gp_Pnt b = BRep_Tool::Pnt(TopExp::LastVertex(body->edge(e)));
+    if (std::abs(a.Z() - 10.0) < 1e-9 && std::abs(b.Z() - 10.0) < 1e-9 && std::abs(a.X() - b.X()) > 1.0) {
+      set.edges.push_back(body->edge_name(e));
+    }
+  }
+  CHECK(set.edges.size() == 2);
+  if (tops.size() != 1 || set.edges.size() != 2) {
+    return;
+  }
+  const ShapePtr smaller = fillet("F8", *body, {set}, true);
+  CHECK(smaller != nullptr);
+  if (!smaller) {
+    return;
+  }
+  const detail::Strips found = detail::strips_to_remove(*smaller, *body, kRadius);
+  std::printf("sliver of the bar: %zu to remove, %zu left\n", found.faces.size(), found.left.size());
+  CHECK(found.faces == smaller->find_faces(tops.front()));
+  CHECK(found.faces.size() == 1);
+  CHECK(found.left.empty());
+}
+
+// What builds of the web's top: the strip along its side c9, whose rounding
+// runs into a boss's foot in a cusp, and each outer edge alone.
+void test_strip_and_outer_edges_that_build() {
   const ShapePtr body = link();
   const double before = volume_of(body->occt());
-  const std::vector<std::string> strips = faces_up_at(*body, kWebTop);
-  for (const std::string& strip : strips) {
-    for (const bool chain : {true, false}) {
-      const std::string what = "strip " + strip + (chain ? "" : " (no Tangent Chain)");
-      check_built_or_worded(rounded(*body, {}, {strip}, chain, what.c_str()), what.c_str());
-    }
-  }
-  check_built_or_worded(rounded(*body, {}, strips, true, "all strips"), "all strips");
-  const std::vector<std::string> rims = circles_at(*body, kWebTop, {80.0 + kLower, 80.0 + kUpper, 80.0 + kRight});
   const std::vector<std::string> outer = circles_at(*body, kWebTop, {80.0});
-  for (const bool chain : {true, false}) {
-    const std::string what = std::string("rims and outer edges") + (chain ? "" : " (no Tangent Chain)");
-    check_built_or_worded(rounded(*body, both(rims, outer), {}, chain, what.c_str()), what.c_str());
+  CHECK(outer.size() == 3);
+  const std::string strip = strip_along(*body, "c9");
+  if (!strip.empty()) {
+    const std::string what = "strip " + strip;
+    const Outcome out = rounded(*body, {}, {strip}, true, what.c_str());
+    check_taken(out, before, what.c_str());
+    // (The roundings of its two long edges are one torus.)
+    if (out.shape) {
+      check_strip_gone(*body, *out.shape);
+      CHECK(std::abs(volume_of(out.shape->occt()) - kStripRounded) <= 0.02);
+      CHECK(std::abs(torus_area(*out.shape, 80.0 + kRadius, kRadius) - 207.06) <= 0.1);
+    }
+    check_sliver_stays(*body, strip);
   }
   for (const std::string& edge : outer) {
-    for (const bool chain : {true, false}) {
-      const std::string what = "outer edge " + edge + (chain ? "" : " (no Tangent Chain)");
-      check_built_or_worded(rounded(*body, {edge}, {}, chain, what.c_str()), what.c_str());
-    }
+    const std::string what = "outer edge " + edge;
+    check_taken(rounded(*body, {edge}, {}, true, what.c_str()), before, what.c_str());
   }
-  check_built_or_worded(rounded(*body, rims, both(strips, faces_up_at(*body, kFloor)), true, "strips and floors"),
-                        "strips and floors");
   CHECK_NEAR(volume_of(body->occt()), before);
 }
 
-// Why the right strip (along the side about the third centre, F3's side
-// c17) picked as a face is refused as leaving the body open (mitcad#3817):
-// the large boss's cylinder has its seam at its circle's angle 0, the point
-// (20, 0), which lies on the strip's foot about 2 mm from the cusp where the
-// outer edge runs into it, so that the foot is two edges there. The kernel's
-// rounding of that foot, two edges meeting at a vertex beside the cusp where
-// the outer edge's rounding takes the strip away, gives an open shell; with
-// the foot one edge (the seam turned onto the boss's free side) it closes,
-// as the upper strip, whose feet are single edges, does (the OCCT lab's case
-// 3817-web-strip-cusps). In MitCad's own fillet the seam moved away does not
-// help: the kernel's rounding of that body, the foot in two pieces or one,
-// is a face crossing itself. The test pins that layout, and the refusal of
-// the open result as the cusp's corner, in words.
+void test_rims_and_outer_edges_rounded() {
+  const ShapePtr body = link();
+  const double before = volume_of(body->occt());
+  std::vector<std::string> edges = circles_at(*body, kWebTop, {80.0 + kLower, 80.0 + kUpper, 80.0 + kRight});
+  CHECK(edges.size() == 4);
+  const std::vector<std::string> outer = circles_at(*body, kWebTop, {80.0});
+  CHECK(outer.size() == 3);
+  edges.insert(edges.end(), outer.begin(), outer.end());
+  const Outcome out = rounded(*body, edges, {}, true, "rims and outer edges");
+  check_solid(out, "rims and outer edges");
+  if (out.shape) {
+    CHECK(std::abs(before - volume_of(out.shape->occt()) - kRimsAndOuterTake) <= 0.4);
+  }
+  CHECK_NEAR(volume_of(body->occt()), before);
+}
+
+// The right strip (along the side about the third centre, F3's side c17)
+// picked as a face. The large boss's cylinder has its seam at its circle's
+// angle 0, the point (20, 0), which lies on the strip's foot about 2 mm from
+// the cusp where the outer edge runs into it, so that the foot is two edges
+// there. The kernel's rounding of that foot is open beside the cusp
+// (mitcad#3817); with the seam turned onto the boss's free side the foot is one
+// edge, as the upper strip's are, and it builds (W-536, over_near_seams). The
+// test pins that layout, and measures the result by the upper strip's, whose
+// ends are alike.
 void test_right_strip_foot_cut_by_the_seam() {
   const ShapePtr body = link();
-  std::string strip;
+  const std::string strip = strip_along(*body, "c17");
   int feet = 0;
   bool at_seam = false;
-  for (int f = 0; f < body->face_count() && strip.empty(); ++f) {
-    const BRepAdaptor_Surface surface(body->face(f));
-    if (surface.GetType() != GeomAbs_Plane || body->face_names(f).empty() ||
-        std::abs(surface.Plane().Location().Z() - kWebTop) > 1e-6) {
+  for (int f = 0; f < body->face_count(); ++f) {
+    if (strip.empty() || body->face_names(f).empty() || body->face_names(f).front() != strip) {
       continue;
     }
-    bool right = false;
-    int large_boss = 0;
-    bool seam_vertex = false;
     for (TopExp_Explorer ex(body->face(f), TopAbs_EDGE); ex.More(); ex.Next()) {
       const int e = body->edge_index(ex.Current());
       if (e < 0) {
         continue;
       }
-      right = right || body->edge_name(e).find("F3:side(c17") != std::string::npos;
       const BRepAdaptor_Curve curve(body->edge(e));
       if (curve.GetType() == GeomAbs_Circle && std::abs(curve.Circle().Radius() - 20.0) < 1e-6) {
-        ++large_boss;
+        ++feet;
         for (const TopoDS_Vertex& v : {TopExp::FirstVertex(body->edge(e)), TopExp::LastVertex(body->edge(e))}) {
-          seam_vertex = seam_vertex || BRep_Tool::Pnt(v).Distance(gp_Pnt(20.0, 0.0, kWebTop)) < 1e-6;
+          at_seam = at_seam || BRep_Tool::Pnt(v).Distance(gp_Pnt(20.0, 0.0, kWebTop)) < 1e-6;
         }
       }
-    }
-    if (right) {
-      strip = body->face_names(f).front();
-      feet = large_boss;
-      at_seam = seam_vertex;
     }
   }
   std::printf("right strip %s: %d foot edges at the large boss, at the seam %d\n", strip.c_str(), feet,
               at_seam ? 1 : 0);
-  CHECK(!strip.empty());
   CHECK(feet == 2);
   CHECK(at_seam);
-  if (strip.empty()) {
+  const std::string upper_strip = strip_along(*body, "c9");
+  if (strip.empty() || upper_strip.empty()) {
     return;
   }
-  // The open result refused as that corner, in words (mitcad#3817): the
-  // outer edge's and the foot's roundings do not join where they meet
-  // tangentially on the strip, placed at the two edges, the strip and the
-  // cusp's vertex; the refusal still starts as an open result's.
   const double before = volume_of(body->occt());
-  for (const bool chain : {true, false}) {
-    const std::string what = std::string("the right strip") + (chain ? "" : " (no Tangent Chain)");
-    const Outcome out = rounded(*body, {}, {strip}, chain, what.c_str());
-    check_built_or_worded(out, what.c_str());
-    if (!out.shape) {
-      const std::string said = error_message(out.error);
-      CHECK(said.find("the fillet would leave the body open") == 0);
-      CHECK(said.find("a convex edge and a concave edge meet tangentially on the face between them") !=
-            std::string::npos);
-      CHECK(said.find("narrower than the roundings reach") != std::string::npos);
-      CHECK(out.error.find(R"("kind":"vertex")") != std::string::npos);
-      CHECK(out.error.find(R"("kind":"face")") != std::string::npos);
+  check_chain_adds_nothing(*body, {}, {strip});
+  const Outcome out = rounded(*body, {}, {strip}, true, "the right strip");
+  check_taken(out, before, "the right strip");
+  const Outcome upper = rounded(*body, {}, {upper_strip}, true, "the upper strip");
+  check_taken(upper, before, "the upper strip");
+  if (out.shape && upper.shape) {
+    // (The upper strip has its own anchor: the two could be wrong alike.)
+    CHECK(std::abs(volume_of(upper.shape->occt()) - kStripRounded) <= 0.02);
+    check_strip_gone(*body, *out.shape);
+    // What the half round takes of a rectangle 3 wide and 1.5 high, along
+    // the length that the upper strip has more.
+    const double section = (2.0 - kPi / 2.0) * kRadius * kRadius;
+    const double reckoned = volume_of(upper.shape->occt()) + section * longer_by();
+    const double top = torus_area(*out.shape, 80.0 + kRadius, kRadius);
+    const double upper_top = torus_area(*upper.shape, 80.0 + kRadius, kRadius);
+    std::printf("reckoned %.6f; the top's rounding %.4f, the upper strip's %.4f; faces %d, %d\n", reckoned, top,
+                upper_top, out.shape->face_count(), upper.shape->face_count());
+    CHECK(std::abs(volume_of(out.shape->occt()) - reckoned) <= 0.001);
+    CHECK(std::abs(top - (upper_top - kPi * kRadius * longer_by())) <= 0.1);
+    print_blends(*out.shape, "the right strip");
+    print_blends(*upper.shape, "the upper strip");
+    // The feet's roundings, at the large boss and at the small one, measured by
+    // their faces: how high they reach on the boss's wall, and their areas,
+    // which are the same on both strips.
+    struct Foot {
+      double boss;
+      gp_Pnt2d right;
+      gp_Pnt2d upper;
+    };
+    for (const Foot& at : {Foot{20.0, p1, p1}, Foot{10.0, p8, p4}}) {
+      const FootBlend foot = foot_blend(out.shape->occt(), at.right, at.boss);
+      const FootBlend upper_foot = foot_blend(upper.shape->occt(), at.upper, at.boss);
+      std::printf("foot at R%.0f: up to %.6f, area %.8f; the upper strip's up to %.6f, area %.8f\n", at.boss,
+                  foot.reach, foot.area, upper_foot.reach, upper_foot.area);
+      CHECK(foot_is_round(foot));
+      CHECK(foot_is_round(upper_foot));
+      CHECK(feet_alike(foot, upper_foot));
+      // The same checks say no to a foot left sharp, and when one of the two is.
+      const FootBlend sharp = sharp_foot_blend(*out.shape, *body, at.right, at.boss);
+      const FootBlend upper_sharp = sharp_foot_blend(*upper.shape, *body, at.upper, at.boss);
+      std::printf("left sharp at R%.0f: up to %.6f, area %.8f; the upper strip's up to %.6f, area %.8f\n", at.boss,
+                  sharp.reach, sharp.area, upper_sharp.reach, upper_sharp.area);
+      CHECK(!foot_is_round(sharp));
+      CHECK(!foot_is_round(upper_sharp));
+      CHECK(!feet_alike(sharp, upper_foot));
+      CHECK(!feet_alike(foot, upper_sharp));
     }
+    CHECK(out.shape->face_count() <= upper.shape->face_count());
   }
   CHECK_NEAR(volume_of(body->occt()), before);
 }
@@ -547,11 +902,14 @@ void test_right_strip_foot_cut_by_the_seam() {
 
 MITCAD_BUNDLED_TEST(fillet_web_pocket_cusps) {
   test::guarded("test_corner_words_follow_the_command", test::test_corner_words_follow_the_command);
-  test::guarded("test_link_is_as_reported", test::test_link_is_as_reported);
   test::guarded("test_rims_rounded", test::test_rims_rounded);
+  test::guarded("test_each_rim_rounded_alone", test::test_each_rim_rounded_alone);
   test::guarded("test_floors_rounded", test::test_floors_rounded);
   test::guarded("test_rims_and_floors_rounded", test::test_rims_and_floors_rounded);
-  test::guarded("test_top_strips_built_or_worded", test::test_top_strips_built_or_worded);
+  test::guarded("test_strip_and_outer_edges_that_build", test::test_strip_and_outer_edges_that_build);
+  test::guarded("test_sliver_between_convex_roundings_is_removed",
+                test::test_sliver_between_convex_roundings_is_removed);
+  test::guarded("test_rims_and_outer_edges_rounded", test::test_rims_and_outer_edges_rounded);
   test::guarded("test_right_strip_foot_cut_by_the_seam", test::test_right_strip_foot_cut_by_the_seam);
   if (test::failures == 0) {
     std::puts("test_fillet_web_pocket_cusps: all checks passed");

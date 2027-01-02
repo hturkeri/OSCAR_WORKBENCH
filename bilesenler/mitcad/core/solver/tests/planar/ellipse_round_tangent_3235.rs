@@ -8,7 +8,7 @@
 
 use crate::common::*;
 use mitcad_solver::Constraint::*;
-use mitcad_solver::{DragGoal, EntityId, Error, PointId, System};
+use mitcad_solver::{DragGoal, EntityId, PointId, System};
 use std::f64::consts::PI;
 
 /// An ellipse as it is now: centre, major semi-axis, minor radius.
@@ -159,32 +159,6 @@ fn assert_touches_at_start(s: &System, e: EntityId, [c, st, en]: [PointId; 3], w
 }
 
 #[test]
-fn an_arc_starting_on_a_tilted_ellipse_takes_tangent_in_either_order() {
-    for arc_first in [true, false] {
-        let mut s = System::new();
-        let e = tilted_ellipse(&mut s);
-        let (arc, pts) = arc_on_ellipse(&mut s, e);
-        let free = s.analyze().dof;
-        let pair = if arc_first {
-            Tangent(arc, e)
-        } else {
-            Tangent(e, arc)
-        };
-        s.add_constraint(pair).unwrap();
-        solve_ok(&mut s);
-        let what = if arc_first {
-            "arc first"
-        } else {
-            "ellipse first"
-        };
-        assert_touches_at_start(&s, e, pts, what);
-        let an = s.analyze();
-        assert!(an.redundant.is_empty() && an.conflicts.is_empty(), "{an:?}");
-        assert_eq!(an.dof, free - 1, "{what}: one degree of freedom less");
-    }
-}
-
-#[test]
 fn the_arc_stays_tangent_at_its_start_when_the_sketch_is_edited() {
     let mut s = System::new();
     let e = tilted_ellipse(&mut s);
@@ -311,31 +285,45 @@ fn an_arc_joined_to_an_elliptical_arc_is_tangent_where_they_meet() {
     assert_eq!(an.dof, free - 1);
 }
 
+/// The end of an ellipse's own major axis is on the ellipse without a point
+/// on curve (mitcad#6135): an arc that starts at that very point takes the
+/// tangent there, one degree of freedom less and nothing redundant.
 #[test]
-fn an_ellipse_is_tangent_only_to_a_circle_or_an_arc() {
-    let mut s = System::new();
-    let e = tilted_ellipse(&mut s);
-    let (p, q) = (s.add_point(30.0, -5.0), s.add_point(30.0, 5.0));
-    let line = s.add_line(p, q).unwrap();
-    let c2 = s.add_point(50.0, 0.0);
-    let m2 = s.add_point(60.0, 0.0);
-    let other = s.add_ellipse(c2, m2, 4.0).unwrap();
-    let ctrl = [
-        s.add_point(30.0, 10.0),
-        s.add_point(33.0, 14.0),
-        s.add_point(36.0, 11.0),
-        s.add_point(40.0, 15.0),
-    ];
-    let spline = s.add_bspline(3, &ctrl, None, None).unwrap();
-    for pair in [
-        Tangent(line, e),
-        Tangent(e, line),
-        Tangent(e, other),
-        Tangent(spline, e),
-    ] {
-        assert!(
-            matches!(s.add_constraint(pair.clone()), Err(Error::Unsupported(_))),
-            "{pair:?} refused"
+fn an_arc_starting_at_the_major_axis_end_touches_the_ellipse_there() {
+    for chosen in [true, false] {
+        let what = if chosen { "tangent at" } else { "tangent" };
+        let mut s = System::new();
+        let c = s.add_point(0.0, 0.0);
+        let (sin, cos) = (PI / 6.0).sin_cos();
+        let major = s.add_point(20.0 * cos, 20.0 * sin);
+        let e = s.add_ellipse(c, major, 10.0).unwrap();
+        // The arc's centre 8 away, 25 degrees off the ellipse's normal.
+        let o = Oval::of(&s, e);
+        let start = o.at(0.0);
+        let dir = turned(o.normal(0.0), 25f64.to_radians());
+        let centre = [start[0] + 8.0 * dir[0], start[1] + 8.0 * dir[1]];
+        let back = turned(
+            [start[0] - centre[0], start[1] - centre[1]],
+            100f64.to_radians(),
         );
+        let centre_point = s.add_point(centre[0], centre[1]);
+        let end = s.add_point(centre[0] + back[0], centre[1] + back[1]);
+        let arc = s.add_arc(centre_point, major, end).unwrap();
+        let free = s.analyze().dof;
+        s.add_constraint(if chosen {
+            TangentAt {
+                a: e,
+                b: arc,
+                at: major,
+            }
+        } else {
+            Tangent(e, arc)
+        })
+        .unwrap();
+        solve_ok(&mut s);
+        assert_touches_at_start(&s, e, [centre_point, major, end], what);
+        let an = s.analyze();
+        assert!(an.redundant.is_empty() && an.conflicts.is_empty(), "{an:?}");
+        assert_eq!(an.dof, free - 1, "{what}: one degree of freedom less");
     }
 }

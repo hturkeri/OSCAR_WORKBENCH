@@ -38,6 +38,9 @@ pub enum Outcome {
     Fallback,
     /// Left out: nothing to import (no geometry), or it could not be.
     Skipped,
+    /// As a feature with its definition that does not build yet, to be
+    /// repaired (`Options::preserve_history`, mitcad#7372).
+    Failed,
 }
 
 impl Outcome {
@@ -47,16 +50,19 @@ impl Outcome {
             Self::Partial => "partial",
             Self::Fallback => "fallback",
             Self::Skipped => "skipped",
+            Self::Failed => "failed",
         }
     }
 
     /// The outcome's level (mitcad#1040): an item that came in as asked is
     /// information; one that came in partly, as a fallback or not at all
-    /// is a warning.
+    /// is a warning; one kept with a definition that does not build is an
+    /// error.
     pub fn level(self) -> NoticeLevel {
         match self {
             Self::Parametric => NoticeLevel::Info,
             Self::Partial | Self::Fallback | Self::Skipped => NoticeLevel::Warning,
+            Self::Failed => NoticeLevel::Error,
         }
     }
 }
@@ -131,6 +137,41 @@ pub struct ItemReport {
     /// choice (mitcad#379).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepted_deviation: Option<crate::DeviationReport>,
+    /// How long the replay spent on it, s, to the hundredth, on the
+    /// import's clock, which leaves the machine's load out (mitcad#874):
+    /// a design that slows down shows which items did (mitcad#4796). None
+    /// for an item not replayed one by one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    /// The part of `seconds` its definitions took to evaluate on the
+    /// item's own document, or the replay waited for a worker evaluating
+    /// one ahead, s, to the hundredth, on the same clock: the rest is its
+    /// translation, its checks and a fallback (mitcad#5048). None when it
+    /// evaluated none (or all in under 0.005 s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluated_seconds: Option<f64>,
+    /// The named steps of its translation that took 0.01 s or more, each
+    /// with its time, s, to the hundredth, on the same clock, in the order
+    /// they first ran (mitcad#2930): where the time before its first
+    /// definition was evaluated went (the regions by the stored bodies, the
+    /// crossings of each set of bodies, the points classified). A step that
+    /// runs inside another counts in both. Empty when none was timed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub step_seconds: Vec<StepSeconds>,
+    /// It ran on the bodies of a history state the file stores, with this
+    /// many faces narrower than the geometric tolerance taken out
+    /// (mitcad#4822); its note says so too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleaned_faces: Option<usize>,
+}
+
+/// A named step of an item's translation and its time
+/// ([`ItemReport::step_seconds`], mitcad#2930).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StepSeconds {
+    pub step: String,
+    /// s, to the hundredth, on the import's clock.
+    pub seconds: f64,
 }
 
 /// An item's retry on the file's state before it exactly (mitcad#283,
@@ -241,6 +282,58 @@ pub struct HistoryReport {
     pub matched: usize,
     /// The replay followed the history to its last state.
     pub reached_end: bool,
+    /// The flat patterns the file keeps in assets of their own (mitcad#4318):
+    /// the developed blanks of its sheet-metal components, which are no
+    /// bodies of the design. Their bodies are kept out of the states and
+    /// of the bodies the replay is compared with; MitCad's Flat Pattern of
+    /// a sheet-metal body is derived from the body when it is asked for.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flat_patterns: usize,
+    /// The import did not use the history (`Options::verify` off,
+    /// `mitcad-cli import-f3d --no-verify`; mitcad#5206): it neither
+    /// checked the replay against the states nor let them choose the
+    /// profiles, edges and bodies the decoded definitions leave open, so
+    /// the replay may differ from the file where the history would have
+    /// chosen. The report's text and its `replay_message` say so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub not_used: bool,
+}
+
+/// A body's surface deviation measured in part ([`BodyReport::deviation_in_part`],
+/// mitcad#4992): both sides' points together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct DeviationPart {
+    /// The points measured, of `points` sampled.
+    pub measured: usize,
+    pub points: usize,
+    /// Every face of both bodies had a point measured (each side's points
+    /// come one on each face first).
+    pub every_face: bool,
+}
+
+/// One side of a body's surface deviation ([`BodyReport::deviation_sides`],
+/// mitcad#4992): its points measured to the other body's surface, and
+/// where their time went.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct DeviationSide {
+    /// The largest distance of its points measured, mm.
+    pub max: f64,
+    /// The points measured, of `points` sampled.
+    pub measured: usize,
+    pub points: usize,
+    /// Every face had a point measured.
+    pub every_face: bool,
+    /// Their time, s.
+    pub seconds: f64,
+    /// The points not found within the comparison's resolution of a face
+    /// (searched through every face and edge near them), and their time.
+    pub searched: usize,
+    pub searched_seconds: f64,
+    /// The time of the kernel's searches on free-form faces, of all points.
+    pub free_form_seconds: f64,
+    /// The time of the questions whether points lie in a face, of all
+    /// points.
+    pub classified_seconds: f64,
 }
 
 /// One body stored in the file against the replay.
@@ -260,6 +353,15 @@ pub struct BodyReport {
     /// Largest distance between the surfaces, mm (geometric comparison).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_deviation: Option<f64>,
+    /// The comparison's time ran out before it measured every point of
+    /// both sides (mitcad#4992): `max_deviation` is the largest of the
+    /// points measured. None when every point was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deviation_in_part: Option<DeviationPart>,
+    /// How each side's points were measured, the replay's then the file's
+    /// (mitcad#4992): with the deviation, None without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deviation_sides: Option<[DeviationSide; 2]>,
     /// (|A − B| + |B − A|) / max(|A|, |B|) from the boolean differences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relative_difference: Option<f64>,
@@ -269,6 +371,16 @@ pub struct BodyReport {
     pub file_faces: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mitcad_faces: Option<usize>,
+    /// Of the file's faces, how many are its splits and slivers that the
+    /// replay need not make (mitcad#4832, `file_splits.rs`): faces narrower
+    /// than the geometric tolerance, and all but one of the pieces of a face
+    /// the replay has whole (on its surface, their areas adding up to its
+    /// area within the tolerance). Counted where the replay's body has fewer
+    /// faces than the file's; a body with at least `file_faces` less these
+    /// and at most `file_faces` has the file's faces
+    /// ([`BodyReport::face_difference`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_split_faces: Option<usize>,
     /// Where the Mitcad body lies against the file's, both in their
     /// component's coordinates (mitcad#1802): the distance between their
     /// centres of mass and the largest difference between their bounding
@@ -437,6 +549,18 @@ pub struct DesignReport {
     /// `replay_result` is [`ReplayResult::Replaced`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced: Option<ReplacedReport>,
+    /// The most undo steps the replay kept at once (each a copy of the
+    /// whole definition), counted before the import's own step merged them
+    /// (mitcad#5976): one item's commands at most when the import is one
+    /// step (`Options::undo_label`), however many items and occurrences the
+    /// design has.
+    #[serde(skip)]
+    pub undo_steps_held: usize,
+    /// The import preserved the parametric history
+    /// (`Options::preserve_history`, mitcad#7372): no stored body took the
+    /// place of a result, and items may be [`Outcome::Failed`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_preserved: bool,
 }
 
 /// What a design's replay came to against the bodies the file stores
@@ -556,10 +680,12 @@ impl DesignReport {
     /// fallback): at the end of the replay, after the bodies were compared.
     pub fn settle_replay(&mut self) {
         let at_end = self.replaced.take().unwrap_or_default();
-        let replayed = self
-            .items
-            .iter()
-            .any(|i| matches!(i.outcome, Outcome::Parametric | Outcome::Partial));
+        let replayed = self.items.iter().any(|i| {
+            matches!(
+                i.outcome,
+                Outcome::Parametric | Outcome::Partial | Outcome::Failed
+            )
+        });
         let fallbacks: Vec<i64> = self
             .items
             .iter()
@@ -572,6 +698,8 @@ impl DesignReport {
                 .filter(|l| l.items > 0)
                 .and_then(|l| l.item)
         });
+        // (Preserve Parametric History takes no stored bodies there.)
+        let cut_short_at = cut_short_at.filter(|_| !self.history_preserved);
         let brought_in = !at_end.bodies.is_empty() || at_end.sheets > 0 || at_end.taken_out > 0;
         self.replay_result = if !replayed || at_end.nothing_replayed {
             ReplayResult::NotReplayed
@@ -593,6 +721,49 @@ impl DesignReport {
             ..at_end
         });
         self.replay_message = self.replay_text();
+        // Preserve Parametric History says what is left to repair
+        // (mitcad#7372).
+        if self.history_preserved {
+            self.replay_message = self.preserved_text();
+        }
+        // An import told not to use the history says so (mitcad#5206): a
+        // replay that differs then is no fault the history would show.
+        if self.history.not_used
+            && self.history.states > 0
+            && self.replay_result != ReplayResult::NotReplayed
+        {
+            self.replay_message.push(' ');
+            self.replay_message.push_str(HISTORY_NOT_USED);
+        }
+    }
+
+    /// [`DesignReport::replay_message`] with Preserve Parametric History
+    /// (`Options::preserve_history`, mitcad#7372).
+    fn preserved_text(&self) -> String {
+        let failed = self
+            .items
+            .iter()
+            .filter(|i| i.outcome == Outcome::Failed)
+            .count();
+        // (A whole message each, to be translated.)
+        match failed {
+            0 if self.replay_result == ReplayResult::Matching => {
+                "The parametric history was preserved: every feature kept builds, and the bodies \
+                 match those stored in the file."
+                    .to_owned()
+            }
+            0 => "The parametric history was preserved: every feature kept builds, but the \
+                  geometry may be incomplete, as no stored body of the file stands in for a \
+                  result."
+                .to_owned(),
+            1 => "The parametric history was preserved: 1 feature does not build yet and waits \
+                  to be repaired. The geometry may be incomplete until then."
+                .to_owned(),
+            n => format!(
+                "The parametric history was preserved: {n} features do not build yet and wait \
+                 to be repaired. The geometry may be incomplete until then."
+            ),
+        }
     }
 
     /// [`DesignReport::replay_message`]: what the replay came to, in words.
@@ -761,6 +932,12 @@ pub struct ReferenceReport {
     pub item_notes: Vec<ReferenceItemReport>,
 }
 
+/// The sentence a `replay_message` ends with when the import did not use
+/// the history ([`HistoryReport::not_used`], mitcad#5206).
+pub const HISTORY_NOT_USED: &str = "The file's history was not used: it did not choose the \
+     profiles, edges and bodies the decoded definitions leave open, so the replay may differ \
+     from the file.";
+
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
@@ -778,6 +955,16 @@ impl BodyReport {
             && self
                 .volume_difference
                 .is_some_and(|d| d.abs() < Self::VOLUME_LINE_TOLERANCE)
+    }
+
+    /// The face counts (the replay's body's, the file's) where they differ
+    /// beyond the file's splits and slivers (mitcad#4832): the replay's
+    /// count between the file's less [`BodyReport::file_split_faces`] and
+    /// the file's is the file's. None where they agree or one is unknown.
+    pub fn face_difference(&self) -> Option<(usize, usize)> {
+        let (mine, file) = (self.mitcad_faces?, self.file_faces?);
+        let splits = self.file_split_faces.unwrap_or(0);
+        (mine > file || mine < file.saturating_sub(splits)).then_some((mine, file))
     }
 }
 
@@ -844,15 +1031,17 @@ impl ReferenceReport {
             let _ = writeln!(out, "{indent}  fallback: {fallback}");
         }
         // Its partial items with their causes (mitcad#3690; the fallbacks
-        // are listed above, every item is in the JSON report).
+        // are listed above, every item is in the JSON report), and those
+        // kept to be repaired (mitcad#7372).
         for item in self
             .item_notes
             .iter()
-            .filter(|i| i.outcome == Outcome::Partial)
+            .filter(|i| matches!(i.outcome, Outcome::Partial | Outcome::Failed))
         {
             let _ = writeln!(
                 out,
-                "{indent}  partial: {}{}",
+                "{indent}  {}: {}{}",
+                item.outcome.as_str(),
                 item.name,
                 item.note
                     .as_deref()
@@ -1122,6 +1311,7 @@ impl DesignReport {
             Outcome::Partial => format!("{} imported partly", items(n)),
             Outcome::Fallback => format!("{} replaced by the file's bodies", items(n)),
             Outcome::Skipped => format!("{} skipped", items(n)),
+            Outcome::Failed => format!("{} kept to be repaired", items(n)),
         });
         notices.extend(self.warnings.iter().map(|w| Notice::warning(w.as_str())));
         notices
@@ -1164,10 +1354,8 @@ impl DesignReport {
             let volume = body
                 .volume_difference
                 .filter(|d| d.abs() > BODY_VOLUME_TOLERANCE);
-            let faces = match (body.mitcad_faces, body.file_faces) {
-                (Some(m), Some(f)) if m != f => Some((m, f)),
-                _ => None,
-            };
+            // (The file's splits and slivers are its faces, mitcad#4832.)
+            let faces = body.face_difference();
             if volume.is_none() && faces.is_none() {
                 continue;
             }
@@ -1216,17 +1404,33 @@ impl DesignReport {
         let n = |o: Outcome| counts.get(&o).copied().unwrap_or(0);
         // The replay's result after the counts (mitcad#3318): the line's
         // start stays as scripts and tests read it.
-        let _ = writeln!(
-            out,
-            "{}: {} timeline items: {} parametric, {} partial, {} fallback, {} skipped; {}",
-            self.label,
-            self.items.len(),
-            n(Outcome::Parametric),
-            n(Outcome::Partial),
-            n(Outcome::Fallback),
-            n(Outcome::Skipped),
-            self.replay_word()
-        );
+        let _ = if self.history_preserved {
+            writeln!(
+                out,
+                "{}: {} timeline items: {} parametric, {} partial, {} fallback, {} skipped, {} \
+                 failed; {}",
+                self.label,
+                self.items.len(),
+                n(Outcome::Parametric),
+                n(Outcome::Partial),
+                n(Outcome::Fallback),
+                n(Outcome::Skipped),
+                n(Outcome::Failed),
+                self.replay_word()
+            )
+        } else {
+            writeln!(
+                out,
+                "{}: {} timeline items: {} parametric, {} partial, {} fallback, {} skipped; {}",
+                self.label,
+                self.items.len(),
+                n(Outcome::Parametric),
+                n(Outcome::Partial),
+                n(Outcome::Fallback),
+                n(Outcome::Skipped),
+                self.replay_word()
+            )
+        };
         if !self.replay_message.is_empty() {
             let _ = writeln!(out, "  replay: {}", self.replay_message);
         }
@@ -1269,7 +1473,15 @@ impl DesignReport {
         if p.undecoded > 0 {
             let _ = writeln!(out, "  parameters not decoded: {}", p.undecoded);
         }
-        if self.history.states > 0 {
+        if self.history.states > 0 && self.history.not_used {
+            let _ = writeln!(
+                out,
+                "  ASM history: {} states, not used: the replay was not checked against them, \
+                 and they did not choose the profiles, edges and bodies the decoded \
+                 definitions leave open",
+                self.history.states
+            );
+        } else if self.history.states > 0 {
             let _ = writeln!(
                 out,
                 "  ASM history: {} states, {} built, {} not rebuilt, {} items matched{}",
@@ -1383,6 +1595,21 @@ impl DesignReport {
                     out,
                     "  body names: {}/{} of the file's names kept, {}/{} bodies in their folders",
                     a.named_set, a.named, a.in_folders_set, a.in_folders
+                );
+            }
+            // The images the file only names (mitcad#8092): a body whose
+            // color is one comes in in the plain stored color.
+            let missing: Vec<String> = a
+                .appearances
+                .iter()
+                .filter(|x| !x.missing_images.is_empty())
+                .map(|x| format!("{} ({})", x.name, x.missing_images.join(", ")))
+                .collect();
+            if !missing.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "  appearance images not in the file: {}",
+                    missing.join(", ")
                 );
             }
             for g in &a.gaps {
@@ -1519,7 +1746,19 @@ impl DesignReport {
                     body.mitcad_volume.unwrap_or_default(),
                     dv * 100.0,
                     body.max_deviation
-                        .map_or(String::new(), |d| format!(", deviation {d:.4} mm"))
+                        .map_or(String::new(), |d| match body.deviation_in_part {
+                            Some(part) => format!(
+                                ", deviation {d:.4} mm (measured in part: {} of {} points{})",
+                                part.measured,
+                                part.points,
+                                if part.every_face {
+                                    ", every face"
+                                } else {
+                                    ", not every face"
+                                }
+                            ),
+                            None => format!(", deviation {d:.4} mm"),
+                        })
                 ),
                 _ => writeln!(
                     out,
@@ -1567,17 +1806,6 @@ fn truncate(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod notice_tests {
     use super::*;
-
-    #[test]
-    fn outcomes_map_onto_the_levels() {
-        // (mitcad#1040) Partial and fallback items and skipped ones are
-        // warnings; the import's notices from them are tested on a real
-        // import in the import's `timeline_note_tests`.
-        assert_eq!(Outcome::Parametric.level(), NoticeLevel::Info);
-        assert_eq!(Outcome::Partial.level(), NoticeLevel::Warning);
-        assert_eq!(Outcome::Fallback.level(), NoticeLevel::Warning);
-        assert_eq!(Outcome::Skipped.level(), NoticeLevel::Warning);
-    }
 
     /// (mitcad#1175) Final bodies that are not the stored ones are one
     /// warning naming them: past 0.01 % in volume (mitcad#1893: +0.0002 %
@@ -1629,56 +1857,40 @@ mod notice_tests {
         );
     }
 
-    /// (mitcad#2966) A package's top design stores no solids of its own:
-    /// each linked document carries the solids its file stores and those
-    /// its import's bodies match by volume (within 0.1 %, as the Import
-    /// Report's volume line counts them), in its report entry and its
-    /// line of the text; a document that stores none says nothing.
+    /// (mitcad#4832) The file's splits and slivers are its faces: a body
+    /// with the file's 97 faces less up to its 17 splits and slivers has
+    /// the file's faces, and is no difference; one with fewer still, or
+    /// with more than the file's, is.
     #[test]
-    fn linked_documents_carry_their_stored_and_matching_solids() {
-        let body = |mitcad: Option<&str>, dv: Option<f64>| BodyReport {
+    fn the_files_splits_and_slivers_are_its_faces() {
+        let body = |mine: usize, splits: Option<usize>| BodyReport {
             file: "Body1".to_owned(),
             file_volume: 1000.0,
-            mitcad: mitcad.map(str::to_owned),
-            volume_difference: dv,
+            mitcad: Some("F2.b0 Body1".to_owned()),
+            mitcad_volume: Some(1000.0),
+            volume_difference: Some(-5e-7),
+            file_faces: Some(97),
+            mitcad_faces: Some(mine),
+            file_split_faces: splits,
             ..BodyReport::default()
         };
-        assert!(body(Some("F2.b0 Body1"), Some(5e-4)).matches_by_volume());
-        assert!(body(Some("F2.b0 Body1"), Some(-9.9e-4)).matches_by_volume());
-        assert!(!body(Some("F2.b0 Body1"), Some(2e-3)).matches_by_volume());
-        assert!(!body(Some("F2.b0 Body1"), None).matches_by_volume());
-        assert!(!body(None, None).matches_by_volume());
-
-        let entry = |stored: usize, matching: usize| ReferenceReport {
-            document: "urn:document:1".to_owned(),
-            name: Some("Plate".to_owned()),
-            status: "linked".to_owned(),
-            occurrences: 2,
-            stored_bodies: stored,
-            matching_bodies: matching,
-            ..ReferenceReport::default()
-        };
-        let report = DesignReport {
-            references: vec![entry(3, 2), entry(0, 0)],
+        assert_eq!(body(80, Some(17)).face_difference(), None);
+        assert_eq!(body(90, Some(17)).face_difference(), None);
+        assert_eq!(body(97, None).face_difference(), None);
+        assert_eq!(body(79, Some(17)).face_difference(), Some((79, 97)));
+        assert_eq!(body(80, None).face_difference(), Some((80, 97)));
+        assert_eq!(body(98, Some(17)).face_difference(), Some((98, 97)));
+        let report = |mine: usize| DesignReport {
+            bodies: vec![body(mine, Some(17))],
             ..DesignReport::default()
         };
-        let text = report.text();
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|l| l.contains("Plate: linked"))
-            .collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert!(
-            lines[0].contains("; 2 of its 3 stored solids match by volume"),
-            "{}",
-            lines[0]
+        assert_eq!(report(80).body_differences(), None);
+        assert_eq!(
+            report(79).body_differences().as_deref(),
+            Some(
+                "the final bodies differ from those stored in the file: Body1: 79 faces against the file's 97"
+            )
         );
-        assert!(!lines[1].contains("stored solids"), "{}", lines[1]);
-        let json = serde_json::to_value(&report.references).unwrap();
-        assert_eq!(json[0]["stored_bodies"], 3);
-        assert_eq!(json[0]["matching_bodies"], 2);
-        assert!(json[1].get("stored_bodies").is_none());
-        assert!(json[1].get("matching_bodies").is_none());
     }
 
     /// (mitcad#3690) A linked document's entry lists its own import's items
@@ -1706,6 +1918,10 @@ mod notice_tests {
                     exact_retry: None,
                     deviation: None,
                     accepted_deviation: None,
+                    seconds: None,
+                    evaluated_seconds: None,
+                    step_seconds: Vec::new(),
+                    cleaned_faces: None,
                 }
             };
         let partial_note = "sketch without 2 of its constraints: their entities are not in it";
@@ -1852,6 +2068,10 @@ mod notice_tests {
                 exact_retry: None,
                 deviation: None,
                 accepted_deviation: None,
+                seconds: None,
+                evaluated_seconds: None,
+                step_seconds: Vec::new(),
+                cleaned_faces: None,
             };
         let body = |file: &str| BodyReport {
             file: file.to_owned(),

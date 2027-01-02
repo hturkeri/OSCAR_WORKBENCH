@@ -1,0 +1,985 @@
+Mitcad's patch to OCCT 8.0.1, under OCCT's licence:
+SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0
+
+Fillets: a constant rounding vanishes along an edge where it would touch
+one of the edge's faces outside that face, the faces only joined there
+within the edge's tolerance; its contour leaves such edges out, and where
+it stops before one the rounding ends in a point at the vertex
+(mitcad#5696).
+
+The case: a reported body (a tube joined to an end tube of the same
+radius whose flat end it passes within micrometres, a sphere closing the
+tube), with the pieces of the end tube's flat end no wider than 0.01
+taken out and the faces round them sewn into edges (Mitcad's Fillet,
+mitcad#5695). The curve where the two tubes meet is rounded with 1 and 3,
+Tangent Chain on. Two of its edges, 1.35 and 1.39 long, are the end
+tube's rim, which the tube passes 0.0005 to 0.0065 outside: the faces
+meet there at 1 to 2.7 degrees, and the line where their surfaces meet
+lies 0.13 to 0.30 beyond the rim (at the edges' quarter points), off the
+end tube. A rounding's contact
+on the end tube, 0.009 to 0.024 from that line at 1, lies off the face
+all along those edges: the walk stopped there, and the contour, which
+Tangent Chain carried on along the edge where the sphere meets the end
+tube, failed (status 1 or 2, or the corner at the vertex where the
+contour closed 0.015 short of itself).
+
+- ChFi3d_RoundingOffFaceAlong: whether a rounding of radius R along an
+  edge would touch one of its faces outside it all along the edge: at
+  the edge's quarter points the faces' normals are more than the angular
+  tolerance and at most a tenth of a radian apart (at most that at its two
+  ends too), their surfaces lie apart by more than the confusion tolerance,
+  and the line where their tangent planes meet lies beyond the edge,
+  outside that face, farther than the ball's contact from it
+  (R tan(a / 2)).
+- PerformElement leaves such an edge out: an edge added that is one has
+  no contour (as an edge between faces tangent within the angular
+  tolerance), and a contour does not run on along one; the edges left
+  out are kept (myOffFaceEdges). It knows R from
+  BRepFilletAPI_MakeFillet::Add (and ChFi3d_FilBuilder::Add) with a
+  radius, through ChFi3d_Builder::SetJointRadius; without it (a chamfer,
+  a rounding of two radii or a law) nothing changes.
+- ChFi3d_ContactOnJointBeyondEnd: the end of a lone constant stripe at its
+  spine's end vertex, where none of the other vanishing ends applies
+  (patch 5595's vertex end among them) and a contact reached an edge
+  beyond (on it, at the vertex or at that edge's other vertex) that the
+  contour left out, or that lies between the stripe's own two faces and
+  the end's section spans whole (a contact at its other vertex: an edge
+  of 0.015 past a turn where the contour stopped); the edge between the
+  stripe's two faces or between one of them and a face that goes on from
+  the other tangentially there, the faces' normals at the vertex within a
+  tenth of a radian, the section no wider than the gap within the edge's
+  tolerance explains (sqrt(2 R tol), as for ChFi3d_ContactOnOwnEdgeAtEnd)
+  and both contacts within R of the vertex. Such an end is put at the
+  vertex with the blend's surface bent to it (ChFi3d_ShrinkVanishingEnd as
+  for an own-edge end, each contact ending at the vertex's end on its face
+  nearest its own, as for patch 5595's vertex end).
+- ChFi3d_ShrinkVanishingEnd: a piece of the blend shorter than twice the
+  end's distance from the vertex (a piece of 0.015 over an edge of
+  0.011), bent with its surface, is cut at its middle; it was refused.
+- ChFi3d_TailOfCylinder and ChFi3d_PutTail (W-282): a blend that is a
+  cylinder along its contacts, as between two planes or between a plane and a
+  cylinder along its axis, is no B-spline surface, so ChFi3d_ShrinkVanishingEnd
+  left its end to the corner, which made a small face where a contact had
+  reached the sewn edge: often no valid body. At a joint end the cylinder is
+  now cut at a section before the vertex and ends there. The last piece, from
+  that section to the blend's end, is a piece of the stripe of its own: the
+  same cylinder as a rational B-spline surface, exactly, with its contact
+  curves, bent as a whole to the vertex (theWholePiece). A section scaled
+  down to a point: each contact runs straight from the section to the vertex,
+  in its plane. Its face is a second face of the rounded edge; the cylinder
+  stays a cylinder, with its other end.
+- ChFi3d_Builder::EndsBesideOffFaceEdge: a contour's end at a vertex of
+  an edge left out so is a joint end, not one where the contour's faces
+  run on past the vertex (patches 6382 and 7049: PerformExtremity's
+  tangency extremity and ComputeData's walk to the guide's end). The
+  faces do run on there, along the edge left out, but the rounding falls
+  off one of them. Taken for a run-on end, the start of the sphere's
+  contour had no section at its vertex, and the corner at its other end
+  took its points from that start: a vertex 88.6 wide, no valid solid.
+
+The rounding of the two tubes' curve is built and valid on the sewn body
+at 1 and 3 (the selected edges, and the closed chain with the edge of
+0.015), as two contours, the tubes' real curve and the sphere's edge,
+each ending in points at the ends of the rim's edges (the volume from
+74175.952 to 74176.500 at 1, 74180.873 at 3; 19 faces). Every other
+rounding keeps its path: an edge is left out only where the rounding's
+contact falls off its face all along it, and the new end is taken only
+before such an edge or a short edge of the stripe's own faces that its
+section spans, where no other end applies.
+
+The limits (mitcad#8075). a is the angle between the faces' normals, g the
+gap between the faces at the edge, within its tolerance, and d = g / a the
+distance of the line where they meet from the edge:
+
+- The contact, R tan(a / 2) against d, is no tolerance: it is where the
+  ball's contact comes onto the face, and it has no margin. On two bodies the
+  edge is left out at 0.97 of the radius worked out so and kept at 1.03. It
+  bounds what leaving the edge out costs: from R a / 2 < d follows
+  R a^2 < 2 g, so the rounding left out would be R a^2 / 8 < g / 4 deep, less
+  than the gap the edge holds already. And a section at its end is about R a
+  wide, R a < sqrt(2 R g): the width ChFi3d_ContactOnJointBeyondEnd allows
+  is no closer limit.
+- A tenth of a radian is ChFi3d::IsTangentFaces's: up to it the contour's
+  rules take two faces for one that goes on smoothly, and it comes to such an
+  edge only where that edge is asked for. That is the edge meant here, two
+  faces only joined. Farther apart they meet in a crease, along which a
+  contour runs on by itself (FaceTangency) and whose rounding is not to be
+  left out unsaid. The reported edges are at 0.017 to 0.047, so the margin is
+  2.1. The contact's limit alone gives a < sqrt(2 g / R): with the reported
+  gap of 0.0065, 0.114 at R = 1 and 0.066 at 3, so the tenth decides only for
+  radii below 1.3.
+- That limit is asked in two places, along the edge left out and at the
+  vertex where the contour then ends (ChFi3d_ContactOnJointBeyondEnd). It was
+  measured at the quarter points only in the first: an edge at 0.102 at the
+  vertex and 0.0989 at its first quarter point was left out, its end refused,
+  and the corner made in its place crashed. It is measured at the edge's ends
+  too now, so that no edge is left out whose end is then refused for it; such
+  an edge is rounded as without the patch.
+
+The last piece of a cylinder is as long as the one bent of a walked blend: its
+section lies twice as far from the blend's end as that end's points lie from
+the vertex, so always before the vertex, or in the middle of a shorter blend.
+It is a construction's length and no tolerance: the piece is exact before it is
+bent, and the contacts' distance from their faces after it goes into the
+curves' tolerances, 0 on a plane, and on a cylinder of radius C the bulge
+w^2 / (8 C) over the width w that the contact moves across it (1e-6 at R = 1,
+0.04 rad, C = 60). Only an arc below a quarter turn is taken, one rational
+piece; the faces within a tenth of a radian give no wider one.
+
+The patch's test: third_party/vcpkg-ports/docs/opencascade-patch-tests.md,
+section 5696.
+
+diff --git a/src/ModelingAlgorithms/TKFillet/BRepFilletAPI/BRepFilletAPI_MakeFillet.cxx b/src/ModelingAlgorithms/TKFillet/BRepFilletAPI/BRepFilletAPI_MakeFillet.cxx
+index 41804ff8..3ac22c70 100644
+--- a/src/ModelingAlgorithms/TKFillet/BRepFilletAPI/BRepFilletAPI_MakeFillet.cxx
++++ b/src/ModelingAlgorithms/TKFillet/BRepFilletAPI/BRepFilletAPI_MakeFillet.cxx
+@@ -92,7 +92,19 @@ void BRepFilletAPI_MakeFillet::Add(const TopoDS_Edge& E)
+ void BRepFilletAPI_MakeFillet::Add(const double Radius, const TopoDS_Edge& E)
+ {
+   // myBuilder.Add(Radius,E);
+-  myBuilder.Add(E);
++  // (The contour leaves out the edges along which a rounding of Radius
++  // touches a face outside it, mitcad#5696.)
++  myBuilder.SetJointRadius(Radius);
++  try
++  {
++    myBuilder.Add(E);
++  }
++  catch (...)
++  {
++    myBuilder.SetJointRadius(-1.);
++    throw;
++  }
++  myBuilder.SetJointRadius(-1.);
+   int IinC;
+   int IC = myBuilder.Contains(E, IinC);
+   if (IC)
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.cxx
+index f3ea63fa..92beb481 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.cxx
+@@ -46,6 +46,7 @@
+ #include <BRepTools.hxx>
+ #include <TopLoc_Location.hxx>
+ #include <TopTools_ShapeMapHasher.hxx>
++#include <Geom_CylindricalSurface.hxx>
+ #include <Geom_Surface.hxx>
+ #include <Geom_TrimmedCurve.hxx>
+ #include <Geom_Line.hxx>
+@@ -17064,6 +17065,338 @@
+ }
+ 
+ //=======================================================================
++// function : ChFi3d_ContactOnJointBeyondEnd
++// purpose  : Whether the walk of Fd stopped, at its end (its start with
++//           isfirst) at or past the spine's end vertex Vtx, where a contact
++//           reached an edge E at Vtx that the contour left out (not of the
++//           spine) because the rounding falls off a face along it
++//           (ChFi3d_RoundingOffFaceAlong; theLeftOut, PerformElement's
++//           myOffFaceEdges): E between Fd's two faces, or
++//           between one of them and a face that goes on from the other
++//           tangentially at Vtx, the faces' normals at Vtx within a tenth of
++//           a radian; the contact on E, at Vtx or at E's other vertex; its
++//           section no wider than the gap within E's tolerance explains
++//           (as ChFi3d_ContactOnOwnEdgeAtEnd's) and both contacts within
++//           theRadius of Vtx. The rounding vanishes at Vtx (mitcad#5696:
++//           a cylinder's rim at a few degrees to a tube that passes it
++//           within its tolerance, the faces sewn there).
++//=======================================================================
++
++static bool ChFi3d_ContactOnJointBeyondEnd(const TopOpeBRepDS_DataStructure&   DStr,
++                                           const occ::handle<ChFiDS_SurfData>& Fd,
++                                           const bool                          isfirst,
++                                           const TopoDS_Vertex&                Vtx,
++                                           const occ::handle<ChFiDS_Spine>&    Spine,
++                                           const ChFiDS_Map&                   EFMap,
++                                           const ChFiDS_Map&                   VEMap,
++                                           const double                        theRadius,
++                                           const NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theLeftOut)
++{
++  if (Spine.IsNull() || Fd->Index(1) <= 0 || Fd->Index(2) <= 0 || !VEMap.Contains(Vtx))
++  {
++    return false;
++  }
++  const TopoDS_Shape& aS1 = DStr.Shape(Fd->Index(1));
++  const TopoDS_Shape& aS2 = DStr.Shape(Fd->Index(2));
++  if (aS1.IsNull() || aS2.IsNull() || aS1.ShapeType() != TopAbs_FACE || aS2.ShapeType() != TopAbs_FACE
++      || aS1.IsSame(aS2))
++  {
++    return false;
++  }
++  const gp_Pnt PV = BRep_Tool::Pnt(Vtx);
++  const gp_Pnt P1 = Fd->Vertex(isfirst, 1).Point();
++  const gp_Pnt P2 = Fd->Vertex(isfirst, 2).Point();
++  if (P1.Distance(PV) > theRadius || P2.Distance(PV) > theRadius)
++  {
++    return false;
++  }
++  // (A face's normal at Vtx, whatever its side.)
++  const auto aNormal = [&Vtx](const TopoDS_Face& F, gp_Vec& N) {
++    bool aHolds = false;
++    for (TopExp_Explorer ex(F, TopAbs_VERTEX); ex.More() && !aHolds; ex.Next())
++    {
++      aHolds = ex.Current().IsSame(Vtx);
++    }
++    if (!aHolds)
++    {
++      return false;
++    }
++    const gp_Pnt2d      uv = BRep_Tool::Parameters(Vtx, F);
++    BRepAdaptor_Surface aS(F, false);
++    gp_Pnt              P;
++    gp_Vec              du, dv;
++    aS.D1(uv.X(), uv.Y(), P, du, dv);
++    N = du.Crossed(dv);
++    return N.Magnitude() > gp::Resolution();
++  };
++  const auto aNearlyTangent = [&aNormal](const TopoDS_Face& Fa, const TopoDS_Face& Fb) {
++    gp_Vec Na, Nb;
++    if (!aNormal(Fa, Na) || !aNormal(Fb, Nb))
++    {
++      return false;
++    }
++    const double a = Na.Angle(Nb);
++    return std::min(a, M_PI - a) <= 0.1;
++  };
++  const TopoDS_Face& F1 = TopoDS::Face(aS1);
++  const TopoDS_Face& F2 = TopoDS::Face(aS2);
++  if (!aNearlyTangent(F1, F2))
++  {
++    return false;
++  }
++  for (const TopoDS_Shape& anEdge : VEMap.FindFromKey(Vtx))
++  {
++    const TopoDS_Edge& E = TopoDS::Edge(anEdge);
++    bool               isSpine = false;
++    for (int i = 1; i <= Spine->NbEdges() && !isSpine; i++)
++    {
++      isSpine = Spine->Edges(i).IsSame(E);
++    }
++    if (isSpine || BRep_Tool::Degenerated(E) || !EFMap.Contains(E))
++    {
++      continue;
++    }
++    TopoDS_Face aF[2];
++    int         aNb = 0;
++    for (const TopoDS_Shape& aFace : EFMap.FindFromKey(E))
++    {
++      if (aNb < 2 && (aNb == 0 || !aFace.IsSame(aF[0])))
++      {
++        aF[aNb++] = TopoDS::Face(aFace);
++      }
++    }
++    if (aNb != 2)
++    {
++      continue;
++    }
++    // (E between F1 and F2, or between one of them and a face that goes on
++    // from the other tangentially at Vtx.)
++    bool aBetween = false;
++    for (int a = 0; a < 2 && !aBetween; a++)
++    {
++      const TopoDS_Face& Fa = aF[a];
++      const TopoDS_Face& Fb = aF[1 - a];
++      aBetween = (Fa.IsSame(F1) && (Fb.IsSame(F2) || aNearlyTangent(Fb, F2)))
++                 || (Fa.IsSame(F2) && (Fb.IsSame(F1) || aNearlyTangent(Fb, F1)));
++    }
++    if (!aBetween || !aNearlyTangent(aF[0], aF[1]))
++    {
++      continue;
++    }
++    TopoDS_Vertex aV1, aV2;
++    TopExp::Vertices(E, aV1, aV2);
++    const TopoDS_Vertex aFar = aV1.IsSame(Vtx) ? aV2 : aV1;
++    bool                anOnE = false, anAtFar = false;
++    for (int k = 1; k <= 2; k++)
++    {
++      const ChFiDS_CommonPoint& CP = Fd->Vertex(isfirst, k);
++      if (!CP.IsOnArc())
++      {
++        continue;
++      }
++      anAtFar = anAtFar || (CP.IsVertex() && CP.Vertex().IsSame(aFar));
++      anOnE   = anOnE
++              || (CP.IsVertex() ? (CP.Vertex().IsSame(Vtx) || CP.Vertex().IsSame(aFar)) : CP.Arc().IsSame(E));
++    }
++    // (E left out by the contour, or E between the stripe's own two faces
++    // that the end's section spans whole, a contact at its far vertex: an
++    // edge of 0.015 past a turn where the contour stopped.)
++    const bool anOwnFaces = (aF[0].IsSame(F1) && aF[1].IsSame(F2)) || (aF[0].IsSame(F2) && aF[1].IsSame(F1));
++    if (!theLeftOut.Contains(E) && !(anAtFar && anOwnFaces))
++    {
++      continue;
++    }
++    const double aWidth = std::sqrt(2. * theRadius * BRep_Tool::Tolerance(E));
++    if (anOnE && P1.Distance(P2) <= aWidth)
++    {
++      return true;
++    }
++  }
++  return false;
++}
++
++//=======================================================================
++// function : ChFi3d_TailOfCylinder
++// purpose  : The last piece of the blend Fd at its end (its start with
++//           isfirst), as a SurfData of its own, where the blend is a
++//           cylinder along its contacts (between two planes, or a plane and
++//           a cylinder along its axis): ChFi3d_ShrinkVanishingEnd can bend
++//           it to the vertex Vtx, and the cylinder stays one up to it, with
++//           its other end. The piece is the same cylinder as a rational
++//           B-spline surface, exactly, linear along the axis and with the
++//           cylinder's parameters at its contacts and along it; its contact
++//           curves are B-splines too. It starts at the section theCut, twice
++//           as far from the blend's end as that end's points lie from Vtx (as
++//           the pieces ChFi3d_ShrinkVanishingEnd bends), which lies before
++//           Vtx, or in the middle of a blend shorter than that. Neither Fd
++//           nor its stripe is changed (ChFi3d_PutTail). Null where the blend
++//           is no such cylinder (W-282).
++//=======================================================================
++
++static occ::handle<ChFiDS_SurfData> ChFi3d_TailOfCylinder(TopOpeBRepDS_DataStructure&         DStr,
++                                                          const occ::handle<ChFiDS_SurfData>& Fd,
++                                                          const bool                          isfirst,
++                                                          const TopoDS_Vertex&                Vtx,
++                                                          double&                             theCut)
++{
++  const occ::handle<ChFiDS_SurfData> aNone;
++  if (Fd->Surf() <= 0 || Fd->IsOnCurve1() || Fd->IsOnCurve2() || Fd->SeamCrossingSide() != 0
++      || !Fd->LastSection().IsNull())
++  {
++    return aNone;
++  }
++  const occ::handle<Geom_CylindricalSurface> aCyl =
++    occ::down_cast<Geom_CylindricalSurface>(DStr.Surface(Fd->Surf()).Surface());
++  if (aCyl.IsNull())
++  {
++    return aNone;
++  }
++  // The contacts: lines along the axis, their parameter the cylinder's
++  // along it, and lines on the faces.
++  occ::handle<Geom_Line>   aLine[2];
++  occ::handle<Geom2d_Line> aOnFace[2];
++  double                   aU[2] = {0., 0.};
++  for (int k = 0; k < 2; k++)
++  {
++    const ChFiDS_FaceInterference& aFi = Fd->Interference(k + 1);
++    if (aFi.LineIndex() <= 0)
++    {
++      return aNone;
++    }
++    aLine[k]   = occ::down_cast<Geom_Line>(DStr.Curve(aFi.LineIndex()).Curve());
++    aOnFace[k] = occ::down_cast<Geom2d_Line>(aFi.PCurveOnFace());
++    const occ::handle<Geom2d_Line> aOnSurf = occ::down_cast<Geom2d_Line>(aFi.PCurveOnSurf());
++    if (aLine[k].IsNull() || aOnFace[k].IsNull() || aOnSurf.IsNull() || aOnSurf->Direction().Y() < 0.
++        || std::abs(aOnSurf->Direction().X()) > Precision::Angular()
++        || std::abs(aOnSurf->Location().Y()) > Precision::PConfusion())
++    {
++      return aNone;
++    }
++    aU[k] = aOnSurf->Location().X();
++  }
++  // (One rational piece holds the arc: the faces are within a tenth of a
++  // radian at Vtx, ChFi3d_ContactOnJointBeyondEnd, and so is the arc. A
++  // quarter of a turn or more is no such blend.)
++  const double aHalf = 0.5 * std::abs(aU[1] - aU[0]);
++  if (aHalf <= Precision::Angular() || aHalf >= 0.25 * M_PI)
++  {
++    return aNone;
++  }
++  // The blend's end (the nearer of its contacts' ends), its other end and
++  // the vertex, along the axis: aSens times them rises towards the end.
++  const gp_Pnt PV    = BRep_Tool::Pnt(Vtx);
++  const gp_Pnt anO   = aCyl->Cylinder().Location();
++  const gp_Vec aZ(aCyl->Cylinder().Axis().Direction());
++  const double aSens = isfirst ? -1. : 1.;
++  const double anEnd = aSens
++                       * std::min(aSens * Fd->Interference(1).Parameter(isfirst),
++                                  aSens * Fd->Interference(2).Parameter(isfirst));
++  const double aFrom = std::max(aSens * Fd->Interference(1).Parameter(!isfirst),
++                                aSens * Fd->Interference(2).Parameter(!isfirst));
++  const double aTo   = std::min(aSens * anEnd, aSens * gp_Vec(anO, PV).Dot(aZ));
++  if (aTo - aFrom <= 2. * Precision::Confusion())
++  {
++    return aNone;
++  }
++  const double aFar = std::max(aLine[0]->Value(anEnd).Distance(PV), aLine[1]->Value(anEnd).Distance(PV));
++  theCut            = aSens * std::max(aSens * anEnd - 2. * aFar, 0.5 * (aFrom + aTo));
++
++  const double                   u0 = std::min(aU[0], aU[1]), u1 = std::max(aU[0], aU[1]);
++  NCollection_Array1<double>     aVKnots(1, 2), aUKnots(1, 2);
++  NCollection_Array1<int>        aVMults(1, 2), aUMults(1, 2);
++  NCollection_Array2<gp_Pnt>     aPoles(1, 3, 1, 2);
++  NCollection_Array2<double>     aWeights(1, 3, 1, 2);
++  aUKnots(1) = u0;
++  aUKnots(2) = u1;
++  aVKnots(1) = std::min(theCut, anEnd);
++  aVKnots(2) = std::max(theCut, anEnd);
++  aUMults.Init(3);
++  aVMults.Init(2);
++  aWeights.Init(1.);
++  for (int j = 1; j <= 2; j++)
++  {
++    const gp_Pnt aC = anO.Translated(aVKnots(j) * aZ);
++    aPoles(1, j)    = aCyl->Value(u0, aVKnots(j));
++    aPoles(2, j)    = aC.Translated(gp_Vec(aC, aCyl->Value(0.5 * (u0 + u1), aVKnots(j))) / std::cos(aHalf));
++    aPoles(3, j)    = aCyl->Value(u1, aVKnots(j));
++    aWeights(2, j)  = std::cos(aHalf);
++  }
++  const occ::handle<Geom_Surface> aPatch =
++    new Geom_BSplineSurface(aPoles, aWeights, aUKnots, aVKnots, aUMults, aVMults, 2, 1);
++
++  occ::handle<ChFiDS_SurfData> aTail = new ChFiDS_SurfData();
++  const double                 aTolS = DStr.Surface(Fd->Surf()).Tolerance();
++  aTail->ChangeSurf(DStr.AddSurface(TopOpeBRepDS_Surface(aPatch, aTolS)));
++  aTail->ChangeOrientation() = Fd->Orientation();
++  aTail->ChangeIndexOfS1(Fd->IndexOfS1());
++  aTail->ChangeIndexOfS2(Fd->IndexOfS2());
++  for (int k = 0; k < 2; k++)
++  {
++    const ChFiDS_FaceInterference& aFi = Fd->Interference(k + 1);
++    NCollection_Array1<gp_Pnt>     aP(1, 2);
++    NCollection_Array1<gp_Pnt2d>   aP2d(1, 2);
++    for (int j = 1; j <= 2; j++)
++    {
++      aP(j)   = aLine[k]->Value(aVKnots(j));
++      aP2d(j) = aOnFace[k]->Value(aVKnots(j));
++    }
++    const occ::handle<Geom_Curve>   aC3d   = new Geom_BSplineCurve(aP, aVKnots, aVMults, 1);
++    const occ::handle<Geom2d_Curve> aC2d   = new Geom2d_BSplineCurve(aP2d, aVKnots, aVMults, 1);
++    const occ::handle<Geom2d_Curve> aOnS   = new Geom2d_Line(gp_Pnt2d(aU[k], 0.), gp::DY2d());
++    const double                    aTolC  = DStr.Curve(aFi.LineIndex()).Tolerance();
++    const int                       aIndex = DStr.AddCurve(TopOpeBRepDS_Curve(aC3d, aTolC));
++    ChFiDS_FaceInterference&        aFiT   = aTail->ChangeInterference(k + 1);
++    aFiT.SetInterference(aIndex, aFi.Transition(), aC2d, aOnS);
++    aFiT.SetFirstParameter(aVKnots(1));
++    aFiT.SetLastParameter(aVKnots(2));
++    ChFiDS_CommonPoint& aCPe = aTail->ChangeVertex(isfirst, k + 1);
++    aCPe                     = Fd->Vertex(isfirst, k + 1);
++    aCPe.SetPoint(aLine[k]->Value(anEnd));
++    aCPe.SetParameter(anEnd);
++    ChFiDS_CommonPoint& aCPc = aTail->ChangeVertex(!isfirst, k + 1);
++    aCPc.SetPoint(aLine[k]->Value(theCut));
++    aCPc.SetParameter(theCut);
++  }
++  const double aSp = isfirst ? Fd->FirstSpineParam() : Fd->LastSpineParam();
++  aTail->FirstSpineParam(isfirst ? aSp : aSp - std::abs(anEnd - theCut));
++  aTail->LastSpineParam(isfirst ? aSp + std::abs(anEnd - theCut) : aSp);
++  return aTail;
++}
++
++//=======================================================================
++// function : ChFi3d_PutTail
++// purpose  : Puts theTail (ChFi3d_TailOfCylinder) at the end of the stripe
++//           (its start with isfirst), after its last piece Fd there, which
++//           then ends at the section theCut, inside its faces.
++//=======================================================================
++
++static void ChFi3d_PutTail(const occ::handle<ChFiDS_Stripe>&   Stripe,
++                           const occ::handle<ChFiDS_SurfData>& Fd,
++                           const occ::handle<ChFiDS_SurfData>& theTail,
++                           const bool                          isfirst,
++                           const double                        theCut)
++{
++  for (int k = 1; k <= 2; k++)
++  {
++    Fd->ChangeInterference(k).SetParameter(theCut, isfirst);
++    ChFiDS_CommonPoint& aCP = Fd->ChangeVertex(isfirst, k);
++    aCP.Reset();
++    aCP.SetPoint(theTail->Vertex(!isfirst, k).Point());
++    aCP.SetParameter(theCut);
++  }
++  if (isfirst)
++  {
++    Fd->FirstSpineParam(theTail->LastSpineParam());
++    Stripe->ChangeSetOfSurfData()->ChangeSequence().Prepend(theTail);
++  }
++  else
++  {
++    Fd->LastSpineParam(theTail->FirstSpineParam());
++    Stripe->ChangeSetOfSurfData()->ChangeSequence().Append(theTail);
++  }
++}
++
++//=======================================================================
+ // function : ChFi3d_ShrinkVanishingEnd
+ // purpose  : A blend between two faces that come tangent at the vertex
+ //           where it ends vanishes there: its contacts meet at the vertex.
+@@ -17092,6 +17425,8 @@
+ //           to the vertex as well, over the same last piece: its end section
+ //           becomes the point at the vertex, so that the contact curves stay
+ //           on it within their own deviation, not within the end's distance.
++//           With theWholePiece the blend is only its last piece
++//           (ChFi3d_TailOfCylinder), bent from its other end on.
+ //=======================================================================
+ 
+ static bool ChFi3d_ShrinkVanishingEnd(TopOpeBRepDS_DataStructure&         DStr,
+@@ -17102,7 +17437,8 @@ static bool ChFi3d_ShrinkVanishingEnd(To
+                                       const bool                          theApply          = true,
+                                       const bool                          theTangentFaceEnd = false,
+                                       const bool                          theBendSurface    = false,
+-                                      const bool                          theNearestEnd     = false)
++                                      const bool                          theNearestEnd     = false,
++                                      const bool                          theWholePiece     = false)
+ {
+   ChFiDS_CommonPoint& CV1 = Fd->ChangeVertex(isfirst, 1);
+   ChFiDS_CommonPoint& CV2 = Fd->ChangeVertex(isfirst, 2);
+@@ -17241,6 +17577,11 @@ static bool ChFi3d_ShrinkVanishingEnd(To
+     const ChFiDS_FaceInterference& aFi = Fd->Interference(k + 1);
+     const double                   P   = aFi.Parameter(isfirst);
+     const double                   P0  = aFi.Parameter(!isfirst);
++    if (theWholePiece)
++    {
++      aCuts[k] = P0;
++      continue;
++    }
+     const gp_Pnt                   CE  = aC3d[k]->Value(P);
+     double                         lo = P, hi = P0;
+     if (aC3d[k]->Value(hi).Distance(CE) > 2. * aTol)
+@@ -17253,6 +17594,13 @@ static bool ChFi3d_ShrinkVanishingEnd(To
+       aCuts[k]   = 0.5 * (lo + hi);
+       aHasCut[k] = std::abs(aCuts[k] - P) > 10. * Precision::PConfusion();
+     }
++    // (A piece of the blend shorter than that, bent with its surface: cut
++    // at its middle, its other end kept, mitcad#5696.)
++    else if (theBendSurface && theNearestEnd)
++    {
++      aCuts[k]   = 0.5 * (P + P0);
++      aHasCut[k] = std::abs(aCuts[k] - P) > 10. * Precision::PConfusion();
++    }
+   }
+   // (Bent with the surface: the contact curves are the blend surface's
+   // boundary isos, in its parameter along the spine; all three are cut at
+@@ -17265,7 +17613,7 @@ static bool ChFi3d_ShrinkVanishingEnd(To
+     {
+       aSurf = occ::down_cast<Geom_BSplineSurface>(DStr.Surface(Fd->Surf()).Surface());
+     }
+-    if (aSurf.IsNull() || !aHasCut[0] || !aHasCut[1])
++    if (aSurf.IsNull() || (!theWholePiece && (!aHasCut[0] || !aHasCut[1])))
+     {
+       return false;
+     }
+@@ -17285,7 +17633,10 @@ static bool ChFi3d_ShrinkVanishingEnd(To
+     }
+     const double aCut = isfirst ? std::max(aCuts[0], aCuts[1]) : std::min(aCuts[0], aCuts[1]);
+     aCuts[0] = aCuts[1] = aCut;
+-    aSurf->InsertVKnot(aCut, aSurf->VDegree(), Precision::PConfusion(), true);
++    if (!theWholePiece)
++    {
++      aSurf->InsertVKnot(aCut, aSurf->VDegree(), Precision::PConfusion(), true);
++    }
+     const int aRow = isfirst ? 1 : aSurf->NbVPoles();
+     for (int i = 1; i <= aSurf->NbUPoles(); i++)
+     {
+@@ -18019,8 +18370,29 @@ void ChFi3d_Builder::PerformFilletOnVertex(const int Index)
+                                       fsp->Radius(),
+                                       angular,
+                                       aVertexReach);
++      // (Or, where none of these applies, within the radius where the
++      // contour stopped at the vertex before an edge it left out, along
++      // which the rounding falls off a face (ChFi3d_RoundingOffFaceAlong),
++      // or before a short edge between its own two faces that the end's
++      // section spans, and the walk stopped as a contact reached that edge,
++      // the section no wider than the faces' gap within its tolerance
++      // explains: ChFi3d_ContactOnJointBeyondEnd, mitcad#5696. The blend's
++      // surface is bent to the vertex as for aOwnEdgeEnd, each contact
++      // ending at the vertex's end on its face nearest its own, as for
++      // aVertexEnd.)
++      const bool aJointEnd = !aTangentFaceEnd && !aOwnEdgeEnd && !aFadedEnd && !aVertexEnd
++                             && myVDataMap(Index).Extent() == 1
++                             && ChFi3d_ContactOnJointBeyondEnd(myDS->DS(),
++                                                               Fd,
++                                                               isfirst,
++                                                               Vtx,
++                                                               sp,
++                                                               myEFMap,
++                                                               myVEMap,
++                                                               fsp->Radius(),
++                                                               myOffFaceEdges);
+       const double aReach = aVertexEnd   ? aVertexReach
+-                            : aOwnEdgeEnd || aFadedEnd ? fsp->Radius()
++                            : aOwnEdgeEnd || aFadedEnd || aJointEnd ? fsp->Radius()
+                             : aTangentFaceEnd ? 0.02 * fsp->Radius()
+                                               : 0.01 * fsp->Radius();
+       // (The walk of such an end may have run on past the vertex with one
+@@ -18030,15 +18402,42 @@ void ChFi3d_Builder::PerformFilletOnVertex(const int Index)
+       {
+         ChFi3d_CutToNearerContactEnd(myDS->ChangeDS(), Fd, isfirst);
+       }
++      // (A cylinder's last piece is bent as a piece of its own,
++      // ChFi3d_TailOfCylinder, W-282: one more face of the spine's
++      // edge there. Where it could not be bent nothing is changed.)
++      double                             aCut  = 0.;
++      const occ::handle<ChFiDS_SurfData> aTail =
++        aJointEnd ? ChFi3d_TailOfCylinder(myDS->ChangeDS(), Fd, isfirst, Vtx, aCut)
++                  : occ::handle<ChFiDS_SurfData>();
++      const bool aOnTail =
++        !aTail.IsNull()
++        && ChFi3d_ShrinkVanishingEnd(myDS->ChangeDS(), aTail, isfirst, Vtx, aReach, false, true, true, true, true);
++      if (aOnTail)
++      {
++        ChFi3d_PutTail(stripe, Fd, aTail, isfirst, aCut);
++        const TopoDS_Edge& aSpineEdge = sp->Edges(isfirst ? 1 : sp->NbEdges());
++        if (NCollection_List<int>* aFaces = myEVIMap.ChangeSeek(aSpineEdge))
++        {
++          aFaces->Append(aTail->Surf());
++        }
++        else
++        {
++          NCollection_List<int> aNewFaces;
++          aNewFaces.Append(aTail->Surf());
++          myEVIMap.Bind(aSpineEdge, aNewFaces);
++        }
++        Fd = aTail;
++      }
+       ChFi3d_ShrinkVanishingEnd(myDS->ChangeDS(),
+                                 Fd,
+                                 isfirst,
+                                 Vtx,
+                                 aReach,
+                                 true,
+-                                aTangentFaceEnd || aOwnEdgeEnd || aFadedEnd || aVertexEnd,
+-                                aOwnEdgeEnd || aFadedEnd || aVertexEnd,
+-                                aFadedEnd || aVertexEnd);
++                                aTangentFaceEnd || aOwnEdgeEnd || aFadedEnd || aVertexEnd || aJointEnd,
++                                aOwnEdgeEnd || aFadedEnd || aVertexEnd || aJointEnd,
++                                aFadedEnd || aVertexEnd || aJointEnd,
++                                aOnTail);
+     }
+     // (So does a rounding of a variable radius that ends alone at such a
+     // vertex, its walk ended there: its largest radius bounds the reach of
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.hxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.hxx
+index 6b92433d..76608d14 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.hxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder.hxx
+@@ -207,6 +207,12 @@ public:
+   //! Whether SetTangentEdges is on.
+   bool TangentEdges() const { return myTangentEdges; }
+ 
++  //! The radius of the constant rounding of the edges added next, or a
++  //! negative value for none: their contours leave out the edges along
++  //! which that rounding touches a face outside it, the faces only joined
++  //! there within the edge's tolerance (mitcad#5696).
++  void SetJointRadius(const double theRadius) { myJointRadius = theRadius; }
++
+   //! Whether StopChainsAtTurns was called, and its edges (mitcad#1204).
+   bool StopsChainsAtTurns() const { return myStopAtTurns; }
+ 
+@@ -1007,6 +1013,22 @@ protected:
+                                     const bool                            Gf1,
+                                     const bool                            Gf2);
+ 
++  //! Whether V is a vertex of an edge that a contour left out because the
++  //! rounding falls off a face along it (myOffFaceEdges, mitcad#5696). A
++  //! contour's end there is a joint end (ChFi3d_ContactOnJointBeyondEnd),
++  //! not one where its faces run on past the vertex (mitcad#6382,
++  //! mitcad#7049): the faces do run on, along the edge left out, but the
++  //! rounding falls off one of them there.
++  Standard_EXPORT bool EndsBesideOffFaceEdge(const TopoDS_Vertex& V) const;
++
++  //! The radius of the constant rounding whose contour PerformElement builds
++  //! (ChFi3d_FilBuilder::Add with a radius), negative otherwise: its contour
++  //! leaves out the edges along which the rounding's contact falls off a
++  //! face, the faces only joined there within the edge's tolerance
++  //! (mitcad#5696).
++  double                                                                            myJointRadius = -1.;
++  //! The edges PerformElement left out so (ChFi3d_ContactOnJointBeyondEnd).
++  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                            myOffFaceEdges;
+   double                                                                            tolappangle;
+   double                                                                            tolesp;
+   double                                                                            tol2d;
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_1.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_1.cxx
+index 9029ec98..f62059c1 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_1.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_1.cxx
+@@ -1419,6 +1419,9 @@ void ChFi3d_Builder::PerformExtremity(const occ::handle<ChFiDS_Spine>& Spine)
+     {
+       Spine->SetTangencyExtremity(true, (ii == 1));
+     }
++    // (Whether the end is a tangency extremity before the rule below: beside
++    // an edge left out it keeps that state, mitcad#5696.)
++    const bool aTangencyBefore = Spine->IsTangencyExtremity(ii == 1);
+     // (So is a rounding's end where the contour broke off though its two
+     // faces run on past V, tangent for the contour (within a tenth of a
+     // radian) and no other face there: a section of the radius times their
+@@ -1438,6 +1441,13 @@ void ChFi3d_Builder::PerformExtremity(const occ::handle<ChFiDS_Spine>& Spine)
+     {
+       Spine->SetTangencyExtremity(true, (ii == 1));
+     }
++    // (Not beside an edge the contour left out because the rounding falls
++    // off a face along it: the faces do run on there, along that edge, but
++    // the end is a joint end, EndsBesideOffFaceEdge, mitcad#5696.)
++    if (!aTangencyBefore && EndsBesideOffFaceEdge(V))
++    {
++      Spine->SetTangencyExtremity(false, (ii == 1));
++    }
+ 
+     if (sst == ChFiDS_BreakPoint)
+     {
+@@ -1594,6 +1604,159 @@ void ChFi3d_Builder::PerformExtremity(const occ::handle<ChFiDS_Spine>& Spine)
+   }
+ }
+ 
++//=======================================================================
++// function : ChFi3d_RoundingOffFaceAlong
++// purpose  : Whether a constant rounding of radius R along edge E, between
++//           faces F1 and F2 that meet along it at more than theAngTol and
++//           within a tenth of a radian, would touch one of them outside it
++//           all along E: at E's quarter points, where the faces' surfaces
++//           lie apart by more than the confusion tolerance, the line where
++//           their tangent planes meet lies past E, outside that face,
++//           farther than the ball's contact from that line (R tan(a / 2), a
++//           the angle between the faces' normals). The faces do not meet
++//           along E: they are joined there within E's tolerance only, as
++//           where faces a few micrometres wide between them were taken out
++//           and they were sewn (a cylinder's rim at 1 to 2.7 degrees to a
++//           tube that passes it within its tolerance, the line where their
++//           surfaces meet 0.13 to 0.30 beyond the rim, mitcad#5696). The
++//           rounding has no place on the faces there: along such an edge it
++//           vanishes. (Faces tangent within theAngTol are left to the
++//           contour's own rules for vanishing roundings.)
++//=======================================================================
++
++static bool ChFi3d_RoundingOffFaceAlong(const TopoDS_Edge& E,
++                                        const TopoDS_Face& F1,
++                                        const TopoDS_Face& F2,
++                                        const double       R,
++                                        const double       theAngTol)
++{
++  if (R <= 0. || F1.IsNull() || F2.IsNull() || F1.IsSame(F2) || BRep_Tool::Degenerated(E)
++      || BRep_Tool::IsClosed(E, F1) || BRep_Tool::IsClosed(E, F2))
++  {
++    return false;
++  }
++  // The edge as its face's wire runs (the face taken FORWARD): the face
++  // lies on the left of it in the face's parameters.
++  const auto onFace = [&E](const TopoDS_Face& F, TopoDS_Face& Ffwd, TopoDS_Edge& Eon) {
++    Ffwd = F;
++    Ffwd.Orientation(TopAbs_FORWARD);
++    for (TopExp_Explorer ex(Ffwd, TopAbs_EDGE); ex.More(); ex.Next())
++    {
++      if (ex.Current().IsSame(E))
++      {
++        Eon = TopoDS::Edge(ex.Current());
++        return true;
++      }
++    }
++    return false;
++  };
++  TopoDS_Face Ffwd[2];
++  TopoDS_Edge Eon[2];
++  if (!onFace(F1, Ffwd[0], Eon[0]) || !onFace(F2, Ffwd[1], Eon[1]))
++  {
++    return false;
++  }
++  BRepAdaptor_Curve aCE(E);
++  const double      t0 = aCE.FirstParameter(), t1 = aCE.LastParameter();
++  bool              anOff[2] = {true, true};
++  // (The angle's limit at E's two ends too: the contour's end at one of them
++  // asks it of the faces at that vertex, ChFi3d_ContactOnJointBeyondEnd, and
++  // an edge left out whose end is refused has none, mitcad#8075.)
++  for (const double q : {0., 0.25, 0.5, 0.75, 1.})
++  {
++    const bool   isEnd = q <= 0. || q >= 1.;
++    const double t = t0 + q * (t1 - t0);
++    gp_Pnt       aP[2];
++    gp_Vec       aN[2], aM[2];
++    for (int k = 0; k < 2; k++)
++    {
++      double                          f = 0., l = 0.;
++      const occ::handle<Geom2d_Curve> aPC = BRep_Tool::CurveOnSurface(Eon[k], Ffwd[k], f, l);
++      if (aPC.IsNull())
++      {
++        return false;
++      }
++      // (The p-curve's parameter as the 3d curve's: an edge of one range.)
++      gp_Pnt2d uv;
++      gp_Vec2d d2;
++      aPC->D1(t, uv, d2);
++      if (Eon[k].Orientation() == TopAbs_REVERSED)
++      {
++        d2.Reverse();
++      }
++      BRepAdaptor_Surface aS(Ffwd[k], false);
++      gp_Vec              du, dv;
++      aS.D1(uv.X(), uv.Y(), aP[k], du, dv);
++      aN[k]           = du.Crossed(dv);
++      const gp_Vec aT = d2.X() * du + d2.Y() * dv;
++      aM[k]           = -d2.Y() * du + d2.X() * dv;
++      if (aN[k].Magnitude() < gp::Resolution() || aT.Magnitude() < gp::Resolution())
++      {
++        return false;
++      }
++      aN[k].Normalize();
++      aM[k] -= aT * (aM[k].Dot(aT) / aT.SquareMagnitude());
++      aM[k] -= aN[k] * aM[k].Dot(aN[k]);
++      if (aM[k].Magnitude() < gp::Resolution())
++      {
++        return false;
++      }
++      aM[k].Normalize();
++    }
++    // (The faces' normals as the faces are: their angle, whatever the
++    // sides.)
++    double anAng = aN[0].Angle(aN[1]);
++    anAng        = std::min(anAng, M_PI - anAng);
++    if (anAng > 0.1 || (!isEnd && anAng <= theAngTol))
++    {
++      return false;
++    }
++    if (isEnd)
++    {
++      continue;
++    }
++    const double aContact = R * std::tan(0.5 * anAng);
++    for (int k = 0; k < 2; k++)
++    {
++      const int    o   = 1 - k;
++      const double aMN  = aM[k].Dot(aN[o]);
++      const double aGap = gp_Vec(aP[k], aP[o]).Dot(aN[o]);
++      if (std::abs(aMN) < 1.e-12 || std::abs(aGap) <= Precision::Confusion())
++      {
++        anOff[k] = false;
++        continue;
++      }
++      // The meeting line's offset from E into face k (negative: outside it).
++      const double s = aGap / aMN;
++      anOff[k]       = anOff[k] && s + aContact < 0.;
++    }
++    if (!anOff[0] && !anOff[1])
++    {
++      return false;
++    }
++  }
++  return anOff[0] || anOff[1];
++}
++
++//=======================================================================
++// function : EndsBesideOffFaceEdge
++// purpose  : See the header (mitcad#5696).
++//=======================================================================
++
++bool ChFi3d_Builder::EndsBesideOffFaceEdge(const TopoDS_Vertex& V) const
++{
++  for (const TopoDS_Shape& anEdge : myOffFaceEdges)
++  {
++    TopoDS_Vertex aV1, aV2;
++    TopExp::Vertices(TopoDS::Edge(anEdge), aV1, aV2);
++    if (V.IsSame(aV1) || V.IsSame(aV2))
++    {
++      return true;
++    }
++  }
++  return false;
++}
++
+ //=======================================================================
+ // function : PerformElement
+ // purpose  :  find all mutually tangent edges ;
+@@ -2224,6 +2387,30 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
+   {
+     return false;
+   }
++  // Nor is an edge along which the rounding touches a face outside it, the
++  // faces only joined there within its tolerance: the rounding vanishes
++  // along it (mitcad#5696).
++  if (ChFi3d_RoundingOffFaceAlong(Ec, ff1, ff2, myJointRadius, angular))
++  {
++    myOffFaceEdges.Add(Ec);
++    return false;
++  }
++  // (The same for an edge the contour would run on along. Each edge left
++  // out is kept for the ends before it, ChFi3d_ContactOnJointBeyondEnd.)
++  const auto aRoundingOffFace = [&](const TopoDS_Edge& theE) {
++    if (myJointRadius <= 0.)
++    {
++      return false;
++    }
++    TopoDS_Face aF1, aF2;
++    ChFi3d_conexfaces(theE, aF1, aF2, myEFMap);
++    if (!ChFi3d_RoundingOffFaceAlong(theE, aF1, aF2, myJointRadius, angular))
++    {
++      return false;
++    }
++    myOffFaceEdges.Add(theE);
++    return true;
++  };
+   //  Modified by Sergey KHROMOV - Fri Dec 21 17:46:24 2001 Begin
+ 
+   TopoDS_Face FirstFace = ff1;
+@@ -2411,6 +2598,12 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
+                 myRidgeEnds.Remove(LVEc);
+               }
+             }
++            // (Nor along an edge where the rounding falls off a face,
++            // ChFi3d_RoundingOffFaceAlong, mitcad#5696.)
++            if (OnAjoute && aRoundingOffFace(Ev))
++            {
++              OnAjoute = false;
++            }
+           }
+           if (OnAjoute)
+           {
+@@ -2576,6 +2769,10 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
+                   myRidgeEnds.Remove(FVEc);
+                 }
+               }
++              if (OnAjoute && aRoundingOffFace(Ev))
++              {
++                OnAjoute = false;
++              }
+             }
+             if (OnAjoute)
+             {
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_6.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_6.cxx
+index 5a95cdd1..d1ccb465 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_6.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_6.cxx
+@@ -3945,6 +3945,9 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
+       }
+     }
+   }
++  // (The walk's aim before the rule below: beside an edge left out it
++  // keeps it, mitcad#5696.)
++  const double aTargetBefore = Target;
+   // (At an end vertex that the spine's two faces run on past, meeting there
+   // at more than the angular tolerance, no singular section stops a walk
+   // forwards: it stops at the guide's end, as a walk backwards does at its
+@@ -3972,6 +3975,12 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
+   {
+     Target = SpLast;
+   }
++  // (Not beside an edge the contour left out because the rounding falls
++  // off a face along it: a joint end, EndsBesideOffFaceEdge, mitcad#5696.)
++  if (!reverse && !Spine.IsNull() && EndsBesideOffFaceEdge(Spine->LastVertex()))
++  {
++    Target = aTargetBefore;
++  }
+ 
+   // The starting solution is reframed if necessary.
+   //**********************************************//
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
+index 38519380..8d3140f0 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_FilBuilder.cxx
+@@ -566,7 +566,19 @@ void ChFi3d_FilBuilder::Add(const TopoDS_Edge& E)
+ 
+ void ChFi3d_FilBuilder::Add(const double Radius, const TopoDS_Edge& E)
+ {
+-  Add(E);
++  // (The contour leaves out the edges along which a rounding of Radius
++  // falls off a face, PerformElement, mitcad#5696.)
++  myJointRadius = Radius;
++  try
++  {
++    Add(E);
++  }
++  catch (...)
++  {
++    myJointRadius = -1.;
++    throw;
++  }
++  myJointRadius = -1.;
+   int IC = Contains(E);
+   if (IC)
+   {

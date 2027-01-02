@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "Application.hpp"
 
+#include <exception>
+#include <utility>
+
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
 #include <QComboBox>
@@ -10,12 +13,15 @@
 #include <QLineEdit>
 #include <QMetaEnum>
 #include <QObject>
+#include <QScopeGuard>
 #include <QSlider>
 #include <QVariant>
 #include <QtGlobal>
 #include <QtLogging>
 
+#include "../mcp/LogNames.hpp"
 #include "ModelBusy.hpp"
+#include "UserText.hpp"
 
 namespace mitcad {
 
@@ -28,11 +34,25 @@ bool& assertDrops() {
   return on;
 }
 
+Application::ErrorShown& errorShown() {
+  static Application::ErrorShown shown;
+  return shown;
+}
+
+// The quit events being delivered (a save question's event loop inside one
+// can deliver another).
+int& quitDepth() {
+  static int depth = 0;
+  return depth;
+}
+
 } // namespace
 
 Application::Application(int& argc, char** argv) : QApplication(argc, argv) {
   installEventFilter(this);
 }
+
+bool Application::quitting() { return quitDepth() > 0; }
 
 void Application::keepFieldWheelHandling(QWidget& widget) {
   widget.setProperty(kOwnFieldWheelHandling, true);
@@ -87,6 +107,15 @@ bool Application::eventFilter(QObject* receiver, QEvent* event) {
 }
 
 bool Application::notify(QObject* receiver, QEvent* event) {
+  const bool quit = event != nullptr && event->type() == QEvent::Quit;
+  if (quit) {
+    ++quitDepth();
+  }
+  const auto delivered = qScopeGuard([quit] {
+    if (quit) {
+      --quitDepth();
+    }
+  });
   try {
     return QApplication::notify(receiver, event);
   } catch (const ModelBusy&) {
@@ -102,10 +131,46 @@ bool Application::notify(QObject* receiver, QEvent* event) {
     }
 #endif
     return true;
+  } catch (const std::exception& error) {
+    // The last resort (mitcad#4281: a model refusal out of Save ended the
+    // application): logged and shown, the event dropped.
+    const QString text = QString::fromUtf8(error.what());
+    qCritical().noquote() << uncaughtErrorText(receiver, event, logname::text(text));
+    if (event != nullptr && event->type() == QEvent::Close) {
+      event->ignore(); // the window stays
+    }
+    if (errorShown()) {
+      try {
+        errorShown()(receiver, userText(text));
+      } catch (const std::exception& shown) {
+        qCritical().noquote() << QStringLiteral("The error could not be shown: %1")
+                                     .arg(logname::text(QString::fromUtf8(shown.what())));
+      }
+    }
+#ifndef QT_NO_DEBUG
+    if (assertDrops()) {
+      // Stop on the escaped exception in Debug. The terminate handler records
+      // its dynamic type and what() while this catch is active.
+      std::terminate();
+    }
+#endif
+    return true;
   }
 }
 
+QString Application::uncaughtErrorText(const QObject* receiver, const QEvent* event, const QString& error) {
+  return QStringLiteral("An error no handler caught dropped %1: %2").arg(eventText(receiver, event), error);
+}
+
+void Application::setErrorShown(ErrorShown shown) {
+  errorShown() = std::move(shown);
+}
+
 QString Application::droppedInputText(const QObject* receiver, const QEvent* event) {
+  return QStringLiteral("Input dropped while the model computes: %1").arg(eventText(receiver, event));
+}
+
+QString Application::eventText(const QObject* receiver, const QEvent* event) {
   QString what = QStringLiteral("no event");
   if (event != nullptr) {
     const char* name = QMetaEnum::fromType<QEvent::Type>().valueToKey(static_cast<int>(event->type()));
@@ -132,7 +197,7 @@ QString Application::droppedInputText(const QObject* receiver, const QEvent* eve
       on += QLatin1Char(' ') + receiver->objectName();
     }
   }
-  return QStringLiteral("Input dropped while the model computes: %1 on %2").arg(what, on);
+  return QStringLiteral("%1 on %2").arg(what, on);
 }
 
 void Application::assertOnDroppedInput(bool on) {

@@ -13,13 +13,19 @@
 //!   a slope.
 //! - **The tool** ([`Cutter`]) is its cutting end as a height above the tip
 //!   at each distance from its axis: flat, a ball, a bull nose's rounded
-//!   corner, a drill's point and a V-bit's cone (with its flat tip). Every
-//!   such profile is convex and rises outwards, so the lowest the tool
+//!   corner, a drill's point, a V-bit's cone (with its flat tip) and a
+//!   tapered mill's ball with the cone on it. Every such profile is convex and rises outwards, so the lowest the tool
 //!   reaches over a node along a straight move is found exactly: at an end
 //!   of the stretch where the node is under the tool (flat ends), at the
 //!   point of the move nearest the node (level moves), else by a golden
 //!   section search of the convex height along the stretch. Arcs are cut as
 //!   chords within a quarter of the grid's step of the arc.
+//! - **Undercut tools** (a lollipop, a dovetail) are no such profile: what
+//!   their head cuts under the material a height cannot say. At a feed the
+//!   nodes whose material reaches over the head all along a stretch are left
+//!   as they are, but where the neck or the shank goes through them; at a
+//!   rapid the head counts as if it were solid to the top. The operation
+//!   that cuts with one checks its way under the part itself.
 //! - **Rapids** move as the posts write them (up first when they rise,
 //!   across first when they sink); a rapid that lowers the stock by more
 //!   than [`RAPID_TOLERANCE`] cuts it, which [`simulate`] reports
@@ -30,6 +36,11 @@
 //!   places of the thickest, and the gouges (the part cut into, measured
 //!   against the lowest of each node and its neighbours, so that a node on
 //!   a wall the tool runs along is no gouge).
+//! - **Pieces cut free** ([`loose`]): what is left of the stock with nothing
+//!   holding it.
+//! - **Compared with the part** ([`compare`], simulation S6): each node's
+//!   shortest distance to the part's surface, so that wall and slope stock
+//!   read their true thickness; classes against the leftover expected.
 //!
 //! The crate's collision check ([`crate::check_collisions`]) runs the same
 //! simulation alongside its sweep, so that the spindle meets the stock as
@@ -40,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use crate::collision::TriMesh;
 use crate::machine::Bounds;
 use crate::program::Program;
-use crate::tool::{Tool, ToolShape};
+use crate::tool::{Tool, ToolShape, Undercut, taper_start};
 use crate::toolpath::{Move, P3, move_points};
 
 /// The most nodes a grid has by default.
@@ -56,7 +67,7 @@ pub const NODES_ACROSS_TOOL: f64 = 8.0;
 pub const RAPID_TOLERANCE: f64 = 0.001;
 
 /// Heights are compared and written to the micrometre.
-const MICRONS: f64 = 1000.0;
+pub const MICRONS: f64 = 1000.0;
 
 /// How far below a node a bound of the tool's reach must come before the
 /// node is searched (mm): far above the rounding of the bound and of the
@@ -150,6 +161,11 @@ impl Grid {
         self.step[0] * self.step[1]
     }
 
+    /// How far the lines that an arc is cut by here may be inside it (mm).
+    pub fn chord_tolerance(&self) -> f64 {
+        (self.step[0].min(self.step[1]) / 4.0).clamp(1e-4, 0.05)
+    }
+
     /// The nodes from `lo` to `hi` along X (`axis` 0) or Y (1), both
     /// included; none there.
     pub fn span(&self, axis: usize, lo: f64, hi: f64) -> Option<(usize, usize)> {
@@ -179,12 +195,12 @@ impl Grid {
 }
 
 /// The finest step for a program's tools: an eighth of the smallest
-/// tool's diameter.
+/// tool's diameter (of a tapered mill's ball tip).
 pub fn finest_step(program: &Program) -> f64 {
     let smallest = program
         .operations
         .iter()
-        .map(|op| op.tool.diameter)
+        .map(|op| op.tool.end_diameter())
         .filter(|d| d.is_finite() && *d > 0.0)
         .fold(f64::INFINITY, f64::min);
     if smallest.is_finite() {
@@ -210,6 +226,13 @@ enum Profile {
         tip: f64,
         slope: f64,
     },
+    /// A ball of radius `ball` as far out as `start` (from the axis and
+    /// over the tip), then rising `slope` mm per mm.
+    TaperedBall {
+        ball: f64,
+        start: [f64; 2],
+        slope: f64,
+    },
     /// A router bit seen from below (mitcad#2604): its sampled heights.
     Router {
         below: [f32; crate::router::BELOW_SAMPLES],
@@ -222,6 +245,9 @@ enum Profile {
 pub struct Cutter {
     pub radius: f64,
     profile: Profile,
+    /// An undercut tool's head and stem: at a feed it takes off only what
+    /// it takes from above ([`Cutter::whole`] for a rapid).
+    undercut: Option<Undercut>,
 }
 
 impl Cutter {
@@ -254,8 +280,35 @@ impl Cutter {
                 tip_diameter,
             } => cone(tip_diameter / 2.0, angle),
             ToolShape::Router { below } => Profile::Router { below },
+            ToolShape::TaperedBall {
+                tip_diameter,
+                taper_angle,
+            } => {
+                let ball = (tip_diameter / 2.0).clamp(0.0, radius);
+                let taper = taper_angle.clamp(0.5, 89.0).to_radians();
+                Profile::TaperedBall {
+                    ball,
+                    start: taper_start(ball, taper),
+                    slope: 1.0 / taper.tan(),
+                }
+            }
+            ToolShape::Lollipop { .. } => Profile::Ball,
+            ToolShape::Dovetail { .. } => Profile::Flat,
         };
-        Cutter { radius, profile }
+        Cutter {
+            radius,
+            profile,
+            undercut: tool.undercut(),
+        }
+    }
+
+    /// The cutter at a rapid: all that its head comes through counts, from
+    /// below as well.
+    pub fn whole(&self) -> Cutter {
+        Cutter {
+            undercut: None,
+            ..*self
+        }
     }
 
     /// The cutting end's height above the tip at `r` from the axis (`r`
@@ -274,6 +327,17 @@ impl Cutter {
                 }
             }
             Profile::Cone { tip, slope } => (r - tip).max(0.0) * slope,
+            Profile::TaperedBall {
+                ball,
+                start: [from, over],
+                slope,
+            } => {
+                if r < from {
+                    ball - (ball * ball - r * r).max(0.0).sqrt()
+                } else {
+                    over + (r - from) * slope
+                }
+            }
             Profile::Router { below } => crate::router::height_below(&below, self.radius, r),
         }
     }
@@ -385,11 +449,11 @@ impl Stretch {
             || self.u[2].abs() <= 1e-12
             || matches!(
                 cutter.profile,
-                Profile::Bull { .. } | Profile::Router { .. }
+                Profile::Bull { .. } | Profile::TaperedBall { .. } | Profile::Router { .. }
             )
         {
-            // A router bit's sampled profile has no worked-out places: the
-            // exact search, as a bull nose.
+            // A router bit's sampled profile and a ball with a cone on it
+            // have no worked-out places: the exact search, as a bull nose.
             return self.lowest(cutter, q, t0, t1);
         }
         // Along the stretch the end's height over the node is convex; its
@@ -436,7 +500,10 @@ impl Stretch {
                     places[5] = tc + w;
                 }
             }
-            Profile::Flat | Profile::Bull { .. } | Profile::Router { .. } => {}
+            Profile::Flat
+            | Profile::Bull { .. }
+            | Profile::TaperedBall { .. }
+            | Profile::Router { .. } => {}
         }
         places
             .into_iter()
@@ -653,10 +720,50 @@ impl HeightMap {
         value_runs(&self.z)
     }
 
+    /// [`HeightMap::runs`] in units of `1 / per_mm` mm. Simulate's player
+    /// asks finer than a micrometre: between nodes a few hundredths apart a
+    /// micrometre's rounding turns the surface's normal by a degree or
+    /// more, which shows as grain where it shines.
+    pub fn runs_in(&self, per_mm: f64) -> Vec<i64> {
+        value_runs_in(&self.z, per_mm)
+    }
+
     /// The heights changed since `before` (the same grid) as runs: pairs of
     /// `height` (µm) and `count`, or `0` and `-count` for nodes unchanged.
     pub fn runs_since(&self, before: &HeightMap) -> Vec<i64> {
         value_runs_since(&self.z, &before.z)
+    }
+
+    /// [`HeightMap::runs_since`] when only the tiles `changed` may have
+    /// changed: the same runs (in units of `1 / per_mm` mm), the other
+    /// tiles not looked at.
+    pub fn runs_since_within(
+        &self,
+        before: &HeightMap,
+        changed: &tiles::Tiles,
+        per_mm: f64,
+    ) -> Vec<i64> {
+        let units = |z: f64| (z * per_mm).round() as i64;
+        let mut runs = tiles::ChangeRuns::default();
+        for r in changed.stretches() {
+            runs.same_to(r.start);
+            for (z, b) in self.z[r.clone()].iter().zip(&before.z[r]) {
+                if z.to_bits() == b.to_bits() || units(*z) == units(*b) {
+                    runs.same(1);
+                } else {
+                    runs.value(units(*z));
+                }
+            }
+        }
+        runs.finish(self.z.len())
+    }
+
+    /// Takes the heights of the tiles `changed` from `other` (of the same
+    /// grid).
+    pub fn take_tiles(&mut self, other: &HeightMap, changed: &tiles::Tiles) {
+        for r in changed.stretches() {
+            self.z[r.clone()].copy_from_slice(&other.z[r]);
+        }
     }
 
     /// Applies runs of [`HeightMap::runs`] or [`HeightMap::runs_since`].
@@ -829,7 +936,20 @@ fn cut_stretch_rows<R: NodeRows>(
             if reach.max(bottom) - REACH_MARGIN >= old {
                 continue;
             }
-            let (low, t) = stretch.lowest_by(search, cutter, [qx, qy], t0, t1);
+            let (mut low, t) = stretch.lowest_by(search, cutter, [qx, qy], t0, t1);
+            if let Some(u) = &cutter.undercut {
+                // A head that stays under the material's top cuts under it,
+                // which a height cannot say: only the shank over it takes
+                // off from above.
+                let (z0, z1) = (stretch.z(t0), stretch.z(t1));
+                if z0.max(z1) + u.top(near) < old {
+                    low = if near <= u.shank {
+                        z0.min(z1) + u.shank_from
+                    } else {
+                        continue;
+                    };
+                }
+            }
             let new = low.max(bottom);
             if new >= old {
                 continue;
@@ -872,11 +992,11 @@ pub fn cut_move_rows<R: NodeRows>(
     match *m {
         Move::Rapid { to } => rapid_legs(from, to)
             .into_iter()
-            .map(|(a, b)| cut_line_rows(search, grid, bottom, rows, cutter, a, b))
+            .map(|(a, b)| cut_line_rows(search, grid, bottom, rows, &cutter.whole(), a, b))
             .collect(),
         Move::Line { to, .. } => vec![cut_line_rows(search, grid, bottom, rows, cutter, from, to)],
         Move::Arc { .. } => {
-            let tolerance = (grid.step[0].min(grid.step[1]) / 4.0).clamp(1e-4, 0.05);
+            let tolerance = grid.chord_tolerance();
             let points = move_points(from, m, tolerance);
             let n = points.len().max(1) as f64;
             let mut out = Removal::default();
@@ -898,9 +1018,14 @@ fn microns(z: f64) -> i64 {
 /// Values (mm) to the micrometre as runs in their order: pairs of `value`
 /// (µm) and `count` (the heights of a stock, the radii of a turned one).
 pub fn value_runs(values: &[f64]) -> Vec<i64> {
+    value_runs_in(values, MICRONS)
+}
+
+/// [`value_runs`] in units of `1 / per_mm` mm.
+fn value_runs_in(values: &[f64], per_mm: f64) -> Vec<i64> {
     let mut out: Vec<i64> = Vec::new();
     for &z in values {
-        let v = microns(z);
+        let v = (z * per_mm).round() as i64;
         let n = out.len();
         if n >= 2 && out[n - 2] == v && out[n - 1] > 0 {
             out[n - 1] += 1;
@@ -1095,6 +1220,11 @@ pub fn rapid_cuts_alone(program: &Program, stock: &HeightMap) -> Vec<RapidCut> {
             work_offset: program.work_offset,
             safe_z: program.safe_z,
             operations: vec![op.clone()],
+            manual: Vec::new(),
+            failed_checks: Vec::new(),
+            code: None,
+            notes: String::new(),
+            own_diameters: Vec::new(),
         };
         simulate(&one, stock.clone(), None, |_, _| {})
             .rapid_cuts
@@ -1249,6 +1379,14 @@ fn lowest_around(part: &HeightMap, k: usize) -> f64 {
     let g = part.grid;
     let (i, j) = (k % g.nx, k / g.nx);
     let mut low = part.z[k];
+    // On the grid's edge the neighbour beyond is beside the part: the grid
+    // covers the stock, so a part as wide as its stock has its walls there,
+    // and a tool along such a wall (an outside contour on stock without a
+    // side margin) only touches it. The nodes a step inside still tell a
+    // cut into the part.
+    if i == 0 || j == 0 || i + 1 == g.nx || j + 1 == g.ny {
+        low = low.min(part.bottom);
+    }
     for jj in j.saturating_sub(1)..=(j + 1).min(g.ny - 1) {
         for ii in i.saturating_sub(1)..=(i + 1).min(g.nx - 1) {
             low = low.min(part.z[g.index(ii, jj)]);
@@ -1359,6 +1497,12 @@ impl MaxPyramid {
         self.levels.len() - 1
     }
 }
+
+pub mod bar;
+pub mod compare;
+pub mod loose;
+pub mod tiles;
+pub mod under;
 
 #[cfg(test)]
 mod tests;

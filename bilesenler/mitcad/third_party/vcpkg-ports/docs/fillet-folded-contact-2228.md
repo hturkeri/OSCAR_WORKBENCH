@@ -12,6 +12,22 @@ but not with 3. Back to the [port's README](../README.md).
   that the walk across it is a twisted piece of its own between untwisted
   ones, which OCCT's reprocessing of twisted pieces then fills between
   them. Before, the walk stopped at the first cusp and the stripe failed.
+- **4995** does the same round a closed chain (a planar face's rim rounded
+  wider than two of its corners bend), which 2228 left out: the closed
+  guide is split at the folds into open guides round the period, every
+  walk holds its sections on the contact that does not fold, and the
+  twisted piece's neighbours end at their sections through the point
+  where their contacts meet, the filling's side on the other face their
+  contacts and its own joined between those sections ([4995](#4995-a-closed-chain-trimmed-at-its-folds)).
+- **5275** makes that trimming only where the neighbours' contacts on the
+  other face lie on the twisted piece's own face: a tapered block's top
+  rim rounded wider than its corners bend gave a body that depended on the
+  directions of the rim's edges, or failed
+  ([5275](#5275-the-same-body-whatever-the-directions-of-the-chains-edges)).
+- **4255** closes a fold at a rib's tip tighter than the ball, between two
+  pieces on tori, with a ball of the tip's own radius rolling between
+  them, as the design of the report does, where OCCT's reprocessing
+  filled it ([4255](#4255-a-ribs-tip-closed-by-a-ball-of-its-own-radius)).
 
 ## The case
 
@@ -344,11 +360,6 @@ Nothing changes for a rounding whose contacts do not turn back.
   there. Building the file's loft would be a new surface construction,
   left to the owner's decision. `cli.wavy_fillet_reported` keeps its
   named difference.
-- Probe: `test_geometry_fillet_t_z fillet_wave_crests --probe` prints, for 2.5, 2.9, 3, 5 and
-  8.5, what OCCT's own fillet of the band's upper top edge gives (done,
-  failure, each contour's status and computed surfaces, the volume) with
-  the walk traced (the folds found, the guide's splits, each piece walked,
-  each cusp crossed).
 - Tests: `geometry.port.2228` (the band made with OCCT alone, rounded
   with OCCT's fillet at 2.5, 3, 5 and 8.5),
   `geometry.fillet_wave_crests` (through MitCad's fillet, one edge and
@@ -356,3 +367,248 @@ Nothing changes for a rounding whose contacts do not turn back.
   at 2.5, 3, 5, 8.5 and 8.7, and the other program's `.f3d` result, 8.7
   mm, against MitCad's replay of its fillet, within the difference named
   above).
+
+## 4995: a closed chain, trimmed at its folds
+
+mitcad#4995 (a follow-up of mitcad#4928): a `.f3d` design's rounding of
+radius 25 round the rim of a planar end face, a lens 37 long and 21 wide
+whose sides lean 25 degrees from it. The ball touches the end face
+25 tan(12.5°) = 5.5 from the rim; two of the rim's eight tangent edges
+bend in the face with 0.94 at the lens's tips, so the contact line on the
+face folds over itself there (fold ratio 5.8), while on the sides it
+folds nowhere. The file's result keeps 113.03 mm² of the end face and
+rounds each long edge in three faces: two rolling-ball pieces (85.36 and
+85.50 mm²) meeting at one point on the end face, and a three-sided patch
+(136.12 mm²) below that point, between the pieces' sections through it
+and the contact on the side; the same on both sides of the body's plane
+of symmetry.
+
+2228 left closed chains out: a periodic spine had no fold cuts (they were
+never split off a spine's ends), and its second pass for failing stripes
+was the only way in. The chain built anyway: on one side the walk went
+through the fold (one face of 316.95 mm², folding over itself), on the
+other it stopped before it and walked the rest of the edge as one
+twisted piece, which OCCT's reprocessing filled whole (139.38 + 160.21
+mm²): 60722.99 mm³, 110.24 mm² of the end face left, the two sides
+unlike.
+
+### 4995-chfi3d-rounding-whose-contact-line-folds-at-a-tight-bend-of-a-closed-chain-trimmed-at-the-fold
+
+- `ChFi3d_Builder::Compute`: a closed chain of constant radius that builds
+  although a contact line folds (`ChFi3d_ContactLineFolds`), or that fails
+  with a twisted piece without neighbours (`ChFiDS_TwistedSurface`, which
+  `PerformSetOfKGen` now sets for the second side too), is computed again
+  with the fold stripes' mode on; where that does not build, it is
+  computed as before. 2228's pass for failing stripes stays with open
+  chains: on a closed one it made a cut rim's rounding whose tiny folds lie
+  beside a junction (lab case 4024, `f4_e21_08`) invalid instead of failing.
+- `ChFi3d_FoldCuts`: a closed spine's folds are all split (none reaches an
+  end); a fold whose margin runs past the period onto the first fold's
+  joins it. `ChFi3d_SplitGuidesAtFolds` replaces the closed guide by open
+  guides from cut to cut round the period, the last running a period on
+  to where the first starts; `PerformSetOfKGen` starts each from the last
+  piece walked and `PerformSetOfSurfOnElSpine` does not extend it at a cut,
+  the cuts compared a whole number of periods apart. `StartSol` looks for
+  the first guide's start along that guide alone.
+- `ChFi3d_FoldWalkOf`: on a closed spine one side of which folds nowhere
+  and the other somewhere, every walk holds its sections on the contact
+  that does not fold (`BlendFunc_ConstRad::SetSectionOnContact`), not only
+  the walk across a fold: each walk starts from the last section of the one
+  before, which solves its equations only so. Without it the twisted walk's
+  start was refused (`TestArret`: `StepTooLarge`), the mid-point's ball
+  being another one where the faces do not meet square.
+- `PerformSetOfKGen`, for such a chain's twisted piece whose neighbours'
+  contacts on the folding face meet (`ChFi3d_IntTraces`): the neighbours
+  end at their sections through that point on both faces, and the filling's
+  side on the other face is the neighbours' contacts and the piece's own
+  joined exactly between those sections
+  (`Geom2dConvert_CompCurveToBSplineCurve`). This is the lab round
+  described under 2228's reports (the wave's crests), kept for closed
+  chains only; an approximation through the contacts' points wiggled 0.1
+  mm and left a self-intersecting sliver face. Only where the neighbours'
+  contacts on the other face lie on the twisted piece's own face, since
+  [5275](#5275-the-same-body-whatever-the-directions-of-the-chains-edges).
+
+Nothing changes for an open chain, nor for a closed chain whose contacts
+do not fold.
+
+### Reports and tests (4995)
+
+- The OCCT lab, case `4995-fold-trimmed-at-a-tight-bend-of-a-closed-chain`
+  (the body before the rounding and the file's result after it, both from
+  the design's history): without the patch as above. With it, valid, 70
+  faces, 60735.433 mm³ (the file 60743.094: the rounding removes 201.91
+  mm³ against the file's 194.25), 113.023 mm² of the end face left (the
+  file's 113.033), each long edge in the file's layout: z+ 85.379 + 85.515
+  + 135.806, z- 85.380 + 85.514 + 135.805 mm² (the file 85.360 + 85.495 +
+  136.120 on each side). The sections through the meeting point are
+  10.908 long (the file 10.909), the patch's side on the lens's flank
+  23.202 (23.21); every boundary lies within 0.005 mm of the file's. The
+  new faces lie within 0.001 mm of the file's, but the file's patch lies
+  up to 0.067 mm from ours, inside the patch: the file's patch is a
+  surface of its own whose cross curves are not circles, OCCT's is the
+  G1 Coons filling (`GeomFill_ConstrainedFilling`). Fillings without the
+  tangency along the sections or the side, and a plate
+  (`BRepFill_Filling`) over the same boundary, lay farther off. As for
+  the wave's crests above, building the file's surface would be a new
+  construction, left to the owner's decision; the import's 0.01 mm is not
+  met inside the patch.
+- No synthetic port test yet: a lens of a periodic B-spline oval with a
+  ruled side leaning like the design's (lab case
+  `4995-synthetic-lens-rim-folding-at-its-tips`, rounded with 15, 20 and
+  25) does not show the change: at 25 its first tip's twisted walk ends on
+  another solution branch, and at 15 and 20 the chain builds without the
+  computation at the folds taking.
+- The lab's shared set and OCCT's own groups:
+  [opencascade-patch-tests.md, section 4995](opencascade-patch-tests.md#4995)
+  (a cut rim's rounding that built with a self-intersecting wire is now
+  valid; nothing else changed but this design's cases).
+- With 4995 a tapered block's top rim rounded wider than its corners bend
+  failed, or built another body, depending on the directions of the rim's
+  edges (GitHub #1716): [5275](#5275-the-same-body-whatever-the-directions-of-the-chains-edges).
+
+## 5275: the same body whatever the directions of the chain's edges
+
+mitcad#5275 (GitHub #1716): a 20 x 35 rectangle sketched with the Line
+tool, its corners rounded 1, extruded 10 with a taper of -4 degrees
+(narrower at the top), the top face rounded with 1. The taper leaves the
+top corners a radius of 1 - 10 tan 4° = 0.30, under the ball's reach on
+the top (0.63), so the contact line on the top folds at each corner: the
+rim is a closed chain of eight tangent edges whose contact folds four
+times, and 4995 computes it again in the fold stripes' mode. With 4995 the
+rounding failed with `Geom2dConvert Concatenation Error` in 4 of the 16
+combinations of the four lines' directions (the right line drawn down and
+the top line from right to left, so that both start at the top right
+corner); the other 12 built 6599.221 mm³, as before 4995. Extruded 5 and
+rounded with 2 (corner radius 0.65 at the top, the reach 1.26), the same 4
+combinations failed in OCCT alone, and MitCad built 3318.316 mm³ without an
+error instead of 3325.940.
+
+The cause was not 4995's bookkeeping of the sides: each edge's faces come
+in the same order along the chain (`ReorderFaces` when the contour is
+built), the walls' side folds nowhere and the top's at the four corners, in
+every combination. The rim's straight edges are rounded by particular
+(analytic) pieces, cylinders between two planes, and the corners by walks
+that come out twisted; OCCT's reprocessing finds the neighbours' traces on
+the top crossing at every corner and cuts them there. 4995 then makes the
+neighbours end at their sections through that point and joins their
+contacts on the walls with the corner piece's own into one side of the
+filling, joined within 1e-5 in the face's parameters. On the lens's flank
+the three contacts lie on one face. Here they lie on three: the two
+drafted planes beside the corner and its cone. Whether those curves of
+three surfaces joined depended on the faces' parameters, which follow the
+lines' directions: at the top right corner in the 4 combinations they did,
+and the side made of them on the cone broke the body later (the
+concatenation error); elsewhere they did not and the piece was filled as
+before 4995.
+
+### 5275-chfi3d-closed-chain-at-its-folds-whatever-the-directions-of-its-edges
+
+- `PerformSetOfKGen`: 4995's trimming at the fold only where both
+  neighbours' contacts on the other side lie on the twisted piece's own
+  face (`samesurfon1` / `samesurfon2`, the face indices OCCT's reprocessing
+  compares already); elsewhere the piece is filled as OCCT fills it, its
+  neighbours' traces on the folding face cut where they cross. Traced
+  with `MITCAD_TRACE_FILLET_WALK`.
+
+Which body is right for the block: the one built before 4995 (6599.221
+mm³; 3325.940 mm³ extruded 5 and rounded with 2), now for every direction.
+4995's filling needs its side on the other face as one curve on the
+twisted piece's face; across two planes and a cone there is no such curve.
+OCCT's filling with the traces cut where they cross on the top is the
+construction that applies to every direction alike. A rolling ball
+trimmed at the fold across several faces (each line's cylinder ending at
+its section through the meeting point and a three-sided piece below on
+the walls and the cone) would be a new construction and is not made.
+
+### Reports and tests (5275)
+
+- The OCCT lab, case `5275-tapered-rounded-block-rim-in-all-line-directions`
+  (the block extruded 10 and rounded with 1, and extruded 5 and rounded
+  with 2, each in all 16 combinations of its lines' directions): without
+  the patch the 4 combinations above fail with the concatenation error in
+  both variants; with it all 32 are valid with 18 faces, 6599.221 and
+  3325.940 mm³, each variant one body by its faces' areas. 4995's case
+  `4995-fold-trimmed-at-a-tight-bend-of-a-closed-chain` is as its section
+  says (valid, 70 faces, 60735.433 mm³, the same pieces).
+- `geometry.port.5275` (OCCT alone, the block extruded 10 and rounded with 1 in
+  five of the 16 combinations) and `cli.fillet_closed_chain_directions_reported` (the reporter's design:
+  `Fillet1` and `Fillet2` without an error and the same volume and area,
+  extruded 10 and rounded with 1, and extruded 5 and rounded with 2):
+  [opencascade-patch-tests.md, section 5275](opencascade-patch-tests.md#5275).
+- The lab's shared set and OCCT's own blend and chamfer groups are the
+  same with and without the patch, but for this case and two offsets'
+  run-to-run variations (the same section).
+
+## 4255: a rib's tip closed by a ball of its own radius
+
+mitcad#4255: a design's rounding of 2 round a floor's edge along a bore
+(radius 11.25) with a small rib on its wall: a tip cylinder of radius 0.5,
+its foot rounded on both sides with 0.5. The chain is closed and tangent
+(the bore's arcs, the foot roundings' arcs, the tip's arc). Along each
+foot rounding the ball makes a torus; the two tori touch the floor and
+each other at one point A. The tip's arc is tighter than the ball, so the
+contact line on the floor folds there: 4995 walks the tip as a twisted
+piece between the pieces on the two tori, and OCCT's reprocessing cuts it
+back on the floor to A, where their traces cross, fills it
+(GeomFill_ConstrainedFilling) and ends the pieces beside it on straight
+lines of their parameters from A to the tip's arc.
+
+The design closes the tip with a ball of the tip's radius rolling between
+the two tori: every section of its piece over the tip is an arc of 0.5
+whose centre lies 1.5 from both tori's centre circles, and the tori end on
+that ball's contact lines (`core/import/docs/f3d-rounds-4.md`, "A rim's
+rounding round a rib's tip tighter than the ball"). The filling lay up to
+0.056 from it, and the import's body after the rounding 0.047 mm off the
+design's.
+
+### 4255-chfi3d-fold-at-a-tip-filled-by-a-ball-of-the-tips-radius-between-its-neighbours
+
+- `PerformSetOfKGen`, a twisted piece cut back on one side to the point
+  where its neighbours' traces cross: `ChFi3d_TipBall` first, then 4867's
+  pivot's fan, else the filling. Where both neighbours are tori (walked
+  surfaces on a torus within the tolerance count), the piece's contact on
+  the other face runs round a cylinder tighter than the ball (a circle of
+  it), a ball of the cylinder's radius on its axis there touches both tori
+  at the contact's ends (inside both tubes or outside both), and the tori
+  touch each other at the sharp point, the piece is that ball rolling
+  between the tori: its centres solved on planes square to the line from
+  the first (over the sharp point) to the last (on the cylinder's axis),
+  each section the arc between its contacts, the surface interpolated
+  through 17 by 41 of its points and checked against the exact points
+  between them. The tori end on its contact lines (`SurfData::LastSection`,
+  as for the fan). Elsewhere nothing changes; the trace
+  (`MITCAD_TRACE_FILLET_WALK`) says why.
+- `ChFi3d_JointCurveRange`: a point at an end of a bounded curve is taken
+  there where the projection onto the curve misses it (the contact line
+  ends in a corner of the piece before the tip, and that piece's end fell
+  back to a straight line of its parameters).
+
+The rule is the design's, read from its stored piece, not fitted to it:
+the radius is the tip's, the ends are where the tori touch and where the
+tip's circle meets them. The patch takes it where those conditions hold
+exactly as above; a tip that is no cylinder, or neighbours that are no
+tori, keep the filling (no design of that kind is known with its stored
+piece).
+
+### Reports and tests (4255)
+
+- The OCCT lab, case `4255-rib-tip-tighter-than-the-ball` (the ring and
+  rib above, OCCT's `blend`): valid, 13 faces, the rounding takes
+  63.350850 (the design's 63.351140; without the patch 63.330830), the
+  piece over the tip 1.577931 (the design's 1.578173; without the patch
+  1.510459) and 5e-6 off the ball's surface (0.056), each foot piece
+  2.433404 (the design's 2.433250; without the patch one of them 2.570563).
+- `geometry.port.4255` (OCCT alone, the same body):
+  [opencascade-patch-tests.md, section 4255](opencascade-patch-tests.md#4255).
+- The design itself: its row in `tools/cli/f3d-designs/` (`4365a039`,
+  `f3d.corpus_designs`): every item parametric but the two roundings that
+  failed in the file, no base feature (the last rounding's edge is still
+  inferred, for a cause outside the fillet: its closed edge starts at
+  another point of the loop than the file's, see
+  [f3d-rounds-4.md](../../../core/import/docs/f3d-rounds-4.md)).
+- The lab's shared set (456 cases) against the chain without the patch: 2
+  differ, this patch's own case and 3638-offset-arc-join-volume (its
+  edges' order, run to run); OCCT's own blend and chamfer groups the same
+  with and without it (754 cases: 672 alike, 35 failing both ways, 47
+  skipped).

@@ -13,13 +13,10 @@
 #      applied over the kept arrangement: no "Command panel: dock width ...
 #      restored" (the runner compares the Command panel's width with the
 #      one it had when MitCad ended).
-# Run by tools/ui-dock-state-test.sh (Linux),
-# tools/ui-windows-dock-state-test.ps1 (Windows) and
-# tools/ui-macos-dock-state-test.sh (macOS), all Docked.
+# Run by tools/ui-dock-state-test.sh (Linux) and
+# tools/ui-windows-dock-state-test.ps1 (Windows), all Docked.
 expect-ever '^Dock state restored: .*browserDock right.*timelineDock floating ' 20
 expect-ever '^Start page shown$' 30
-wait-idle
-sleep 300
 wait-idle
 
 # 1. Behind the Start page.
@@ -29,7 +26,7 @@ expect-dock-area browserDock right
 
 # 2. The page left: the docks as they were kept.
 mark
-leave-start-page
+command view.fit
 wait-log '^Start page hidden$' 10
 wait-idle
 expect-dock browserDock shown

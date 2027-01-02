@@ -176,10 +176,13 @@ void TestDriver::runPickStep(const QString& name, const QStringList& a, int line
       // Keep the original measurements budget, adding only that visible row's
       // size hint and its inter-widget gap, not an arbitrary larger card cap.
       int createHeight = 0;
-      const auto* create = m_main->findChild<QWidget*>(QStringLiteral("selectionCreatePanel"));
-      if (withCreateRow && create && create->isVisible()) {
-        const auto* layout = create->parentWidget()->layout();
-        createHeight = create->sizeHint().height() + (layout ? std::max(0, layout->spacing()) : 0);
+      // The Component row under it (#4355) likewise.
+      for (const QString& rowName : {QStringLiteral("selectionCreatePanel"), QStringLiteral("selectionComponentPanel")}) {
+        const auto* create = m_main->findChild<QWidget*>(rowName);
+        if (withCreateRow && create && create->isVisible()) {
+          const auto* layout = create->parentWidget()->layout();
+          createHeight += create->sizeHint().height() + (layout ? std::max(0, layout->spacing()) : 0);
+        }
       }
       m_waitDetail = QStringLiteral("selection info: %1; card height %2; Create row allowance %3")
                          .arg(text).arg(card ? card->height() : -1).arg(createHeight);
@@ -369,11 +372,15 @@ void TestDriver::runPickStep(const QString& name, const QStringList& a, int line
     const auto at = std::make_shared<QPoint>();
     const auto settle = std::make_shared<QElapsedTimer>();
     settle->start();
-    whenReady([this, target, expected, dx, dy, at, settle] {
+    const auto fitted = std::make_shared<bool>(false);
+    whenReady([this, target, expected, dx, dy, at, settle, fitted] {
       if (TestSync::settling() && settle->elapsed() < kSettleLimitMs) { return false; }
       auto* window = qobject_cast<MainWindow*>(m_main.data());
       if (!window) { return false; }
       auto& view = window->viewer();
+      // A fit asked for below is made with the next paint: the places are
+      // read after it.
+      if (*fitted) { view.settleCamera(); }
       bool found = false;
       for (const auto& [item, point] : view.pickPoints(SelectKind::Face | SelectKind::Edge | SelectKind::Vertex)) {
         const QString description = QStringLiteral("Pick %1 %2/%3")
@@ -383,7 +390,17 @@ void TestDriver::runPickStep(const QString& name, const QStringList& a, int line
           found = true;
         }
       }
-      if (!found) { m_waitDetail = QStringLiteral("no fresh point for %1").arg(target.pattern()); return false; }
+      if (!found) {
+        // Under a command's card that came after the fit (mitcad#7650: in a
+        // window of 1024 x 737 the Floating card covered the item): after two
+        // seconds the view is fitted once into the room the cards leave, as
+        // click-pick does (mitcad#7356).
+        if (!*fitted && settle->elapsed() > 2000 && !window->modelBusy()) {
+          *fitted = fitBesideCards(QStringLiteral("no pick place clear of the cards yet"));
+        }
+        m_waitDetail = QStringLiteral("no fresh point for %1").arg(target.pattern());
+        return false;
+      }
       const auto item = view.itemAt(view.mapFrom(topWindow(), *at));
       const QString actual = item ? item->logDescription() : QStringLiteral("nothing");
       m_waitDetail = QStringLiteral("pick at offset %1,%2: %3").arg(dx).arg(dy).arg(actual);

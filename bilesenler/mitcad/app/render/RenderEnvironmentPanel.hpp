@@ -31,7 +31,7 @@ class RenderLightsOverlay;
 }
 
 // The document's render settings as a panel (mitcad#47, mitcad#54;
-// core/model-api/src/commands.md, "Render settings" and "Render lights"):
+// core/model-api/src/reference/app-and-agents.md, "Render settings" and "Render lights"):
 // the environment (a studio, outdoor or an HDR image, its strength and
 // rotation, the sun), the background, the ground, the film (exposure, view
 // transform) on one page, the user's lights (added, chosen, placed by
@@ -147,6 +147,7 @@ private:
   QCheckBox* m_lowest = nullptr; // the ground under the lowest body
   QLabel* m_message = nullptr;
   bool m_building = false;
+  bool m_refreshWaits = false; // refresh() waits until no job holds the model
   QString m_logged; // the logged places
 
   // Lights: the list, the chosen one's fields and the glyphs.

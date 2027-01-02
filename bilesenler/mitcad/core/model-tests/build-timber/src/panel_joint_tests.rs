@@ -173,10 +173,30 @@ fn a_standing_panel_in_a_dado_grows_by_its_depth_and_the_other_panel_is_cut() {
     // One undo step takes it all back.
     command(&mut doc, json!({"cmd": "undo"})).unwrap();
     all_ok(&doc);
-    assert!(near(values(&doc, &standing)["H"], 148.0));
-    assert!(cuts(&doc, &lying).is_empty());
-    let undone = world_box(&doc, &standing);
-    assert!(spans(&undone, before.min, before.max), "{undone:?}");
+    let as_before = |doc: &Document<MockKernel>| {
+        assert!(near(values(doc, &standing)["H"], 148.0));
+        assert!(cuts(doc, &lying).is_empty());
+        let now = world_box(doc, &standing);
+        assert!(spans(&now, before.min, before.max), "{now:?}");
+    };
+    as_before(&doc);
+    // So does deleting the joint as a Build operation (mitcad#7845).
+    command(&mut doc, json!({"cmd": "redo"})).unwrap();
+    let operation = format!("panel_joint:{}:{}", component(&standing), component(&lying));
+    let listed = query(&doc, json!({"query": "build_operations"}));
+    let joint = listed["operations"]
+        .as_array()
+        .and_then(|all| all.iter().find(|op| op["id"] == json!(operation)))
+        .unwrap();
+    assert_eq!(joint["cuts"][0]["component"], lying["component"], "{joint}");
+    assert_eq!(joint["cuts"][0]["cut"], 0, "{joint}");
+    command(
+        &mut doc,
+        json!({"cmd": "delete_set", "operations": [operation]}),
+    )
+    .unwrap();
+    all_ok(&doc);
+    as_before(&doc);
 }
 
 #[test]
@@ -426,6 +446,11 @@ fn the_cut_list_lists_the_panels_as_cut_with_their_grain() {
     assert_eq!(l["grain"], "height");
     assert_eq!(l["machining"][0]["kind"], "dado", "{l}");
     assert_eq!(l["machining"][0]["with"], standing["component"]);
+    // Without a nest each says so with an empty `nested` (mitcad#2604). A
+    // panel laid out by Nest Parts is `cli.build_panel_nest`'s, on the
+    // geometry kernel.
+    assert_eq!(s["nested"], json!([]), "{s}");
+    assert_eq!(l["nested"], json!([]), "{l}");
     // Not among the other parts.
     assert!(
         !list["other"].as_array().unwrap().iter().any(
@@ -670,21 +695,6 @@ fn edge_banding_gives_the_size_to_cut_and_the_bands_length() {
     assert_eq!(s["edge_banding"], Value::Null, "{s}");
 }
 
-/// Panels nested on sheets (mitcad#2604, step 5; Nest Parts, mitcad#3362):
-/// without a nest every panel row says so with an empty `nested`. A panel
-/// laid out by Nest Parts is `cli.build_panel_nest`'s, on the geometry
-/// kernel: the mock kernel's faces of a panel (a derived part's, renamed)
-/// are no planes to it, so Nest Parts finds no face to lay one by.
-#[test]
-fn the_cut_list_names_where_a_panel_lies_on_a_nest() {
-    let (doc, lying, standing) = shelf();
-    let list = query(&doc, json!({"query": "build_cut_list"}));
-    for part in [&lying, &standing] {
-        let s = sheet_of(&list, part);
-        assert_eq!(s["nested"], json!([]), "{s}");
-    }
-}
-
 /// The `grain` the `bodies` query gives a body of a panel.
 fn body_grain(doc: &Document<MockKernel>, part: &Value) -> Vec<Value> {
     let bodies = query(doc, json!({"query": "bodies"}));
@@ -699,30 +709,138 @@ fn body_grain(doc: &Document<MockKernel>, part: &Value) -> Vec<Value> {
     of_part
 }
 
-/// A panel's own grain in the view (mitcad#2604, step 4): the `bodies`
-/// query gives its bodies the way the grain runs, as a direction in their
-/// coordinates (its design's x for `width`, y for `height`), which the
-/// views lay their wood textures along; none while it runs along the
-/// longer side, and none for a joist. One undo takes it back.
+/// A board 800 x 300 x 18 on XY: F2.b0, Body1, no Build part.
+fn board() -> Document<MockKernel> {
+    let mut doc = design();
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "sketch.create"},
+            {"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 800, "height": 300},
+            {"cmd": "add_feature", "def": {"type": "extrude",
+              "profiles": [{"sketch": "F1", "region": "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"}],
+              "extent": {"type": "distance", "distance": 18}, "operation": "new_body"}},
+        ]),
+    )
+    .unwrap();
+    all_ok(&doc);
+    doc
+}
+
+/// The first body's entry of the `bodies` query.
+fn first_body(doc: &Document<MockKernel>) -> Value {
+    query(doc, json!({"query": "bodies"}))[0].clone()
+}
+
+/// A body's own grain direction (mitcad#4366): `set_body_grain` keeps a
+/// direction in the body's own coordinates as a unit vector, as an undo
+/// step that recomputes nothing; the same again is no step, no `along`
+/// clears it, undo brings it back, and the design file keeps it. The
+/// `bodies` query gives it as `grain` with `grain_own`, which the views lay
+/// their wood textures along; a body without one has neither.
 #[test]
-fn the_bodies_query_gives_a_panels_own_grain_for_the_view() {
-    let (mut doc, lying, standing) = shelf();
-    assert_eq!(body_grain(&doc, &lying), vec![Value::Null]);
+fn set_body_grain_sets_clears_saves_and_undoes() {
+    let mut doc = board();
+    let body = first_body(&doc);
+    assert_eq!(body.get("grain"), None, "{body}");
+    assert_eq!(body.get("grain_own"), None, "{body}");
+    assert_eq!(body.get("build_panel"), None, "{body}");
+    let uid = doc.bodies()[0].uid;
+    assert_eq!(doc.body_grain(uid), None);
+
+    // Along its 300 mm edge (the sketch's y), any length.
+    let result = command(
+        &mut doc,
+        json!({"cmd": "set_body_grain", "uid": "F2.b0", "along": [0, -300, 0]}),
+    )
+    .unwrap();
+    assert_eq!(result["grain"], json!([0.0, -1.0, 0.0]), "{result}");
+    assert_eq!(result["recomputed"], 0, "no geometry changes: {result}");
+    let document = query(&doc, json!({"query": "document"}));
+    assert_eq!(document["undo"], "Set Grain Direction of Body1");
+    let body = first_body(&doc);
+    assert_eq!(body["grain"], json!([0.0, -1.0, 0.0]), "{body}");
+    assert_eq!(body["grain_own"], json!(true), "{body}");
+    assert_eq!(doc.body_grain(uid), Some([0.0, -1.0, 0.0]));
+    assert_eq!(doc.body_own_grain(uid), Some([0.0, -1.0, 0.0]));
+    // The same again is no undo step.
+    let depth = query(&doc, json!({"query": "document"}))["undo_depth"].clone();
+    command(
+        &mut doc,
+        json!({"cmd": "set_body_grain", "uid": "F2.b0", "along": [0, -1, 0]}),
+    )
+    .unwrap();
+    assert_eq!(
+        query(&doc, json!({"query": "document"}))["undo_depth"],
+        depth
+    );
+
+    // Kept in the design file, read back the same; a direction without a
+    // length is not read.
+    let saved = doc.to_json();
+    let file: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(file["bodies"][0]["grain"], json!([0.0, -1.0, 0.0]));
+    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(loaded.to_json(), saved);
+    assert_eq!(loaded.body_own_grain(uid), Some([0.0, -1.0, 0.0]));
+    let mut zero = file.clone();
+    zero["bodies"][0]["grain"] = json!([0.0, 0.0, 0.0]);
+    let Err(error) = Document::from_json(&zero.to_string(), MockKernel::default()) else {
+        panic!("a grain without a length was read");
+    };
+    assert!(error.to_string().contains("length"), "{error}");
+
+    // Refused in words, nothing changed.
+    for (set, says) in [
+        (
+            json!({"cmd": "set_body_grain", "uid": "F2.b0", "along": [0, 0, 0]}),
+            "must have a length",
+        ),
+        (
+            json!({"cmd": "set_body_grain", "uid": "F9.b0", "along": [1, 0, 0]}),
+            "F9.b0",
+        ),
+    ] {
+        let error = command(&mut doc, set.clone()).unwrap_err();
+        assert!(error.contains(says), "{set}: {error}");
+    }
+    assert_eq!(doc.body_own_grain(uid), Some([0.0, -1.0, 0.0]));
+
+    // No `along` clears it, back to the longest sides; one undo restores
+    // it.
+    let result = command(&mut doc, json!({"cmd": "set_body_grain", "uid": "F2.b0"})).unwrap();
+    assert_eq!(result["grain"], Value::Null, "{result}");
+    let document = query(&doc, json!({"query": "document"}));
+    assert_eq!(document["undo"], "Clear Grain Direction of Body1");
+    let body = first_body(&doc);
+    assert_eq!(body.get("grain"), None, "{body}");
+    assert_eq!(body.get("grain_own"), None, "{body}");
+    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(file["bodies"][0].get("grain"), None, "{file}");
+    command(&mut doc, json!({"cmd": "undo"})).unwrap();
+    assert_eq!(first_body(&doc)["grain"], json!([0.0, -1.0, 0.0]));
+    // Clearing a body without one is no undo step.
+    command(&mut doc, json!({"cmd": "set_body_grain", "uid": "F2.b0"})).unwrap();
+    let depth = query(&doc, json!({"query": "document"}))["undo_depth"].clone();
+    command(&mut doc, json!({"cmd": "set_body_grain", "uid": "F2.b0"})).unwrap();
+    assert_eq!(
+        query(&doc, json!({"query": "document"}))["undo_depth"],
+        depth
+    );
+}
+
+/// `body_grain`'s order (mitcad#4366): a body's own grain direction comes
+/// before its Build panel's Grain; cleared, the panel's rules again. The
+/// `bodies` query says a panel's body is a Build panel's, whose Grain the
+/// panel sets (the Appearance tool leaves it out).
+#[test]
+fn a_bodys_own_grain_comes_before_its_panels() {
+    let (mut doc, lying, _standing) = shelf();
     command(
         &mut doc,
         json!({"cmd": "build_edit", "component": lying["component"], "grain": "height"}),
     )
     .unwrap();
-    assert_eq!(body_grain(&doc, &lying), vec![json!([0.0, 1.0, 0.0])]);
-    // The other panel keeps its own rule.
-    assert_eq!(body_grain(&doc, &standing), vec![Value::Null]);
-    command(
-        &mut doc,
-        json!({"cmd": "build_edit", "component": lying["component"], "grain": "width"}),
-    )
-    .unwrap();
-    assert_eq!(body_grain(&doc, &lying), vec![json!([1.0, 0.0, 0.0])]);
-    // As the model reads it for the USDZ export.
     let body = doc
         .bodies()
         .into_iter()
@@ -732,26 +850,42 @@ fn the_bodies_query_gives_a_panels_own_grain_for_the_view() {
         })
         .unwrap()
         .uid;
-    assert_eq!(doc.body_grain(body), Some([1.0, 0.0, 0.0]));
-    command(&mut doc, json!({"cmd": "undo"})).unwrap();
-    assert_eq!(body_grain(&doc, &lying), vec![json!([0.0, 1.0, 0.0])]);
+    let entry = |doc: &Document<MockKernel>| {
+        query(doc, json!({"query": "bodies"}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["uid"] == json!(body))
+            .unwrap()
+            .clone()
+    };
+    let shown = entry(&doc);
+    assert_eq!(shown["build_panel"], json!(true), "{shown}");
+    assert_eq!(shown.get("grain_own"), None, "{shown}");
+    assert_eq!(doc.body_grain(body), Some([0.0, 1.0, 0.0]));
+
     command(
         &mut doc,
-        json!({"cmd": "build_edit", "component": lying["component"], "grain": null}),
+        json!({"cmd": "set_body_grain", "uid": body, "along": [0, 0, 2]}),
     )
     .unwrap();
-    assert_eq!(body_grain(&doc, &lying), vec![Value::Null]);
-    // A joist is no panel: its grain runs along its length by its faces.
+    assert_eq!(doc.body_grain(body), Some([0.0, 0.0, 1.0]));
+    let shown = entry(&doc);
+    assert_eq!(shown["grain"], json!([0.0, 0.0, 1.0]), "{shown}");
+    assert_eq!(shown["grain_own"], json!(true), "{shown}");
+    assert_eq!(body_grain(&doc, &lying), vec![json!([0.0, 0.0, 1.0])]);
+    // The panel's own Grain stays as it was, for its cut list.
     let parts = query(&doc, json!({"query": "build_parts"}));
-    let joist = parts["parts"]
+    let part = parts["parts"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["kind"] == "timber")
+        .find(|p| p["component"] == lying["component"])
         .unwrap()
         .clone();
-    assert!(
-        body_grain(&doc, &joist).iter().all(Value::is_null),
-        "{joist}"
-    );
+    assert_eq!(part["grain"]["along"], "height", "{part}");
+
+    command(&mut doc, json!({"cmd": "set_body_grain", "uid": body})).unwrap();
+    assert_eq!(doc.body_grain(body), Some([0.0, 1.0, 0.0]));
+    assert_eq!(body_grain(&doc, &lying), vec![json!([0.0, 1.0, 0.0])]);
 }

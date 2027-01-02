@@ -228,6 +228,15 @@ void fxAffordance() {
   CHECK(sent.isEmpty());
 }
 
+// A form answer's `moves`: Length 150 mm and Lid hinged moved by a closed
+// table to 120 mm and flat (mitcad#6281).
+QJsonArray movedOptions() {
+  return {QJsonObject{{QStringLiteral("option"), QStringLiteral("Length")},
+                      {QStringLiteral("to_expression"), QStringLiteral("120 mm")}},
+          QJsonObject{{QStringLiteral("option"), QStringLiteral("Lid")},
+                      {QStringLiteral("to_expression"), QStringLiteral("'flat'")}}};
+}
+
 void editOptionsCommands() {
   const forms::Form form = forms::readForm(cableBox(QStringLiteral("120 mm")));
   componentform::ComponentEdit edit;
@@ -312,6 +321,13 @@ void editOptionsCommands() {
   CHECK(componentform::take(edit, form, configure(QStringLiteral("Length"), QJsonValue(QJsonValue::Null))));
   CHECK(componentform::commands(edit).at(0).toObject().value(QStringLiteral("parameters")).toObject().value(
             QStringLiteral("Length")) == QJsonValue(QJsonValue::Null));
+  // The constants the rules moved are the ones tried, a formula stays
+  // (mitcad#6281).
+  componentform::ComponentEdit moved;
+  moved.now = {{QStringLiteral("Length"), QStringLiteral("Shelf_W - 2 * Wall")},
+               {QStringLiteral("Lid"), QStringLiteral("'hinged'")}};
+  componentform::takeMoves(moved, QJsonObject{{QStringLiteral("moves"), movedOptions()}});
+  CHECK(text(moved.now) == QStringLiteral(R"({"Length":"Shelf_W - 2 * Wall","Lid":"'flat'"})"));
   // Another command is not the form's.
   CHECK(!componentform::take(edit, form, QJsonObject{{QStringLiteral("cmd"), QStringLiteral("set_parameter")}}));
 
@@ -415,6 +431,23 @@ void insertFromLibrary() {
   CHECK(componentform::insertConfig(edit, form) == QStringLiteral("Large"));
   CHECK(componentform::libraryFormQuery(edit).value(QStringLiteral("library")).toObject().value(
             QStringLiteral("config")) == QJsonValue(QStringLiteral("Large")));
+  // The size named by a standard of its row (mitcad#7833): the form is asked
+  // for again with it, and only once when it stays or there is none.
+  QStringList asked;
+  const auto answer = [&asked](const QJsonObject& query) {
+    asked << query.value(QStringLiteral("library")).toObject().value(QStringLiteral("standard")).toString();
+    return cableBox(QStringLiteral("150 mm"));
+  };
+  componentform::LibraryEdit named = edit;
+  const auto jis = [](const QString& row) {
+    return row == QStringLiteral("Standard") ? QStringLiteral("JIS 1") : QString();
+  };
+  componentform::askForm(named, nullptr, answer, jis);
+  componentform::askForm(named, nullptr, answer, jis);
+  CHECK(asked == (QStringList{QString(), QStringLiteral("JIS 1"), QStringLiteral("JIS 1")}));
+  asked.clear();
+  componentform::askForm(named, nullptr, answer, [](const QString&) { return QString(); });
+  CHECK(asked == (QStringList{QStringLiteral("JIS 1"), QString()}));
   // A form read has its own `error` (null, or a text): no failure; a
   // refused query is {"error": {"message"}}.
   CHECK(!componentform::failed(QJsonObject{{QStringLiteral("error"), QJsonValue(QJsonValue::Null)}}));
@@ -422,6 +455,21 @@ void insertFromLibrary() {
   const QJsonObject refused{
       {QStringLiteral("error"), QJsonObject{{QStringLiteral("message"), QStringLiteral("no such library")}}}};
   CHECK(componentform::failed(refused) && componentform::failure(refused) == QStringLiteral("no such library"));
+  // The values the rules moved are the ones tried, so that Insert sends
+  // what the form shows (mitcad#6281): a text as the form's, a number with
+  // its unit; an option not tried stays its row's.
+  componentform::LibraryEdit moved;
+  moved.values = {{QStringLiteral("Length"), QStringLiteral("150 mm")},
+                  {QStringLiteral("Lid"), QStringLiteral("hinged")}};
+  QJsonObject after = cableBox(QStringLiteral("120 mm"));
+  after.insert(QStringLiteral("moves"), movedOptions());
+  componentform::takeMoves(moved, after);
+  CHECK(text(moved.values) == QStringLiteral(R"({"Length":"120 mm","Lid":"flat"})"));
+  CHECK(text(componentform::insertParameters(moved, forms::readForm(after))) ==
+        QStringLiteral(R"({"Length":"120 mm","Lid":"'flat'"})"));
+  moved.values = QJsonObject{{QStringLiteral("Lid"), QStringLiteral("flat")}};
+  componentform::takeMoves(moved, after);
+  CHECK(!moved.values.contains(QStringLiteral("Length")));
   // A reset drops a value tried.
   CHECK(componentform::take(edit, configure(QStringLiteral("Length"), QStringLiteral("90 mm"))));
   CHECK(componentform::take(edit, configure(QStringLiteral("Length"), QJsonValue(QJsonValue::Null))));

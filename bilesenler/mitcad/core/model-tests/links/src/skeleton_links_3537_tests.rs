@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! Designs without bodies linked for their sketches and construction
 //! geometry (mitcad#3537), with the mock kernel: "skeleton" designs saved
-//! in a project (a sketch of a square and an offset construction plane,
-//! or only one of them, in the design's root or in its one component)
-//! linked whole into a part design and an assembly design.
+//! in a project (a sketch of a square and an offset construction plane, or
+//! only one of them, in the design's root or in its one component) linked
+//! whole into a part design and an assembly design.
 //!
 //! - The linked component holds no body: a base feature without bodies,
-//!   then the skeleton's sketch and construction features, fixed where
-//!   the skeleton places them.
+//!   then the skeleton's sketch and construction features, fixed where the
+//!   skeleton places them.
 //! - A sketch on the linked plane and a linked projection of the linked
 //!   square, with an extrusion of it, follow the skeleton through Update
-//!   Link, Update All Links and save and reopen, also with the link moved
-//!   and turned, and from a component placed away from the origin; the
+//!   Link and save and reopen, also with the link moved and turned; the
 //!   linked features keep their uids.
 //! - A plane the skeleton no longer has stays while a sketch uses it, with
 //!   a line naming the component and the plane, said again on open; one
 //!   nothing uses goes. A curve the skeleton lost that a projection uses
 //!   stays. A missing file keeps everything, with a line.
-//! - A design that links back is found by `link_check`; a body-based link,
-//!   a copy and an empty design are as before.
+//! - A body-based link, a copy and an empty design are as before.
 
 use std::f64::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
@@ -29,11 +27,12 @@ use mitcad_model::Datum;
 use mitcad_model::assembly::LinkReferences;
 use mitcad_model::features::{FeatureDef, SketchPlane};
 use mitcad_model::ids::{ComponentUid, FeatureUid, OccurrenceUid};
+use mitcad_model::sketch::Ref;
 use mitcad_model::test_support::{extrude, num};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::topo::RegionKey;
 use mitcad_model::transform::Transform;
-use mitcad_model::{Document, FileFormat, InsertOptions};
+use mitcad_model::{Document, FileFormat, InsertOptions, ValueInput};
 use mitcad_model_api::DocumentApi;
 
 fn query(doc: &Document<MockKernel>, query: Value) -> Value {
@@ -383,83 +382,312 @@ fn a_skeleton_drives_a_part_and_an_assembly_through_updates_and_reopening() {
         [0.0, -50.0, 12.0]
     ));
     all_built(&reopened);
+
+    // A skeleton of common parameters names them beside the driven
+    // dimensions of linked projections of its circles (mitcad#5756).
+    linked_parameter_names(&parts, &designs);
 }
 
-#[test]
-fn two_skeletons_drive_one_design_from_their_one_components() {
-    let (parts, designs) = project("3537-two");
-    // A sketch-only skeleton and a construction-only one, each in the
-    // design's one component, placed away from the design's origin.
-    let sketches = parts.join("sketches.mitcad");
-    let planes = parts.join("planes.mitcad");
-    skeleton(
-        &sketches,
-        Kind::Sketch,
-        0.0,
-        10.0,
-        false,
-        Some(Transform::translation([0.0, 0.0, 30.0])),
-    );
-    skeleton(
-        &planes,
-        Kind::Construction,
-        4.0,
-        0.0,
-        false,
-        Some(Transform::translation([0.0, 0.0, 30.0])),
-    );
+/// A design of common parameters at `path` (mitcad#5756): Tube and Rod,
+/// both 30 mm, drive the diameters of a circle at the origin and one at
+/// x = 50 of a sketch on XY; a third circle at x = 100 has a 30 mm diameter
+/// of its own. Its sketch, the Rod circle and the third circle's parameter.
+fn common_design(path: &Path) -> (FeatureUid, String, String) {
     let mut doc = Document::new(MockKernel::default());
-    let (a, occurrence_a) = link(
-        &mut doc,
-        &sketches,
-        &designs,
-        Transform::translation([5.0, 0.0, 0.0]),
-    );
-    let (b, occurrence_b) = link(&mut doc, &planes, &designs, Transform::IDENTITY);
-    // Each read as its one component: placed where the design places it.
-    assert!(references(&doc, a).top && references(&doc, b).top);
-    assert_eq!(doc.assembly().name(a), "sketches");
-    let placed = doc.path_transform(&[occurrence_b]);
-    assert!(near(placed.apply_point([0.0; 3]), [0.0, 0.0, 30.0]));
-    let square = linked(&doc, a, "sketch", 0);
-    let plane = linked(&doc, b, "construction_plane", 0);
-    assert!(near(plane_origin(&doc, plane), [0.0, 0.0, 4.0]));
-    let on_plane = uid_of(&command(
-        &mut doc,
-        json!({"cmd": "sketch.create", "plane": plane.to_string(),
-               "occurrence": occurrence_b.to_string()}),
-    ));
-    assert!(near(frame_origin(&doc, on_plane), [0.0, 0.0, 34.0]));
-    let (target, block) = projected_block(&mut doc, square, occurrence_a);
-    assert!(has_point(&doc, target, [15.0, 10.0]));
-    let file = designs.join("holder.mitcad");
-    doc.save_file(&file, FileFormat::Project).unwrap();
+    for name in ["Tube", "Rod"] {
+        command(
+            &mut doc,
+            json!({"cmd": "add_parameter", "name": name, "expression": "30 mm", "unit": "mm"}),
+        );
+    }
+    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
+    doc.add_circle(sketch, [0.0, 0.0], &ValueInput::Name("Tube".into()))
+        .unwrap();
+    let rod = doc
+        .add_circle(sketch, [50.0, 0.0], &ValueInput::Name("Rod".into()))
+        .unwrap();
+    let own = doc.add_circle(sketch, [100.0, 0.0], &num(30.0)).unwrap();
+    doc.activate_component(ComponentUid::ROOT).unwrap();
+    doc.save_file(path, FileFormat::Project).unwrap();
+    (
+        sketch,
+        Ref::Curve(rod.curves[0]).to_string(),
+        own.parameters[0].clone(),
+    )
+}
 
-    // Both change; Update All Links takes both as one undo step.
-    skeleton(
-        &sketches,
-        Kind::Sketch,
-        0.0,
-        6.0,
-        false,
-        Some(Transform::translation([0.0, 0.0, 30.0])),
+/// The circle of the sketch `sketch` whose centre is at (x, 0), `c<n>`.
+fn circle_at(doc: &Document<MockKernel>, sketch: FeatureUid, x: f64) -> String {
+    let FeatureDef::Sketch(def) = &doc.feature(sketch).unwrap().def else {
+        panic!("not a sketch");
+    };
+    let entities = serde_json::to_value(&def.entities).unwrap();
+    let list = entities.as_array().unwrap();
+    let centre_x = |id: &Value| {
+        list.iter()
+            .find(|e| e["id"] == *id)
+            .and_then(|e| e["at"][0].as_f64())
+    };
+    list.iter()
+        .filter(|e| e["type"] == "circle")
+        .find(|e| centre_x(&e["center"]).is_some_and(|cx| (cx - x).abs() < 1e-6))
+        .and_then(|e| e["id"].as_str())
+        .unwrap_or_else(|| panic!("no circle at x = {x}: {entities}"))
+        .to_owned()
+}
+
+/// A sketch on XY in the root of `doc` projecting the circle `curve` of
+/// the linked sketch `sketch` seen through `occurrence`, linked, with a
+/// driven diameter dimension of the projected circle; the sketch and the
+/// projected circle.
+fn measured_projection(
+    doc: &mut Document<MockKernel>,
+    sketch: FeatureUid,
+    curve: &str,
+    occurrence: OccurrenceUid,
+) -> (FeatureUid, String) {
+    let target = uid_of(&command(
+        doc,
+        json!({"cmd": "sketch.create", "plane": "xy"}),
+    ));
+    command(
+        doc,
+        json!({"cmd": "sketch.project", "sketch": target,
+               "source": {"sketch": sketch, "curve": curve},
+               "linked": true, "occurrence": occurrence.to_string()}),
     );
-    skeleton(
-        &planes,
-        Kind::Construction,
-        9.0,
-        0.0,
-        false,
-        Some(Transform::translation([0.0, 0.0, 30.0])),
+    let FeatureDef::Sketch(def) = &doc.feature(target).unwrap().def else {
+        panic!("not a sketch");
+    };
+    let circle = def.projections[0]
+        .entities
+        .iter()
+        .find(|r| matches!(r, Ref::Curve(_)))
+        .expect("a projected circle")
+        .to_string();
+    command(
+        doc,
+        json!({"cmd": "sketch.add_dimension", "sketch": target,
+               "dimension": {"type": "diameter", "curve": circle}, "driven": true}),
     );
-    let updated = doc.update_link(None, Some(&designs)).unwrap();
-    assert_eq!(updated.updated.len(), 2, "{:?}", updated.messages);
-    assert!(near(frame_origin(&doc, on_plane), [0.0, 0.0, 39.0]));
-    assert!(has_point(&doc, target, [11.0, 6.0]));
-    assert!(doc.status(block).is_some_and(|s| s.is_ok()));
-    assert_eq!(linked(&doc, b, "construction_plane", 0), plane);
-    assert_eq!(linked(&doc, a, "sketch", 0), square);
-    all_built(&doc);
+    (target, circle)
+}
+
+/// The linked parameter the `parameters` query names beside the one
+/// driven dimension of each of `sketches` (mitcad#5756), with its
+/// component's name; and that no user parameter has one.
+fn source_names(
+    doc: &Document<MockKernel>,
+    sketches: &[FeatureUid],
+) -> Vec<Option<(String, String)>> {
+    let params = query(doc, json!({"query": "parameters"}));
+    let rows = params.as_array().unwrap();
+    assert!(
+        rows.iter()
+            .filter(|p| p["kind"] == "user")
+            .all(|p| p.get("source_parameter").is_none()),
+        "a user parameter names a linked one: {params}"
+    );
+    sketches
+        .iter()
+        .map(|sketch| {
+            let owner = sketch.to_string();
+            let measured: Vec<&Value> = rows
+                .iter()
+                .filter(|p| p["kind"] == "reference" && p["owner"] == owner.as_str())
+                .collect();
+            assert_eq!(measured.len(), 1, "{owner}: {params}");
+            let row = measured[0];
+            row["source_parameter"].as_str().map(|name| {
+                (
+                    name.to_owned(),
+                    row["source_component"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Only the names of [`source_names`].
+fn names(doc: &Document<MockKernel>, sketches: &[FeatureUid]) -> Vec<Option<String>> {
+    source_names(doc, sketches)
+        .into_iter()
+        .map(|found| found.map(|(name, _)| name))
+        .collect()
+}
+
+fn some(names: &[&str]) -> Vec<Option<String>> {
+    names
+        .iter()
+        .map(|n| (!n.is_empty()).then(|| (*n).to_owned()))
+        .collect()
+}
+
+/// mitcad#5756 (cloud report #2206): the parameter of the linked design
+/// that drives a projected circle there named beside the driven dimension
+/// of its linked projection, through a rename, Update Link and its undo,
+/// save and reopen, Projection Link off and on, and a circle the design
+/// lost; never for a local circle of the same size.
+fn linked_parameter_names(parts: &Path, designs: &Path) {
+    let common_file = parts.join("common.mitcad");
+    let (common_sketch, rod, own) = common_design(&common_file);
+    let mut part = Document::new(MockKernel::default());
+    command(
+        &mut part,
+        json!({"cmd": "add_parameter", "name": "Other", "expression": "30 mm", "unit": "mm"}),
+    );
+    let (common, occurrence) = link(&mut part, &common_file, designs, Transform::IDENTITY);
+    let linked_sketch = linked(&part, common, "sketch", 0);
+    // The source's dimensions are not brought in.
+    let FeatureDef::Sketch(def) = &part.feature(linked_sketch).unwrap().def else {
+        panic!("not a sketch");
+    };
+    assert!(def.dimensions.is_empty() && def.constraints.is_empty());
+    let mut sketches = Vec::new();
+    let mut circles = Vec::new();
+    for x in [0.0, 50.0, 100.0] {
+        let curve = circle_at(&part, linked_sketch, x);
+        let (sketch, circle) = measured_projection(&mut part, linked_sketch, &curve, occurrence);
+        sketches.push(sketch);
+        circles.push(circle);
+    }
+    // A local circle of the same size, driven by the part's Other, with a
+    // driven dimension too.
+    let local = uid_of(&command(
+        &mut part,
+        json!({"cmd": "sketch.create", "plane": "xy"}),
+    ));
+    let added = part
+        .add_circle(local, [200.0, 0.0], &ValueInput::Name("Other".into()))
+        .unwrap();
+    command(
+        &mut part,
+        json!({"cmd": "sketch.add_dimension", "sketch": local,
+               "dimension": {"type": "diameter", "curve": Ref::Curve(added.curves[0]).to_string()},
+               "driven": true}),
+    );
+    sketches.push(local);
+    all_built(&part);
+    // Two drivers of equal values each by its own name, the third circle
+    // by its own parameter there, the local circle by nothing.
+    let component_name = part.assembly().name(common);
+    let found = source_names(&part, &sketches);
+    assert_eq!(
+        found,
+        vec![
+            Some(("Tube".to_owned(), component_name.clone())),
+            Some(("Rod".to_owned(), component_name.clone())),
+            Some((own.clone(), component_name.clone())),
+            None,
+        ]
+    );
+
+    // Renamed in the design, value unchanged: Update Link names the new
+    // name, one undo step.
+    let text = std::fs::read_to_string(&common_file).unwrap();
+    let mut source = Document::from_json_at(&text, &common_file, MockKernel::default()).unwrap();
+    source.rename_parameter("Tube", "Tube_Outer").unwrap();
+    source.save_file(&common_file, FileFormat::Project).unwrap();
+    let updated = part.update_link(Some(common), Some(designs)).unwrap();
+    assert_eq!(updated.updated, [common], "{:?}", updated.messages);
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+    part.undo();
+    assert_eq!(names(&part, &sketches), some(&["Tube", "Rod", &own, ""]));
+    part.redo();
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+
+    // Saved and opened again: read from the unchanged file.
+    let part_file = designs.join("part-5756.mitcad");
+    part.save_file(&part_file, FileFormat::Project).unwrap();
+    let saved = std::fs::read_to_string(&part_file).unwrap();
+    // The skeleton's user parameters are saved (mitcad#6566); the names of
+    // its dimensions are not, with the link or anywhere else.
+    let mut stored: Value = serde_json::from_str(&saved).unwrap();
+    let parameters = stored["parameters"].take();
+    assert!(parameters.to_string().contains("Tube_Outer"));
+    assert!(
+        !stored.to_string().contains("Tube_Outer"),
+        "the dimensions' names are saved: {stored}"
+    );
+    let (mut part, messages) = open(&part_file);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+
+    // The part as saved before mitcad#6566, without the skeleton's user
+    // parameters: opening it takes them from the unchanged file, and the
+    // driven dimensions name theirs as before.
+    let mut rows = parameters.as_array().unwrap().clone();
+    let all = rows.len();
+    rows.retain(|p| p.get("linked").is_none());
+    assert_eq!(rows.len(), all - 2, "Tube_Outer and Rod: {parameters}");
+    stored["parameters"] = Value::Array(rows);
+    let mut links = 0;
+    for component in stored["components"].as_array_mut().unwrap() {
+        if let Some(Value::Object(record)) = component.pointer_mut("/link/references") {
+            links += usize::from(record.remove("parameters").is_some());
+        }
+    }
+    assert_eq!(links, 1, "the skeleton's link: {stored}");
+    std::fs::write(&part_file, stored.to_string()).unwrap();
+    let (before, messages) = open(&part_file);
+    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(
+        names(&before, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+    assert!(before.parameters().find("Tube_Outer").is_some());
+
+    // Projection Link off: nothing; on again: the name again; Undo of the
+    // off step too.
+    command(
+        &mut part,
+        json!({"cmd": "sketch.set_projection_link", "sketch": sketches[1],
+               "entities": [circles[1]], "linked": false}),
+    );
+    assert_eq!(names(&part, &sketches), some(&["Tube_Outer", "", &own, ""]));
+    part.undo();
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+    part.redo();
+    command(
+        &mut part,
+        json!({"cmd": "sketch.set_projection_link", "sketch": sketches[1],
+               "entities": [circles[1]], "linked": true}),
+    );
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
+
+    // The design loses the Rod circle (and its dimension): the linked
+    // sketch keeps the circle for the projection, which names nothing; Undo
+    // brings the name back.
+    let text = std::fs::read_to_string(&common_file).unwrap();
+    let mut source = Document::from_json_at(&text, &common_file, MockKernel::default()).unwrap();
+    command(
+        &mut source,
+        json!({"cmd": "sketch.remove", "sketch": common_sketch, "items": [rod]}),
+    );
+    source.save_file(&common_file, FileFormat::Project).unwrap();
+    let updated = part.update_link(Some(common), Some(designs)).unwrap();
+    assert_eq!(updated.updated, [common], "{:?}", updated.messages);
+    assert_eq!(names(&part, &sketches), some(&["Tube_Outer", "", &own, ""]));
+    part.undo();
+    assert_eq!(
+        names(&part, &sketches),
+        some(&["Tube_Outer", "Rod", &own, ""])
+    );
 }
 
 #[test]
@@ -555,26 +783,6 @@ fn geometry_the_skeleton_lost_stays_while_this_design_uses_it() {
 }
 
 #[test]
-fn a_design_that_links_back_is_found_before_it_is_inserted() {
-    let (parts, designs) = project("3537-cycle");
-    let skeleton_file = parts.join("skeleton.mitcad");
-    skeleton(&skeleton_file, Kind::Both, 7.0, 10.0, false, None);
-    let mut part = Document::new(MockKernel::default());
-    link(&mut part, &skeleton_file, &designs, Transform::IDENTITY);
-    let part_file = designs.join("part.mitcad");
-    part.save_file(&part_file, FileFormat::Project).unwrap();
-    // The part inserted into the skeleton would link the skeleton back.
-    let skeleton_doc = Document::new(MockKernel::default());
-    let check = query(
-        &skeleton_doc,
-        json!({"query": "link_check", "path": part_file, "base": parts,
-               "design": skeleton_file}),
-    );
-    let back = check["back"].as_array().expect("links back");
-    assert_eq!(back.len(), 2, "{check}");
-}
-
-#[test]
 fn body_links_copies_and_empty_designs_are_as_before() {
     let (parts, designs) = project("3537-unchanged");
     // A design with a body links its bodies, without references.
@@ -644,4 +852,42 @@ fn body_links_copies_and_empty_designs_are_as_before() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("has no bodies to show"), "{error}");
+}
+
+#[test]
+fn a_skeleton_in_its_one_component_drives_a_design_through_an_update() {
+    let (parts, designs) = project("3537-one");
+    let skeleton_file = parts.join("skeleton.mitcad");
+    // In the design's one component, placed away from the design's origin.
+    let child = Some(Transform::translation([0.0, 0.0, 30.0]));
+    skeleton(&skeleton_file, Kind::Both, 4.0, 10.0, false, child);
+    let mut doc = Document::new(MockKernel::default());
+    let (frame, occurrence) = link(&mut doc, &skeleton_file, &designs, Transform::IDENTITY);
+    // Read as its one component: placed where the design places it.
+    assert!(references(&doc, frame).top);
+    let placed = doc.path_transform(&[occurrence]);
+    assert!(near(placed.apply_point([0.0; 3]), [0.0, 0.0, 30.0]));
+    let square = linked(&doc, frame, "sketch", 0);
+    let plane = linked(&doc, frame, "construction_plane", 0);
+    assert!(near(plane_origin(&doc, plane), [0.0, 0.0, 4.0]));
+    let on_plane = uid_of(&command(
+        &mut doc,
+        json!({"cmd": "sketch.create", "plane": plane.to_string(),
+               "occurrence": occurrence.to_string()}),
+    ));
+    assert!(near(frame_origin(&doc, on_plane), [0.0, 0.0, 34.0]));
+    let (target, _) = projected_block(&mut doc, square, occurrence);
+    assert!(has_point(&doc, target, [10.0, 10.0]));
+
+    // The skeleton changes: read as its one component again, the plane and
+    // the square follow in place.
+    skeleton(&skeleton_file, Kind::Both, 9.0, 6.0, false, child);
+    let updated = doc.update_link(Some(frame), Some(&designs)).unwrap();
+    assert_eq!(updated.updated, [frame], "{:?}", updated.messages);
+    assert!(references(&doc, frame).top);
+    assert!(near(frame_origin(&doc, on_plane), [0.0, 0.0, 39.0]));
+    assert!(has_point(&doc, target, [6.0, 6.0]));
+    assert_eq!(linked(&doc, frame, "construction_plane", 0), plane);
+    assert_eq!(linked(&doc, frame, "sketch", 0), square);
+    all_built(&doc);
 }

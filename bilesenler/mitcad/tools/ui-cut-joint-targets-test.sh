@@ -3,10 +3,13 @@
 # check-all sources: app/framework/CutTargetsPanel.cpp app/framework/CutTargetsPanel.hpp app/commands/ExtrudeCommands.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/Command.hpp app/framework/CommandPanel.cpp
 # check-all sources: app/framework/ModelMessages.cpp core/model/src/features/extrude_scope.rs core/model/src/joints.rs tools/cli
+# check-all sources: app/commands/CommandSupport.cpp
 # Extrude Cut's Affected components with a part that moves through joints
 # (mitcad#1789, GitHub mitcad/Mitcad#327), through the real UI: Part A is
 # grounded and Part B turns on it through a revolute joint; a hole sketched
 # in Part A goes through both blocks:
+#   - the new cut starts with Part A alone (mitcad#4588); Select All turns
+#     the scope automatic;
 #   - the automatic scope leaves Part B out, but its row is enabled and
 #     unchecked (`moves through joints`), with its reason under its name;
 #   - checking it turns the scope explicit with Part A and Part B in one
@@ -24,8 +27,9 @@ WORK=$(mktemp -d /tmp/mitcad-ui-cut-joint.XXXXXX)
 FILE=$WORK/joint-targets.mitcad
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 
-# Part A (O1, C1): Box F1.b0, 20 x 20 x 10, grounded; Part B (O2, C2) 20 up:
-# F2.b0 over it, joined to Part A by an as-built revolute joint. Sketch F3
+# Part A (O1, C1): Box F1.b0 (the body Part A, named after its component,
+# mitcad#5791), 20 x 20 x 10, grounded; Part B (O2, C2) 20 up: F2.b0 (the
+# body Part B) over it, joined to Part A by an as-built revolute joint. Sketch F3
 # in Part A: a 4 x 4 hole across both blocks.
 cat > "$WORK/model.json" << 'EOF'
 [{"cmd": "create_component", "name": "Part A"},
@@ -74,7 +78,7 @@ ui_step "distance 50"                    ui_type_in "Panel Extrude input distanc
 ui_expect_new "Preview Extrude: " "previewed"
 operation=$(grep -o "Extrude: \(automatic \)\?Operation = [A-Za-z ]*" "$UI_LOG" | tail -1 | sed 's/.*= //')
 case ${operation:-New Body} in
-"New Body") downs=2 ;;
+"New Body") downs=3 ;;
 Join) downs=1 ;;
 Cut) downs=0 ;;
 *) ui_fail "unexpected operation '$operation'" ;;
@@ -85,8 +89,15 @@ if [ "$downs" -gt 0 ]; then
   ui_expect_new "Extrude: Operation = Cut" "Cut chosen"
 fi
 ui_expect_log "Cut target C1@O1: eligible, checked, intersects" "Part A checked"
-ui_expect_log "Cut target C2@O2: moves through joints, unchecked, intersects" \
+# A part's new cut starts with its own component alone (mitcad#4588).
+ui_expect_log "Cut target C2@O2: eligible, unchecked, intersects" "Part B starts unchecked"
+
+echo "--- Select All: the automatic scope leaves Part B out for its joint"
+ui_mark
+ui_step "Select All"                     ui_click_logged "Panel Extrude input cut_scope.all"
+ui_expect_new "Cut target C2@O2: moves through joints, unchecked, intersects" \
   "Part B left out for its joint, enabled and unchecked"
+ui_expect_new "Cut target C1@O1: eligible, checked, intersects" "Part A still checked"
 ui_expect_log "Cut target row C2@O2 at " "Part B's row laid out"
 ui_expect_log "Cut body F1.b0@O1 tooltip: " "Part A's body row"
 ui_expect_log "Cut body F2.b0@O2 tooltip: " "Part B's body row"
@@ -107,7 +118,7 @@ tips=$(sed -n 's/^.*Cut body [^ ]* tooltip: //p' "$UI_LOG")
 if grep -E '[A-Z][0-9]+\.b[0-9]+|\b[FCO][0-9]+\b' <<< "$tips"; then
   ui_fail "a body tooltip shows an id"
 fi
-grep -qF "Body1 in Root / Part A:1" <<< "$tips" || ui_fail "Part A's body tooltip: $tips"
+grep -qF "Part A in Root / Part A:1" <<< "$tips" || ui_fail "Part A's body tooltip: $tips"
 echo "ok   the body tooltips name the body and its component, no ids"
 
 echo "--- Committed: both blocks cut"

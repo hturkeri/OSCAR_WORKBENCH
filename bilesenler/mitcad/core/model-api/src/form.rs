@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The JSON commands and queries of Forms (mitcad#1757; `commands.md`,
+//! The JSON commands and queries of Forms (mitcad#1757; `reference/sweeps-surfaces.md`,
 //! "Form: subdivision surfaces from a control cage"): `form.create` starts a
 //! Form from a primitive cage (a box, a cylinder, a sphere, a plane, a face
 //! of the model, or a cage given whole), the other `form.*` commands edit
@@ -13,6 +13,7 @@
 //! negative id is the mirror image of the stored element on a symmetric
 //! cage; an edge is its two vertices.
 
+use mitcad_model_commands::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,6 +28,7 @@ use mitcad_model::kernel::Kernel;
 use mitcad_model::subdiv::cage::polygon_normal;
 use mitcad_model::subdiv::edit::{self, Made, Motion, Selection};
 use mitcad_model::subdiv::mesh::Topology;
+use mitcad_model::subdiv::slide::slide_edges;
 use mitcad_model::subdiv::{Cage, LimitMesh, SymmetryPlane, limit_mesh, primitive};
 use mitcad_model::topo::FaceName;
 
@@ -59,6 +61,10 @@ fn two() -> u32 {
 
 fn half() -> f64 {
     0.5
+}
+
+fn unscaled() -> [f64; 3] {
+    [1.0; 3]
 }
 
 fn preview_levels() -> usize {
@@ -326,6 +332,43 @@ named_enum! {
         "form.set_cage" => SetCage {
             form: FeatureUid,
             cage: Cage,
+            #[serde(default)]
+            preview: bool,
+        },
+        // Edit Form's Transform (mitcad#5529, mitcad#8224): a scale, a turn
+        // and a move as one edit.
+        "form.transform" => Transform {
+            form: FeatureUid,
+            #[serde(default)]
+            vertices: Vec<i64>,
+            #[serde(default)]
+            edges: Vec<[i64; 2]>,
+            #[serde(default)]
+            faces: Vec<i64>,
+            /// Along x, y and z about `origin`, else the selection's
+            /// centre, before the turn.
+            #[serde(default = "unscaled")]
+            factors: [f64; 3],
+            /// Radians about x, then y, then z, right-handed, through
+            /// `origin`, else the selection's centre.
+            #[serde(default)]
+            angles: [f64; 3],
+            /// The move after the turn [x, y, z].
+            #[serde(default)]
+            by: [f64; 3],
+            #[serde(default)]
+            origin: Option<[f64; 3]>,
+            #[serde(default)]
+            preview: bool,
+        },
+        // Edit Form's Slide Edge (mitcad#7440).
+        "form.slide" => Slide {
+            form: FeatureUid,
+            /// One edge, or a chain or loop of edges that meet.
+            edges: Vec<[i64; 2]>,
+            /// The part of the way to the next edge, -0.99 to 0.99:
+            /// positive to the left of the first edge seen from outside.
+            by: f64,
             #[serde(default)]
             preview: bool,
         },
@@ -681,6 +724,40 @@ pub(super) fn run_form_command<K: Kernel>(
             new.keep_ids_of(cage);
             *cage = new;
             Ok(json!({}))
+        }),
+        FormCommand::Transform {
+            form,
+            vertices,
+            edges,
+            faces,
+            factors,
+            angles,
+            by,
+            origin,
+            preview,
+        } => {
+            let selection = Selection {
+                vertices,
+                edges,
+                faces,
+            };
+            let motion = Motion::Turn {
+                origin,
+                factors,
+                angles,
+                by,
+            };
+            edit_cage(doc, form, "Transform", preview, move |cage| {
+                edit::transform(cage, &selection, motion).map(|moved| json!({"moved": moved}))
+            })
+        }
+        FormCommand::Slide {
+            form,
+            edges,
+            by,
+            preview,
+        } => edit_cage(doc, form, "Slide Edge", preview, move |cage| {
+            slide_edges(cage, &edges, by).map(|moved| json!({"moved": moved}))
         }),
     }
 }

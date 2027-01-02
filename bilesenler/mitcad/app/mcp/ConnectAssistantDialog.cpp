@@ -53,10 +53,12 @@
 
 #include "AgentFolders.hpp"
 #include "LocalEndpoint.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/FitToScreen.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/Json.hpp"
+#include "../framework/ShowFile.hpp"
 #include "../framework/Theme.hpp"
 #include "../platform/MacChrome.hpp"
 #include "mitcad_bridge/lib.h"
@@ -102,8 +104,8 @@ QString tomlString(const QString& text) {
 QString codexToml(const QString& bridge, const QStringList& leading) {
   QStringList arguments;
   for (const QString& argument : bridgeConnectArguments(leading)) arguments << tomlString(argument);
-  return QStringLiteral("[mcp_servers.mitcad-desktop]\ncommand = %1\nargs = [%2]\n")
-      .arg(tomlString(bridge), arguments.join(QStringLiteral(", ")));
+  return QStringLiteral("[mcp_servers.%1]\n").arg(assistantServerName(AssistantClient::Codex)) +
+         QStringLiteral("command = %1\nargs = [%2]\n").arg(tomlString(bridge), arguments.join(QStringLiteral(", ")));
 }
 
 QString codexHomeCommand(const QString& command, const QString& path) {
@@ -262,21 +264,6 @@ QString showFileText() {
 #else
   return QObject::tr("Show in Folder");
 #endif
-}
-
-// Shows the file in the file manager, selected where it can be; else its
-// folder.
-void showFile(const QString& path) {
-#if defined(Q_OS_WIN)
-  QProcess explorer;
-  explorer.setProgram(QStringLiteral("explorer.exe"));
-  // Explorer reads `/select,"path"` its own way, not as quoted arguments.
-  explorer.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(path)));
-  if (explorer.startDetached()) return;
-#elif defined(Q_OS_MACOS)
-  if (QProcess::startDetached(QStringLiteral("/usr/bin/open"), {QStringLiteral("-R"), path})) return;
-#endif
-  QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
 }
 
 QString installPage(AssistantClient client) {
@@ -642,6 +629,18 @@ void ConnectAssistantDialog::applyStyles() {
 #endif
 }
 
+// The members are destroyed when this body ends, the children only later in
+// QWidget's destructor. A window probe's socket still connected then ends
+// its connection as it is deleted, and its disconnected signal ran the
+// probe's handler on the destroyed members (a crash when the dialog closed
+// while a probe waited for its answer, mitcad#5867); a registration's
+// process still running signals its end the same way. Nothing of the
+// dialog may run from then on.
+ConnectAssistantDialog::~ConnectAssistantDialog() {
+  const QList<QObject*> descendants = findChildren<QObject*>();
+  for (QObject* child : descendants) child->disconnect(this);
+}
+
 bool ConnectAssistantDialog::eventFilter(QObject* watched, QEvent* event) {
   if (watched == m_folder && event->type() == QEvent::Resize) updateFolderText();
   return QDialog::eventFilter(watched, event);
@@ -672,6 +671,9 @@ void ConnectAssistantDialog::resizeEvent(QResizeEvent* event) {
 }
 
 void ConnectAssistantDialog::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible()) return;
   // The main window: the dialog's parent, or the window above Preferences
   // when the dialog was opened from there.
@@ -842,7 +844,7 @@ bool ConnectAssistantDialog::configured(AssistantClient which) const {
   if (which != AssistantClient::ClaudeCode) return false;
   return cachedCheck(m_claudeRead, claudeUserConfiguration(), [this](const QString& text) {
     const auto entry = QJsonDocument::fromJson(text.toUtf8()).object().value(QStringLiteral("mcpServers")).toObject()
-        .value(QStringLiteral("mitcad")).toObject();
+        .value(assistantServerName(AssistantClient::ClaudeCode)).toObject();
     return claudeEntryStarts(entry, m_bridge, m_leading);
   }, kClaudeConfigurationLimit);
 }
@@ -906,7 +908,7 @@ void ConnectAssistantDialog::refreshConnection() {
   QStringList elsewhere;
   for (const Endpoint& endpoint : endpoints) {
     if (endpoint.pid == QCoreApplication::applicationPid()) continue;
-    if (!endpoint.agents.isEmpty()) verifyWindow(endpoint.instance, endpoint.port, endpoint.token);
+    if (!endpoint.agents.isEmpty()) verifyWindow(endpoint);
     if (m_verifiedWindows.value(endpoint.instance) != endpoint.token) continue;
     QStringList names;
     for (const QString& agent : endpoint.agents) {
@@ -928,10 +930,17 @@ void ConnectAssistantDialog::refreshConnection() {
   // The extension installed in Claude Desktop but not connected to any
   // window (mitcad#1288): Claude Desktop's to start again, not to install
   // again; its installation's line is done as well.
+  // A client of the chosen assistant was let go while idle (mitcad#6605):
+  // it connects again by itself, so no line says how to reconnect it.
+  // (Other's line gives the configuration, no such advice.)
+  const QStringList releasedLabels = m_host.releasedClients ? m_host.releasedClients() : QStringList();
+  const bool released = selected != AssistantClient::Other && mine.isEmpty() && elsewhere.isEmpty() &&
+      std::any_of(releasedLabels.cbegin(), releasedLabels.cend(),
+                  [selected](const QString& label) { return assistantLabelMatches(selected, label); });
   const bool desktopIdle = selected == AssistantClient::ClaudeDesktop && desktopExtensions && mine.isEmpty() &&
-      elsewhere.isEmpty() && !m_desktopNotFound && m_process == nullptr && !m_result->property("setupError").toBool() &&
+      elsewhere.isEmpty() && !released && !m_desktopNotFound && m_process == nullptr && !m_result->property("setupError").toBool() &&
       !assistantClientBlocked(selected) && desktopExtensionInstalled();
-  if (desktopIdle && !m_bundleSaved.isEmpty()) {
+  if ((desktopIdle || released) && !m_bundleSaved.isEmpty()) {
     m_bundleSaved.clear();
     clearMessage();
   }
@@ -993,6 +1002,9 @@ void ConnectAssistantDialog::refreshConnection() {
   } else if (!elsewhere.isEmpty()) {
     state = QStringLiteral("connected-elsewhere");
     text = tr("✓ Connected: %1").arg(elsewhere.join(QStringLiteral("; ")));
+  } else if (released) {
+    state = QStringLiteral("released");
+    text = tr("%1 is idle and connects again by itself when it uses MitCad").arg(name);
   } else if (selected == AssistantClient::Other) {
     state = QStringLiteral("manual");
     text = m_copied ? tr("Copied. Paste it into your assistant's settings")
@@ -1073,7 +1085,8 @@ void ConnectAssistantDialog::refreshConnection() {
   // The extension's file in the tooltip as well (also shown below the line).
   m_setup->setToolTip(action == QStringLiteral("reveal") ? QDir::toNativeSeparators(m_bundleSaved)
       : action == QStringLiteral("disconnect") ? tr("Ends the connection and blocks it until you allow it; keeps your assistant setup")
-      : action == QStringLiteral("allow") ? tr("Lets %1 connect to MitCad again (its checkmark in the assistant menu)").arg(name)
+      : action == QStringLiteral("allow") ? tr("Lets %1 connect to MitCad again, as its checkmark in the assistant "
+                                               "menu does").arg(name)
       : QString());
   // Check again goes with How to install (Claude Code, Codex).
   const bool checkAgain = state == QStringLiteral("not-installed") && selected != AssistantClient::ClaudeDesktop;
@@ -1125,7 +1138,9 @@ void ConnectAssistantDialog::refit() {
   if (fittedHeight < height()) resize(width(), fittedHeight);
 }
 
-void ConnectAssistantDialog::verifyWindow(const QString& instance, quint16 port, const QString& token) {
+void ConnectAssistantDialog::verifyWindow(const Endpoint& endpoint) {
+  const QString instance = endpoint.instance;
+  const QString token = endpoint.token;
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
   if (m_windowChecking.contains(instance) || now - m_windowChecked.value(instance) < 1000) return;
   m_windowChecking.insert(instance);
@@ -1143,11 +1158,9 @@ void ConnectAssistantDialog::verifyWindow(const QString& instance, quint16 port,
     socket->deleteLater();
     if (before != m_verifiedWindows.value(instance)) refreshConnection();
   };
-  connect(socket, &QTcpSocket::connected, this, [socket, token] {
-    Endpoint endpoint;
-    endpoint.token = token;
-    socket->write(encodeAuth(endpoint));
-  });
+  // A probe: it takes no client's place there (mitcad#6605).
+  connect(socket, &QTcpSocket::connected, this,
+          [socket, probe = encodeProbe(endpoint)] { socket->write(probe); });
   connect(socket, &QTcpSocket::readyRead, this, [socket, finished] {
     if (socket->canReadLine()) {
       const auto answer = QJsonDocument::fromJson(socket->readLine(1024)).object();
@@ -1157,7 +1170,7 @@ void ConnectAssistantDialog::verifyWindow(const QString& instance, quint16 port,
   connect(socket, &QTcpSocket::disconnected, this, [finished] { finished(false); });
   connect(socket, &QTcpSocket::errorOccurred, this, [finished](QAbstractSocket::SocketError) { finished(false); });
   QTimer::singleShot(800, socket, [finished] { finished(false); });
-  socket->connectToHost(QStringLiteral("127.0.0.1"), port);
+  socket->connectToHost(QStringLiteral("127.0.0.1"), endpoint.port);
 }
 
 void ConnectAssistantDialog::refreshWindows() {
@@ -1188,7 +1201,7 @@ void ConnectAssistantDialog::primaryAction() {
   } else if (action == QStringLiteral("reveal")) {
     // An isolated test run records the file instead of opening a window.
     if (!isolatedTestWork().isEmpty()) setProperty("assistantShownPath", m_bundleSaved);
-    else showFile(m_bundleSaved);
+    else showFileInManager(m_bundleSaved);
     qInfo().noquote() << QStringLiteral("Assistant setup: extension shown");
   } else if (!action.isEmpty()) {
     connectAssistant(); // connect, copy, retry, reopen
@@ -1334,7 +1347,8 @@ void ConnectAssistantDialog::setupClaudeCode() {
     message(tr("Claude Code's settings file has an unexpected format. Fix it, then try again."), true); return;
   }
   QJsonObject servers = existing.toObject();
-  const auto entry = servers.value(QStringLiteral("mitcad"));
+  const QString server = assistantServerName(AssistantClient::ClaudeCode);
+  const auto entry = servers.value(server);
   if (!entry.isUndefined()) {
     if (claudeEntryStarts(entry.toObject(), m_bridge, m_leading)) { message(QString()); return; }
     if (!confirmReplacement(this, assistantSentenceName(AssistantClient::ClaudeCode))) return;
@@ -1346,7 +1360,7 @@ void ConnectAssistantDialog::setupClaudeCode() {
       .filePath(QStringLiteral("mitcad-claude-XXXXXX")));
   if (!staged->isValid()) { message(tr("A private setup folder could not be made. Try again."), true); return; }
   QJsonObject seed = original;
-  servers.remove(QStringLiteral("mitcad"));
+  servers.remove(server);
   seed.insert(QStringLiteral("mcpServers"), servers);
   QSaveFile file(QDir(staged->path()).filePath(QStringLiteral(".claude.json")));
   const QByteArray initial = QJsonDocument(seed).toJson();
@@ -1370,7 +1384,7 @@ void ConnectAssistantDialog::setupClaudeCode() {
     const auto document = QJsonDocument::fromJson(written.toUtf8(), &parse);
     QJsonObject result = document.object();
     QJsonObject servers = result.value(QStringLiteral("mcpServers")).toObject();
-    const auto entry = servers.take(QStringLiteral("mitcad")).toObject();
+    const auto entry = servers.take(assistantServerName(AssistantClient::ClaudeCode)).toObject();
     result.insert(QStringLiteral("mcpServers"), servers);
     if (parse.error != QJsonParseError::NoError || !document.isObject() || result != seed ||
         entry.value(QStringLiteral("command")) != m_bridge ||
@@ -1425,7 +1439,8 @@ void ConnectAssistantDialog::setupBundle() {
     const QString bundleFolder = QDir(work.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : work)
         .filePath(QStringLiteral("assistant-setup"));
     if (!QDir().mkpath(bundleFolder)) { message(tr("The Claude Desktop extension could not be saved. Try again."), true, bundleFolder); return; }
-    const QString path = QDir(bundleFolder).filePath(QStringLiteral("mitcad-desktop.mcpb"));
+    const QString path = QDir(bundleFolder).filePath(assistantServerName(AssistantClient::ClaudeDesktop) +
+                                                     QStringLiteral(".mcpb"));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(reinterpret_cast<const char*>(bytes.data()), qsizetype(bytes.size())) != qsizetype(bytes.size()) || !file.commit()) {

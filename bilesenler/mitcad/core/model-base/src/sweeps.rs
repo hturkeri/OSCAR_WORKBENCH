@@ -2,7 +2,7 @@
 //! Kernel inputs of the sweep family (F3): profiles swept along paths
 //! (sweep), lofts, pipes, coils, ribs and webs. Millimetres and
 //! radians, model coordinates. The feature definitions are in
-//! `features/{sweep,loft,pipe,coil,rib}.rs`; `commands.md` describes their
+//! `features/{sweep,loft,pipe,coil,rib}.rs`; `reference/sweeps-surfaces.md` describes their
 //! semantics and face names.
 
 use serde::{Deserialize, Serialize};
@@ -80,7 +80,9 @@ pub struct SweepGuide<'a> {
 /// the path by that angle over the swept length (right hand about the
 /// path's direction); `taper` widens it (positive) or narrows it: the
 /// profile point farthest from the path moves outward by `s tan(taper)` at
-/// distance `s` along the path. Both are ignored with a guide rail.
+/// distance `s` along the path. Both are ignored with a guide rail. Round a
+/// whole closed path the twist must turn the profile onto itself
+/// (mitcad#8102), and a taper is refused.
 ///
 /// Faces: `side(<segment>)` from each profile segment (`#k` pieces where
 /// the path has several curves), caps `start(<region>)` and
@@ -119,6 +121,21 @@ pub struct SweepSpec<'a> {
     /// instead of keeping its angle to it (mitcad#539): the path's Frenet
     /// frame, or towards a curve beside the path. `None`: the default.
     pub path_frame: Option<PathFrame<'a>>,
+    /// Points as profiles (mitcad#4115): a point at the path's start
+    /// (`tips[0]`) or its end (`tips[1]`), as the path runs, within 0.01 mm
+    /// of it. The sweep covers the whole path on that side of the profile
+    /// and narrows to a sharp tip at the point there, as a loft's point
+    /// section along a centre line does: each side of the profile is swept
+    /// on its own and the sides are fused. One profile without holes; not
+    /// with taper, end scale, guide rails or guide surfaces.
+    pub tips: [Option<[f64; 3]>; 2],
+    /// Once round a closed path in a plane that closes at the profile: each
+    /// side in two faces, `side(<segment>)#0` and `#1`, cut where the path
+    /// crosses the profile's plane again, as MitCad before 0.97 made them
+    /// where the path's two ends lie on either side of that plane by a
+    /// rounding (mitcad#7741). The solid is the same. For designs saved
+    /// then, whose later features name those faces.
+    pub older_start: bool,
 }
 
 /// A sweep's frame along its path (mitcad#539, [`SweepSpec::path_frame`]). Only
@@ -182,7 +199,9 @@ pub enum LoftSection<'a, S> {
     /// A sketch region: its outer loop, or with one hole (mitcad#3207) in
     /// each of exactly two regions a hollow loft, the holes lofted into an
     /// opening through it (free ends, no rails, no centre line, open, a
-    /// solid).
+    /// solid). Holes that cannot make one are left out (mitcad#5245): the
+    /// model passes such regions with their outer loop only, and the
+    /// geometry lofts the outer loops of any it is given.
     Region {
         frame: SketchFrame,
         region: &'a ProfileRegion,
@@ -218,13 +237,15 @@ pub enum LoftEndKind {
     /// At right angles to a face the section lies on (mitcad#2345): the
     /// spec's `start_face` or `end_face`, else the face section's own face
     /// or the region's or chain's plane (there Direction at angle 0).
+    /// (`Tangent` at a chain, mitcad#4438: continuing the spec's face
+    /// across the edges the chain runs along.)
     Perpendicular,
 }
 
 /// How a loft leaves its first section or reaches its last one. The
 /// takeoff is the derivative of the surface across the section, from the
 /// section into the loft, over the span to the next section `weight` times
-/// a length (`commands.md`, `loft`): `Direction` (a sketch region) at
+/// a length (`reference/sweeps-surfaces.md`, `loft`): `Direction` (a sketch region) at
 /// `angle` radians from the region's normal, tilted out of the region for
 /// a positive angle, the distance between the sections'
 /// centres; `Tangent` and `Smooth` (a face) continuing each face next to
@@ -242,7 +263,7 @@ pub struct LoftEnd {
     /// takeoff, and with two sections whose far one is a whole circle and
     /// free the far end's derivative, cubic in the angle between each two
     /// of the circle's quarter points from its start, as the `.f3d` files'
-    /// lofts store them (`commands.md`, `loft`, `fit`). False: the fields
+    /// lofts store them (`reference/sweeps-surfaces.md`, `loft`, `fit`). False: the fields
     /// themselves, so that round sections give a round loft.
     pub quarters: bool,
 }
@@ -300,7 +321,9 @@ pub struct LoftSpec<'a, S> {
     /// its edge whose name sorts first). False: every edge its own face.
     pub merge_tangent_edges: bool,
     /// The faces Perpendicular ends leave at right angles (mitcad#2345),
-    /// a body's face each; `None`: the section's own face or plane.
+    /// a body's face each; `None`: the section's own face or plane. At a
+    /// chain a Tangent end's face too (mitcad#4438): the face it continues
+    /// across the boundary edges the chain runs along.
     pub start_face: Option<LoftFace<'a, S>>,
     pub end_face: Option<LoftFace<'a, S>>,
     /// The chains of a body's edges that `Tangent` and `Smooth` ends at
@@ -309,6 +332,37 @@ pub struct LoftSpec<'a, S> {
     /// two faces.
     pub start_edges: Option<crate::surface_modelling::BodyEdges<'a, S>>,
     pub end_edges: Option<crate::surface_modelling::BodyEdges<'a, S>>,
+    /// Reverse Edge Pairing (mitcad#4438): open chains without rails are
+    /// matched as before, then every chain after the first turned round, so
+    /// that the first two meet at their other ends. Only for chains, not
+    /// with a closed loft or a ruled one through more than two sections;
+    /// rails keep their own matching.
+    pub reverse_pairing: bool,
+    /// Keep Opening (mitcad#5928): two face sections, planar faces of one
+    /// hole each, in an open solid loft without rails or a centre line,
+    /// free ends or a Tangent end at one of them: the outer boundaries
+    /// lofted into the outside, the holes into the opening cut out of it
+    /// (a hollow loft's faces), a Tangent end continuing the outer and the
+    /// inner walls alike, nothing along an edge the faces share. False: a
+    /// face lofts its outer boundary.
+    pub keep_opening: bool,
+    /// Matching points (mitcad#4669): each match one point per section, in
+    /// the sections' order (a point section's own point), that meet along
+    /// one line of the loft: the sections are split at them and matched
+    /// from the first match's points as rails match them, without bending
+    /// towards them. Open sections (mitcad#6198) by the points' order along
+    /// them, one match between their ends by the kernel's own pairing of
+    /// the ends (`reverse_pairing` turns it round); a hollow loft's matches
+    /// each on both outer outlines or on both holes. Not with rails or a
+    /// centre line.
+    pub matches: Vec<Vec<[f64; 3]>>,
+    /// The inner sections (indices, not the first or the last) the loft
+    /// crosses at right angles to their planes (mitcad#4669): the
+    /// derivative across each, at every point of it, the loft's own turned
+    /// onto the plane's normal towards the next section. Sections in a
+    /// plane only; not ruled, nor along a centre line; along rails
+    /// (mitcad#6198) only where every rail crosses the section so.
+    pub perpendicular_at: Vec<usize>,
 }
 
 /// A face of a body that a loft's Perpendicular end leaves at right angles
@@ -407,6 +461,10 @@ pub enum CoilPosition {
 /// transition, both in addition to `revolutions`; a cone's growth follows
 /// the rise. Not for a spiral.
 ///
+/// `setbacks` (radians, zero for none; mitcad#8169): how far a coil with
+/// `ends` is cut back from each of its original ends; a coil without ends is
+/// given as the shorter one it then is.
+///
 /// Faces: `side<i>` for the section's edges, caps `start` and `end`.
 #[derive(Debug, Clone, Copy)]
 pub struct CoilSpec {
@@ -422,6 +480,11 @@ pub struct CoilSpec {
     pub position: CoilPosition,
     pub size: f64,
     pub ends: [f64; 4],
+    pub setbacks: [f64; 2],
+    /// Each side face also named as it was before the coil was built in
+    /// pieces of a third of a turn (`side0_whole`, mitcad#7056): for a coil
+    /// saved without the choice, whose references may mean the whole faces.
+    pub whole_names: bool,
 }
 
 /// Where the thickness of a rib or a web lies: both ways from its curves,
@@ -530,8 +593,8 @@ pub struct RibFarCurve {
     pub corner: bool,
 }
 
-/// Input of [`crate::Kernel::helix`] (FreeCAD's additive and subtractive
-/// helices, mitcad#4): the regions turned about the axis through `origin`
+/// Input of [`crate::Kernel::helix`] (additive and subtractive helices,
+/// mitcad#4): the regions turned about the axis through `origin`
 /// along `direction` (a unit vector) while they move along it, a screw
 /// motion of `revolutions` turns rising `pitch` each, right-handed about
 /// the direction unless `left_handed`. Every section of the result in a
@@ -551,14 +614,18 @@ pub struct HelixSpec<'a, S> {
     pub left_handed: bool,
     /// Outwards per turn (0: a screw motion; mitcad#59).
     pub growth: f64,
-    /// `direction` is against the helix's axis (FreeCAD's widening
-    /// construction depends on it).
+    /// `direction` is against the helix's axis (the construction with
+    /// `freecad` depends on it).
     pub flip: bool,
-    /// A growth is built as FreeCAD builds it (mitcad#83), not by Mitcad's
-    /// own construction.
+    /// A growth is built as the files that the FreeCAD import reads have it
+    /// (mitcad#83), not by Mitcad's own construction: the profiles follow
+    /// the Frenet frame of a spiral of the same pitch and growth a hundred
+    /// times as far from the axis (see `geometry::HelixSweepSpec`).
     pub freecad: bool,
-    /// With `freecad`: as FreeCAD 0.21 builds it (mitcad#2818), not as
-    /// FreeCAD 1.0 and 1.1 do.
+    /// With `freecad`: as files of FreeCAD 0.21 have it (mitcad#2818), not
+    /// as those of 1.0 and 1.1: along that far spiral in one edge per turn,
+    /// the profiles' frame turned towards the same spiral lowered along the
+    /// axis (an auxiliary spine) instead of the Frenet frame.
     pub freecad_0_21: bool,
     /// The bodies the result is cut from, joined to or intersected with:
     /// where a profile side lies on one of their cylinders about the axis,

@@ -13,10 +13,15 @@ doctest = false
 
 [dev-dependencies]
 mitcad-model = { workspace = true, features = ["testing"] }
+mitcad-model-commands = { path = "../../model-commands" }
 mitcad-model-api = { path = "../../model-api" }
+# model_export's plan, run as the MCP server runs it (mitcad#6675).
+mitcad-mcp = { path = "../../mcp" }
 mitcad-model-diff = { path = "../../model-diff" }
 serde_json.workspace = true
 mitcad-3mf = { path = "../../3mf" }
+# A print strength study's results for Use in Print Settings (mitcad#6068).
+mitcad-fea = { path = "../../fea" }
 # Slicers' preset bundles (zips) the print settings tests write (mitcad#640).
 mitcad-zip = { path = "../../zip" }
 # The print colours of a USDZ export read back (mitcad#1596).

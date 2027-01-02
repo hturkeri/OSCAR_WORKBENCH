@@ -33,6 +33,9 @@
 //!   Community's fetch of a publication into this computer's cache of
 //!   Community parts, by a fork that is reused, with its licence and
 //!   attribution kept beside its designs.
+//! - **Open from the Community** ([`community_open`], mitcad#2983): a
+//!   publication fetched into the same cache to look at it read-only, with
+//!   or without an account and without a fork.
 //!
 //! - **Spaces and reorganizing** ([`spaces`], mitcad#2336): the account's
 //!   spaces with its plan and their storage, and a project or folder
@@ -53,8 +56,13 @@
 //!   own folder), updated and removed as the service serves them; opened
 //!   by `mitcad://cloud/tutorial` links.
 //!
+//! - **Settings sync** ([`settings`], mitcad#1959): the application's
+//!   settings through sync profiles, only on a computer where the user
+//!   turned it on: the catalogue that says what may be sent, the
+//!   three-way merge by key, and the profiles, computers and live changes.
+//!
 //! The application and mitcad-cli use the JSON commands of [`api`]
-//! (`core/model-api/src/commands.md`, "MitCad Cloud"). The service's
+//! (`core/model-api/src/reference/documents.md`, "MitCad Cloud"). The service's
 //! address is configurable; nothing of the service's own code is here.
 //! [`fake`] (the feature `fake-server`) is an in-process stand-in for the
 //! service for tests.
@@ -76,11 +84,32 @@ pub mod session;
 pub mod spaces;
 pub mod types;
 pub mod workcopy;
+// The stored files a design names, B-rep and 2D drafting (mitcad#6461).
+mod stores;
+// Which files go as files of a project (mitcad#6480).
+mod project_files;
 // Tutorial courses of MitCad Cloud (mitcad#2401).
 pub mod tutorial;
 // The Community library: its tree, catalogue, review states and versions
 // sent and fetched (mitcad#2776).
 pub mod libraries;
+// The 3D views and size tables sent with a library (mitcad#8141).
+mod library_views;
+// Open from the Community: a publication read-only, without an account or a
+// fork (mitcad#2983).
+pub mod community_open;
+// The application's settings through sync profiles (mitcad#1959).
+pub mod settings;
+// Votes on and reports of the Community library's components (mitcad#1962).
+pub mod library_votes;
+// A trial version's channel (mitcad#5973).
+pub mod trials;
+// The saved versions an interrupted move still has to upload (mitcad#6491).
+pub mod history;
+// Work that keeps something here, one at a time by its name (mitcad#6498).
+mod turns;
+// The piping libraries that the account may download (mitcad#7161).
+pub mod piping;
 
 #[cfg(any(test, feature = "fake-server"))]
 pub mod fake;

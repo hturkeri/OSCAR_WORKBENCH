@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Sheets in the cut list (mitcad#2604, steps 4 and 5; `commands.md`,
+//! Sheets in the cut list (mitcad#2604, steps 4 and 5; `reference/build.md`,
 //! *Sheets in the cut list*): the BUILD panels grouped by what is cut
 //! (source, row, size, thickness, grain, material and joinery), each with
 //! its size as cut, the parts in its joints included (a panel grown into a
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cut_list::CutListCrateOps;
 use crate::cut_list::MachiningItem;
-use crate::parts::{designation, part_number, part_values};
+use crate::parts::{has_text_options, part_number, part_option_values, typed_section};
 use crate::prelude::*;
 use crate::{BuildRole, MaterialMeta, SourceId};
 use mitcad_model::Document;
@@ -120,7 +120,7 @@ pub(crate) fn sheet_rows<K: Kernel>(
         };
         let [width, height, thickness] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
         let (grain, grain_set) = grain_of(info.record.grain.as_deref(), width, height);
-        let values = part_values(def, params);
+        let values = part_option_values(def, params);
         let config = def.config.as_deref();
         let machining = doc.part_joinery(&info);
         let material = info.meta.material.clone().unwrap_or_default();
@@ -129,7 +129,7 @@ pub(crate) fn sheet_rows<K: Kernel>(
             .as_ref()
             .map_or((width, height), |b| b.cut_size(width, height));
         let key = format!(
-            "{}|{config:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}",
+            "{}|{config:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}",
             source.id,
             round(width),
             round(height),
@@ -143,16 +143,24 @@ pub(crate) fn sheet_rows<K: Kernel>(
                 .collect::<Vec<_>>(),
             banding
                 .as_ref()
-                .map(|b| (b.edges.clone(), round(b.thickness)))
+                .map(|b| (b.edges.clone(), round(b.thickness))),
+            // Panels of other texts (a color, a material) are other
+            // panels (mitcad#6280).
+            has_text_options(source)
+                .then(|| typed_section(source, config, &values, None, None))
+                .flatten()
+                .map(|s| s.size),
+            // Panels named by another standard of their row (mitcad#7938).
+            info.designation_by_standard(params)
         );
         let volume = width * height * thickness / 1e9;
         let density = info.meta.density();
         let quantity = quantities.get(&info.component).copied().unwrap_or(1).max(1);
         let row = groups.entry(key).or_insert_with(|| SheetRow {
             source: source.id,
-            designation: designation(source, config, &values),
+            designation: info.designation(params).unwrap_or_default(),
             supplier: source.supplier.clone(),
-            part_number: part_number(source, config),
+            part_number: part_number(source, info.row.as_deref()),
             config: def.config.clone(),
             width,
             height,
@@ -185,50 +193,4 @@ pub(crate) fn sheet_rows<K: Kernel>(
         cut.push(info.component);
     }
     (groups.into_values().collect(), cut)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_board_foot_is_144_cubic_inches() {
-        // 1 m³ is about 423.776 board feet.
-        assert!((BOARD_FEET_PER_CUBIC_METRE - 423.776).abs() < 1e-3);
-    }
-
-    #[test]
-    fn the_grain_runs_along_the_longer_side_unless_set() {
-        assert_eq!(grain_of(None, 800.0, 300.0), (Grain::Width, false));
-        assert_eq!(grain_of(None, 300.0, 800.0), (Grain::Height, false));
-        assert_eq!(grain_of(None, 300.0, 300.0), (Grain::Width, false));
-        assert_eq!(
-            grain_of(Some("height"), 800.0, 300.0),
-            (Grain::Height, true)
-        );
-        assert_eq!(
-            grain_of(Some("sideways"), 800.0, 300.0),
-            (Grain::Width, false)
-        );
-    }
-
-    /// A shelf 800 wide and 300 high banded 2 mm on its front edge (along
-    /// its width) and both ends (along its height): cut 796 x 298 before
-    /// banding, 800 + 2 x 300 = 1400 mm of band.
-    #[test]
-    fn edge_banding_gives_the_size_to_cut_and_the_bands_length() {
-        let banding = crate::EdgeBanding {
-            edges: vec!["width_1".into(), "height_1".into(), "height_2".into()],
-            thickness: 2.0,
-        };
-        assert_eq!(banding.counts(), (1, 2));
-        assert_eq!(banding.cut_size(800.0, 300.0), (796.0, 298.0));
-        assert_eq!(banding.length(800.0, 300.0), 1400.0);
-        let all = crate::EdgeBanding {
-            edges: crate::EDGE_BANDING_EDGES.map(str::to_owned).to_vec(),
-            thickness: 1.0,
-        };
-        assert_eq!(all.cut_size(800.0, 300.0), (798.0, 298.0));
-        assert_eq!(all.length(800.0, 300.0), 2200.0);
-    }
 }

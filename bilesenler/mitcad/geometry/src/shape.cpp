@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -16,7 +18,10 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 
+#include "former_names.hpp"
 #include "util.hpp"
 
 namespace mitcad::geometry {
@@ -51,19 +56,74 @@ ReferenceIndex index_references(const std::vector<NameList>& face_names) {
   return index;
 }
 
+// The faces' first names as numbers, the same name one number
+// (mitcad#5608): the edges and vertices are grouped and matched by the
+// names of their faces without comparing, hashing or copying those names
+// again for each of them. A face named after a long outline has a name of
+// kilobytes (an extrusion's end faces, named after a region of hundreds of
+// curves, 13 kB each): on a body of 800 faces, the names of the edges and
+// vertices round those faces, worked out by their names, took most of a
+// rounding's try and a third of a boolean's. A face without names has no
+// number (-1). The names are the faces' own, `face_names` outlives this.
+class PrimaryNames {
+public:
+  explicit PrimaryNames(const std::vector<NameList>& face_names) : m_ids(face_names.size(), -1) {
+    std::unordered_map<std::string_view, int> ids;
+    for (std::size_t f = 0; f < face_names.size(); ++f) {
+      if (face_names[f].empty()) {
+        continue;
+      }
+      const std::string& name = face_names[f].front();
+      const auto added = ids.emplace(std::string_view(name), static_cast<int>(m_names.size()));
+      if (added.second) {
+        m_names.push_back(&name);
+      }
+      m_ids[f] = added.first->second;
+    }
+  }
+
+  int id(int face) const { return face < 0 ? -1 : m_ids[static_cast<std::size_t>(face)]; }
+  const std::string& name(int id) const { return *m_names[static_cast<std::size_t>(id)]; }
+  std::size_t count() const { return m_names.size(); }
+
+private:
+  std::vector<int> m_ids;
+  std::vector<const std::string*> m_names;
+};
+
+// The faces each first name matches as a reference (`index`'s, in
+// increasing order), by the name's number; null where none does. Each name
+// is looked up once.
+std::vector<const std::vector<int>*> matched_faces(const ReferenceIndex& index, const PrimaryNames& names) {
+  std::vector<const std::vector<int>*> matched(names.count(), nullptr);
+  for (std::size_t id = 0; id < names.count(); ++id) {
+    const auto found = index.find(names.name(static_cast<int>(id)));
+    if (found != index.end()) {
+      matched[id] = &found->second;
+    }
+  }
+  return matched;
+}
+
+// Whether a reference's faces (matched_faces) hold `face`: whether the
+// face's names match the reference (face_matches), as index_references
+// lists every name and its parts before each '#'.
+bool holds(const std::vector<int>* faces, int face) {
+  return faces != nullptr && std::binary_search(faces->begin(), faces->end(), face);
+}
+
 // The edges or vertices (`adjacent`, per face) of the faces a reference
-// matches, in increasing order: the only ones whose faces can match a
-// set of references that includes it. Trying every edge and vertex of the
-// shape for each name instead made naming quadratic: the results of a
-// large body's features spent a fifth of their time on it.
-std::vector<int> adjacent_to(const ReferenceIndex& index, const std::string& reference,
-                             const std::vector<std::vector<int>>& adjacent) {
+// matches (`faces`, matched_faces'), in increasing order: the only ones
+// whose faces can match a set of references that includes it. Trying every
+// edge and vertex of the shape for each name instead made naming
+// quadratic: the results of a large body's features spent a fifth of their
+// time on it.
+std::vector<int> adjacent_to(const std::vector<int>* faces, const std::vector<std::vector<int>>& adjacent) {
   std::vector<int> found;
-  const auto faces = index.find(reference);
-  if (faces == index.end()) {
+  if (faces == nullptr) {
     return found;
   }
-  for (int face : faces->second) {
+  for (int face : *faces) {
     const std::vector<int>& near = adjacent[static_cast<std::size_t>(face)];
     found.insert(found.end(), near.begin(), near.end());
   }
@@ -72,28 +132,28 @@ std::vector<int> adjacent_to(const ReferenceIndex& index, const std::string& ref
   return found;
 }
 
-// Of several references that a matching edge or vertex must all reach,
-// the one whose faces have the fewest of them: the edges between a plate's
-// top and each of its thousands of holes were each looked for among all
-// the top's edges, quadratic in the holes.
-const std::string& fewest_adjacent(const ReferenceIndex& index, const std::vector<std::string>& references,
-                                   const std::vector<std::vector<int>>& adjacent) {
-  const std::string* best = &references.front();
+// Of several references that a matching edge or vertex must all reach
+// (each by its faces, matched_faces'), the one whose faces have the fewest
+// of them: the edges between a plate's top and each of its thousands of
+// holes were each looked for among all the top's edges, quadratic in the
+// holes.
+const std::vector<int>* fewest_adjacent(const std::vector<const std::vector<int>*>& references,
+                                        const std::vector<std::vector<int>>& adjacent) {
+  const std::vector<int>* best = references.front();
   std::size_t fewest = SIZE_MAX;
-  for (const std::string& reference : references) {
+  for (const std::vector<int>* faces : references) {
     std::size_t count = 0;
-    const auto faces = index.find(reference);
-    if (faces != index.end()) {
-      for (int face : faces->second) {
+    if (faces != nullptr) {
+      for (int face : *faces) {
         count += adjacent[static_cast<std::size_t>(face)].size();
       }
     }
     if (count < fewest) {
       fewest = count;
-      best = &reference;
+      best = faces;
     }
   }
-  return *best;
+  return best;
 }
 
 bool on_plane(const TopoDS_Face& face) {
@@ -122,6 +182,28 @@ void store_curves_on_planes(const TopoDS_Shape& shape) {
       BRepLib::BuildPCurveForEdgeOnPlane(TopoDS::Edge(edges.Current()), face);
     }
   }
+}
+
+// Whether a vertex at the faces `at` (indices in `face_names`) is one where
+// faces matching each of the references meet, each a face of its own.
+bool corner_matches(const std::vector<NameList>& face_names, const std::vector<int>& at, const NameList& faces) {
+  if (at.size() != faces.size()) {
+    return false;
+  }
+  std::vector<bool> used(at.size(), false);
+  for (const std::string& reference : faces) {
+    bool found = false;
+    for (std::size_t k = 0; k < at.size() && !found; ++k) {
+      if (!used[k] && face_matches(face_names[static_cast<std::size_t>(at[k])], reference)) {
+        used[k] = true;
+        found = true;
+      }
+    }
+    if (!found) {
+      return false;
+    }
+  }
+  return true;
 }
 
 } // namespace
@@ -246,6 +328,14 @@ bool Shape::take_derived(DerivedNames& derived) {
   return true;
 }
 
+void Shape::set_clipped_names(std::vector<std::string> edges, std::vector<std::string> vertices) {
+  if (edges.size() != m_edgeNames.size() || vertices.size() != m_vertexNames.size()) {
+    return;
+  }
+  m_edgeNames = std::move(edges);
+  m_vertexNames = std::move(vertices);
+}
+
 void Shape::set_open_edge_names(const std::vector<NamedOpenEdge>& names) {
   m_openEdgeNames.clear();
   for (const NamedOpenEdge& named : names) {
@@ -322,6 +412,83 @@ Shape::~Shape() {
   }
 }
 
+namespace {
+
+// The measures {volume, area, x, y, z} of the shape moved by `motion`.
+std::array<double, 5> moved_measures(const std::array<double, 5>& values, const gp_Trsf& motion) {
+  const gp_Pnt centre = gp_Pnt(values[2], values[3], values[4]).Transformed(motion);
+  return {values[0], values[1], centre.X(), centre.Y(), centre.Z()};
+}
+
+} // namespace
+
+std::optional<std::array<double, 5>> Shape::measured() const {
+  if (const auto own = m_measured.get()) {
+    return own;
+  }
+  const auto common = m_common ? m_common->get() : std::nullopt;
+  if (!common) {
+    return std::nullopt;
+  }
+  const std::array<double, 5> values = moved_measures(*common, m_fromCommon);
+  m_measured.set(values);
+  return values;
+}
+
+void Shape::set_measured(const std::array<double, 5>& values) const {
+  m_measured.set(values);
+  if (m_common) {
+    m_common->set(moved_measures(values, m_fromCommon.Inverted()));
+  }
+}
+
+void Shape::share_measures(const Shape& source, const gp_Trsf& motion) {
+  if (!source.m_common || !source.m_commonIntegrals) {
+    return;
+  }
+  m_common = source.m_common;
+  m_commonIntegrals = source.m_commonIntegrals;
+  m_fromCommon = motion * source.m_fromCommon;
+}
+
+std::optional<Shape::SharedIntegrals> Shape::shared_integrals() const {
+  std::optional<SharedIntegrals> found = m_commonIntegrals ? m_commonIntegrals->get() : std::nullopt;
+  if (found) {
+    found->motion = m_fromCommon * found->motion.Inverted();
+  }
+  return found;
+}
+
+void Shape::share_integrals(std::shared_ptr<const void> sums) const {
+  if (sums && m_commonIntegrals && !m_commonIntegrals->get()) {
+    m_commonIntegrals->set({std::move(sums), m_fromCommon});
+  }
+}
+
+std::optional<std::array<double, 6>> Shape::turned_bounds(const std::array<double, 9>& turn) const {
+  if (const auto kept = m_turnedBounds.get(); kept && *kept) {
+    for (const TurnedBounds& one : **kept) {
+      if (one.turn == turn) {
+        return one.box;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+void Shape::keep_turned_bounds(const std::array<double, 9>& turn, const std::array<double, 6>& box) const {
+  constexpr std::size_t kMost = 1024;
+  const auto kept = m_turnedBounds.get();
+  auto boxes = kept && *kept ? std::make_shared<std::vector<TurnedBounds>>(**kept)
+                             : std::make_shared<std::vector<TurnedBounds>>();
+  if (boxes->size() >= kMost) {
+    boxes->erase(boxes->begin());
+  }
+  boxes->push_back({turn, box});
+  // (Of two threads that add one at once, one's is made again when asked for.)
+  m_turnedBounds.set(std::move(boxes));
+}
+
 void Shape::keep_measures_of(const Shape& other) const {
   if (!other.m_shape.IsEqual(m_shape)) {
     return;
@@ -332,7 +499,9 @@ void Shape::keep_measures_of(const Shape& other) const {
     }
   };
   take(other.m_measured, m_measured);
+  take(other.m_volumeByChanges, m_volumeByChanges);
   take(other.m_bounds, m_bounds);
+  take(other.m_turnedBounds, m_turnedBounds);
   take(other.m_enclosingBounds, m_enclosingBounds);
   take(other.m_boundaryIndex, m_boundaryIndex);
   take(other.m_contactFaces, m_contactFaces);
@@ -341,6 +510,7 @@ void Shape::keep_measures_of(const Shape& other) const {
   take(other.m_faceBoxes, m_faceBoxes);
   take(other.m_valid, m_valid);
   take(other.m_displayMeshed, m_displayMeshed);
+  take(other.m_displayUnfinished, m_displayUnfinished);
   take(other.m_displaySection, m_displaySection);
 }
 
@@ -395,11 +565,16 @@ void Shape::derive_edge_names() {
                ? none
                : m_faceNames[static_cast<std::size_t>(f)].front();
   };
+  // (The first names by number, mitcad#5608: the same name, the same number.)
+  const PrimaryNames primaries(m_faceNames);
 
   const auto count = static_cast<std::size_t>(m_edges.Extent());
   m_edgeFaces.assign(count, {-1, -1});
   m_edgeNames.assign(count, std::string());
-  std::vector<std::string> base(count);
+  // The edges that a name is worked out for, by the numbers of their two
+  // faces' first names (the smaller first): the edges whose names are the
+  // same before they are numbered (make_edge_name of the two names).
+  std::map<std::pair<int, int>, std::vector<int>> groups;
   for (int i = 0; i < m_edges.Extent(); ++i) {
     const TopoDS_Edge& e = edge(i);
     if (BRep_Tool::Degenerated(e) || !ancestors.Contains(e)) {
@@ -413,13 +588,17 @@ void Shape::derive_edge_names() {
       }
     }
     // Named faces first, by primary name; the edge is named after the first two.
-    std::sort(faces.begin(), faces.end(), [&primary](int a, int b) {
+    std::sort(faces.begin(), faces.end(), [&primary, &primaries](int a, int b) {
       const std::string& pa = primary(a);
       const std::string& pb = primary(b);
       if (pa.empty() != pb.empty()) {
         return !pa.empty();
       }
-      return pa != pb ? pa < pb : a < b;
+      // (The same name by its number: not compared again.)
+      if (pa.empty() || primaries.id(a) == primaries.id(b)) {
+        return a < b;
+      }
+      return pa < pb;
     });
     std::array<int, 2> pair{-1, -1};
     if (faces.size() == 1) {
@@ -429,20 +608,16 @@ void Shape::derive_edge_names() {
     }
     m_edgeFaces[static_cast<std::size_t>(i)] = pair;
     if (pair[0] >= 0 && pair[1] >= 0 && !primary(pair[0]).empty() && !primary(pair[1]).empty()) {
-      base[static_cast<std::size_t>(i)] = make_edge_name(primary(pair[0]), primary(pair[1]));
-    }
-  }
-
-  std::map<std::string, std::vector<int>> groups;
-  for (std::size_t i = 0; i < count; ++i) {
-    if (!base[i].empty()) {
-      groups[base[i]].push_back(static_cast<int>(i));
+      const int a = primaries.id(pair[0]);
+      const int b = primaries.id(pair[1]);
+      groups[{std::min(a, b), std::max(a, b)}].push_back(i);
     }
   }
   if (groups.empty()) {
     return;
   }
   const ReferenceIndex index = index_references(m_faceNames);
+  const std::vector<const std::vector<int>*> matched = matched_faces(index, primaries);
   std::vector<std::vector<int>> face_edges(m_faceNames.size());
   for (std::size_t i = 0; i < count; ++i) {
     const std::array<int, 2> pair = m_edgeFaces[i];
@@ -452,20 +627,26 @@ void Shape::derive_edge_names() {
       }
     }
   }
-  for (const auto& [name, members] : groups) {
+  for (const auto& group : groups) {
+    const std::vector<int>& members = group.second;
     const std::array<int, 2> pair = m_edgeFaces[static_cast<std::size_t>(members.front())];
     const std::string& a = primary(pair[0]);
     const std::string& b = primary(pair[1]);
+    const std::vector<int>* on_a = matched[static_cast<std::size_t>(primaries.id(pair[0]))];
+    const std::vector<int>* on_b = matched[static_cast<std::size_t>(primaries.id(pair[1]))];
     // Number the edges the way a reference resolves: among all edges between
-    // faces matching the two names.
+    // faces matching the two names (edge_matches, by the faces the names
+    // match).
     std::vector<int> candidates;
-    for (int j : adjacent_to(index, fewest_adjacent(index, {a, b}, face_edges), face_edges)) {
-      if (edge_matches(j, a, b)) {
+    for (int j : adjacent_to(fewest_adjacent({on_a, on_b}, face_edges), face_edges)) {
+      const std::array<int, 2> at = m_edgeFaces[static_cast<std::size_t>(j)];
+      if (at[0] >= 0 && at[1] >= 0 &&
+          ((holds(on_a, at[0]) && holds(on_b, at[1])) || (holds(on_b, at[0]) && holds(on_a, at[1])))) {
         candidates.push_back(j);
       }
     }
     if (candidates.size() <= 1) {
-      m_edgeNames[static_cast<std::size_t>(members.front())] = name;
+      m_edgeNames[static_cast<std::size_t>(members.front())] = make_edge_name(a, b);
       continue;
     }
     const std::vector<int> sorted = sorted_edges(candidates);
@@ -480,16 +661,23 @@ void Shape::derive_edge_names() {
 void Shape::derive_vertex_names() {
   AncestorMap ancestors;
   TopExp::MapShapesAndUniqueAncestors(m_shape, TopAbs_VERTEX, TopAbs_FACE, ancestors);
+  // (The first names by number, mitcad#5608: the same name, the same number.)
+  const PrimaryNames primaries(m_faceNames);
   const auto count = static_cast<std::size_t>(m_vertices.Extent());
   m_vertexFaces.assign(count, {});
   m_vertexNames.assign(count, std::string());
-  std::vector<NameList> primaries(count);
+  // The vertices that a name is worked out for, by the numbers of their
+  // faces' first names, sorted (one number for each face, as many times as
+  // faces have the name): the vertices whose names are the same before
+  // they are numbered.
+  std::map<std::vector<int>, std::vector<int>> groups;
   for (int i = 0; i < m_vertices.Extent(); ++i) {
     const TopoDS_Vertex& v = vertex(i);
     if (!ancestors.Contains(v)) {
       continue;
     }
     std::vector<int>& faces = m_vertexFaces[static_cast<std::size_t>(i)];
+    std::vector<int> ids;
     bool named = true;
     for (const TopoDS_Shape& ancestor : ancestors.FindFromKey(v)) {
       const int f = face_index(ancestor);
@@ -497,47 +685,82 @@ void Shape::derive_vertex_names() {
         continue;
       }
       faces.push_back(f);
-      const NameList& names = m_faceNames[static_cast<std::size_t>(f)];
-      if (names.empty()) {
+      if (m_faceNames[static_cast<std::size_t>(f)].empty()) {
         named = false;
       } else {
-        primaries[static_cast<std::size_t>(i)].push_back(names.front());
+        ids.push_back(primaries.id(f));
       }
     }
-    if (!named || faces.empty()) {
-      primaries[static_cast<std::size_t>(i)].clear();
+    if (!named || ids.empty()) {
+      continue;
     }
-    std::sort(primaries[static_cast<std::size_t>(i)].begin(),
-              primaries[static_cast<std::size_t>(i)].end());
-  }
-
-  std::map<NameList, std::vector<int>> groups;
-  for (std::size_t i = 0; i < count; ++i) {
-    if (!primaries[i].empty()) {
-      groups[primaries[i]].push_back(static_cast<int>(i));
-    }
+    std::sort(ids.begin(), ids.end());
+    groups[ids].push_back(i);
   }
   if (groups.empty()) {
     return;
   }
   const ReferenceIndex index = index_references(m_faceNames);
+  const std::vector<const std::vector<int>*> matched = matched_faces(index, primaries);
   std::vector<std::vector<int>> face_vertices(m_faceNames.size());
   for (std::size_t i = 0; i < count; ++i) {
     for (int f : m_vertexFaces[i]) {
       face_vertices[static_cast<std::size_t>(f)].push_back(static_cast<int>(i));
     }
   }
-  for (const auto& [faces, members] : groups) {
+  for (const auto& group : groups) {
+    const std::vector<int>& members = group.second;
+    // The first names in their order as names (sorted), as the references
+    // are matched (vertex_matches) and the name is made.
+    std::vector<int> by_name = group.first;
+    std::stable_sort(by_name.begin(), by_name.end(), [&primaries](int a, int b) {
+      return a != b && primaries.name(a) < primaries.name(b);
+    });
+    std::vector<const std::vector<int>*> references;
+    references.reserve(by_name.size());
+    for (const int id : by_name) {
+      references.push_back(matched[static_cast<std::size_t>(id)]);
+    }
+    const auto names = [&primaries, &by_name] {
+      NameList faces;
+      faces.reserve(by_name.size());
+      for (const int id : by_name) {
+        faces.push_back(primaries.name(id));
+      }
+      return faces;
+    };
     std::vector<int> candidates;
-    for (int j : adjacent_to(index, fewest_adjacent(index, faces, face_vertices), face_vertices)) {
-      if (vertex_matches(j, faces)) {
+    for (int j : adjacent_to(fewest_adjacent(references, face_vertices), face_vertices)) {
+      // (vertex_matches by the faces the names match: each name a face of
+      // its own, in their order.)
+      const std::vector<int>& at = m_vertexFaces[static_cast<std::size_t>(j)];
+      if (at.size() != references.size()) {
+        continue;
+      }
+      std::vector<char> used(at.size(), 0);
+      bool all = true;
+      for (const std::vector<int>* reference : references) {
+        bool found = false;
+        for (std::size_t k = 0; k < at.size() && !found; ++k) {
+          if (used[k] == 0 && holds(reference, at[k])) {
+            used[k] = 1;
+            found = true;
+          }
+        }
+        if (!found) {
+          all = false;
+          break;
+        }
+      }
+      if (all) {
         candidates.push_back(j);
       }
     }
     if (candidates.size() <= 1) {
-      m_vertexNames[static_cast<std::size_t>(members.front())] = make_vertex_name(faces);
+      m_vertexNames[static_cast<std::size_t>(members.front())] = make_vertex_name(names());
       continue;
     }
+    const NameList faces = names();
     const std::vector<int> sorted = sorted_vertices(candidates);
     for (int member : members) {
       const auto position = std::find(sorted.begin(), sorted.end(), member) - sorted.begin();
@@ -559,24 +782,107 @@ bool Shape::edge_matches(int i, const std::string& a, const std::string& b) cons
 }
 
 bool Shape::vertex_matches(int i, const NameList& faces) const {
-  const std::vector<int>& at = m_vertexFaces[static_cast<std::size_t>(i)];
-  if (at.size() != faces.size()) {
-    return false;
+  return corner_matches(m_faceNames, m_vertexFaces[static_cast<std::size_t>(i)], faces);
+}
+
+namespace {
+
+// The faces of a reference as a layer of former names has them: `joined`
+// pieces that were none then as the whole face, where one has that very name
+// and none is a piece of it; none where that does not hold.
+std::optional<NameList> faces_then(const std::vector<NameList>& former, NameList faces, const NameList& joined) {
+  for (std::string& face : faces) {
+    const auto there = [&face](const NameList& names) { return face_matches(names, face); };
+    if (std::find(joined.begin(), joined.end(), face) == joined.end() ||
+        std::any_of(former.begin(), former.end(), there)) {
+      continue;
+    }
+    face.erase(std::min(face.rfind('#'), face.size()));
+    if (std::count_if(former.begin(), former.end(), there) != 1 ||
+        std::none_of(former.begin(), former.end(), [&face](const NameList& names) {
+          return std::find(names.begin(), names.end(), face) != names.end();
+        })) {
+      return std::nullopt;
+    }
   }
-  std::vector<bool> used(at.size(), false);
-  for (const std::string& reference : faces) {
-    bool found = false;
-    for (std::size_t k = 0; k < at.size() && !found; ++k) {
-      if (!used[k] && face_matches(m_faceNames[static_cast<std::size_t>(at[k])], reference)) {
-        used[k] = true;
-        found = true;
+  return faces;
+}
+
+// Whether the faces `at` have just the names `faces` as their first ones: "#k"
+// counts the edges or vertices between the faces that those match.
+bool first_names_are(const std::vector<NameList>& former, const std::vector<int>& at, NameList faces) {
+  NameList first;
+  for (const int f : at) {
+    const NameList& names = former[static_cast<std::size_t>(f)];
+    first.push_back(names.empty() ? std::string() : names.front());
+  }
+  std::sort(first.begin(), first.end());
+  std::sort(faces.begin(), faces.end());
+  return first == faces;
+}
+
+// What `faces`, with the "#k" `number` (-1 for none), meant in the newest layer
+// that has it.
+Shape::FormerFound found_then(const Shape::FormerLayers& layers, std::vector<Shape::FormerPlace> Shape::FormerNames::*list,
+                              const NameList& faces, int number, const NameList& joined) {
+  for (auto layer = layers.rbegin(); layer != layers.rend(); ++layer) {
+    const std::vector<NameList>& former = *(*layer)->names;
+    const std::optional<NameList> asked = faces_then(former, faces, joined);
+    if (!asked) {
+      continue;
+    }
+    const Shape::FormerPlace* found = nullptr;
+    for (const Shape::FormerPlace& place : (**layer).*list) {
+      if (!corner_matches(former, place.faces, *asked) ||
+          (number >= 0 && (place.number != number || !first_names_are(former, place.faces, *asked)))) {
+        continue;
       }
+      if (found != nullptr) {
+        return {};
+      }
+      found = &place;
     }
-    if (!found) {
-      return false;
+    if (found != nullptr) {
+      const int merge = static_cast<int>(std::distance(layer, layers.rend())) - 1;
+      return found->index < 0 ? Shape::FormerFound{}
+                              : Shape::FormerFound{found->index, found->part, found->parts, merge};
     }
   }
-  return true;
+  return {};
+}
+
+} // namespace
+
+Shape::FormerFound Shape::former_face(const std::string& reference) const {
+  return found_then(m_former, &FormerNames::faces, {reference}, -1, {});
+}
+
+Shape::FormerFound Shape::former_edge(const std::string& reference) const {
+  const auto name = parse_composite_name(reference);
+  return name && name->kind == 'E' ? found_then(m_former, &FormerNames::edges, name->faces, name->index, {})
+                                   : FormerFound{};
+}
+
+int Shape::former_vertex(const std::string& reference, const NameList& joined) const {
+  const auto name = parse_composite_name(reference);
+  return name && name->kind == 'V' ? found_then(m_former, &FormerNames::vertices, name->faces, name->index, joined).index
+                                   : -1;
+}
+
+void Shape::add_former_names(std::shared_ptr<const FormerNames> names) {
+  if (names) {
+    m_former.push_back(std::move(names));
+  }
+}
+
+void Shape::take_former_names(const Shape& other, bool count) {
+  FormerLayers layers;
+  for (const std::shared_ptr<const FormerNames>& former : other.m_former) {
+    if (std::shared_ptr<const FormerNames> carried = detail::names_carried(*former, other, *this, count)) {
+      layers.push_back(std::move(carried));
+    }
+  }
+  m_former = std::move(layers);
 }
 
 // Edges and vertices are numbered in edge_order and vertex_order
@@ -749,6 +1055,76 @@ std::vector<int> Shape::matching_edges(const std::string& reference) const {
   return edges_between(name->faces[0], name->faces[1]);
 }
 
+std::vector<int> Shape::vertices_at(const NameList& faces) const {
+  std::vector<int> candidates;
+  if (face_count() < kIndexedFaces || faces.empty()) {
+    for (int i = 0; i < vertex_count(); ++i) {
+      if (vertex_matches(i, faces)) {
+        candidates.push_back(i);
+      }
+    }
+    return candidates;
+  }
+  // A vertex that matches has a face matching each of the references, the
+  // first one too: only the vertices of the faces that match it are
+  // checked (mitcad#5736), in index order as above.
+  std::shared_ptr<const FaceEdges> vertices = m_faceVertices.get().value_or(nullptr);
+  if (!vertices) {
+    auto made = std::make_shared<FaceEdges>(static_cast<std::size_t>(face_count()));
+    for (int i = 0; i < vertex_count(); ++i) {
+      for (const int f : m_vertexFaces[static_cast<std::size_t>(i)]) {
+        if (f < 0 || f >= face_count()) {
+          continue;
+        }
+        std::vector<int>& of = (*made)[static_cast<std::size_t>(f)];
+        if (of.empty() || of.back() != i) {
+          of.push_back(i);
+        }
+      }
+    }
+    vertices = made;
+    m_faceVertices.set(vertices);
+  }
+  for (const int f : matching_faces(faces.front())) {
+    for (const int i : (*vertices)[static_cast<std::size_t>(f)]) {
+      if (vertex_matches(i, faces)) {
+        candidates.push_back(i);
+      }
+    }
+  }
+  std::sort(candidates.begin(), candidates.end());
+  candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+  return candidates;
+}
+
+std::vector<int> Shape::matching_vertices(const std::string& reference) const {
+  const auto name = parse_composite_name(reference);
+  if (!name || name->kind != 'V') {
+    return {};
+  }
+  return vertices_at(name->faces);
+}
+
+// What find_edges and find_vertices find, counted: their geometric order
+// only numbers the candidates, so "#k" resolves when there are more than k.
+bool Shape::resolves_edge(const std::string& reference) const {
+  const auto name = parse_composite_name(reference);
+  if (!name || name->kind != 'E') {
+    return false;
+  }
+  const std::size_t count = edges_between(name->faces[0], name->faces[1]).size();
+  return name->index < 0 ? count > 0 : static_cast<std::size_t>(name->index) < count;
+}
+
+bool Shape::resolves_vertex(const std::string& reference) const {
+  const auto name = parse_composite_name(reference);
+  if (!name || name->kind != 'V') {
+    return false;
+  }
+  const std::size_t count = vertices_at(name->faces).size();
+  return name->index < 0 ? count > 0 : static_cast<std::size_t>(name->index) < count;
+}
+
 std::vector<int> Shape::find_edges(const std::string& reference) const {
   const auto name = parse_composite_name(reference);
   if (!name || name->kind != 'E') {
@@ -769,13 +1145,7 @@ std::vector<int> Shape::find_vertices(const std::string& reference) const {
   if (!name || name->kind != 'V') {
     return {};
   }
-  std::vector<int> candidates;
-  for (int i = 0; i < vertex_count(); ++i) {
-    if (vertex_matches(i, name->faces)) {
-      candidates.push_back(i);
-    }
-  }
-  candidates = sorted_vertices(candidates);
+  std::vector<int> candidates = sorted_vertices(vertices_at(name->faces));
   if (name->index < 0) {
     return candidates;
   }
@@ -783,6 +1153,16 @@ std::vector<int> Shape::find_vertices(const std::string& reference) const {
     return {};
   }
   return {candidates[static_cast<std::size_t>(name->index)]};
+}
+
+ShapePtr with_former_names(const ShapePtr& result, const Shape& from) {
+  if (!result || from.former_names().empty() || !result->former_names().empty()) {
+    return result;
+  }
+  // (Another Shape: the result may be one that a cache keeps.)
+  auto named = std::make_shared<Shape>(*result);
+  named->take_former_names(from, true);
+  return named;
 }
 
 std::vector<ShapePtr> solids(const Shape& shape) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Timber frames (mitcad#479; `commands.md`, "BUILD: timber frames"): a
+//! Timber frames (mitcad#479; `reference/build.md`, "BUILD: timber frames"): a
 //! wall, floor or roof frame generated from a few values and kept as one,
 //! its members ordinary BUILD parts made from the library's timber.
 //!
@@ -20,13 +20,15 @@ use serde_json::{Value, json};
 
 use crate::connect::{RemovePlan, apply_remove};
 use crate::geometry::{V3, Z, add, cross, dot, inverse, norm, scale, sub, unit};
+use crate::junctions::Junction;
 use crate::place::{
     PartInput, PlaceAt, PlaceInput, Plan, SideFrom, SourceUse, Spot, edit_part, make_part, refuse,
     value_in,
 };
 use crate::prelude::*;
-use crate::spacing::replace_member;
+use crate::spacing::{member_occurrence, replace_member};
 use crate::timber::PointTo;
+use crate::wood::goes_on_timber;
 use crate::{BuildRole, SourceId};
 use mitcad_model::expr::Unit;
 use mitcad_model::features::ValueInput;
@@ -433,6 +435,11 @@ pub struct StartJunction {
     /// (an L's end and 0); None at an `end`.
     pub from: Option<SideFrom>,
     pub offset: f64,
+    /// Where end A and end B `from` names are (mitcad#6293), in the BUILD
+    /// host's coordinates: that wall's end faces on its centre line at its
+    /// base, a body's face's ends at the new wall's base; None on a thin end
+    /// face, where a wall starts at no offset.
+    pub from_ends: Option<[V3; 2]>,
     /// The wall or face its end butts against (mitcad#515, mitcad#524).
     pub to: Option<EndMet>,
     /// The new wall between the faces it butts against (from that wall's
@@ -504,6 +511,14 @@ impl StartJunction {
             out["base"] = json!({"z": mm(b.z), "on": b.on, "body": b.body});
         }
         out
+    }
+
+    /// `build_preview`'s `from_ends` (mitcad#6293): the ends `from` names in
+    /// the design, `host` the BUILD host's placement there.
+    #[allow(clippy::wrong_self_convention)]
+    fn from_ends_json(&self, host: &Transform) -> Option<Value> {
+        self.from_ends
+            .map(|[a, b]| json!({"a": host.apply_point(a), "b": host.apply_point(b)}))
     }
 }
 
@@ -833,20 +848,29 @@ fn wall_span(w: &WallGeo, walls: &[WallGeo]) -> WallSpan {
     };
     for (k, end) in w.joins.iter().enumerate() {
         let Some(lead) = end else { continue };
-        let which = if k == 0 { "start" } else { "end" };
+        // Whole messages for the start and the end, no English word as a
+        // parameter (mitcad#4616).
         let Some(x) = walls.iter().find(|o| o.lead == Some(*lead)) else {
-            span.warnings.push(format!(
-                "{}: the wall frame its {which} joins is gone",
-                w.name
-            ));
+            span.warnings.push(if k == 0 {
+                format!("{}: the wall frame its start joins is gone", w.name)
+            } else {
+                format!("{}: the wall frame its end joins is gone", w.name)
+            });
             continue;
         };
         let along = dot(w.u, x.n);
         if along.abs() < 0.1 {
-            span.warnings.push(format!(
-                "{}: its {which} runs along {}, it does not butt against it",
-                w.name, x.name
-            ));
+            span.warnings.push(if k == 0 {
+                format!(
+                    "{}: its start runs along {}, it does not butt against it",
+                    w.name, x.name
+                )
+            } else {
+                format!(
+                    "{}: its end runs along {}, it does not butt against it",
+                    w.name, x.name
+                )
+            });
             continue;
         }
         if k == 0 && w.start_on_end {
@@ -2310,6 +2334,13 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
                 self.assembly().name(component)
             ))
         })?;
+        // A frame along sketch lines (mitcad#5579) is edited with `set`.
+        if let Some((_, lines)) = crate::line_frame::LineFrameBuild::lines_frame(self, component) {
+            return Err(refuse(format!(
+                "{} is a frame along sketch lines, no timber frame: edit its members together with `set`",
+                lines.name
+            )));
+        }
         let mut world = self.known_frames();
         let target = world
             .iter()
@@ -2338,6 +2369,7 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
         component: Option<ComponentUid>,
     ) -> Result<Value, ModelError> {
         let mut world = self.known_frames();
+        let host = self.host_placement();
         let mut junction = None;
         let target = match component {
             Some(c) => {
@@ -2359,7 +2391,9 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
                 }
                 junction = match self.square_start(&mut def, &world) {
                     Ok(j) => j,
-                    Err(e) => return Ok(refused_preview(&def, &e, None, None, Vec::new())),
+                    Err(e) => {
+                        return Ok(refused_preview(&def, &e, None, &host, None, Vec::new()));
+                    }
                 };
                 world.push(Known::new(def));
                 world.len() - 1
@@ -2382,6 +2416,7 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
                     &world[target].def,
                     &e,
                     junction.as_ref(),
+                    &host,
                     length,
                     warnings,
                 ));
@@ -2391,7 +2426,6 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
         for m in &plan.members {
             *roles.entry(m.spec.role).or_default() += 1;
         }
-        let host = self.host_placement();
         let warnings: Vec<String> = plan.warnings.iter().cloned().chain(warnings).collect();
         Ok(json!({
             "place": "frame",
@@ -2416,6 +2450,7 @@ impl<K: Kernel> FramesBuild<K> for Document<K> {
             "warnings": warnings,
             "problems": [],
             "junction": junction.as_ref().map(StartJunction::to_json),
+            "from_ends": junction.as_ref().and_then(|j| j.from_ends_json(&host)),
         }))
     }
 }
@@ -2591,26 +2626,28 @@ pub(crate) trait FramesCrateOps<K: Kernel> {
     /// Drives the frame's fasteners (`count` at each, default 2; sized
     /// from the members unless `part` names a row) at every junction of a
     /// frame's members without a connector; returns how many junctions got
-    /// them. A junction they are refused at is left as it is.
+    /// them. A junction they are refused at is left as it is. Fails only
+    /// when the computation is cancelled.
     fn fasten_frame(
         &mut self,
         lead: ComponentUid,
         part: &PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize;
+    ) -> Result<usize, ModelError>;
 
     /// Drives `count` wood fasteners (default 2) of `part` at each of the
     /// junctions (mitcad#479, mitcad#497); returns how many got them, the
     /// first ten fastener warnings added. A junction they are refused at is
-    /// left as it is.
+    /// left as it is. They are one step computed once (`connect_wood_at`,
+    /// mitcad#6088). Fails only when the computation is cancelled.
     fn fasten_junctions(
         &mut self,
-        junctions: &[String],
+        junctions: &[Junction],
         part: &PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize;
+    ) -> Result<usize, ModelError>;
 }
 
 impl<K: Kernel> FramesCrateOps<K> for Document<K> {
@@ -2641,9 +2678,12 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
         let a = self.assembly();
         let lead = a.component(component)?.build.as_ref()?.frame?;
         let framing = a.component(lead)?.build.as_ref()?.framing.as_ref()?;
+        // A timber frame's definition names it; a frame along sketch lines
+        // keeps its name itself (mitcad#5579).
         framing
-            .get("frame")?
-            .get("name")?
+            .get("frame")
+            .and_then(|f| f.get("name"))
+            .or_else(|| framing.get("name"))?
             .as_str()
             .map(str::to_owned)
     }
@@ -2750,10 +2790,12 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             None => stud.clone(),
         };
         let plates = def.plates.clone().unwrap_or_default();
-        let count = |n: Option<u32>, which: &str| -> Result<usize, ModelError> {
+        // Whole messages for the bottom and the top plates (mitcad#4616).
+        let count = |n: Option<u32>, bottom: bool| -> Result<usize, ModelError> {
             match n.unwrap_or(1) {
                 n @ 1..=2 => Ok(n as usize),
-                n => Err(refuse(format!("{name}: {n} {which} plates; one or two"))),
+                n if bottom => Err(refuse(format!("{name}: {n} bottom plates; one or two"))),
+                n => Err(refuse(format!("{name}: {n} top plates; one or two"))),
             }
         };
         let mut warnings = Vec::new();
@@ -2776,8 +2818,8 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             length,
             height: self.mm(&def.height, 2400.0)?,
             spacing: self.mm(&def.spacing, 600.0)?,
-            bottom: count(plates.bottom, "bottom")?,
-            top: count(plates.top, "top")?,
+            bottom: count(plates.bottom, true)?,
+            top: count(plates.top, false)?,
             stud,
             plate,
             header,
@@ -2985,10 +3027,8 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             let to_part = inverse(&placement);
             if let Some((angle, leans)) = &spec.plumb {
                 let cut = |lean: V3| {
-                    Tilt::towards(to_part.apply_vector(lean)).map(|tilt| EndCut {
-                        angle: ValueInput::Number(*angle),
-                        tilt: Some(tilt),
-                    })
+                    Tilt::towards(to_part.apply_vector(lean))
+                        .map(|tilt| EndCut::about(ValueInput::Number(*angle), Some(tilt)))
                 };
                 plan.own_ends = Ends {
                     a: cut(leans[0]),
@@ -3125,7 +3165,7 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
         // (mitcad#1401), not a wall's.
         if typed_from == Some(SideFrom::Gap) {
             return Err(refuse(
-                "a wall starts from end A, end B or the middle of the wall it is on",
+                "a wall starts from End A, End B or the middle of the wall it is on",
             ));
         }
         let (snap, auto_end) = (def.snap.take(), def.auto_end.take());
@@ -3295,7 +3335,7 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
                     };
                     if typed {
                         warnings.push(format!(
-                            "{name}: flush with {}'s end {} instead",
+                            "{name}: flush with {}'s End {} instead",
                             x.name,
                             if flush == SideFrom::A { "A" } else { "B" }
                         ));
@@ -3385,6 +3425,7 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             length,
             from,
             offset,
+            from_ends: Some(ends.map(|t| x.at(t, 0.0, 0.0))),
             to,
             run,
             base: None,
@@ -3554,7 +3595,7 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
                 };
                 if typed {
                     warnings.push(format!(
-                        "{name}: flush with the end {} of the face of {label} instead",
+                        "{name}: flush with End {} of the face of {label} instead",
                         if flush == SideFrom::A { "A" } else { "B" }
                     ));
                 }
@@ -3638,6 +3679,13 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             def.joins.get_or_insert_with(FrameJoins::default).end = Some(lead.to_string());
         }
         let to = self.end_met(&met, def, world);
+        // The face's ends, at the new wall's base (mitcad#6293).
+        let from_ends = (kind == "face").then(|| {
+            [t0, t1].map(|a| {
+                let p = on_face(a);
+                [p[0], p[1], base.z]
+            })
+        });
         Ok(StartJunction {
             kind,
             corner: if straight { "straight" } else { "butt" },
@@ -3648,6 +3696,7 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             length,
             from,
             offset,
+            from_ends,
             to,
             run: length,
             base: Some(base),
@@ -3835,6 +3884,16 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
     fn edited_def(&self, before: &FrameInput, edit: &FrameInput) -> Result<FrameInput, ModelError> {
         let mut def = before.merged(edit);
         def.kind = before.kind;
+        for (part, was) in [
+            (&mut def.part, &before.part),
+            (&mut def.plate, &before.plate),
+            (&mut def.header, &before.header),
+            (&mut def.rim, &before.rim),
+            (&mut def.ridge, &before.ridge),
+            (&mut def.fastener, &before.fastener),
+        ] {
+            crate::place::keep_region(self.state(), part, was.as_ref());
+        }
         if let (Some(length), Some(start), Some(end)) = (&edit.length, def.start, def.end) {
             let l = value_in(self, length, Unit::MM)?;
             if l <= EPS {
@@ -3892,37 +3951,59 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
         }
         let active = self.build_host();
         self.state().editable(active)?;
+        // What is joined on to the members that go stays where it is
+        // (mitcad#7954); those that stay go where the frames have them now.
+        let mut stay = BTreeSet::new();
+        for plan in &plans {
+            let host = plan.component.filter(|_| !plan.flat).unwrap_or(active);
+            stay.extend(
+                plan.keep
+                    .values()
+                    .filter_map(|c| member_occurrence(self.state(), *c, host)),
+            );
+        }
+        let held = self.held_sides().without(&stay);
         let first = &plans[0];
         let label = match before {
             Some(_) => format!("Edit {}", first.name),
             None => format!("Place {} frame {}", first.kind.as_str(), first.name),
         };
-        let depth = self.undo_depth();
-        let made = self.apply(|state| {
-            for removal in &removals {
-                apply_remove(state, removal)?;
-            }
-            let mut made: Vec<MadeFrame> = Vec::new();
-            for plan in &plans {
-                let first = made.first().map(|m| m.lead);
-                made.push(apply_frame(state, plan, active, first)?);
-            }
-            Ok((label.clone(), made))
-        })?;
-        // The fasteners, each frame's anew, in its own component
-        // (mitcad#522): their joints with its members there.
-        let mut warnings: Vec<String> = plans.iter().flat_map(|p| p.warnings.clone()).collect();
-        warnings.extend(kept_back);
-        let mut fasteners = 0;
-        for (plan, m) in plans.iter().zip(&made) {
-            if let Some(part) = &plan.def.fastener {
-                let before = self.set_build_host_override(m.component);
-                fasteners +=
-                    self.fasten_frame(m.lead, part, plan.def.fastener_count, &mut warnings);
-                self.set_build_host_override(before);
-            }
-        }
-        self.merge_undo(depth, &label);
+        // Refused or cancelled in a later step (mitcad#6088), it leaves the
+        // design as it was.
+        let (made, mut warnings, fasteners) =
+            self.all_or_nothing(|doc| -> Result<_, ModelError> {
+                let depth = doc.undo_depth();
+                let made = doc.apply(|state| {
+                    let mut gone = Vec::new();
+                    for removal in &removals {
+                        gone.extend(apply_remove(state, removal)?.features);
+                    }
+                    state.hold_sides(gone, &BTreeSet::new(), &held);
+                    let mut made: Vec<MadeFrame> = Vec::new();
+                    for plan in &plans {
+                        let first = made.first().map(|m| m.lead);
+                        made.push(apply_frame(state, plan, active, first)?);
+                    }
+                    Ok((label.clone(), made))
+                })?;
+                // The fasteners, each frame's anew, in its own component
+                // (mitcad#522): their joints with its members there.
+                let mut warnings: Vec<String> =
+                    plans.iter().flat_map(|p| p.warnings.clone()).collect();
+                warnings.extend(kept_back);
+                let mut fasteners = 0;
+                for (plan, m) in plans.iter().zip(&made) {
+                    if let Some(part) = &plan.def.fastener {
+                        let before = doc.set_build_host_override(m.component);
+                        let fastened =
+                            doc.fasten_frame(m.lead, part, plan.def.fastener_count, &mut warnings);
+                        doc.set_build_host_override(before);
+                        fasteners += fastened?;
+                    }
+                }
+                doc.merge_undo(depth, &label);
+                Ok((made, warnings, fasteners))
+            })?;
         let (lead, members, component) = (made[0].lead, made[0].members.clone(), made[0].component);
         let mut seen = BTreeSet::new();
         warnings.retain(|w| seen.insert(w.clone()));
@@ -3951,45 +4032,59 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
         part: &PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize {
+    ) -> Result<usize, ModelError> {
         let members: BTreeSet<ComponentUid> = self.frame_members(lead).into_iter().collect();
         let list: Vec<ComponentUid> = members.iter().copied().collect();
-        let junctions: Vec<String> = self
+        let junctions: Vec<Junction> = self
             .build_junctions(Some(&list))
             .into_iter()
             .filter(|j| members.contains(&j.a.component) && members.contains(&j.b.component))
             .filter(|j| j.connectors.is_empty())
-            .map(|j| j.id)
             .collect();
         self.fasten_junctions(&junctions, part, count, warnings)
     }
 
     fn fasten_junctions(
         &mut self,
-        junctions: &[String],
+        junctions: &[Junction],
         part: &PartInput,
         count: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> usize {
-        let mut done = 0;
-        let mut own = Vec::new();
-        for id in junctions {
-            let mut fields = json!({"junction": id, "part": part});
+    ) -> Result<usize, ModelError> {
+        // The part is read once for all of them (mitcad#6088: a library's
+        // is read from its repository each time); one that cannot be read
+        // goes nowhere.
+        let Ok(source) = self.source_use(part) else {
+            return Ok(0);
+        };
+        let mut at: Vec<(crate::ConnectInput, &Junction)> = Vec::new();
+        for junction in junctions {
+            let mut fields = json!({"junction": junction.id, "part": part});
             if let Some(n) = count {
                 fields["count"] = json!(n.max(1));
             }
-            let input: crate::ConnectInput = match serde_json::from_value(fields) {
-                Ok(input) => input,
-                Err(_) => continue,
-            };
-            match self.build_connect(&input) {
-                Ok(placed) => {
-                    done += 1;
-                    own.extend(placed.warnings);
-                }
-                Err(_) => continue,
+            if let Ok(input) = serde_json::from_value(fields) {
+                at.push((input, junction));
             }
         }
+        let (done, own) = if goes_on_timber(&source) {
+            self.connect_wood_at(&source, &at)?
+        } else {
+            // A slot connector's fasteners keep clear of those placed
+            // before it (mitcad#3655): one after another.
+            let (mut done, mut own) = (0, Vec::new());
+            for (input, _) in &at {
+                match self.build_connect(input) {
+                    Ok(placed) => {
+                        done += 1;
+                        own.extend(placed.warnings);
+                    }
+                    Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+                    Err(_) => continue,
+                }
+            }
+            (done, own)
+        };
         const SHOWN: usize = 10;
         let more = own.len().saturating_sub(SHOWN);
         warnings.extend(own.into_iter().take(SHOWN));
@@ -3999,17 +4094,19 @@ impl<K: Kernel> FramesCrateOps<K> for Document<K> {
             1 => warnings.push("and one more fastener warning".to_owned()),
             n => warnings.push(format!("and {n} more fastener warnings")),
         }
-        done
+        Ok(done)
     }
 }
 
 /// A frame's refused `build_preview` (mitcad#536): which frame it is, what
-/// its start and its auto end worked out (`junction`, a wall's `length`)
-/// and the reason (`problems`), no members.
+/// its start and its auto end worked out (`junction`, its `from_ends` with
+/// the BUILD host's placement `host`, a wall's `length`) and the reason
+/// (`problems`), no members.
 fn refused_preview(
     def: &FrameInput,
     problem: &ModelError,
     junction: Option<&StartJunction>,
+    host: &Transform,
     length: Option<f64>,
     warnings: Vec<String>,
 ) -> Value {
@@ -4023,6 +4120,7 @@ fn refused_preview(
         "warnings": warnings,
         "problems": [problem.to_string()],
         "junction": junction.map(StartJunction::to_json),
+        "from_ends": junction.and_then(|j| j.from_ends_json(host)),
         "length": length,
         "splices": [],
     })
@@ -4096,6 +4194,7 @@ fn apply_frame(
     let as_source = |which: Which, input: &PartInput| PartInput {
         source: Some(ids[&which]),
         config: input.config.clone(),
+        standards_region: input.standards_region,
         ..PartInput::default()
     };
     let mut def = plan.def.clone();

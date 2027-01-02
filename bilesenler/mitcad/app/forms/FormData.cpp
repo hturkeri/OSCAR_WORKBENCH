@@ -165,6 +165,9 @@ QString fieldLog(const Field& field) {
   if (!field.binding.isEmpty()) {
     marks << QStringLiteral("bound");
   }
+  if (field.unapplied) {
+    marks << QStringLiteral("not applied");
+  }
   if (!field.visible) {
     marks << QStringLiteral("hidden");
   }
@@ -411,6 +414,59 @@ Form readForm(const QJsonObject& json) {
     }
   }
   return form;
+}
+
+namespace {
+
+// Whether a field shown says `text`: its value, or the label of its choice.
+bool fieldsShow(const QVector<Field>& fields, const QVector<Section>& sections, const QString& text) {
+  const auto says = [&text](const QString& shown) {
+    return shown.trimmed().compare(text, Qt::CaseInsensitive) == 0;
+  };
+  for (const Field& field : fields) {
+    if (!field.visible) {
+      continue;
+    }
+    const int choice = field.choiceIndex();
+    if (says(field.text) || says(field.value.toString()) ||
+        (choice >= 0 && choice < field.choices.size() && says(field.choices.at(choice).label))) {
+      return true;
+    }
+  }
+  return std::any_of(sections.cbegin(), sections.cend(), [&text](const Section& section) {
+    return section.visible && fieldsShow(section.fields, section.sections, text);
+  });
+}
+
+} // namespace
+
+QString cardDesignation(const Form& form) {
+  const Row* row = form.row.isEmpty() ? nullptr : form.findRow(form.row);
+  const QString designation = row != nullptr ? row->designation.trimmed() : QString();
+  return designation.isEmpty() || fieldsShow(form.fields, form.sections, designation) ? QString() : designation;
+}
+
+bool cardShowsDesignation(const Form& form, const QString& designation) {
+  const QString wanted = designation.trimmed();
+  if (wanted.isEmpty()) {
+    return false;
+  }
+  const auto same = [&wanted](const QString& shown) {
+    return shown.trimmed().compare(wanted, Qt::CaseInsensitive) == 0;
+  };
+  if (fieldsShow(form.fields, form.sections, wanted)) {
+    return true;
+  }
+  switch (form.rowChoice()) {
+  case RowChoice::Shown:
+    return same(cardDesignation(form));
+  case RowChoice::Preset:
+  case RowChoice::Row:
+    return !form.row.isEmpty() && same(form.row);
+  case RowChoice::None:
+    break;
+  }
+  return false;
 }
 
 QJsonObject configureCommand(const QString& name, const QJsonValue& value) {

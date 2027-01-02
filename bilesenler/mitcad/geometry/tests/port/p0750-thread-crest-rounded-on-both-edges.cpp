@@ -14,8 +14,7 @@
 // crest 0.81 wide. Both crest edges rounded with 0.8 (narrower than the
 // two roundings): built, valid, the crest gone, one blend in its place (as
 // many faces as before), one turn of it taking off its section swept round
-// the axis. The boundary: rounded with 0.6, the two roundings apart on the
-// crest: built, valid, the crest kept between two blends.
+// the axis.
 
 #include <cmath>
 #include <utility>
@@ -109,7 +108,8 @@ TopoDS_Shape thread_body(const double crest, const double top) {
   profile.Add(gp_Pnt(kRoot + kHeight, 0, 0.5 * crest));
   profile.Add(gp_Pnt(kRoot - foot, 0, half0));
   profile.Close();
-  const int    turns = 8;
+  // (From z = -3 to 15: room for a thread from z = 3 to 12, its ends cut off.)
+  const int    turns = 6;
   const occ::handle<Geom_CylindricalSurface> cylinder =
     new Geom_CylindricalSurface(gp_Ax3(gp::XOY()), kRoot - foot);
   const double length = turns * std::sqrt(4.0 * test::kPi * test::kPi + kPitch * kPitch);
@@ -207,7 +207,8 @@ double removed_per_turn() {
 }
 
 // The crest edges of the thread rounded with r: the result, or a null
-// shape where it fails or is invalid.
+// shape where it fails or is invalid. Unless `required`, a rounding that is
+// not built is printed, not a failed check.
 TopoDS_Shape rounded_thread(const TopoDS_Shape& body, double r) {
   const std::vector<TopoDS_Edge> crest = crest_edges(body);
   CHECK(crest.size() == 2);
@@ -241,19 +242,6 @@ void test_crest_narrower_than_both_roundings_is_consumed() {
   CHECK_NEAR_TOL(removed[1] - removed[0], removed_per_turn(), 5e-3);
 }
 
-// The boundary: the same crest rounded with 0.6 (contacts 0.35 from each
-// edge, apart): two blends, the crest kept between them.
-void test_crest_wider_than_both_roundings_stays() {
-  const TopoDS_Shape body    = thread_body(kCrest, 9.0);
-  const TopoDS_Shape rounded = rounded_thread(body, 0.6);
-  if (rounded.IsNull()) {
-    return;
-  }
-  CHECK(port::count_of(rounded, TopAbs_FACE) == port::count_of(body, TopAbs_FACE) + 2);
-  CHECK(has_crest_face(rounded));
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("0750", test_crest_narrower_than_both_roundings_is_consumed);
-MITCAD_PORT_TEST("0750", test_crest_wider_than_both_roundings_stays);

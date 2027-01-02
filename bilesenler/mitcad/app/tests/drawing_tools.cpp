@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The drawing tools (mitcad#707): their definitions and the model commands
-// their picks and options make (core/model-api/src/commands.md, "Drawings
+// their picks and options make (core/model-api/src/reference/drawing-views.md, "Drawings
 // in the design"), and the view properties' edits.
 #include "UnitTests.hpp"
 #include "drawings/DrawingTemplates.hpp"
@@ -41,6 +41,16 @@ mitcad::drawings::ToolPicks picks(int view, QVector<QPointF> points, double radi
   return out;
 }
 
+// The option `id` of a tool, or none.
+const mitcad::drawings::ToolOption* optionOf(const mitcad::drawings::DrawingToolDef& tool, const QString& id) {
+  for (const mitcad::drawings::ToolOption& option : tool.options) {
+    if (option.id == id) {
+      return &option;
+    }
+  }
+  return nullptr;
+}
+
 } // namespace
 
 int drawingToolsTests() {
@@ -49,26 +59,43 @@ int drawingToolsTests() {
   QStringList names;
   for (const DrawingToolDef& tool : drawingTools()) {
     names << tool.name;
-    CHECK(!tool.icon.isEmpty() && !tool.tooltip.isEmpty() && !tool.hint.isEmpty());
-    CHECK(tool.command != nullptr);
+    // Finish Sketch and Cancel Sketch (mitcad#5811) wait for no click and
+    // run the open sketch's own steps, no command of the picks.
+    const bool closesSketch = tool.id == QStringLiteral("drawing.sketch_finish") ||
+                              tool.id == QStringLiteral("drawing.sketch_cancel");
+    CHECK(!tool.icon.isEmpty() && !tool.tooltip.isEmpty() && (closesSketch || !tool.hint.isEmpty()));
+    CHECK(closesSketch == (tool.command == nullptr));
+    CHECK(!closesSketch || tool.pick == SheetPick::None);
+    // Cancel Sketch alone is kept apart from its neighbours (mitcad#6154).
+    CHECK(tool.spacedApart == (tool.id == QStringLiteral("drawing.sketch_cancel")));
     CHECK(tool.tooltip.size() <= 80);
     CHECK(tool.place == !tool.placeHint.isEmpty());
   }
   CHECK(names == QStringList({QStringLiteral("Base View"), QStringLiteral("Flat Pattern View"),
-                              QStringLiteral("Projected View"),
+                              QStringLiteral("Projected View"), QStringLiteral("Auxiliary View"),
                               QStringLiteral("Section View"), QStringLiteral("Detail View"),
                               QStringLiteral("Break"), QStringLiteral("Dimension"), QStringLiteral("Ordinate"),
                               QStringLiteral("Baseline"), QStringLiteral("Model Items"), QStringLiteral("Center Mark"),
                               QStringLiteral("Centerline"), QStringLiteral("Line"), QStringLiteral("Arc"),
+                              QStringLiteral("Circle"), QStringLiteral("Rectangle"),
                               QStringLiteral("Hatch"),
                               QStringLiteral("Center Pattern"), QStringLiteral("Edge Extension"),
                               QStringLiteral("Text"), QStringLiteral("Note"), QStringLiteral("Hole Callout"),
+                              QStringLiteral("Notebook Page"),
                               QStringLiteral("Datum Label"), QStringLiteral("Feature Control Frame"),
                               QStringLiteral("Surface Finish"), QStringLiteral("Hole Table"),
                               QStringLiteral("Bill of Materials"), QStringLiteral("Bend Table"),
-                              QStringLiteral("Balloon"),
+                              QStringLiteral("Balloon"), QStringLiteral("Inspection Balloon"),
+                              QStringLiteral("Inspection Table"), QStringLiteral("Parameter Table"),
+                              QStringLiteral("Fiducial"),
+                              QStringLiteral("Custom Table"),
                               QStringLiteral("Weld Symbol"), QStringLiteral("Propose Welds"),
-                              QStringLiteral("Edge Break Symbol")}));
+                              QStringLiteral("Edge Break Symbol"),
+                              // Drawing sketches (mitcad#5811): what the
+                              // Sketch tab has nothing for (mitcad#6816).
+                              QStringLiteral("Drawing Sketch"), QStringLiteral("Line Type"), QStringLiteral("Hide"),
+                              QStringLiteral("Hatch Fill"), QStringLiteral("Delete Sketch Item"),
+                              QStringLiteral("Finish Sketch"), QStringLiteral("Cancel Sketch")}));
   // The annotations' and the tables' tools pick on views (the model says
   // what) or take a view, and show their icons only; the views' tools
   // their names too.
@@ -77,10 +104,21 @@ int drawingToolsTests() {
     const bool picking = tool.pick == SheetPick::Picks;
     CHECK(picking == (tool.pickCount != nullptr));
     CHECK(picking == (tool.annotationType != nullptr));
-    // Hatch (mitcad#3323) is drawn by a click as Text is.
+    // Hatch (mitcad#3323), Custom Table (mitcad#5430) and an inspection
+    // report's tools (mitcad#6963) are placed by a click as Text is.
     CHECK(tool.iconOnly == (picking || tool.id == QStringLiteral("drawing.text") ||
-                            tool.id == QStringLiteral("drawing.hatch") || tool.pick == SheetPick::ViewThenPlace ||
-                            tool.pick == SheetPick::Segment || tool.pick == SheetPick::ArcPoints));
+                            tool.id == QStringLiteral("drawing.hatch") ||
+                            tool.id == QStringLiteral("drawing.custom_table") ||
+                            tool.id == QStringLiteral("drawing.notebook_page") ||
+                            tool.id == QStringLiteral("drawing.inspection_balloon") ||
+                            tool.id == QStringLiteral("drawing.inspection_table") ||
+                            tool.id == QStringLiteral("drawing.parameter_table") ||
+                            tool.id == QStringLiteral("drawing.fiducial") ||
+                            tool.pick == SheetPick::ViewThenPlace ||
+                            drawsOutside(tool.pick) ||
+                            // The open sketch's tools (mitcad#5811), all
+                            // but Finish Sketch and Cancel Sketch.
+                            (isSketchTool(tool.id) && tool.pick != SheetPick::None)));
     groups << toolGroup(tool);
   }
   // The bar's groups (mitcad#725): Create, Geometry, Dimensions, Text,
@@ -89,9 +127,95 @@ int drawingToolsTests() {
   // (mitcad#1406); Text with Hole Callout after Note (mitcad#2054); Symbols
   // with Weld Symbol and Propose Welds (mitcad#2350) and Edge Break Symbol
   // (mitcad#3793); Tables with Bend Table (mitcad#3124); Geometry with
-  // Hatch (mitcad#3323).
-  CHECK(groups.count(0) == 6 && groups.count(1) == 7 && groups.count(2) == 4 && groups.count(3) == 3 &&
-        groups.count(4) == 6 && groups.count(5) == 4);
+  // Hatch (mitcad#3323), Circle and Rectangle (mitcad#4685); Create with
+  // Auxiliary View (mitcad#5184); Geometry with Drawing Sketch and the
+  // open sketch's six tools (mitcad#5811, mitcad#6816); Tables with
+  // Inspection Balloon, Inspection Table and Fiducial (mitcad#6963); Text
+  // with Notebook Page (mitcad#8137); Tables with Parameter Table
+  // (mitcad#8220).
+  CHECK(groups.count(0) == 7 && groups.count(1) == 16 && groups.count(2) == 4 && groups.count(3) == 4 &&
+        groups.count(4) == 6 && groups.count(5) == 9);
+  // Notebook Page (mitcad#8137): nothing without a page, else the page, or
+  // its section, with its corner at the click.
+  {
+    const DrawingToolDef* page = drawingTool(QStringLiteral("drawing.notebook_page"));
+    CHECK(page != nullptr && page->pick == SheetPick::Point && !page->place);
+    if (page != nullptr) {
+      ToolPicks click;
+      click.points = {QPointF(20.0, 250.0)};
+      CHECK(page->command(QStringLiteral("D1"), 1, click, {}).isEmpty());
+      QHash<QString, QString> options{{QStringLiteral("page"), QStringLiteral("N2")}};
+      QJsonObject command = page->command(QStringLiteral("D1"), 1, click, options);
+      CHECK(command.value(QStringLiteral("type")).toString() == QStringLiteral("notebook_page"));
+      CHECK(command.value(QStringLiteral("sheet")).toInt() == 1);
+      CHECK(command.value(QStringLiteral("at")).toArray() == QJsonArray({20.0, 250.0}));
+      CHECK(command.value(QStringLiteral("notebook_page")).toObject() ==
+            QJsonObject({{QStringLiteral("page"), QStringLiteral("N2")}}));
+      options.insert(QStringLiteral("section"), QStringLiteral("Load test"));
+      command = page->command(QStringLiteral("D1"), 1, click, options);
+      CHECK(command.value(QStringLiteral("notebook_page")).toObject().value(QStringLiteral("section")).toString() ==
+            QStringLiteral("Load test"));
+    }
+    CHECK(annotationName(QStringLiteral("notebook_page")) == QStringLiteral("Notebook Page"));
+    CHECK(!takesInspectionBalloon(QStringLiteral("notebook_page")));
+  }
+  // Parameter Table (mitcad#8220): its corner at the click and Rows' choice;
+  // with Chosen the names checked, which another choice leaves out.
+  {
+    const DrawingToolDef* table = drawingTool(QStringLiteral("drawing.parameter_table"));
+    CHECK(table != nullptr && table->pick == SheetPick::Point && !table->place);
+    if (table != nullptr) {
+      ToolPicks click;
+      click.points = {QPointF(20.0, 250.0)};
+      QHash<QString, QString> options{{QStringLiteral("parameters"), QStringLiteral("length\nfinish")}};
+      QJsonObject command = table->command(QStringLiteral("D1"), 1, click, options);
+      CHECK(command.value(QStringLiteral("type")).toString() == QStringLiteral("parameter_table"));
+      CHECK(command.value(QStringLiteral("at")).toArray() == QJsonArray({20.0, 250.0}));
+      CHECK(command.value(QStringLiteral("parameter_table")).toObject() ==
+            QJsonObject({{QStringLiteral("rows"), QStringLiteral("user")}}));
+      options.insert(QStringLiteral("rows"), QStringLiteral("chosen"));
+      command = table->command(QStringLiteral("D1"), 1, click, options);
+      CHECK(command.value(QStringLiteral("parameter_table")).toObject().value(QStringLiteral("parameters")).toArray() ==
+            QJsonArray({QStringLiteral("length"), QStringLiteral("finish")}));
+    }
+    CHECK(annotationName(QStringLiteral("parameter_table")) == QStringLiteral("Parameter Table"));
+  }
+  // The open sketch's tools (mitcad#6816): one edit of it at the click, and
+  // none without an open sketch or with options that ask for nothing.
+  {
+    const SketchSession before = activeSketch();
+    ToolPicks click;
+    click.points = {QPointF(150.0, 200.0)};
+    const auto edit = [&click](const char* id, const QHash<QString, QString>& options) {
+      const DrawingToolDef* tool = drawingTool(QString::fromLatin1(id));
+      return tool != nullptr && tool->command != nullptr ? tool->command(QStringLiteral("D1"), 0, click, options)
+                                                         : QJsonObject{{QStringLiteral("cmd"), QStringLiteral("no tool")}};
+    };
+    const QHash<QString, QString> dashed{{QStringLiteral("pattern"), QStringLiteral("dashed")}};
+    setActiveSketch(SketchSession{});
+    CHECK(edit("drawing.sketch_line_type", dashed).isEmpty());
+    CHECK(edit("drawing.sketch_delete", {}).isEmpty());
+    SketchSession open;
+    open.drawing = QStringLiteral("D1");
+    open.view = 1;
+    open.sketch = 2;
+    setActiveSketch(open);
+    const auto only = [](const QJsonObject& command) {
+      return command.value(QStringLiteral("edits")).toArray().first().toObject();
+    };
+    const QJsonObject pen = edit("drawing.sketch_line_type", dashed);
+    CHECK(pen.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_sketch"));
+    CHECK(pen.value(QStringLiteral("view")).toInt() == 1 && pen.value(QStringLiteral("sketch")).toInt() == 2);
+    CHECK(only(pen) == QJsonObject({{QStringLiteral("op"), QStringLiteral("pen")},
+                                    {QStringLiteral("at"), QJsonArray({150.0, 200.0})},
+                                    {QStringLiteral("pattern"), QStringLiteral("dashed")}}));
+    CHECK(edit("drawing.sketch_line_type", {}).isEmpty());
+    CHECK(only(edit("drawing.sketch_hide", {})).value(QStringLiteral("op")).toString() == QStringLiteral("hide"));
+    CHECK(only(edit("drawing.sketch_hatch", {})).value(QStringLiteral("spacing")).toDouble() == 2.5);
+    CHECK(edit("drawing.sketch_hatch", {{QStringLiteral("spacing"), QStringLiteral("0")}}).isEmpty());
+    CHECK(only(edit("drawing.sketch_delete", {})).value(QStringLiteral("op")).toString() == QStringLiteral("delete"));
+    setActiveSketch(before);
+  }
   CHECK(toolGroupName(0) == QStringLiteral("Create") && toolGroupName(1) == QStringLiteral("Geometry") &&
         toolGroupName(2) == QStringLiteral("Dimensions") && toolGroupName(3) == QStringLiteral("Text") &&
         toolGroupName(4) == QStringLiteral("Symbols") && toolGroupName(5) == QStringLiteral("Tables"));
@@ -128,11 +252,9 @@ int drawingToolsTests() {
   CHECK(section->place && detail->place && !cut->place && !base->place);
 
   // A base view: the front, its scale left to the model (Fit the Sheet).
-  for (const ToolOption& option : base->options) {
-    if (option.id == QStringLiteral("scale")) {
-      CHECK(option.defaultValue == QStringLiteral("fit") && option.choices.first().second == QStringLiteral("Fit the Sheet"));
-    }
-  }
+  const ToolOption* baseScale = optionOf(*base, QStringLiteral("scale"));
+  CHECK(baseScale != nullptr && baseScale->defaultValue == QStringLiteral("fit") &&
+        baseScale->choices.value(0).second == QStringLiteral("Fit the Sheet"));
   const QHash<QString, QString> none;
   QJsonObject command = base->command(QStringLiteral("D1"), 0, picks(0, {QPointF(150, 120)}), none);
   CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("add_drawing_view"));
@@ -156,6 +278,12 @@ int drawingToolsTests() {
   CHECK(command.value(QStringLiteral("scale")).toString() == QStringLiteral("1:2"));
   CHECK(command.value(QStringLiteral("sheet")).toInt() == 1);
   CHECK(command.value(QStringLiteral("style")).toObject().value(QStringLiteral("shaded")).toBool());
+  // Edges (mitcad#4621): on unless turned off.
+  CHECK(command.value(QStringLiteral("style")).toObject().value(QStringLiteral("edges")).toBool());
+  options.insert(QStringLiteral("edges"), QStringLiteral("false"));
+  command = base->command(QStringLiteral("D1"), 1, picks(0, {QPointF(10, 20)}), options);
+  CHECK(command.value(QStringLiteral("style")).toObject().value(QStringLiteral("shaded")).toBool());
+  CHECK(command.value(QStringLiteral("style")).toObject().value(QStringLiteral("edges")) == QJsonValue(false));
   // Nothing without a point.
   CHECK(base->command(QStringLiteral("D1"), 0, ToolPicks(), none).isEmpty());
   // What it shows, by its Shows choice (mitcad#725): a body of the
@@ -207,14 +335,17 @@ int drawingToolsTests() {
   CHECK(armList.size() == 3);
   CHECK(armList.value(1) == qMakePair(QStringLiteral("occurrence:O4"), QStringLiteral("Pin:2")));
   CHECK(armList.value(2) == qMakePair(QStringLiteral("body:F5.b0"), QStringLiteral("Arm body")));
-  // A sheet-metal body of its own: its Flat Pattern last, by its name
-  // (mitcad#2280); another component's sheet is not the root's.
+  // A sheet-metal body of its own: its Flat Pattern after the bodies, by its
+  // name (mitcad#2280); then those of its occurrences' bodies, by their
+  // paths (mitcad#7661).
   const QJsonArray sheets{QJsonObject{{QStringLiteral("body"), QStringLiteral("F2.b0")}},
                           QJsonObject{{QStringLiteral("body"), QStringLiteral("F5.b0")}}};
   const QList<QPair<QString, QString>> withFlat =
       subjectChoices(QStringLiteral("C0"), QStringLiteral("robot"), components, allBodies, sheets);
-  CHECK(withFlat.size() == 5);
+  CHECK(withFlat.size() == 6);
   CHECK(withFlat.value(4) == qMakePair(QStringLiteral("flat:F2.b0"), QStringLiteral("Base Flat Pattern")));
+  CHECK(withFlat.value(5) ==
+        qMakePair(QStringLiteral("flat:F5.b0@O1"), QStringLiteral("Arm:1/Arm body Flat Pattern")));
   const QJsonObject flatSubject{{QStringLiteral("type"), QStringLiteral("flat_pattern")},
                                 {QStringLiteral("body"), QStringLiteral("F2.b0")}};
   CHECK(subjectOf(QStringLiteral("flat:F2.b0")) == flatSubject);
@@ -226,15 +357,53 @@ int drawingToolsTests() {
   // the first of them, none without.
   CHECK(firstFlatPattern(withFlat) == 4);
   CHECK(firstFlatPattern(rootList) == -1);
-  // Flat Pattern View's list (mitcad#2446): the Flat Patterns alone, of
-  // the drawing's component's own sheet-metal bodies.
-  CHECK(flatPatternChoices(QStringLiteral("C0"), allBodies, sheets) ==
-        (QList<QPair<QString, QString>>{{QStringLiteral("flat:F2.b0"), QStringLiteral("Base Flat Pattern")}}));
-  CHECK(flatPatternChoices(QString(), allBodies, sheets).size() == 1);
-  CHECK(flatPatternChoices(QStringLiteral("C1"), allBodies, sheets) ==
+  // Flat Pattern View's list (mitcad#2446): the Flat Patterns alone.
+  CHECK(flatPatternChoices(QStringLiteral("C0"), components, allBodies, sheets) == withFlat.mid(4));
+  CHECK(flatPatternChoices(QStringLiteral("C1"), components, allBodies, sheets) ==
         (QList<QPair<QString, QString>>{{QStringLiteral("flat:F5.b0"), QStringLiteral("Arm body Flat Pattern")}}));
-  CHECK(flatPatternChoices(QStringLiteral("C0"), allBodies, QJsonArray()).isEmpty());
-  CHECK(flatPatternChoices(QStringLiteral("C2"), allBodies, sheets).isEmpty());
+  CHECK(flatPatternChoices(QStringLiteral("C0"), components, allBodies, QJsonArray()).isEmpty());
+  CHECK(flatPatternChoices(QStringLiteral("C2"), components, allBodies, sheets).isEmpty());
+  // Those in occurrences (mitcad#7661), at any depth: Plate (C3) is in Arm:1
+  // and again in the root, and assembly cuts machine its Rib in Arm:1. Each
+  // body once, at the first occurrence that shows it; the root has no
+  // sheet-metal body of its own here.
+  const auto occurrenceRow = [](const char* uid, const char* name, const char* component, const QJsonArray& children) {
+    return QJsonObject{{QStringLiteral("uid"), QLatin1String(uid)},
+                       {QStringLiteral("name"), QLatin1String(name)},
+                       {QStringLiteral("component"), QLatin1String(component)},
+                       {QStringLiteral("children"), children}};
+  };
+  QJsonObject cutPlate = occurrenceRow("O5", "Plate:1", "C3", {});
+  cutPlate.insert(QStringLiteral("machined"),
+                  QJsonObject{{QStringLiteral("bodies"), QJsonArray{QStringLiteral("F8.b0")}}});
+  const QJsonObject nested{{QStringLiteral("occurrences"),
+                            QJsonArray{occurrenceRow("O1", "Arm:1", "C1", QJsonArray{cutPlate}),
+                                       occurrenceRow("O6", "Plate:2", "C3", {})}}};
+  const auto inPlate = [](const char* uid, const char* name) {
+    return QJsonObject{{QStringLiteral("uid"), QLatin1String(uid)},
+                       {QStringLiteral("name"), QLatin1String(name)},
+                       {QStringLiteral("component"), QStringLiteral("C3")}};
+  };
+  const QJsonArray nestedBodies{inPlate("F7.b0", "Web"), inPlate("F8.b0", "Rib")};
+  const QJsonArray nestedSheets{QJsonObject{{QStringLiteral("body"), QStringLiteral("F7.b0")}},
+                                QJsonObject{{QStringLiteral("body"), QStringLiteral("F8.b0")}}};
+  CHECK(flatPatternChoices(QStringLiteral("C0"), nested, nestedBodies, nestedSheets) ==
+        (QList<QPair<QString, QString>>{
+            {QStringLiteral("flat:F7.b0@O1/O5"), QStringLiteral("Arm:1/Plate:1/Web Flat Pattern")},
+            {QStringLiteral("flat:F8.b0@O6"), QStringLiteral("Plate:2/Rib Flat Pattern")}}));
+  // A component's drawing: by the path from it.
+  CHECK(flatPatternChoices(QStringLiteral("C1"), nested, nestedBodies, nestedSheets).value(0) ==
+        qMakePair(QStringLiteral("flat:F7.b0@O5"), QStringLiteral("Plate:1/Web Flat Pattern")));
+  // The choice is the model's subject with the occurrence, and back; the
+  // view's panel names that path the same way.
+  const QJsonObject nestedSubject{{QStringLiteral("type"), QStringLiteral("flat_pattern")},
+                                  {QStringLiteral("body"), QStringLiteral("F7.b0")},
+                                  {QStringLiteral("occurrence"), QStringLiteral("O1/O5")}};
+  CHECK(subjectOf(QStringLiteral("flat:F7.b0@O1/O5")) == nestedSubject);
+  CHECK(subjectChoice(nestedSubject) == QStringLiteral("flat:F7.b0@O1/O5"));
+  CHECK(occurrenceNames(QStringLiteral("C0"), nested, QStringLiteral("O1/O5")) == QStringLiteral("Arm:1/Plate:1"));
+  CHECK(occurrenceNames(QStringLiteral("C1"), nested, QStringLiteral("O5")) == QStringLiteral("Plate:1"));
+  CHECK(occurrenceNames(QStringLiteral("C0"), nested, QStringLiteral("O1/O9")).isEmpty());
   // Flat Pattern View (mitcad#2446): after Base View, the flat-pattern
   // icon, a click places a base view of the Flat Pattern its Shows names,
   // fitted to the sheet unless a scale is chosen, its bend notes on unless
@@ -259,6 +428,14 @@ int drawingToolsTests() {
     CHECK(command.value(QStringLiteral("sheet")).toInt() == 1);
     CHECK(command.value(QStringLiteral("subject")).toObject().value(QStringLiteral("bend_notes")) ==
           QJsonValue(false));
+    // Flip at placement (mitcad#4781): off by default (no `flipped`), on
+    // as the subject's `flipped`.
+    CHECK(!command.value(QStringLiteral("subject")).toObject().contains(QStringLiteral("flipped")));
+    command = flatTool->command(QStringLiteral("D1"), 0, picks(0, {QPointF(150, 150)}),
+                                {{QStringLiteral("subject"), QStringLiteral("flat:F2.b0")},
+                                 {QStringLiteral("flipped"), QStringLiteral("true")}});
+    CHECK(command.value(QStringLiteral("subject")).toObject().value(QStringLiteral("flipped")) == QJsonValue(true));
+    CHECK(!command.value(QStringLiteral("subject")).toObject().contains(QStringLiteral("bend_notes")));
     CHECK(flatTool->command(QStringLiteral("D1"), 0, picks(0, {QPointF(150, 150)}), none).isEmpty());
     CHECK(flatTool->command(QStringLiteral("D1"), 0, picks(0, {QPointF(150, 150)}),
                             {{QStringLiteral("subject"), QStringLiteral("body:F2.b0")}})
@@ -441,6 +618,65 @@ int drawingToolsTests() {
   }
   CHECK(directions.contains(QStringLiteral("iso_bottom_right")) && directions.contains(QStringLiteral("iso_bottom_left")));
   CHECK(directions.last() == QStringLiteral("current"));
+  // A named view (mitcad#4361): listed by name after Current View in the
+  // `named_views` order, its id no fixed direction's; its camera toward
+  // the eye (eye − target) with its up square to it, its target, height
+  // and perspective not used; the command sends it as Current View's.
+  {
+    const QJsonArray named{
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("A")},
+                    {QStringLiteral("eye"), QJsonArray{110.0, -90.0, 130.0}},
+                    {QStringLiteral("target"), QJsonArray{10.0, 10.0, 30.0}},
+                    {QStringLiteral("up"), QJsonArray{0.0, 0.0, 1.0}},
+                    {QStringLiteral("perspective"), true},
+                    {QStringLiteral("height"), 80.0}},
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("B")},
+                    {QStringLiteral("eye"), QJsonArray{0.0, 0.0, 200.0}},
+                    {QStringLiteral("target"), QJsonArray{0.0, 0.0, 0.0}},
+                    {QStringLiteral("up"), QJsonArray{0.0, 1.0, 0.0}},
+                    {QStringLiteral("height"), 250.0}},
+        // No direction: the eye at the target.
+        QJsonObject{{QStringLiteral("name"), QStringLiteral("C")},
+                    {QStringLiteral("eye"), QJsonArray{5.0, 5.0, 5.0}},
+                    {QStringLiteral("target"), QJsonArray{5.0, 5.0, 5.0}},
+                    {QStringLiteral("up"), QJsonArray{0.0, 0.0, 1.0}}}};
+    const QList<QPair<QString, QString>> namedChoices = namedViewChoices(named);
+    CHECK(namedChoices.size() == 3);
+    CHECK(namedChoices.at(0).first == QStringLiteral("named:A") && namedChoices.at(0).second == QStringLiteral("A"));
+    CHECK(namedChoices.at(1).first == QStringLiteral("named:B") && namedChoices.at(1).second == QStringLiteral("B"));
+    CHECK(namedViewOf(namedChoices.at(0).first) == QStringLiteral("A"));
+    CHECK(namedViewOf(QStringLiteral("current")).isEmpty() && namedViewOf(QStringLiteral("front")).isEmpty());
+    for (const QString& fixed : directions) {
+      CHECK(!fixed.contains(QLatin1Char(':')));
+    }
+    CHECK(namedViewChoices(QJsonArray()).isEmpty());
+    const auto closeTo = [](const QJsonArray& v, double x, double y, double z) {
+      return v.size() == 3 && std::abs(v.at(0).toDouble() - x) < 1e-12 && std::abs(v.at(1).toDouble() - y) < 1e-12 &&
+             std::abs(v.at(2).toDouble() - z) < 1e-12;
+    };
+    // A: toward the eye (1, -1, 1)/√3, up (0, 0, 1) made square to it:
+    // (-1, 1, 2)/√6.
+    const QJsonObject a = namedViewCamera(named, QStringLiteral("A"));
+    const double r3 = 1.0 / std::sqrt(3.0);
+    const double r6 = 1.0 / std::sqrt(6.0);
+    CHECK(closeTo(a.value(QStringLiteral("toward_eye")).toArray(), r3, -r3, r3));
+    CHECK(closeTo(a.value(QStringLiteral("up")).toArray(), -r6, r6, 2.0 * r6));
+    CHECK(a.size() == 2);
+    const QJsonObject b = namedViewCamera(named, QStringLiteral("B"));
+    CHECK(closeTo(b.value(QStringLiteral("toward_eye")).toArray(), 0.0, 0.0, 1.0));
+    CHECK(closeTo(b.value(QStringLiteral("up")).toArray(), 0.0, 1.0, 0.0));
+    CHECK(namedViewCamera(named, QStringLiteral("C")).isEmpty());
+    CHECK(namedViewCamera(named, QStringLiteral("Gone")).isEmpty());
+    const QHash<QString, QString> alongA{{QStringLiteral("direction"), QStringLiteral("named:A")}};
+    // Without the camera the workspace gives: nothing to place.
+    CHECK(base->command(QStringLiteral("D1"), 0, picks(0, {QPointF(10, 20)}), alongA).isEmpty());
+    ToolPicks namedPicks = picks(0, {QPointF(10, 20)});
+    namedPicks.camera = a;
+    command = base->command(QStringLiteral("D1"), 0, namedPicks, alongA);
+    CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("add_drawing_view"));
+    CHECK(command.value(QStringLiteral("camera")).toObject() == a);
+    CHECK(!command.contains(QStringLiteral("direction")));
+  }
 
   // A projected view: its parent and where it was dropped.
   command = projected->command(QStringLiteral("D1"), 0, picks(3, {QPointF(250, 120)}), none);
@@ -503,6 +739,21 @@ int drawingToolsTests() {
   const QJsonObject changed = command.value(QStringLiteral("style")).toObject();
   CHECK(changed.value(QStringLiteral("hidden_lines")).toBool() && changed.value(QStringLiteral("tangent_edges")).toBool());
   CHECK(!changed.value(QStringLiteral("shaded")).toBool());
+  // Edges (mitcad#4621): on where the style leaves it out, turned off
+  // with the rest of the style kept.
+  CHECK(changed.value(QStringLiteral("edges")) == QJsonValue(true));
+  const QJsonObject shadedStyle{{QStringLiteral("shaded"), true}, {QStringLiteral("tangent_edges"), true}};
+  const QJsonObject edgesOff =
+      viewEdit(QStringLiteral("D1"), 4, QStringLiteral("edges"), QStringLiteral("false"), shadedStyle)
+          .value(QStringLiteral("style"))
+          .toObject();
+  CHECK(edgesOff.value(QStringLiteral("edges")) == QJsonValue(false));
+  CHECK(edgesOff.value(QStringLiteral("shaded")).toBool() && edgesOff.value(QStringLiteral("tangent_edges")).toBool());
+  const QJsonObject edgesKept{{QStringLiteral("shaded"), true}, {QStringLiteral("edges"), false}};
+  CHECK(viewEdit(QStringLiteral("D1"), 4, QStringLiteral("hidden_lines"), QStringLiteral("true"), edgesKept)
+            .value(QStringLiteral("style"))
+            .toObject()
+            .value(QStringLiteral("edges")) == QJsonValue(false));
   command = viewEdit(QStringLiteral("D1"), 4, QStringLiteral("scale"), QStringLiteral("auto"), style);
   CHECK(command.value(QStringLiteral("scale")).toString() == QStringLiteral("parent"));
   command = viewEdit(QStringLiteral("D1"), 4, QStringLiteral("scale"), QStringLiteral("fit"), style);
@@ -523,6 +774,12 @@ int drawingToolsTests() {
   // A Flat Pattern view's bend notes (mitcad#2280).
   command = viewEdit(QStringLiteral("D1"), 5, QStringLiteral("bend_notes"), QStringLiteral("false"), style);
   CHECK(command.value(QStringLiteral("bend_notes")) == QJsonValue(false));
+  // And its Flip (mitcad#4696): on and off, as the model's `flipped`.
+  command = viewEdit(QStringLiteral("D1"), 5, QStringLiteral("flipped"), QStringLiteral("true"), style);
+  CHECK(command.value(QStringLiteral("flipped")) == QJsonValue(true));
+  CHECK(!command.contains(QStringLiteral("flip")));
+  command = viewEdit(QStringLiteral("D1"), 5, QStringLiteral("flipped"), QStringLiteral("false"), style);
+  CHECK(command.value(QStringLiteral("flipped")) == QJsonValue(false));
   command = viewEdit(QStringLiteral("D1"), 4, QStringLiteral("radius"), QStringLiteral("12.5"), style);
   CHECK(command.value(QStringLiteral("radius")).toDouble() == 12.5);
   CHECK(viewEdit(QStringLiteral("D1"), 4, QStringLiteral("radius"), QStringLiteral("big"), style).isEmpty());
@@ -538,6 +795,17 @@ int drawingToolsTests() {
   CHECK(scaleChoices().first().first == QStringLiteral("auto"));
   CHECK(scaleChoices().first().second == QStringLiteral("Its Parent's"));
   CHECK(scaleChoices(true).first().first == QStringLiteral("fit"));
+  // The sheet's scale second, where the view can follow it (mitcad#6965),
+  // sent to the model as "sheet".
+  for (const bool fit : {true, false}) {
+    const QList<QPair<QString, QString>> choices = scaleChoices(fit, false, QStringLiteral("1:2"));
+    CHECK(choices.size() == scaleChoices(fit).size() + 1);
+    CHECK(choices.at(1).first == QStringLiteral("sheet"));
+    CHECK(choices.at(1).second == QStringLiteral("The Sheet's (1:2)"));
+    CHECK(scaleEntry(QStringLiteral("the sheet's (1:2)"), choices) == QStringLiteral("sheet"));
+  }
+  command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("scale"), QStringLiteral("sheet"), style);
+  CHECK(command.value(QStringLiteral("scale")).toString() == QStringLiteral("sheet"));
   // Any ratio typed into a scale field (mitcad#1169), as the model takes it.
   {
     QString ratio;
@@ -559,12 +827,9 @@ int drawingToolsTests() {
   }
   // The Detail tool's automatic scale is named as the view panel names
   // it (mitcad#715).
-  for (const ToolOption& option : detail->options) {
-    if (option.id == QStringLiteral("scale")) {
-      CHECK(option.defaultValue == QStringLiteral("auto"));
-      CHECK(option.choices.first().second == QStringLiteral("Twice Its Parent's"));
-    }
-  }
+  const ToolOption* detailScale = optionOf(*detail, QStringLiteral("scale"));
+  CHECK(detailScale != nullptr && detailScale->defaultValue == QStringLiteral("auto") &&
+        detailScale->choices.value(0).second == QStringLiteral("Twice Its Parent's"));
   CHECK(sideChoices().size() == 8);
   command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("center_marks"), QStringLiteral("false"), style);
   CHECK(command.value(QStringLiteral("center_marks")) == QJsonValue(false));
@@ -573,6 +838,18 @@ int drawingToolsTests() {
   command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("model_annotations"), QStringLiteral("true"), style);
   CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_view"));
   CHECK(command.value(QStringLiteral("model_annotations")) == QJsonValue(true));
+  // Thread Symbols (mitcad#4690): the view's own flag, its style left
+  // as it is.
+  command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("thread_symbols"), QStringLiteral("false"), style);
+  CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_view"));
+  CHECK(command.value(QStringLiteral("view")).toInt() == 2);
+  CHECK(command.value(QStringLiteral("thread_symbols")) == QJsonValue(false));
+  CHECK(!command.contains(QStringLiteral("style")));
+  command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("thread_symbols"), QStringLiteral("true"), style);
+  CHECK(command.value(QStringLiteral("thread_symbols")) == QJsonValue(true));
+  // Show Zone in Label (mitcad#6959): a flag, not a text.
+  command = viewEdit(QStringLiteral("D1"), 2, QStringLiteral("show_zone"), QStringLiteral("true"), style);
+  CHECK(command.value(QStringLiteral("show_zone")) == QJsonValue(true));
 
   // Model Items (mitcad#1406): no picks, its two check boxes on; the views
   // it works on are the picks' ids, none: all the sheet's.
@@ -663,6 +940,22 @@ int drawingToolsTests() {
   CHECK(!command.contains(QStringLiteral("along")));
   command = dimension->command(QStringLiteral("D1"), 0, annotationPicks(2, {QPointF(1, 2)}), aligned);
   CHECK(command.value(QStringLiteral("along")).toString() == QStringLiteral("aligned"));
+  // Horizontal or Vertical of the right-click menu (mitcad#7829) comes
+  // before what the Type gives.
+  for (QHash<QString, QString> options : {none, aligned}) {
+    options.insert(QLatin1String(kPlacingAxisOption), QStringLiteral("vertical"));
+    command = dimension->command(QStringLiteral("D1"), 0, annotationPicks(2, {QPointF(1, 2)}), options);
+    CHECK(command.value(QStringLiteral("along")).toString() == QStringLiteral("vertical"));
+  }
+  // A round picked with a side is the round picked without one: not a
+  // second pick; its center is a point of its own.
+  QJsonObject nearSide = edge;
+  nearSide.insert(QStringLiteral("tangent"), QJsonObject{{QStringLiteral("side"), QStringLiteral("near")}});
+  QJsonObject centerPoint = edge;
+  centerPoint.insert(QStringLiteral("point"), QStringLiteral("center"));
+  CHECK(pickSide(nearSide) == QStringLiteral("near") && pickSide(edge).isEmpty());
+  CHECK(hasPick(QJsonArray{nearSide}, edge) && hasPick(QJsonArray{edge}, nearSide));
+  CHECK(!hasPick(QJsonArray{nearSide}, centerPoint) && !hasPick(QJsonArray{QJsonValue()}, edge));
   // A baseline: two picks at least, placed by the free click.
   CHECK(baseline->pickCount(none) == kOpenPicks && !baseline->place);
   CHECK(baseline->command(QStringLiteral("D1"), 0, annotationPicks(1, {QPointF(1, 2)}), none).isEmpty());
@@ -731,6 +1024,18 @@ int drawingToolsTests() {
     CHECK(sent(QStringLiteral("before"), QStringLiteral("\nTYP")) == QStringLiteral("TYP"));
     CHECK(sent(QStringLiteral("after"), QStringLiteral("2 PLACES\n")) == QStringLiteral("2 PLACES"));
     CHECK(sent(QStringLiteral("before"), QStringLiteral("\n")).isEmpty());
+    // Pitch Circle and Angular Spacing (mitcad#6706), its own fields and no
+    // format; a template's placeholders and line break sent as typed.
+    // A dimension's Inspection outline (mitcad#7749) likewise.
+    for (const QString& box : {QStringLiteral("pitch_circle"), QStringLiteral("angular_spacing"),
+                               QStringLiteral("inspection_outline")}) {
+      command = annotationEdit(QStringLiteral("D1"), 4, box, QStringLiteral("true"));
+      CHECK(command.value(box) == QJsonValue(true) && !command.contains(QStringLiteral("format")));
+      command = annotationEdit(QStringLiteral("D1"), 4, box, QStringLiteral("false"));
+      CHECK(command.value(box) == QJsonValue(false));
+    }
+    CHECK(sent(QStringLiteral("replace"), QStringLiteral("<quantity> Nos\n@ <pcd> PCD ")) ==
+          QStringLiteral("<quantity> Nos\n@ <pcd> PCD"));
   }
   // A frame takes its tolerance from its dialog, as the model's JSON.
   CHECK(frame->command(QStringLiteral("D1"), 0, annotationPicks(1, {QPointF(5, 6)}), none).isEmpty());
@@ -761,6 +1066,33 @@ int drawingToolsTests() {
   CHECK(command.value(QStringLiteral("format")).toObject().value(QStringLiteral("replace")).isNull());
   command = annotationEdit(QStringLiteral("D1"), 3, QStringLiteral("prefix"), QStringLiteral("auto"));
   CHECK(command.value(QStringLiteral("format")).toObject().value(QStringLiteral("prefix")).isNull());
+  // The panel's Prefix row (mitcad#4356): Auto, Ø and None, each as its
+  // label shows it, and a prefix typed; Ø "Ø", None "" and Auto null in the
+  // format sent.
+  {
+    const QList<QPair<QString, QString>> prefixes = annotationPrefixChoices();
+    CHECK(prefixes.size() == 3);
+    const auto sentPrefix = [&prefixes](const QString& text) {
+      return annotationEdit(QStringLiteral("D1"), 3, QStringLiteral("prefix"), annotationPrefixValue(text, prefixes))
+          .value(QStringLiteral("format"))
+          .toObject();
+    };
+    const QJsonObject diameterFormat = sentPrefix(prefixes.at(1).second);
+    CHECK(diameterFormat == QJsonObject({{QStringLiteral("prefix"), QStringLiteral("Ø")}}));
+    const QJsonObject noneFormat = sentPrefix(prefixes.at(2).second);
+    CHECK(noneFormat.value(QStringLiteral("prefix")).isString());
+    CHECK(noneFormat.value(QStringLiteral("prefix")).toString().isEmpty());
+    const QJsonObject own = sentPrefix(prefixes.at(0).second);
+    CHECK(own.contains(QStringLiteral("prefix")));
+    CHECK(own.value(QStringLiteral("prefix")).isNull());
+    CHECK(sentPrefix(QStringLiteral(" SR ")) == QJsonObject({{QStringLiteral("prefix"), QStringLiteral("SR")}}));
+    CHECK(sentPrefix(QStringLiteral(" ")).value(QStringLiteral("prefix")).toString().isEmpty());
+    // What the row shows: Auto without a prefix of its own, else it.
+    CHECK(annotationPrefixShown(QJsonObject()) == QStringLiteral("auto"));
+    CHECK(annotationPrefixShown({{QStringLiteral("prefix"), QJsonValue(QJsonValue::Null)}}) == QStringLiteral("auto"));
+    CHECK(annotationPrefixShown({{QStringLiteral("prefix"), QStringLiteral("Ø")}}) == QStringLiteral("Ø"));
+    CHECK(annotationPrefixShown({{QStringLiteral("prefix"), QString()}}).isEmpty());
+  }
   CHECK(annotationEdit(QStringLiteral("D1"), 3, QStringLiteral("letter"), QStringLiteral(" ")).isEmpty());
   command = annotationEdit(QStringLiteral("D1"), 3, QStringLiteral("finish_text"), QStringLiteral(""),
                            QJsonObject{{QStringLiteral("process"), QStringLiteral("any")},
@@ -789,15 +1121,24 @@ int drawingToolsTests() {
   CHECK(command.value(QStringLiteral("type")).toString() == QStringLiteral("hole_table"));
   CHECK(command.value(QStringLiteral("view")).toInt() == 2);
   CHECK(command.value(QStringLiteral("at")).toArray() == QJsonArray({250.0, 270.0}));
+  // The options at their defaults are left out (mitcad#5676): the sheet
+  // template's table format, else the model's defaults (the same), give
+  // them.
   const QJsonObject holeSettings = command.value(QStringLiteral("table")).toObject();
-  CHECK(holeSettings.value(QStringLiteral("origin")).toString() == QStringLiteral("corner"));
-  CHECK(holeSettings.value(QStringLiteral("tags")).toString() == QStringLiteral("by_size"));
+  CHECK(holeSettings.isEmpty());
+  const QJsonObject numbered = holes->command(QStringLiteral("D1"), 0, picks(2, {QPointF(80, 160), QPointF(250, 270)}),
+                                              {{QStringLiteral("origin"), QStringLiteral("model")},
+                                               {QStringLiteral("tags"), QStringLiteral("numbers")}})
+                                   .value(QStringLiteral("table"))
+                                   .toObject();
+  CHECK(numbered.value(QStringLiteral("origin")).toString() == QStringLiteral("model"));
+  CHECK(numbered.value(QStringLiteral("tags")).toString() == QStringLiteral("numbers"));
   command = parts->command(QStringLiteral("D1"), 0, picks(1, {QPointF(80, 160), QPointF(300, 280)}),
                            {{QStringLiteral("levels"), QStringLiteral("parts")}});
   CHECK(command.value(QStringLiteral("type")).toString() == QStringLiteral("parts_list"));
   CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("levels")).toString() ==
         QStringLiteral("parts"));
-  CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("group_identical")) == QJsonValue(false));
+  CHECK(!command.value(QStringLiteral("table")).toObject().contains(QStringLiteral("group_identical")));
   const QJsonObject groupedParts = parts->command(QStringLiteral("D1"), 0,
       picks(1, {QPointF(80, 160), QPointF(300, 280)}),
       {{QStringLiteral("group_identical"), QStringLiteral("true")}});
@@ -819,6 +1160,12 @@ int drawingToolsTests() {
   CHECK(annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("columns"), QStringLiteral(" , ")).isEmpty());
   command = annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("sort"), QString());
   CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("sort")).isNull());
+  // A cleared title: no title, not the table's own (mitcad#5427).
+  command = annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("title"), QStringLiteral("  "));
+  CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("title")) == QJsonValue(QString()));
+  command = annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("title"), QStringLiteral(" PARTS "));
+  CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("title")) ==
+        QJsonValue(QStringLiteral("PARTS")));
   command = annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("descending"), QStringLiteral("true"));
   CHECK(command.value(QStringLiteral("table")).toObject().value(QStringLiteral("descending")) == QJsonValue(true));
   command = annotationEdit(QStringLiteral("D1"), 4, QStringLiteral("tags"), QStringLiteral("numbers"));
@@ -929,13 +1276,66 @@ int drawingToolsTests() {
   command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("decimal_separator"), QStringLiteral("point"));
   CHECK(command.value(QStringLiteral("decimal_separator")).toString() == QStringLiteral("point"));
   CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("decimal_separator"), QStringLiteral("space")).isEmpty());
+  // The drawing's View Label Height (mitcad#4360): 1.8 to 20 mm, empty
+  // for the default.
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("label_height"), QStringLiteral("3.5"));
+  CHECK(command.value(QStringLiteral("label_height")).toDouble() == 3.5);
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("label_height"), QString());
+  CHECK(command.value(QStringLiteral("label_height")).isNull() && command.contains(QStringLiteral("label_height")));
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("label_height"), QStringLiteral("1")).isEmpty());
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("label_height"), QStringLiteral("25")).isEmpty());
+  // The drawing's Extension Line Gap (mitcad#4359): 0 to 10 mm, empty for
+  // the default.
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QStringLiteral("2.5"));
+  CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing"));
+  CHECK(command.value(QStringLiteral("extension_gap")).toDouble() == 2.5);
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QStringLiteral("0"));
+  CHECK(command.value(QStringLiteral("extension_gap")).toDouble() == 0.0);
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QString());
+  CHECK(command.value(QStringLiteral("extension_gap")).isNull() && command.contains(QStringLiteral("extension_gap")));
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QStringLiteral("-1")).isEmpty());
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QStringLiteral("10.5")).isEmpty());
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extension_gap"), QStringLiteral("wide")).isEmpty());
+  // The drawing's Line Widths (mitcad#4683): a set by its key, Custom's
+  // widths 0.05 to 2 mm, empty for ISO 128's.
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("line_widths"), QStringLiteral("asme_y14_2"));
+  CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing"));
+  CHECK(command.value(QStringLiteral("line_widths")).toString() == QStringLiteral("asme_y14_2"));
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("line_widths"), QStringLiteral("custom"));
+  CHECK(command.value(QStringLiteral("line_widths")).toString() == QStringLiteral("custom"));
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("line_widths"), QStringLiteral("asme")).isEmpty());
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("thick_width"), QStringLiteral("0.5"));
+  CHECK(command.value(QStringLiteral("thick_width")).toDouble() == 0.5);
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("thin_width"), QString());
+  CHECK(command.value(QStringLiteral("thin_width")).isNull() && command.contains(QStringLiteral("thin_width")));
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extra_thick_width"), QStringLiteral("2"));
+  CHECK(command.value(QStringLiteral("extra_thick_width")).toDouble() == 2.0);
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("thin_width"), QStringLiteral("0.01")).isEmpty());
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("thick_width"), QStringLiteral("2.5")).isEmpty());
+  CHECK(drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("extra_thick_width"), QStringLiteral("wide")).isEmpty());
+  // The drawing's New Dimension Color (mitcad#6704): a color by its key,
+  // Auto as null.
+  command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("dimension_color"), QStringLiteral("blue"));
+  CHECK(command.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing"));
+  CHECK(command.value(QStringLiteral("drawing")).toString() == QStringLiteral("D1"));
+  CHECK(command.value(QStringLiteral("dimension_color")).toString() == QStringLiteral("blue"));
+  for (const QString& noColor : {QString(), QStringLiteral("auto")}) {
+    command = drawingDefaultsEdit(QStringLiteral("D1"), QStringLiteral("dimension_color"), noColor);
+    CHECK(command.value(QStringLiteral("dimension_color")).isNull() &&
+          command.contains(QStringLiteral("dimension_color")));
+  }
   // Width and Pattern, two choices that combine (mitcad#1447); Extra Thick
   // right after Thick (mitcad#1402).
   CHECK(widthChoices().size() == 3 && widthChoices().first().first == QStringLiteral("thin"));
   CHECK(widthChoices().at(1).first == QStringLiteral("thick") &&
         widthChoices().at(2).first == QStringLiteral("extra_thick") &&
         widthChoices().at(2).second == QStringLiteral("Extra Thick"));
-  CHECK(patternChoices().size() == 4 && patternChoices().first().first == QStringLiteral("continuous"));
+  CHECK(patternChoices().size() == 6 && patternChoices().first().first == QStringLiteral("continuous"));
+  // Dotted and Dash Dot (mitcad#5811).
+  CHECK(patternChoices().at(4).first == QStringLiteral("dotted") &&
+        patternChoices().at(4).second == QStringLiteral("Dotted") &&
+        patternChoices().at(5).first == QStringLiteral("dash_dotted") &&
+        patternChoices().at(5).second == QStringLiteral("Dash Dot"));
   CHECK(patternChoices().at(1).first == QStringLiteral("dashed") &&
         patternChoices().at(1).second == QStringLiteral("Dashed") &&
         patternChoices().at(2).first == QStringLiteral("chain") &&
@@ -985,6 +1385,125 @@ int drawingToolsTests() {
     CHECK(lineStylesText(lines) ==
           QStringLiteral("edge E{a|b} of F2.b0 in O1 thick phantom; occurrence O1 thin chain"));
     CHECK(lineStylesText(QJsonArray()) == QStringLiteral("none"));
+    // Color, Show line and several edges (mitcad#5933).
+    LineLook look;
+    look.color = QStringLiteral("red");
+    look.shown = false;
+    QJsonObject withLook = lineLookEdit(QStringLiteral("D1"), 2, pick, QStringLiteral("edge"), look);
+    CHECK(withLook.value(QStringLiteral("color")).toString() == QStringLiteral("red"));
+    CHECK(withLook.value(QStringLiteral("shown")).toBool(true) == false);
+    CHECK(withLook.value(QStringLiteral("width")).toString() == QStringLiteral("thick"));
+    CHECK(withLook.value(QStringLiteral("edge")).toString() == QStringLiteral("E{a|b}"));
+    withLook = lineLookEdit(QStringLiteral("D1"), 2, pick, QStringLiteral("edge"), LineLook(), true);
+    CHECK(withLook.value(QStringLiteral("reset")).toBool() && !withLook.contains(QStringLiteral("color")) &&
+          !withLook.contains(QStringLiteral("shown")));
+    const QJsonObject second{{QStringLiteral("body"), QStringLiteral("F2.b0")},
+                             {QStringLiteral("edge"), QStringLiteral("E{c|d}")}};
+    const QJsonObject third{{QStringLiteral("body"), QStringLiteral("F4.b0")},
+                            {QStringLiteral("occurrence"), QStringLiteral("O2")},
+                            {QStringLiteral("edge"), QStringLiteral("E{e|f}")}};
+    CHECK(sameEdgePick(pick, pick) && !sameEdgePick(pick, second));
+    const QJsonObject several =
+        lineLookEdit(QStringLiteral("D1"), 2, pick, QStringLiteral("edge"), look, false, {pick, second, third});
+    const QJsonArray edges = several.value(QStringLiteral("edges")).toArray();
+    CHECK(edges.size() == 3);
+    CHECK(!several.contains(QStringLiteral("edge")) && !several.contains(QStringLiteral("body")));
+    CHECK(edges.at(0).toObject().value(QStringLiteral("occurrence")).toString() == QStringLiteral("O1"));
+    CHECK(edges.at(1).toObject().value(QStringLiteral("edge")).toString() == QStringLiteral("E{c|d}"));
+    CHECK(!edges.at(1).toObject().contains(QStringLiteral("occurrence")));
+    CHECK(edges.at(2).toObject().value(QStringLiteral("body")).toString() == QStringLiteral("F4.b0"));
+    // Its body's choice takes no other edges.
+    CHECK(!lineLookEdit(QStringLiteral("D1"), 2, pick, QStringLiteral("body"), look, false, {second})
+               .contains(QStringLiteral("edges")));
+    QJsonArray looked = lines;
+    QJsonObject first = looked.at(0).toObject();
+    first.insert(QStringLiteral("color"), QStringLiteral("blue"));
+    first.insert(QStringLiteral("shown"), false);
+    looked.replace(0, first);
+    const auto ownLook = lineLookOf(looked, pick, QStringLiteral("edge"));
+    CHECK(ownLook && ownLook->color == QStringLiteral("blue") && !ownLook->shown &&
+          ownLook->pattern == QStringLiteral("phantom"));
+    const auto plainLook = lineLookOf(lines, pick, QStringLiteral("component"));
+    CHECK(plainLook && plainLook->color == QStringLiteral("auto") && plainLook->shown);
+    CHECK(lineStylesText(looked) ==
+          QStringLiteral("edge E{a|b} of F2.b0 in O1 thick phantom blue hidden; occurrence O1 thin chain"));
+    // Hide Edge and Show Edge… (mitcad#6952): only whether the edges are
+    // drawn, an edge given twice once; the hidden ones by name.
+    const QJsonObject hideEdges = edgesShown(QStringLiteral("D1"), 2, {pick, second, pick}, false);
+    CHECK(hideEdges.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_line") &&
+          hideEdges.value(QStringLiteral("shown")).isBool() && !hideEdges.value(QStringLiteral("shown")).toBool(true));
+    CHECK(hideEdges.value(QStringLiteral("edges")).toArray() == (QJsonArray{pick, second}) &&
+          !hideEdges.contains(QStringLiteral("width")) && !hideEdges.contains(QStringLiteral("color")));
+    CHECK(edgesShown(QStringLiteral("D1"), 2, {pick}, true).value(QStringLiteral("shown")).toBool());
+    CHECK(edgesShown(QStringLiteral("D1"), 2, {QJsonObject()}, false).isEmpty());
+    QJsonObject hiddenLine = pick;
+    hiddenLine.insert(QStringLiteral("kind"), QStringLiteral("line"));
+    hiddenLine.insert(QStringLiteral("size"), QStringLiteral("40"));
+    hiddenLine.insert(QStringLiteral("name"), QStringLiteral("Body1"));
+    hiddenLine.insert(QStringLiteral("occurrence_name"), QStringLiteral("Bracket:1"));
+    QJsonObject hiddenCurve = second;
+    hiddenCurve.insert(QStringLiteral("kind"), QStringLiteral("curve"));
+    hiddenCurve.insert(QStringLiteral("size"), QJsonValue());
+    hiddenCurve.insert(QStringLiteral("name"), QStringLiteral("Body2"));
+    hiddenCurve.insert(QStringLiteral("occurrence_name"), QJsonValue());
+    const auto hiddenOnes =
+        hiddenEdges(QJsonObject{{QStringLiteral("hidden_edges"), QJsonArray{hiddenLine, hiddenCurve}}});
+    CHECK(hiddenOnes.size() == 2);
+    CHECK(hiddenOnes.value(0).first == QStringLiteral("Line 40, Body1 (Bracket:1)") &&
+          hiddenOnes.value(0).second == pick);
+    CHECK(hiddenOnes.value(1).first == QStringLiteral("Curve, Body2") && hiddenOnes.value(1).second == second);
+    CHECK(hiddenEdges(QJsonObject()).isEmpty());
+    // Hide on an automatic centre mark (mitcad#5933).
+    const QJsonObject hide = centerMarkHide(
+        QStringLiteral("D1"), 2,
+        QJsonObject{{QStringLiteral("body"), QStringLiteral("F2.b0")}, {QStringLiteral("face"), QStringLiteral("F2:side(c1)")}});
+    CHECK(hide.value(QStringLiteral("cmd")).toString() == QStringLiteral("hide_drawing_center_mark"));
+    CHECK(hide.value(QStringLiteral("face")).toString() == QStringLiteral("F2:side(c1)") &&
+          !hide.contains(QStringLiteral("edge")) && !hide.contains(QStringLiteral("occurrence")));
+    CHECK(centerMarkHide(QStringLiteral("D1"), 2, QJsonObject()).isEmpty());
+    // Hide Body, Hide Component and Show Hidden (mitcad#6258).
+    const QJsonObject hiddenPlace{{QStringLiteral("occurrence"), QStringLiteral("O2")}};
+    const QJsonObject inOthers =
+        placementsEdit(QStringLiteral("D1"), 2, true, QJsonArray{hiddenPlace}, QStringLiteral("others"));
+    CHECK(inOthers.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_view") &&
+          inOthers.value(QStringLiteral("in_views")).toString() == QStringLiteral("others"));
+    CHECK(inOthers.value(QStringLiteral("hide_placements")).toArray() == QJsonArray{hiddenPlace} &&
+          !inOthers.contains(QStringLiteral("show_placements")));
+    const QJsonObject showOne = placementsEdit(QStringLiteral("D1"), 2, false, QJsonArray{hiddenPlace}, QStringLiteral("this"));
+    CHECK(showOne.value(QStringLiteral("show_placements")).toArray() == QJsonArray{hiddenPlace} &&
+          !showOne.contains(QStringLiteral("hide_placements")));
+    CHECK(placementsEdit(QStringLiteral("D1"), 2, true, QJsonArray(), QStringLiteral("all")).isEmpty());
+    const QJsonObject showAll = placementsShowAll(QStringLiteral("D1"), 2);
+    CHECK(showAll.value(QStringLiteral("hidden_placements")).isArray() &&
+          showAll.value(QStringLiteral("hidden_placements")).toArray().isEmpty());
+    // Show Hidden's names: a component's, a body's with its component's, a
+    // body's alone; one the design has no more is left out.
+    const auto placed = [](const char* body, const char* occurrence) {
+      QJsonObject out;
+      if (body != nullptr) {
+        out.insert(QStringLiteral("body"), QLatin1String(body));
+      }
+      if (occurrence != nullptr) {
+        out.insert(QStringLiteral("occurrence"), QLatin1String(occurrence));
+      }
+      return out;
+    };
+    const auto named = [](const QJsonValue& name, const QJsonValue& occurrence, bool gone) {
+      return QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("occurrence_name"), occurrence}, {QStringLiteral("gone"), gone}};
+    };
+    const auto placements = hiddenPlacements(QJsonObject{
+        {QStringLiteral("hidden_placements"),
+         QJsonArray{placed(nullptr, "O2"), placed("F2.b0", "O1"), placed("F6.b0", nullptr), placed("F9.b0", nullptr)}},
+        {QStringLiteral("hidden_placement_names"),
+         QJsonArray{named(QJsonValue(), QStringLiteral("Pin:1"), false),
+                    named(QStringLiteral("Body1"), QStringLiteral("Plate:1"), false),
+                    named(QStringLiteral("Body3"), QJsonValue(), false), named(QStringLiteral("F9.b0"), QJsonValue(), true)}}});
+    CHECK(placements.size() == 3);
+    CHECK(placements.value(0).first == QStringLiteral("Pin:1") && placements.value(0).second == placed(nullptr, "O2"));
+    CHECK(placements.value(1).first == QStringLiteral("Body1 (Plate:1)") &&
+          placements.value(1).second == placed("F2.b0", "O1"));
+    CHECK(placements.value(2).first == QStringLiteral("Body3"));
+    CHECK(hiddenPlacements(QJsonObject()).isEmpty());
   }
   command = annotationEdit(QStringLiteral("D1"), 3, QStringLiteral("width"), QStringLiteral("thick"));
   CHECK(command.value(QStringLiteral("width")).toString() == QStringLiteral("thick"));
@@ -1198,6 +1717,64 @@ int drawingToolsTests() {
     const HatchChoiceText unchosen = hatchChoiceOf(found, QStringLiteral("component"));
     CHECK(!unchosen.chosen && unchosen.angle == QStringLiteral("auto") &&
           unchosen.sectioned == QStringLiteral("auto"));
+  }
+  // Hidden and tangent edges per body (mitcad#5158): a Shows row's boxes
+  // from the view's choices (the body's own, then its occurrences' from
+  // the deepest, else the view's switches), the command a click or Use
+  // View Style sends, and when Use View Style has something to clear.
+  {
+    const QJsonArray edgeChoices{
+        QJsonObject{{QStringLiteral("body"), QStringLiteral("F2.b0")},
+                    {QStringLiteral("occurrence"), QStringLiteral("O1/O4")},
+                    {QStringLiteral("hidden"), true}},
+        QJsonObject{{QStringLiteral("occurrence"), QStringLiteral("O1")},
+                    {QStringLiteral("hidden"), false},
+                    {QStringLiteral("tangent"), true}},
+        QJsonObject{{QStringLiteral("occurrence"), QStringLiteral("O1/O4")}, {QStringLiteral("tangent"), false}}};
+    // The body's own Hidden, the deeper occurrence's Tangent.
+    BodyEdgesShown shown = bodyEdgesOf(edgeChoices, false, false, QStringLiteral("F2.b0"), QStringLiteral("O1/O4"));
+    CHECK(shown.hidden && shown.ownHidden && !shown.tangent && shown.ownTangent);
+    // Another body in O1/O4: O1's Hidden, O1/O4's Tangent.
+    shown = bodyEdgesOf(edgeChoices, true, true, QStringLiteral("F3.b0"), QStringLiteral("O1/O4"));
+    CHECK(!shown.hidden && shown.ownHidden && !shown.tangent && shown.ownTangent);
+    // A body of O1 itself: O1's both.
+    shown = bodyEdgesOf(edgeChoices, true, false, QStringLiteral("F3.b0"), QStringLiteral("O1"));
+    CHECK(!shown.hidden && shown.tangent && shown.ownHidden && shown.ownTangent);
+    // Elsewhere (O10 is not within O1): the view's.
+    shown = bodyEdgesOf(edgeChoices, true, false, QStringLiteral("F2.b0"), QStringLiteral("O10"));
+    CHECK(shown.hidden && !shown.tangent && !shown.ownHidden && !shown.ownTangent);
+    shown = bodyEdgesOf(QJsonArray(), false, true, QStringLiteral("F2.b0"), QString());
+    CHECK(!shown.hidden && shown.tangent && !shown.ownHidden && !shown.ownTangent);
+
+    QJsonObject edit = bodyEdgesEdit(QStringLiteral("D1"), 1, QStringLiteral("F2.b0"), QStringLiteral("O1/O4"),
+                                     QStringLiteral("hidden"), true);
+    CHECK(edit.value(QStringLiteral("cmd")).toString() == QStringLiteral("edit_drawing_body_edges"));
+    CHECK(edit.value(QStringLiteral("view")).toInt() == 1 &&
+          edit.value(QStringLiteral("body")).toString() == QStringLiteral("F2.b0") &&
+          edit.value(QStringLiteral("occurrence")).toString() == QStringLiteral("O1/O4"));
+    CHECK(edit.value(QStringLiteral("hidden")).toBool() && !edit.contains(QStringLiteral("tangent")));
+    edit = bodyEdgesEdit(QStringLiteral("D1"), 1, QString(), QStringLiteral("O1"), QStringLiteral("tangent"), false);
+    CHECK(!edit.contains(QStringLiteral("body")) && edit.value(QStringLiteral("tangent")).isBool() &&
+          !edit.value(QStringLiteral("tangent")).toBool());
+    edit = bodyEdgesEdit(QStringLiteral("D1"), 1, QStringLiteral("F2.b0"), QString(), QString(), false, true);
+    CHECK(edit.value(QStringLiteral("reset")).toBool() && !edit.contains(QStringLiteral("occurrence")) &&
+          !edit.contains(QStringLiteral("hidden")) && !edit.contains(QStringLiteral("tangent")));
+    CHECK(bodyEdgesEdit(QStringLiteral("D1"), 1, QString(), QString(), QStringLiteral("hidden"), true).isEmpty());
+    CHECK(bodyEdgesEdit(QStringLiteral("D1"), 1, QStringLiteral("F2.b0"), QString(), QStringLiteral("x"), true)
+              .isEmpty());
+
+    CHECK(bodyEdgesChosen(edgeChoices, QStringLiteral("F2.b0"), QStringLiteral("O1/O4")));
+    CHECK(!bodyEdgesChosen(edgeChoices, QStringLiteral("F3.b0"), QStringLiteral("O1/O4")));
+    CHECK(bodyEdgesChosen(edgeChoices, QString(), QStringLiteral("O1")));
+    CHECK(bodyEdgesChosen(edgeChoices, QString(), QStringLiteral("O1/O4")));
+    CHECK(!bodyEdgesChosen(edgeChoices, QString(), QStringLiteral("O2")));
+  }
+  // Convert to Base View and Convert to Projected View… (mitcad#6966).
+  CHECK(viewConversion(QStringLiteral("projected"), true) == QStringLiteral("base"));
+  CHECK(viewConversion(QStringLiteral("base"), true) == QStringLiteral("projected"));
+  CHECK(viewConversion(QStringLiteral("base"), false).isEmpty());
+  for (const char* other : {"section", "detail", "auxiliary", "linked"}) {
+    CHECK(viewConversion(QString::fromLatin1(other), true).isEmpty());
   }
   return failures;
 }

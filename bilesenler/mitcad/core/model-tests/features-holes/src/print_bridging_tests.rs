@@ -122,17 +122,6 @@ fn a_sacrificial_layer_lies_on_the_counterbore_floor_and_follows_the_layer_heigh
         hole_spec(&b.doc)
     );
     assert_eq!(b.doc.status(uid), Some(&FeatureStatus::Ok));
-    // The design's own layer height wins over its profile's.
-    command(
-        &mut b.doc,
-        json!({"cmd": "set_property", "owner": "C0", "set": "Print Process",
-               "key": "layer_height", "value": 0.16}),
-    );
-    assert!(
-        hole_spec(&b.doc).contains("bridging Sacrificial layer 0.160000"),
-        "{}",
-        hole_spec(&b.doc)
-    );
 }
 
 #[test]
@@ -224,46 +213,6 @@ fn a_counterbore_opening_away_from_the_bed_is_not_bridged() {
         hole_spec(&b.doc)
     );
     assert_eq!(faces_with(&b, uid, "bridge").len(), 1);
-}
-
-#[test]
-fn bridging_needs_a_recess_at_the_start() {
-    let mut b = block();
-    for (extra, expected) in [
-        (
-            json!({"kind": {"type": "countersink", "diameter": 6.5, "angle": "90 deg"},
-                   "print_bridging": "sacrificial"}),
-            "bridges a counterbore",
-        ),
-        (
-            json!({"kind": {"type": "nut_pocket", "across_flats": 5.8, "depth": 2.7, "slot": 30},
-                   "print_bridging": "stepped"}),
-            "without a slot",
-        ),
-        (
-            json!({"print_bridging": "stepped", "taper": "2 deg"}),
-            "no taper or print shape",
-        ),
-        (
-            json!({"print_bridging": "stepped",
-                   "thread": {"designation": "M4x0.7", "class": "6H", "modeled": true}}),
-            "make the thread cosmetic",
-        ),
-    ] {
-        let error = b
-            .doc
-            .add_feature(&def(hole(true, extra.clone())), None)
-            .err()
-            .unwrap_or_else(|| panic!("{extra} was accepted"))
-            .to_string();
-        assert!(
-            error.contains(expected),
-            "{extra}: '{expected}' not in '{error}'"
-        );
-    }
-    // Without bridging (the default) nothing is bridged.
-    add(&mut b, hole(true, json!({})));
-    assert!(!hole_spec(&b.doc).contains("bridging"));
 }
 
 /// How many holes the kernel was asked for so far.

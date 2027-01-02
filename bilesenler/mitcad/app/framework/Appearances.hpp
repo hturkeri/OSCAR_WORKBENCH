@@ -45,19 +45,34 @@ struct AppearanceMap {
   // The map's values multiplied by it (mitcad#1874, the model's `factor`:
   // glTF's roughness and metalness factors); 1 when it has none.
   double factor = 1.0;
+  // How far the displacement map's white stands above its black, mm
+  // (mitcad#4093, the model's `amount`); kDefaultDisplacementAmount when
+  // it has none. The displacement map only.
+  double amount = 0.5;
+  // Whether the views draw it. Not the height image of a set of a texture
+  // source that has a normal map too (mitcad#6169): the normal map is the
+  // same relief, which would show twice. It is for Print Appearance.
+  bool drawn = true;
 
   bool operator==(const AppearanceMap& o) const {
     return present == o.present && path == o.path && embedded == o.embedded && imageSha256 == o.imageSha256 &&
-           file == o.file && channel == o.channel && factor == o.factor;
+           file == o.file && channel == o.channel && factor == o.factor && amount == o.amount &&
+           drawn == o.drawn;
   }
   bool operator!=(const AppearanceMap& o) const { return !(*this == o); }
 };
 
 // The maps of a texture's set besides the base colour, in the order of
 // AppearanceTexture::maps: the names the model uses ("normal",
-// "roughness", "metalness", "occlusion"; commands.md "Texture map sets").
-constexpr int kTextureMapCount = 4;
+// "roughness", "metalness", "occlusion"; reference/app-and-agents.md "Texture map sets";
+// "displacement", mitcad#4093).
+constexpr int kTextureMapCount = 5;
 const std::array<const char*, kTextureMapCount>& textureMapNames();
+// The index of the displacement map in AppearanceTexture::maps, and its
+// amount when the model lists none (mm; the model's
+// DEFAULT_DISPLACEMENT_AMOUNT).
+constexpr std::size_t kDisplacementMap = 4;
+constexpr double kDefaultDisplacementAmount = 0.5;
 
 // An appearance's texture as the `appearances` query lists it (mitcad#53):
 // an image for the base colour, projected onto the body, and the other
@@ -71,22 +86,28 @@ struct AppearanceTexture {
   bool planar = false;   // else box
   bool uv = false;       // by the body's own texture coordinates (mitcad#1862)
   bool grain = false;    // along each face's grain (mitcad#2186, render/GrainProjection.hpp)
+  bool rings = false;    // around an axis (mitcad#8222, render/RingProjection.hpp)
   bool embedded = false; // the image is in the design file
   QString imageSha256;   // of an embedded image
   // The image file the renderer reads (resolveTexture): absolute; empty
   // when there is none, with the reason in `missing`.
   QString file = QString();
   QString missing = QString();
-  // normal, roughness, metalness, occlusion (textureMapNames()).
+  // normal, roughness, metalness, occlusion, displacement
+  // (textureMapNames()).
   std::array<AppearanceMap, kTextureMapCount> maps = {};
+
+  // Whether the set has a base colour image (mitcad#4093: a set may have
+  // only other maps).
+  bool hasBase() const { return !path.isEmpty() || embedded; }
   // The colour the base colour image is multiplied by (mitcad#3712, the
   // model's `tint`), sRGB; white when it has none.
   QColor tint = QColor(Qt::white);
 
   bool operator==(const AppearanceTexture& o) const {
     return path == o.path && width == o.width && height == o.height && rotation == o.rotation &&
-           planar == o.planar && uv == o.uv && grain == o.grain && embedded == o.embedded &&
-           imageSha256 == o.imageSha256 &&
+           planar == o.planar && uv == o.uv && grain == o.grain && rings == o.rings &&
+           embedded == o.embedded && imageSha256 == o.imageSha256 &&
            file == o.file &&
            maps == o.maps && tint == o.tint;
   }
@@ -122,9 +143,16 @@ struct Appearance {
   // Bodies that use it, and faces (body uid, face name as assigned).
   QStringList bodies;
   QVector<QPair<QString, QString>> faces = {};
+  // A library look's CC0 texture set on the internet as the query lists it
+  // (mitcad#4092, `online_texture`: source, asset, url, bytes, embedded,
+  // ...); empty when it names none.
+  QJsonObject onlineTexture = QJsonObject();
 
   // The same look: every parameter equal (not the name or the users).
   bool sameLook(const Appearance& other) const;
+  // How opaque it is where nothing refracts, 0 to 1 (mitcad#8199: the shaded
+  // view): glass stays faintly visible, as in the web page (GlbWriter::material).
+  double visibleOpacity() const;
 };
 
 // The model's appearances (the `appearances` query: the library first).
@@ -216,5 +244,14 @@ QString shownOwnMaterialName(const QString& name);
 // of the user's or the project's as stored, the names the user gave.
 QString shownLibraryMaterialName(const QString& place, const QString& sourcePlace, const QString& id,
                                  const QString& name);
+
+// The appearance a body shows, from its row of the `bodies` query: its own
+// (or its source's), else the one chosen with the default material of its
+// component or the root (`component_appearance`, mitcad#6570); empty for the
+// default look.
+inline QString shownBodyAppearance(const QJsonObject& body) {
+  const QString own = body.value(QLatin1String("appearance")).toString();
+  return own.isEmpty() ? body.value(QLatin1String("component_appearance")).toString() : own;
+}
 
 } // namespace mitcad

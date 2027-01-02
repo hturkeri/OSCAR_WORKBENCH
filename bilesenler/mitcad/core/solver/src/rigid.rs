@@ -59,9 +59,20 @@
 //! two free sides the side that a joint or constraint before it relates
 //! first stays and the other moves, a's when neither is related before
 //! (mitcad#4006: a part not yet placed moves onto a frame that earlier
-//! constraints place, not the frame off them); a solve
+//! constraints place, not the frame off them); where both sides are
+//! related before, the side whose move takes fewer of the joints and
+//! constraints before it off moves (mitcad#4245), the one related first
+//! staying when they take as many off. A solve
 //! that ends with z or x axes the wrong way turns the side over.
+//!
+//! Where a constraint placed a side, the iteration after it moves the
+//! bodies that placing moved first (mitcad#4245): the bodies no placing
+//! moved cost [`STAY_WEIGHT`] times as much to move, so that a part a new
+//! constraint places slides along what its earlier constraints leave free
+//! rather than every body of the loop moving part of the way; they still
+//! move where the rows cannot hold otherwise.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use mitcad_vec3::{add, cross, dot, norm, sub};
@@ -80,8 +91,31 @@ const I3: M3<f64> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 /// Joint values cost this much less than moving a body by as much: a step
 /// changes values before it moves bodies.
 const VALUE_WEIGHT: f64 = 100.0;
+/// In a solve whose constraints placed a side, a body no placing moved
+/// costs this much more to move in the iteration than one a placing moved
+/// (mitcad#4245): it moves a millionth of what the rows need where the
+/// moved bodies can take it.
+const STAY_WEIGHT: f64 = 1e6;
+/// How much farther from holding (mm, radians) a placing must leave an
+/// earlier joint or constraint to take it off (mitcad#4245).
+const TAKEN_OFF: f64 = 1e-6;
+/// A body with more than this of its linkage's motions, in the squared
+/// lengths the rank analysis judges rows by, moves; one with less than
+/// `STAYS` does not where the analysis agrees. The analysis takes a row
+/// as depending on others below 1e-10 (`analysis::DEP_TOL`), so holding a
+/// body that moves this much takes a motion away in it too.
+const MOVES: f64 = 1e-7;
+const STAYS: f64 = 1e-11;
+/// How far (mm relative to the system's size, radians) a placing must move
+/// a constraint's side to count as moving it (mitcad#4245).
+const PLACED: f64 = 1e-10;
 /// Attempts of a solve that ends half a turn off.
 const ATTEMPTS: usize = 4;
+/// The first damping of the run that takes redundant rows from where they
+/// were placed to where they agree within the conflict tolerance, a
+/// fraction of the normal matrix's largest diagonal entry (mitcad#4389):
+/// each step then moves the bodies about as far as the rows are off.
+const AGREEING_DAMPING: f64 = 1.0;
 
 fn mat_vec<T: Scalar>(m: &M3<T>, v: [T; 3]) -> [T; 3] {
     std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
@@ -767,11 +801,58 @@ struct JointRec {
     start: Vec<Option<f64>>,
 }
 
+/// One of the agreeing restarts' places ([`RigidSystem::finish`],
+/// mitcad#4389): how far it moved the bodies at most, its residual, and
+/// the bodies and joints there.
+struct Agreeing {
+    moved: f64,
+    residual: f64,
+    state: (Vec<BodyRec>, Vec<JointRec>),
+}
+
 /// Rigid bodies and the joints between them.
 #[derive(Clone, Debug, Default)]
 pub struct RigidSystem {
     bodies: Vec<BodyRec>,
     joints: Vec<JointRec>,
+    /// Per body, during a [`RigidSystem::solve`] whose constraints placed
+    /// a side: no placing moved it, and the iteration moves it last
+    /// ([`STAY_WEIGHT`], mitcad#4245); empty otherwise.
+    stay: Vec<bool>,
+}
+
+/// Things joined into sets, by their numbers.
+struct Sets(Vec<usize>);
+
+impl Sets {
+    /// `n` things, each alone.
+    fn new(n: usize) -> Self {
+        Self((0..n).collect())
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    /// Puts the sets of `a` and `b` together.
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.0[a.max(b)] = a.min(b);
+    }
+
+    /// Each set's members, ascending; the sets by their first members.
+    fn members(mut self) -> Vec<Vec<usize>> {
+        let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..self.0.len() {
+            let root = self.root(i);
+            sets.entry(root).or_default().push(i);
+        }
+        sets.into_values().collect()
+    }
 }
 
 /// Which rows a run solves.
@@ -781,16 +862,6 @@ enum Mode {
     Solve,
     /// Joints only (drags, degrees of freedom).
     Joints,
-}
-
-/// Which bodies a rank analysis holds where they are.
-#[derive(Clone, Copy, PartialEq)]
-enum Hold {
-    None,
-    /// Every body but this one.
-    AllBut(usize),
-    /// This body only.
-    One(usize),
 }
 
 /// The unknowns of a run: each free body's six, then each joint's values.
@@ -1016,8 +1087,20 @@ impl Equations for RigidEquations {
         params: &[f64],
         scale: f64,
         f: &mut [f64],
-        mut jac: Option<&mut Rows>,
+        jac: Option<&mut Rows>,
     ) {
+        self.residuals(params, scale, f, jac);
+    }
+
+    fn bounds(&self, var: usize) -> Option<(f64, f64)> {
+        self.bounds[var]
+    }
+}
+
+impl RigidEquations {
+    /// The rows' residuals and, with `jac`, their derivatives in its
+    /// pattern.
+    fn residuals(&self, params: &[f64], scale: f64, f: &mut [f64], mut jac: Option<&mut Rows>) {
         for block in &self.blocks {
             match &block.kind {
                 BlockKind::Target { value, rotation } => {
@@ -1059,12 +1142,6 @@ impl Equations for RigidEquations {
         }
     }
 
-    fn bounds(&self, var: usize) -> Option<(f64, f64)> {
-        self.bounds[var]
-    }
-}
-
-impl RigidEquations {
     /// The rows' pattern and Gram matrix plans, with the unknowns'
     /// inverse weights.
     fn component(&self, n: usize, dcol: Vec<f64>) -> Component {
@@ -1244,6 +1321,14 @@ fn parts_error(parts: &[ConstraintPart], fa: &Pose, fb: &Pose, value: Option<f64
 
 fn column(p: &Pose, c: usize) -> Vec3 {
     std::array::from_fn(|r| p.rotation[r][c])
+}
+
+/// Whether a motion moves by more than `length` (its translation) or
+/// turns by more than `angle` (an entry of its rotation off the
+/// identity's).
+fn moves(motion: &Pose, length: f64, angle: f64) -> bool {
+    norm(motion.translation) > length
+        || (0..3).any(|r| (0..3).any(|c| (motion.rotation[r][c] - I3[r][c]).abs() > angle))
 }
 
 /// The turn about `pivot` that takes the unit direction `from` to `to`
@@ -1988,6 +2073,18 @@ impl RigidSystem {
         goal: Option<(BodyId, Vec3, Toward)>,
         opts: &RigidOptions,
     ) -> Run {
+        self.run_damped(mode, goal, opts, None)
+    }
+
+    /// [`RigidSystem::run`] whose Levenberg-Marquardt run, without a goal,
+    /// starts with `damping` ([`solve::lm_damped`]).
+    fn run_damped(
+        &mut self,
+        mode: Mode,
+        goal: Option<(BodyId, Vec3, Toward)>,
+        opts: &RigidOptions,
+        damping: Option<f64>,
+    ) -> Run {
         let points: Vec<Vec3> = goal
             .iter()
             .flat_map(|(_, g, t)| [*g, t.nearest(*g)])
@@ -2017,7 +2114,18 @@ impl RigidSystem {
             }
         }
         let eqs = self.equations(&layout, &centres, mode);
-        let comp = eqs.component(layout.n, self.weights(&layout, scale));
+        let mut dcol = self.weights(&layout, scale);
+        // The bodies no placing moved move last (mitcad#4245).
+        for (b, col) in layout.body_col.iter().enumerate() {
+            if let Some(col) = col
+                && self.stay.get(b).copied().unwrap_or(false)
+            {
+                dcol[*col..col + 6]
+                    .iter_mut()
+                    .for_each(|w| *w /= STAY_WEIGHT);
+            }
+        }
+        let comp = eqs.component(layout.n, dcol);
         let mut params = self.params(&layout);
         let ctx = Ctx {
             eqs: &eqs,
@@ -2029,7 +2137,10 @@ impl RigidSystem {
         let run = if let Some(line) = line {
             solve::drag_toward(&ctx, &comp, &mut params, &mut work, line)
         } else if goals.is_empty() {
-            solve::lm(&ctx, &comp, &mut params, &mut work)
+            match damping {
+                Some(damping) => solve::lm_damped(&ctx, &comp, &mut params, &mut work, damping),
+                None => solve::lm(&ctx, &comp, &mut params, &mut work),
+            }
         } else {
             solve::drag(&ctx, &comp, &mut params, &mut work, &goals)
         };
@@ -2037,70 +2148,201 @@ impl RigidSystem {
         run
     }
 
-    /// The rank analysis of the rows where the bodies are: the unknowns,
-    /// the rank, and the redundant and conflicting rows. `hold` holds
-    /// bodies where they are (their unknowns weigh nothing).
-    fn rank(
-        &self,
-        mode: Mode,
-        hold: Hold,
-    ) -> (usize, usize, Vec<RigidDependency>, Vec<RigidDependency>) {
+    /// The largest residual of the rows where the bodies are, with the
+    /// joints' values as they are (mm, turns scaled by the system's size),
+    /// as a run measures it; nothing moves.
+    fn residual(&self, mode: Mode) -> f64 {
         let scale = self.size(&[]);
         let layout = self.layout();
         let centres = self.centres();
         let eqs = self.equations(&layout, &centres, mode);
-        let mut dcol = self.weights(&layout, scale);
-        let mut n = layout.n;
-        for (b, col) in layout.body_col.iter().enumerate() {
-            let held = match hold {
-                Hold::None => false,
-                Hold::AllBut(keep) => b != keep,
-                Hold::One(one) => b == one,
-            };
-            if let Some(col) = col
-                && held
-            {
-                dcol[*col..col + 6].iter_mut().for_each(|w| *w = 0.0);
-                n -= 6;
-            }
+        let params = self.params(&layout);
+        // (The residuals alone: no pattern or factor of the rows.)
+        let mut f = vec![0.0; eqs.rows];
+        eqs.residuals(&params, scale, &mut f, None);
+        f.iter().fold(0.0, |m: f64, v| m.max(v.abs()))
+    }
+
+    /// Whether a constraint or joint is turned the wrong way where the
+    /// bodies are ([`RigidSystem::turn_over`] would turn it); nothing
+    /// moves.
+    fn turned_over(&mut self) -> bool {
+        let bodies = self.bodies.clone();
+        let turned = self.turn_over();
+        self.bodies = bodies;
+        turned
+    }
+
+    /// How far the bodies are from `was` at most (mm; a turn as the
+    /// largest change of its rotation's entries times `scale`).
+    fn moved_from(&self, was: &[BodyRec], scale: f64) -> f64 {
+        self.bodies
+            .iter()
+            .zip(was)
+            .map(|(now, was)| {
+                let (length, turn) = now.pose.distance(&was.pose);
+                length.max(turn * scale)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Takes where the bodies are as `best` of the agreeing restarts
+    /// ([`RigidSystem::finish`]) when their rows hold within `limit`
+    /// (`residual`), nothing is turned over and they are nearer `was`
+    /// than `best`'s bodies (mitcad#4389).
+    fn agreeing_candidate(
+        &mut self,
+        residual: f64,
+        limit: f64,
+        was: &[BodyRec],
+        scale: f64,
+        best: &mut Option<Agreeing>,
+    ) {
+        if residual > limit || self.turned_over() {
+            return;
         }
+        let moved = self.moved_from(was, scale);
+        if best.as_ref().is_none_or(|b| moved < b.moved) {
+            *best = Some(Agreeing {
+                moved,
+                residual,
+                state: (self.bodies.clone(), self.joints.clone()),
+            });
+        }
+    }
+
+    /// The rank analysis of the rows where the bodies are, at the size
+    /// `scale`: the unknowns, the rank, and the redundant and conflicting
+    /// rows.
+    fn rank(
+        &self,
+        mode: Mode,
+        scale: f64,
+    ) -> (usize, usize, Vec<RigidDependency>, Vec<RigidDependency>) {
+        let layout = self.layout();
+        let centres = self.centres();
+        let eqs = self.equations(&layout, &centres, mode);
+        #[cfg(test)]
+        RANKED_ROWS.with(|r| r.set(r.get() + eqs.rows));
+        let dcol = self.weights(&layout, scale);
         let comp = eqs.component(layout.n, dcol);
         let params = self.params(&layout);
         let mut work = Work::new(&comp);
         let a = analysis::component_dependencies(&eqs, &comp, &params, scale, &mut work, false);
         let redundant = eqs.dependencies(&a.dependent, scale, false);
         let conflicts = eqs.dependencies(&a.dependent, scale, true);
-        (n, a.rank, redundant, conflicts)
+        (layout.n, a.rank, redundant, conflicts)
+    }
+
+    /// The motions the joints `joints` leave the bodies `free` (and their
+    /// own values), every other body held where it is: the rank analysis
+    /// of these joints alone, at the size `scale` of the whole system. The
+    /// joints hold those their couplings relate.
+    fn freedom_of(&self, joints: &[usize], free: &[usize], scale: f64) -> usize {
+        let part = self.part_of(joints, free);
+        let unknowns = part.layout().n;
+        if part.joints.is_empty() || unknowns == 0 {
+            return unknowns;
+        }
+        let (n, rank, _, _) = part.rank(Mode::Joints, scale);
+        n - rank
+    }
+
+    /// What of the motions that the joints `joints` leave the bodies `free`
+    /// each of these takes part in (0: none of them, 1: nothing holds it),
+    /// from one factorization of these joints' rows, with its least pivot;
+    /// None when it does not find the `freedom` that
+    /// [`RigidSystem::freedom_of`] finds.
+    fn shares_of(
+        &self,
+        joints: &[usize],
+        free: &[usize],
+        scale: f64,
+        freedom: usize,
+    ) -> Option<(f64, Vec<f64>)> {
+        let part = self.part_of(joints, free);
+        let layout = part.layout();
+        let eqs = part.equations(&layout, &part.centres(), Mode::Joints);
+        #[cfg(test)]
+        RANKED_ROWS.with(|r| r.set(r.get() + eqs.rows));
+        let comp = eqs.component(layout.n, part.weights(&layout, scale));
+        let params = part.params(&layout);
+        let mut work = Work::new(&comp);
+        let found = analysis::free_shares(&eqs, &comp, &params, scale, &mut work)?;
+        if layout.n - found.rank != freedom {
+            return None;
+        }
+        // The bodies `free` are the part's first ones.
+        let shares: Option<Vec<f64>> = layout.body_col[..free.len()]
+            .iter()
+            .map(|col| {
+                let of_body = found.shares.get((*col)?..(*col)? + 6)?;
+                Some(of_body.iter().copied().fold(0.0, f64::max))
+            })
+            .collect();
+        Some((found.least_pivot, shares?))
+    }
+
+    /// The joints `joints` with the bodies `free` (its first ones, in this
+    /// order), every other body held where it is.
+    fn part_of(&self, joints: &[usize], free: &[usize]) -> RigidSystem {
+        let mut part = RigidSystem::new();
+        let mut body_at: BTreeMap<usize, u32> = BTreeMap::new();
+        for &b in free {
+            body_at.insert(b, part.bodies.len() as u32);
+            part.bodies.push(self.bodies[b].clone());
+        }
+        let joint_at: BTreeMap<usize, usize> =
+            joints.iter().enumerate().map(|(at, &j)| (j, at)).collect();
+        for &j in joints {
+            let mut rec = self.joints[j].clone();
+            for side in [&mut rec.def.a, &mut rec.def.b].into_iter().flatten() {
+                let b = side.0 as usize;
+                let at = *body_at.entry(b).or_insert_with(|| {
+                    part.bodies.push(BodyRec {
+                        fixed: true,
+                        pose: self.bodies[b].pose,
+                    });
+                    part.bodies.len() as u32 - 1
+                });
+                *side = BodyId(at);
+            }
+            if let Some(c) = &mut rec.coupling {
+                c.driver.0 = joint_at[&c.driver.0];
+                c.follower.0 = joint_at[&c.follower.0];
+            }
+            part.joints.push(rec);
+        }
+        part
     }
 
     /// Places what needs no iteration (see the module documentation) and
-    /// sets every joint's start values.
-    fn place(&mut self, place: bool) {
+    /// sets every joint's start values. True when a constraint moved a
+    /// side (mitcad#4245: the iteration then moves what the placing moved
+    /// first).
+    fn place(&mut self, place: bool) -> bool {
         let n = self.bodies.len();
-        let mut cluster: Vec<usize> = (0..n).collect();
-        let fixed: Vec<bool> = self.bodies.iter().map(|b| b.fixed).collect();
-        let find = |cluster: &Vec<usize>, mut b: usize| {
-            while cluster[b] != b {
-                b = cluster[b];
-            }
-            b
-        };
-        let is_fixed = |cluster: &Vec<usize>, root: Option<usize>| match root {
-            None => true,
-            Some(r) => (0..n).any(|b| fixed[b] && find(cluster, b) == r),
-        };
+        let scale = self.size(&[]);
+        let mut constraint_moved = false;
+        // The bodies placed together so far: the one each set is named by,
+        // each set's bodies and whether one of them is fixed.
+        let mut root: Vec<usize> = (0..n).collect();
+        let mut members: Vec<Vec<usize>> = (0..n).map(|b| vec![b]).collect();
+        let mut held: Vec<bool> = self.bodies.iter().map(|b| b.fixed).collect();
         let released = self.released();
         self.unwrap_drivers();
-        // The first joint or constraint (in order) each body is a side of.
-        let mut first = vec![usize::MAX; n];
+        // The joints and constraints (in order) each body is a side of, and
+        // the first of each set's.
+        let mut on_body: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (j, rec) in self.joints.iter().enumerate() {
             for side in [rec.def.a, rec.def.b].into_iter().flatten() {
-                let b = side.0 as usize;
-                if b < n {
-                    first[b] = first[b].min(j);
-                }
+                on_body[side.0 as usize].push(j);
             }
         }
+        let mut first: Vec<usize> = on_body
+            .iter()
+            .map(|on| on.first().copied().unwrap_or(usize::MAX))
+            .collect();
         for j in 0..self.joints.len() {
             self.joints[j].values = self.start_values(j);
             self.follow_couplings(j, &released);
@@ -2108,12 +2350,12 @@ impl RigidSystem {
                 continue;
             }
             let def = &self.joints[j].def;
-            let ra = def.a.map(|b| find(&cluster, b.0 as usize));
-            let rb = def.b.map(|b| find(&cluster, b.0 as usize));
+            let ra = def.a.map(|b| root[b.0 as usize]);
+            let rb = def.b.map(|b| root[b.0 as usize]);
             if ra == rb {
                 continue;
             }
-            let (fixed_a, fixed_b) = (is_fixed(&cluster, ra), is_fixed(&cluster, rb));
+            let (fixed_a, fixed_b) = (ra.is_none_or(|r| held[r]), rb.is_none_or(|r| held[r]));
             if let Some(parts) = &self.joints[j].parts {
                 // A constraint moves the free side as little as it can so
                 // that it holds, and joins nothing: what it leaves free is
@@ -2124,30 +2366,49 @@ impl RigidSystem {
                 // placed moved the frame off them, and the iteration then
                 // moved both part of the way); a's side when neither or
                 // both are, the one related first when both are.
+                // Where both are, the side whose move takes fewer of the
+                // joints and constraints before it off moves (mitcad#4245:
+                // a tube holder an earlier constraint holds on a plane only
+                // and an end cap two earlier constraints hold to a third
+                // part; made concentric with the end cap, the holder,
+                // related first, stayed and the end cap moved off its two
+                // constraints, and the iteration then moved all three part
+                // of the way, where sliding the holder along its plane
+                // keeps every constraint); the one related first stays
+                // when they take as many off.
                 if fixed_a && fixed_b {
                     continue;
                 }
                 let (fa, fb) = self.side_frames(j);
                 let delta =
                     constraint_delta(parts, &fa, &fb, self.joints[j].values.first().copied());
-                let since = |root: Option<usize>| {
-                    (0..n)
-                        .filter(|b| Some(find(&cluster, *b)) == root)
-                        .map(|b| first[b])
-                        .min()
-                        .unwrap_or(usize::MAX)
+                let move_a = match (ra, rb) {
+                    _ if fixed_a => false,
+                    _ if fixed_b => true,
+                    (Some(a), Some(b)) => {
+                        let off_a = self.taken_off(j, (&root, a, &members[a]), &on_body, &delta);
+                        let back = delta.inverse();
+                        let off_b = self.taken_off(j, (&root, b, &members[b]), &on_body, &back);
+                        match off_a.cmp(&off_b) {
+                            std::cmp::Ordering::Less => true,
+                            std::cmp::Ordering::Greater => false,
+                            std::cmp::Ordering::Equal => first[a] >= first[b],
+                        }
+                    }
+                    // (A side without a body is fixed.)
+                    _ => false,
                 };
-                let move_a = !fixed_a && (fixed_b || since(ra) >= since(rb));
-                let (root, delta) = if move_a {
+                let (moved, delta) = if move_a {
                     (ra, delta)
                 } else {
                     (rb, delta.inverse())
                 };
-                let root = root.expect("a free side is a body");
-                for b in 0..n {
-                    if find(&cluster, b) == root {
-                        self.bodies[b].move_by(&delta);
-                    }
+                let moved = moved.expect("a free side is a body");
+                if moves(&delta, PLACED * scale, PLACED) {
+                    constraint_moved = true;
+                }
+                for &b in &members[moved] {
+                    self.bodies[b].move_by(&delta);
                 }
                 continue;
             }
@@ -2157,24 +2418,76 @@ impl RigidSystem {
                 let freedoms: Vec<Freedom> = joint.def.motions.iter().map(|m| m.freedom).collect();
                 let m = motion_pose(&freedoms, &joint.values);
                 let (fa, fb) = self.side_frames(j);
-                let (root, delta) = if !fixed_a {
+                let (moved, delta) = if !fixed_a {
                     let wanted = fb.after(&m).after(&joint.def.alignment);
                     (ra, wanted.after(&fa.inverse()))
                 } else {
                     let wanted = fa.after(&joint.def.alignment.inverse()).after(&m.inverse());
                     (rb, wanted.after(&fb.inverse()))
                 };
-                let root = root.expect("a free side is a body");
-                for b in 0..n {
-                    if find(&cluster, b) == root {
-                        self.bodies[b].move_by(&delta);
-                    }
+                let moved = moved.expect("a free side is a body");
+                for &b in &members[moved] {
+                    self.bodies[b].move_by(&delta);
                 }
             }
             if let (Some(x), Some(y)) = (ra, rb) {
-                cluster[x] = y;
+                let joined = std::mem::take(&mut members[x]);
+                for &b in &joined {
+                    root[b] = y;
+                }
+                members[y].extend(joined);
+                held[y] |= held[x];
+                first[y] = first[y].min(first[x]);
             }
         }
+        constraint_moved
+    }
+
+    /// How many of the joints and constraints before `j` (in order) moving
+    /// a set of bodies (the one `root` names it by, and its `members`) by
+    /// `motion` takes off (mitcad#4245): those of the bodies' (`on_body`)
+    /// with one side among them that it leaves farther from holding than
+    /// they are by more than [`TAKEN_OFF`]. The bodies stay where they are.
+    fn taken_off(
+        &mut self,
+        j: usize,
+        (root, set, members): (&[usize], usize, &[usize]),
+        on_body: &[Vec<usize>],
+        motion: &Pose,
+    ) -> usize {
+        let on = |b: Option<BodyId>| b.is_some_and(|b| root[b.0 as usize] == set);
+        // (With one side among them, each is listed at one of them.)
+        let rows: Vec<usize> = members
+            .iter()
+            .flat_map(|&b| on_body[b].iter().copied().take_while(|&k| k < j))
+            .filter(|&k| {
+                let def = &self.joints[k].def;
+                on(def.a) != on(def.b)
+            })
+            .collect();
+        if rows.is_empty() {
+            return 0;
+        }
+        let before: Vec<(f64, f64)> = rows
+            .iter()
+            .map(|&k| self.joint_error(JointId(k as u32)))
+            .collect();
+        let poses: Vec<Pose> = members.iter().map(|&b| self.bodies[b].pose).collect();
+        for &b in members {
+            self.bodies[b].move_by(motion);
+        }
+        let off = rows
+            .iter()
+            .zip(&before)
+            .filter(|&(&k, &(length, angle))| {
+                let (l, a) = self.joint_error(JointId(k as u32));
+                l > length + TAKEN_OFF || a > angle + TAKEN_OFF
+            })
+            .count();
+        for (&b, pose) in members.iter().zip(poses) {
+            self.bodies[b].pose = pose;
+        }
+        off
     }
 
     /// Joint `j` places its free side: its free motions with a start value
@@ -2396,8 +2709,31 @@ impl RigidSystem {
     /// joints contradict each other).
     pub fn solve(&mut self, opts: &RigidOptions) -> RigidResult {
         let saved = (self.bodies.clone(), self.joints.clone());
-        self.place(opts.place);
-        self.finish(Mode::Solve, None, opts, saved)
+        if self.place(opts.place) {
+            // A constraint placed a side: the bodies no placing moved move
+            // last in the iteration (mitcad#4245).
+            let scale = self.size(&[]);
+            let stay: Vec<bool> = self
+                .bodies
+                .iter()
+                .zip(&saved.0)
+                .map(|(now, was)| {
+                    !now.fixed
+                        && !moves(&now.pose.after(&was.pose.inverse()), PLACED * scale, PLACED)
+                })
+                .collect();
+            // Only where some free body moved and some did not: weighing
+            // every free body alike changes nothing but their cost against
+            // the joints' values.
+            let free = self.bodies.iter().filter(|b| !b.fixed).count();
+            let staying = stay.iter().filter(|s| **s).count();
+            if staying > 0 && staying < free {
+                self.stay = stay;
+            }
+        }
+        let result = self.finish(Mode::Solve, None, opts, saved);
+        self.stay.clear();
+        result
     }
 
     /// Pulls `grab` (a point of `body` where it is now) toward `target`
@@ -2458,6 +2794,8 @@ impl RigidSystem {
     ) -> RigidResult {
         let mut iterations = 0;
         let mut attempt = 0;
+        // Where the iteration starts (placed, see the module documentation).
+        let placed = (self.bodies.clone(), self.joints.clone());
         let run = loop {
             let r = self.run(mode, goal, opts);
             iterations += r.iterations;
@@ -2486,7 +2824,7 @@ impl RigidSystem {
                 at_limits: self.at_limits(scale, opts),
             };
         }
-        let (_, _, redundant, conflicts) = self.rank(mode, Hold::None);
+        let (_, _, redundant, conflicts) = self.rank(mode, self.size(&[]));
         // Redundant rows that agree within the conflict tolerance are
         // consistent: the rows hold as well as they agree, and the
         // iteration's least-squares place is their solution once it is
@@ -2494,6 +2832,91 @@ impl RigidSystem {
         // aligned with three of another, the parts' faces 5e-8 rad from
         // square, came in as a failed solve though no row conflicted).
         if conflicts.is_empty() && !redundant.is_empty() && residual <= CONFLICT_TOL * scale {
+            // Iterating on towards their least-squares place moves the
+            // bodies along what the rows leave nearly free, as far as it
+            // takes to fit rows that disagree by less than that tolerance:
+            // the place the iteration started from, or the first on its
+            // way where the rows agree as well, is theirs too, and moves
+            // the bodies least (mitcad#4025: profiles of an assembly whose
+            // rows disagree by 5e-7 rad, nearly parallel faces among them,
+            // turned 2.9e-4 rad and slid 10 mm apart over a solve's 100
+            // iterations though every row held where they were).
+            //
+            // Where the bodies were before the solve is better still when
+            // the rows agree that well there (mitcad#4389: a frame loop of
+            // 42 rows, every one holding where the bodies were, rows that
+            // disagree by 5e-4 mm and 5e-7 rad: placing snapped each row in
+            // turn, which left some farther off than they disagree, and
+            // the run from there slid the frame 19 µm along what the rows
+            // leave nearly free). Not with a start value, which asks the
+            // bodies to move.
+            if goal.is_none() && attempt == 1 {
+                let end = (self.bodies.clone(), self.joints.clone());
+                let starts = self
+                    .joints
+                    .iter()
+                    .any(|j| j.start.iter().any(Option::is_some));
+                if !starts {
+                    (self.bodies, self.joints) = saved.clone();
+                    self.place(false);
+                    let here = self.residual(mode);
+                    // The size where the bodies were: the run before may
+                    // have spread them, and its size loosens the tolerance.
+                    // Not when a constraint or joint is turned the wrong
+                    // way there: a parallel or twist row holds as well
+                    // half a turn over, which a run turns back
+                    // ([`RigidSystem::turn_over`]).
+                    if here <= CONFLICT_TOL * self.size(&[]) && !self.turned_over() {
+                        return RigidResult {
+                            status: SolveStatus::Converged,
+                            iterations,
+                            residual: here,
+                            conflicts: Vec::new(),
+                            at_limits: self.at_limits(scale, opts),
+                        };
+                    }
+                }
+                (self.bodies, self.joints) = placed.clone();
+                let agreeing = RigidOptions {
+                    tolerance: CONFLICT_TOL * 1e3,
+                    ..*opts
+                };
+                // Damped so that each step moves the bodies about as far
+                // as the rows are off, not along what they leave nearly
+                // free to fit rows that disagree (mitcad#4389: a nearly
+                // Gauss-Newton step slid them 19 µm to fit rows that
+                // disagree by 5e-4 mm); the run stops at the first place
+                // where the rows agree within the conflict tolerance. Its
+                // result is taken as before, measured at the size of the
+                // run that ended here (the run itself stops within the
+                // tolerance at its own start's size).
+                //
+                // The damped run may stop short of that tolerance where
+                // the undamped one reaches it, and the run before, taken
+                // then, may have wandered far along what the rows leave
+                // free (a mirrored frame assembly's rigid relationships
+                // turned a square profile half a turn about its edge with
+                // the damped run alone). Of the damped run's place and the
+                // undamped one's (as before mitcad#4389), the one that
+                // holds within the tolerance, is not turned over and moves
+                // the bodies least from where they were is taken; the run
+                // before's place only when neither does.
+                let damped = self.run_damped(mode, None, &agreeing, Some(AGREEING_DAMPING));
+                iterations += damped.iterations;
+                let limit = CONFLICT_TOL * scale;
+                let mut best = None;
+                self.agreeing_candidate(damped.residual, limit, &saved.0, scale, &mut best);
+                (self.bodies, self.joints) = placed;
+                let undamped = self.run(mode, None, &agreeing);
+                iterations += undamped.iterations;
+                self.agreeing_candidate(undamped.residual, limit, &saved.0, scale, &mut best);
+                if let Some(best) = best {
+                    residual = best.residual;
+                    (self.bodies, self.joints) = best.state;
+                } else {
+                    (self.bodies, self.joints) = end;
+                }
+            }
             return RigidResult {
                 status: SolveStatus::Converged,
                 iterations,
@@ -2519,31 +2942,134 @@ impl RigidSystem {
     /// Degrees of freedom of the joints where the bodies are (targets left
     /// out), and redundant or conflicting joints.
     pub fn analyze(&self) -> RigidAnalysis {
-        let (n, rank, redundant, conflicts) = self.rank(Mode::Joints, Hold::None);
+        let scale = self.size(&[]);
+        let (n, rank, redundant, conflicts) = self.rank(Mode::Joints, scale);
+        // What a body can do is up to the joints on it and those their
+        // couplings relate, not to the whole system: each question is
+        // asked of its own joints alone (mitcad#6088: a framed wall's 88
+        // screws took two analyses of the whole system each).
+        // The joints that couplings relate, together.
+        let mut related = Sets::new(self.joints.len());
+        for (j, rec) in self.joints.iter().enumerate() {
+            if let Some(c) = &rec.coupling {
+                related.join(j, c.driver.0);
+                related.join(j, c.follower.0);
+            }
+        }
+        let sets = related.members();
+        let mut set_of = vec![0; self.joints.len()];
+        for (at, joints) in sets.iter().enumerate() {
+            for &j in joints {
+                set_of[j] = at;
+            }
+        }
+        // What each leaves with every body held (values of motions that
+        // repeat each other where the bodies are): part of every body's
+        // freedom with the others held.
+        let held: Vec<usize> = sets
+            .iter()
+            .map(|joints| self.freedom_of(joints, &[], scale))
+            .collect();
+        let held_all: usize = held.iter().sum();
+        // The sets with a joint on each free body.
+        let mut on_body: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.bodies.len()];
+        for (j, rec) in self.joints.iter().enumerate() {
+            for side in [rec.def.a, rec.def.b].into_iter().flatten() {
+                let b = side.0 as usize;
+                if !self.bodies[b].fixed {
+                    on_body[b].insert(set_of[j]);
+                }
+            }
+        }
+        let joints_of = |chosen: &[usize]| -> Vec<usize> {
+            let mut joints: Vec<usize> = chosen
+                .iter()
+                .flat_map(|&s| sets[s].iter().copied())
+                .collect();
+            joints.sort_unstable();
+            joints
+        };
         let body_dof: Vec<usize> = (0..self.bodies.len())
             .map(|b| {
                 if self.bodies[b].fixed {
-                    0
-                } else {
-                    let (n, rank, _, _) = self.rank(Mode::Joints, Hold::AllBut(b));
-                    n - rank
+                    return 0;
                 }
+                let on: Vec<usize> = on_body[b].iter().copied().collect();
+                let elsewhere = held_all - on.iter().map(|&s| held[s]).sum::<usize>();
+                self.freedom_of(&joints_of(&on), &[b], scale) + elsewhere
             })
             .collect();
+        // The sets that free bodies hang together, a linkage each: the
+        // motions of one take nothing from another's.
+        let mut linked = Sets::new(sets.len());
+        for on in &on_body {
+            if let Some(&first) = on.first() {
+                on.iter().for_each(|&s| linked.join(first, s));
+            }
+        }
+        let linkages = linked.members();
+        let mut linkage_of = vec![0; sets.len()];
+        for (at, linkage) in linkages.iter().enumerate() {
+            for &s in linkage {
+                linkage_of[s] = at;
+            }
+        }
+        let mut bodies_in: Vec<Vec<usize>> = vec![Vec::new(); linkages.len()];
+        for (b, on) in on_body.iter().enumerate() {
+            if let Some(&first) = on.first() {
+                bodies_in[linkage_of[first]].push(b);
+            }
+        }
         // A body without a motion of its own moves when holding it takes
-        // a motion away from all of them.
-        let body_mobile = (0..self.bodies.len())
-            .map(|b| {
-                if self.bodies[b].fixed {
-                    false
-                } else if body_dof[b] > 0 {
-                    true
-                } else {
-                    let (held_n, held_rank, _, _) = self.rank(Mode::Joints, Hold::One(b));
-                    held_n - held_rank < n - rank
+        // a motion away from its linkage.
+        let mut body_mobile: Vec<bool> = body_dof.iter().map(|&dof| dof > 0).collect();
+        for (linkage, bodies) in linkages.iter().zip(&bodies_in) {
+            if bodies.iter().all(|&b| body_mobile[b]) {
+                continue;
+            }
+            let joints = joints_of(linkage);
+            let whole = self.freedom_of(&joints, bodies, scale);
+            if whole == 0 {
+                continue;
+            }
+            // Whether holding `held` takes a motion away.
+            let takes = |held: &[usize]| {
+                let others: Vec<usize> = bodies
+                    .iter()
+                    .copied()
+                    .filter(|b| !held.contains(b))
+                    .collect();
+                self.freedom_of(&joints, &others, scale) < whole
+            };
+            let mut open: Vec<usize> = bodies
+                .iter()
+                .copied()
+                .filter(|&b| body_dof[b] == 0)
+                .collect();
+            // One factorization shows which bodies clearly move
+            // (mitcad#7018), and where the others clearly do not, one
+            // question about all of them does. Only the bodies between
+            // (near a singular place) are asked about one by one.
+            if open.len() > 1
+                && let Some((least, shares)) = self.shares_of(&joints, bodies, scale, whole)
+            {
+                let share: BTreeMap<usize, f64> =
+                    bodies.iter().copied().zip(shares.iter().copied()).collect();
+                open.retain(|b| {
+                    // What holding the body leaves of a row that is near to
+                    // depending on the others shrinks with both.
+                    let moves = least * share[b] > MOVES;
+                    body_mobile[*b] = moves;
+                    !moves
+                });
+                if open.len() > 1 && open.iter().all(|b| share[b] < STAYS) && !takes(&open) {
+                    open.clear();
                 }
-            })
-            .collect();
+            }
+            for b in open {
+                body_mobile[b] = takes(&[b]);
+            }
+        }
         RigidAnalysis {
             dof: n - rank,
             body_dof,
@@ -2553,3 +3079,13 @@ impl RigidSystem {
         }
     }
 }
+
+// The rows the rank analyses of this thread took, for the tests' caps.
+#[cfg(test)]
+thread_local! {
+    static RANKED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[path = "rigid_parts_tests.rs"]
+mod parts_tests;

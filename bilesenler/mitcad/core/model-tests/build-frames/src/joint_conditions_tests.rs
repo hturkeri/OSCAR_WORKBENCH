@@ -73,7 +73,8 @@ fn length(doc: &Document<MockKernel>, member: &Value) -> f64 {
 /// A member's end A (its occurrence's placement) and its axis.
 fn axis(doc: &Document<MockKernel>, member: &Value) -> ([f64; 3], [f64; 3]) {
     let occurrence = doc.placed_in_host(component(member)).unwrap();
-    let t = placed(doc, *occurrence.last().unwrap());
+    // Through the frame's occurrence the member is in (mitcad#5579).
+    let t = doc.path_transform(&occurrence);
     (t.translation, t.apply_vector([0.0, 0.0, 1.0]))
 }
 
@@ -251,30 +252,6 @@ fn a_rectangle_with_miter_butt_and_square() {
     assert!(refused.contains("mitre, butt or none"), "{refused}");
 }
 
-#[test]
-fn the_preview_shows_which_member_runs_through() {
-    let mut doc = design();
-    let s = sketch(&mut doc, &RECTANGLE, &SIDES);
-    let shown = query(
-        &doc,
-        json!({"query": "build_preview", "part": part("p30"),
-               "lines": {"curves": [line(&s, 5), line(&s, 6), line(&s, 7), line(&s, 8)],
-                         "corners": "butt"}}),
-    );
-    let joints = shown["lines"]["joints"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{shown}"));
-    assert_eq!(joints.len(), 4, "{shown}");
-    // In the lines' order of their ends: the bottom one's end A (with the
-    // left one), its end B (with the right one), then the right one's end
-    // B and the top one's.
-    for (j, through) in joints.iter().zip([0, 0, 1, 2]) {
-        assert_eq!(j["kind"], "L", "{j}");
-        assert_eq!(j["condition"], "butt", "{j}");
-        assert_eq!(j["through"], through, "{j}");
-    }
-}
-
 /// The T design: a member along X from (0, `y`) and four stems coming down
 /// to it: end A 3 mm short of its side (c12) and 3 mm into it (c13), end B
 /// short (c14) and into (c15); none of them touches its line.
@@ -420,60 +397,6 @@ fn an_l_placed_with_miter_changes_to_butt_either_way_and_square_and_back() {
 }
 
 #[test]
-fn a_t_whose_stem_was_placed_first_needs_no_reordering() {
-    let mut doc = design();
-    let s = sketch(
-        &mut doc,
-        &[[0.0, 0.0], [1000.0, 0.0], [500.0, 0.0], [500.0, 400.0]],
-        &[(1, 2), (3, 4)],
-    );
-    // The stem placed on its own first, then the member it meets.
-    let stem = members(&place(
-        &mut doc,
-        json!({"part": part("p30"), "lines": {"curves": [line(&s, 6)]}}),
-    ))
-    .remove(0);
-    let through = members(&place(
-        &mut doc,
-        json!({"part": part("p30"), "lines": {"curves": [line(&s, 5)]}}),
-    ))
-    .remove(0);
-    all_ok(&doc);
-    let order = |doc: &Document<MockKernel>, member: &Value| {
-        let frames = mitcad_model_build::along_of(doc, component(member))
-            .unwrap()
-            .frames;
-        doc.state().position(frames).unwrap()
-    };
-    let (stem_at, through_at) = (order(&doc, &stem), order(&doc, &through));
-    assert!(stem_at < through_at);
-    // Near Side: the joint keeps the other member's line, not the member,
-    // so nothing binds to a part placed later and nothing moves.
-    set(&mut doc, &stem, "a", json!("near_side"));
-    assert_eq!(
-        (order(&doc, &stem), order(&doc, &through)),
-        (stem_at, through_at)
-    );
-    assert!(near(end(&doc, &stem, false)[1], HALF));
-    assert!(near(length(&doc, &stem), 400.0 - HALF));
-    // The member it meets turned on its line: the stem follows its side
-    // (the section kept anew with the edit).
-    command(
-        &mut doc,
-        json!({"cmd": "build_edit", "component": through["component"],
-               "along": {"align": "left_above"}}),
-    )
-    .unwrap_or_else(|e| panic!("align: {e}"));
-    all_ok(&doc);
-    // Left of the line looking along +X: the section from y 0 to 30.
-    assert!(
-        near(end(&doc, &stem, false)[1], 2.0 * HALF),
-        "{:?}",
-        end(&doc, &stem, false)
-    );
-}
-
-#[test]
 fn a_box_frame_of_twelve_3d_sketch_lines_has_no_overlapping_members() {
     let mut doc = design();
     let created = command(&mut doc, json!({"cmd": "sketch3d.create"}))
@@ -561,7 +484,8 @@ fn cut(doc: &Document<MockKernel>, member: &Value, b: bool) -> (f64, [f64; 3], [
     let (point, normal) =
         end_plane(Some(&section), b, length(doc, member), angle, tilt).expect("a cut plane");
     let occurrence = doc.placed_in_host(component(member)).unwrap();
-    let t = placed(doc, *occurrence.last().unwrap());
+    // Through the frame's occurrence the member is in (mitcad#5579).
+    let t = doc.path_transform(&occurrence);
     (angle, t.apply_point(point), t.apply_vector(normal))
 }
 

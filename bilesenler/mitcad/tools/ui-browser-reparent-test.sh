@@ -26,11 +26,10 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-browser-reparent.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-browser-reparent.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 design=$work/browser-reparent.mitcad
 export MITCAD_TEST_WORK=$work
-export MITCAD_TEST_STEP_MS=100
 "$cli" run "$here/ui-scripts/linked-design-part.json" --save "$work/part.mitcad" > "$work/part.log" 2>&1 || {
   cat "$work/part.log"
   ui_fail 'mitcad-cli: the linked part'

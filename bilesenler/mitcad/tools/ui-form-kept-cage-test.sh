@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/MainWindowForm.cpp app/MainWindowContextMenu.cpp app/browser/BrowserController.cpp
 # check-all sources: app/commands/FormCommands.cpp app/commands/FormCage.cpp app/view/FormCageOverlay.cpp
-# check-all sources: core/model/src/document/kept_cages.rs core/model/src/features/cage.rs
+# check-all sources: core/model-commands/src/document/kept_cages.rs core/model/src/features/cage.rs
 # check-all sources: core/model/src/features/base.rs core/model-api/src/form.rs core/subdiv tools/cli
 # check-all sources: tools/ui-scripts/form-kept-cage.mitcad-ui
 # Open Cage as Form (mitcad#1757, mitcad#1810) through the real UI, the
@@ -10,7 +10,7 @@
 # here: mitcad-cli writes a 40 mm cube's B-rep data and imports it as a
 # base feature whose body is CageBody (as an import's body is), and the
 # saved design's body is given a kept control cage, a uniform cube net of
-# 8 vertices and 6 faces (commands.md, "Control cages of imported Form
+# 8 vertices and 6 faces (reference/sweeps-surfaces.md, "Control cages of imported Form
 # bodies"), as an imported Form body carries one. The body's Browser row
 # opens the cage as Form1 in Edit Form; a face of it is moved, one undo
 # step whose body is a solid; Close keeps it and the imported body stays.
@@ -23,9 +23,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-form-kept-cage.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-form-kept-cage.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/form-kept-cage.mitcad-ui
 
 # The cube's B-rep data imported as a base feature (F2: the box F1 that

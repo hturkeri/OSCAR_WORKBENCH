@@ -6,12 +6,14 @@
 //! refusals; the choices in the file, the undo, the SVG, PDF and DXF
 //! exports (the DXF file's line types and line weights); the pen of the
 //! lines a pick's mark lies on, for the application to draw it as wide
-//! (mitcad#1618).
+//! (mitcad#1618). Lines left out of a view and brought back, lines in a
+//! color of their own, several edges at once, and automatic centre marks
+//! and centrelines hidden one by one (mitcad#5933).
 
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
-use mitcad_model::datum::CurveGeometry;
+use mitcad_model::datum::{CurveGeometry, SurfaceGeometry};
 use mitcad_model::ids::{BodyUid, OccurrenceUid};
 use mitcad_model::kernel::Kernel;
 use mitcad_model::testing::MockKernel;
@@ -397,6 +399,9 @@ fn an_occurrences_choice_ranks_below_its_bodys_and_a_deeper_ones() {
         edge: None,
         width: PenWidth::Thin,
         pattern: PenPattern::Phantom,
+        shown: true,
+        color: None,
+        plain: false,
     };
     let body: BodyUid = "F2.b0".parse().unwrap();
     let path: Vec<OccurrenceUid> = ["O1", "O3"].iter().map(|o| o.parse().unwrap()).collect();
@@ -532,6 +537,7 @@ fn the_exports_draw_the_chosen_lines_with_their_line_types_and_weights() {
         .count();
     assert!(on_phantom >= pens_at(&doc, 20.0, 0.0, 40.0).len());
     assert!(on_phantom > 0);
+    mitcad_model::testing::remove_temp(&dir);
 }
 
 #[test]
@@ -575,4 +581,409 @@ fn a_picks_mark_carries_the_pen_of_the_lines_it_lies_on() {
             .all(|i| i.get("point").is_some() && i.get("pen").is_none()),
         "{corner}"
     );
+}
+
+/// The front view's upright lines at the model's x `x` from the model's
+/// height `z0` to `z1`: their pens.
+fn upright_pens(doc: &Document<MockKernel>, x: f64, z0: f64, z1: f64) -> Vec<String> {
+    let place = view(doc, 1)["place"].clone();
+    let (px, py) = (place[0].as_f64().unwrap(), place[1].as_f64().unwrap());
+    lines(doc)
+        .into_iter()
+        .filter(|(_, a, b)| {
+            (a[0] - px - x).abs() < 1e-6
+                && (b[0] - px - x).abs() < 1e-6
+                && a[1].min(b[1]) >= py + z0 - 1e-6
+                && a[1].max(b[1]) <= py + z1 + 1e-6
+        })
+        .map(|(pen, ..)| pen)
+        .collect()
+}
+
+/// The LINE entities of a DXF file of the drawing running along the sheet
+/// y `y` from x `x0` to `x1`: each one's layer.
+fn dxf_lines_at(
+    doc: &mut Document<MockKernel>,
+    name: &str,
+    y: f64,
+    x0: f64,
+    x1: f64,
+) -> Vec<String> {
+    let dir = mitcad_model::testing::unique_temp_dir("drawing-hidden-lines");
+    let path = dir.join(name);
+    command(
+        doc,
+        json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    mitcad_model::testing::remove_temp(&dir);
+    let pairs = dxf_pairs(&text);
+    let number = |e: &[(i32, String)], code: i32| -> f64 {
+        field(e, code)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(f64::NAN)
+    };
+    dxf_records(&pairs, "LINE")
+        .iter()
+        .filter(|e| {
+            (number(e, 20) - y).abs() < 1e-6
+                && (number(e, 21) - y).abs() < 1e-6
+                && number(e, 10).min(number(e, 11)) >= x0 - 1e-6
+                && number(e, 10).max(number(e, 11)) <= x1 + 1e-6
+        })
+        .filter_map(|e| field(e, 8).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_hidden_edge_is_left_out_follows_the_model_and_comes_back_with_show_all_lines() {
+    let (mut doc, names) = drawn();
+    let place = view(&doc, 1)["place"].clone();
+    let (px, py) = (place[0].as_f64().unwrap(), place[1].as_f64().unwrap());
+    assert!(!pens_at(&doc, 20.0, 0.0, 40.0).is_empty());
+    assert!(!dxf_lines_at(&mut doc, "before.dxf", py + 20.0, px, px + 40.0).is_empty());
+    // Show line cleared for the top edge: its lines are gone, the rest as
+    // before; a hide alone keeps the view's own width and pattern.
+    let answer = set_line(
+        &mut doc,
+        json!({"body": "F2.b0", "edge": names[0], "shown": false}),
+    );
+    assert_eq!(answer["line"]["shown"], false, "{answer}");
+    assert_eq!(answer["line"]["width"], "thick", "{answer}");
+    assert_eq!(answer["line"]["pattern"], "continuous", "{answer}");
+    assert!(pens_at(&doc, 20.0, 0.0, 40.0).is_empty());
+    let bottom = pens_at(&doc, 0.0, 0.0, 40.0);
+    assert!(
+        !bottom.is_empty() && bottom.iter().all(|p| p == "thick"),
+        "{bottom:?}"
+    );
+    assert!(!pens_at(&doc, 10.0, 50.0, 70.0).is_empty());
+    assert_eq!(view(&doc, 1)["lines_hidden"], 1);
+    // Not in the exports either (the DXF's lines along the edge).
+    assert!(dxf_lines_at(&mut doc, "hidden.dxf", py + 20.0, px, px + 40.0).is_empty());
+    // In the file as `shown: false`; a file without it loads as before.
+    let saved = doc.to_json();
+    let file: Value = serde_json::from_str(&saved).unwrap();
+    let kept = &file["drawings"][0]["sheets"][0]["views"][0]["lines"];
+    assert_eq!(kept[0]["shown"], false, "{kept}");
+    assert!(kept[0].get("color").is_none(), "{kept}");
+
+    // The block made 25 high, the edge kept by its name: still left out.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_feature", "uid": "F2", "def": extrude("F1", 25.0)}),
+    );
+    doc.kernel()
+        .edge_curves
+        .borrow_mut()
+        .insert(names[0].clone(), line([0.0, 0.0, 25.0], [40.0, 0.0, 25.0]));
+    command(&mut doc, json!({"cmd": "recompute"}));
+    assert!(pens_at(&doc, 25.0, 0.0, 40.0).is_empty());
+    assert!(!pens_at(&doc, 0.0, 0.0, 40.0).is_empty());
+
+    // Show All Lines: back, one undo step; nothing more to show changes
+    // nothing.
+    let shown = command(
+        &mut doc,
+        json!({"cmd": "show_drawing_lines", "drawing": "D1", "view": 1}),
+    );
+    assert_eq!(shown["shown"], 1, "{shown}");
+    let top = pens_at(&doc, 25.0, 0.0, 40.0);
+    assert!(
+        !top.is_empty() && top.iter().all(|p| p == "thick"),
+        "{top:?}"
+    );
+    assert_eq!(view(&doc, 1)["lines_hidden"], 0);
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(pens_at(&doc, 25.0, 0.0, 40.0).is_empty());
+    command(&mut doc, json!({"cmd": "redo"}));
+    let again = command(
+        &mut doc,
+        json!({"cmd": "show_drawing_lines", "drawing": "D1", "view": 1}),
+    );
+    assert_eq!(again["shown"], 0, "{again}");
+
+    // A body's lines left out, hidden lines too; Reset to View Style of
+    // the body brings them back with its edges hidden one by one.
+    set_line(
+        &mut doc,
+        json!({"body": "F2.b0", "edge": names[1], "shown": false}),
+    );
+    set_line(&mut doc, json!({"body": "F2.b0", "shown": false}));
+    assert!(pens_at(&doc, 0.0, 0.0, 40.0).is_empty());
+    assert!(!pens_at(&doc, 10.0, 50.0, 70.0).is_empty());
+    // The top edge keeps its own choice, shown, which wins over its body's:
+    // its lines stay; no other line of the first block is left, of any pen.
+    let top = pens_at(&doc, 25.0, 0.0, 40.0);
+    assert!(
+        !top.is_empty() && top.iter().all(|p| p == "thick"),
+        "{top:?}"
+    );
+    let first: Vec<_> = lines(&doc)
+        .into_iter()
+        .filter(|(_, a, b)| a[0].max(b[0]) <= px + 40.0 + 1e-6)
+        .filter(|(_, a, b)| (a[1] - py - 25.0).abs() > 1e-6 || (b[1] - py - 25.0).abs() > 1e-6)
+        .collect();
+    assert!(first.is_empty(), "{first:?}");
+    set_line(&mut doc, json!({"body": "F2.b0", "reset": true}));
+    assert!(!pens_at(&doc, 25.0, 0.0, 40.0).is_empty());
+    assert!(!pens_at(&doc, 0.0, 0.0, 40.0).is_empty());
+    let listed = view(&doc, 1)["lines"].clone();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l.get("shown").is_none()),
+        "{listed}"
+    );
+}
+
+fn sheet_groups(doc: &Document<MockKernel>) -> Vec<Value> {
+    sheet(doc)["groups"].as_array().unwrap().clone()
+}
+
+#[test]
+fn three_edges_take_one_choice_in_one_undo_step() {
+    let (mut doc, names) = drawn();
+    assert!(names.len() >= 3, "{names:?}");
+    // The front's left side, upright from 0 to 20.
+    doc.kernel()
+        .edge_curves
+        .borrow_mut()
+        .insert(names[2].clone(), line([0.0, 0.0, 0.0], [0.0, 0.0, 20.0]));
+    let edges: Vec<Value> = names[..3]
+        .iter()
+        .map(|n| json!({"body": "F2.b0", "edge": n}))
+        .collect();
+    let answer = set_line(
+        &mut doc,
+        json!({"edges": edges, "pattern": "dashed", "color": "blue"}),
+    );
+    assert_eq!(answer["lines"].as_array().unwrap().len(), 3, "{answer}");
+    let blue: Vec<Value> = sheet_groups(&doc)
+        .into_iter()
+        .filter(|g| g["class"] == "view-lines" && g["color"] == "#0000ff")
+        .collect();
+    assert_eq!(blue.len(), 1, "{blue:?}");
+    let place = view(&doc, 1)["place"].clone();
+    let (px, py) = (place[0].as_f64().unwrap(), place[1].as_f64().unwrap());
+    let items = blue[0]["items"].as_array().unwrap();
+    // A dashed wide line of the group within the box from `lo` to `hi`
+    // (sheet mm) whose two ends lie on its sides as given.
+    let along = |lo: [f64; 2], hi: [f64; 2]| {
+        items.iter().any(|i| {
+            let l = &i["line"];
+            let Some(ends) = l.as_array() else {
+                return false;
+            };
+            let point = |k: usize| [ends[k][0].as_f64().unwrap(), ends[k][1].as_f64().unwrap()];
+            let inside = |p: [f64; 2]| (0..2).all(|k| p[k] >= lo[k] - 1e-6 && p[k] <= hi[k] + 1e-6);
+            i["pen"] == "dashed_thick" && inside(point(0)) && inside(point(1))
+        })
+    };
+    assert!(
+        along([px, py + 20.0], [px + 40.0, py + 20.0]),
+        "the top: {items:?}"
+    );
+    assert!(along([px, py], [px + 40.0, py]), "the bottom: {items:?}");
+    assert!(along([px, py], [px, py + 20.0]), "the left side: {items:?}");
+    assert_eq!(view(&doc, 1)["lines"].as_array().unwrap().len(), 3);
+    // One undo step takes all three back.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(view(&doc, 1)["lines"].as_array().is_none_or(Vec::is_empty));
+    assert!(pens_at(&doc, 20.0, 0.0, 40.0).iter().all(|p| p == "thick"));
+    assert!(
+        upright_pens(&doc, 0.0, 0.0, 20.0)
+            .iter()
+            .all(|p| p == "thick")
+    );
+    command(&mut doc, json!({"cmd": "redo"}));
+    // All three hidden at once, then shown again at once.
+    set_line(&mut doc, json!({"edges": edges, "shown": false}));
+    assert_eq!(view(&doc, 1)["lines_hidden"], 3);
+    assert!(upright_pens(&doc, 0.0, 0.0, 20.0).is_empty());
+    let reset = set_line(&mut doc, json!({"edges": edges, "reset": true}));
+    assert!(
+        reset["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_null)
+    );
+    assert!(view(&doc, 1)["lines"].as_array().is_none_or(Vec::is_empty));
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_line", "drawing": "D1", "view": 1, "edges": edges,
+               "body": "F2.b0", "width": "thin"}),
+    );
+    assert!(error.contains("`edges` alone"), "{error}");
+}
+
+/// A 40 x 30 x 20 block (F2.b0) with two round sides standing for holes
+/// along z (radius 3, from z 0 to 20, each bounded by half circles towards
+/// +y): one about x 10, y 15, one about x 30, y 15. A drawing on A3 with a
+/// view from `direction` at 1:1, hidden lines shown.
+fn holes(direction: &str) -> Document<MockKernel> {
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "sketch.create"},
+            {"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 40, "height": 30},
+            {"cmd": "add_feature", "def": extrude("F1", 20.0)},
+        ]),
+    );
+    doc.kernel().lists_geometry.set(true);
+    let names = edge_names(&doc);
+    let half = |x: f64, z: f64| CurveGeometry::Circle {
+        center: [x, 15.0, z],
+        normal: [0.0, 0.0, 1.0],
+        radius: 3.0,
+        start: [x + 3.0, 15.0, z],
+        end: [x - 3.0, 15.0, z],
+    };
+    for (side, x) in [("F2:side(c1[c4,c2])", 10.0), ("F2:side(c3[c2,c4])", 30.0)] {
+        let find = |with: &str| {
+            names
+                .iter()
+                .find(|n| n.contains(side) && n.contains(with))
+                .cloned()
+                .unwrap_or_else(|| panic!("no edge of {side} and {with}: {names:?}"))
+        };
+        let (top, bottom) = (find(":end("), find(":start("));
+        {
+            let mut curves = doc.kernel().edge_curves.borrow_mut();
+            curves.insert(bottom, half(x, 0.0));
+            curves.insert(top, half(x, 20.0));
+        }
+        doc.kernel().surfaces.borrow_mut().insert(
+            side.to_owned(),
+            SurfaceGeometry::Cylinder {
+                origin: [x, 15.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                radius: 3.0,
+            },
+        );
+    }
+    command(&mut doc, json!({"cmd": "add_drawing", "size": "A3"}));
+    command(
+        &mut doc,
+        json!({"cmd": "add_drawing_view", "drawing": "D1", "type": "base", "direction": direction,
+               "at": [150, 150], "scale": "1:1"}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 1,
+               "style": {"hidden_lines": true}}),
+    );
+    doc
+}
+
+/// Whether any automatic mark's long dash dotted line stands upright at
+/// sheet x `x`.
+fn centerline_at(doc: &Document<MockKernel>, x: f64) -> bool {
+    sheet_groups(doc)
+        .iter()
+        .filter(|g| g["class"] == "center-mark")
+        .flat_map(|g| g["items"].as_array().cloned().unwrap_or_default())
+        .any(|i| {
+            i["pen"] == "chain"
+                && i["line"].is_array()
+                && (i["line"][0][0].as_f64().unwrap() - x).abs() < 1e-6
+                && (i["line"][1][0].as_f64().unwrap() - x).abs() < 1e-6
+        })
+}
+
+fn center_marks(doc: &mut Document<MockKernel>, on: bool) {
+    command(
+        doc,
+        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 1, "center_marks": on}),
+    );
+}
+
+#[test]
+fn one_automatic_centerline_is_hidden_while_the_others_stay() {
+    let mut doc = holes("front");
+    let place = view(&doc, 1)["place"].clone();
+    let (px, py) = (place[0].as_f64().unwrap(), place[1].as_f64().unwrap());
+    let (left, right) = (px + 10.0, px + 30.0);
+    assert!(centerline_at(&doc, left) && centerline_at(&doc, right));
+    // Hide on the left one's line: it goes, the right one stays; kept by
+    // the round face's name.
+    let answer = command(
+        &mut doc,
+        json!({"cmd": "hide_drawing_center_mark", "drawing": "D1", "view": 1,
+               "at": [left + 0.3, py + 10.0]}),
+    );
+    assert_eq!(answer["mark"]["body"], "F2.b0", "{answer}");
+    assert!(
+        answer["mark"]["face"]
+            .as_str()
+            .is_some_and(|f| f.contains("c1[c4,c2]")),
+        "{answer}"
+    );
+    assert!(!centerline_at(&doc, left));
+    assert!(centerline_at(&doc, right));
+    assert_eq!(view(&doc, 1)["hidden_marks"].as_array().unwrap().len(), 1);
+    // Center Marks cleared hides all; checked again, the hidden one stays
+    // hidden.
+    center_marks(&mut doc, false);
+    assert!(!centerline_at(&doc, left) && !centerline_at(&doc, right));
+    center_marks(&mut doc, true);
+    assert!(!centerline_at(&doc, left));
+    assert!(centerline_at(&doc, right));
+    // Kept in the file and read again as it was.
+    let saved = doc.to_json();
+    let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    assert_eq!(loaded.to_json(), saved);
+    // Show All Center Marks: back, one undo step.
+    let shown = command(
+        &mut doc,
+        json!({"cmd": "show_drawing_center_marks", "drawing": "D1", "view": 1}),
+    );
+    assert_eq!(shown["shown"], 1, "{shown}");
+    assert!(centerline_at(&doc, left) && centerline_at(&doc, right));
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(!centerline_at(&doc, left));
+    assert!(centerline_at(&doc, right));
+    // Nothing there, and a view without its automatic marks: refused.
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "hide_drawing_center_mark", "drawing": "D1", "view": 1,
+               "at": [px - 30.0, py - 30.0]}),
+    );
+    assert!(error.contains("no automatic center mark"), "{error}");
+    center_marks(&mut doc, false);
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "hide_drawing_center_mark", "drawing": "D1", "view": 1,
+               "at": [right, py + 10.0]}),
+    );
+    assert!(error.contains("Center Marks is off"), "{error}");
+
+    // Seen face on, a hole's center mark is kept hidden by its edge: that
+    // one goes, the other hole's stays.
+    let mut doc = holes("top");
+    let place = view(&doc, 1)["place"].clone();
+    let at = |x: f64| {
+        json!([
+            place[0].as_f64().unwrap() + x,
+            place[1].as_f64().unwrap() + 15.0
+        ])
+    };
+    let answer = command(
+        &mut doc,
+        json!({"cmd": "hide_drawing_center_mark", "drawing": "D1", "view": 1, "at": at(10.0)}),
+    );
+    assert!(answer["mark"]["edge"].is_string(), "{answer}");
+    let mark = |x: f64| {
+        query(
+            &doc,
+            json!({"query": "drawing_center_mark", "drawing": "D1", "view": 1, "at": at(x)}),
+        )["mark"]
+            .clone()
+    };
+    assert!(mark(10.0).is_null());
+    assert!(mark(30.0)["edge"].is_string());
 }

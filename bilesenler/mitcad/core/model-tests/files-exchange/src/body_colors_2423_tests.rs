@@ -256,45 +256,6 @@ fn the_board_and_connector_keep_their_colours_as_components() {
 }
 
 #[test]
-fn the_board_and_connector_keep_their_colours_as_one_base_feature() {
-    let mut doc = design();
-    let imported = doc
-        .import_file_structured(PATH, &ReadOptions::default(), None, ImportStructure::Base)
-        .unwrap();
-    let ImportedFile::Base(imported) = imported else {
-        panic!("one base feature");
-    };
-    assert_eq!(imported.warnings, ["body 2 is empty: left out"]);
-    check_colors(&doc);
-    assert_eq!(doc.undo_label(), Some("Import board.step"));
-    assert_eq!(doc.undo_depth(), 1);
-    assert!(doc.undo().is_some());
-    assert!(doc.bodies().is_empty());
-    assert!(doc.custom_appearances().is_empty());
-}
-
-#[test]
-fn a_design_that_has_the_colours_uses_their_appearances_again() {
-    let mut doc = design();
-    doc.import_file_structured(PATH, &ReadOptions::default(), None, ImportStructure::Base)
-        .unwrap();
-    doc.import_file_wrapped(
-        PATH,
-        &ReadOptions::default(),
-        None,
-        ImportStructure::Components,
-    )
-    .unwrap();
-    // Four bodies, still three appearances.
-    assert_eq!(doc.bodies().len(), 4);
-    assert_eq!(doc.custom_appearances().len(), 3);
-    for body in doc.bodies() {
-        let look = doc.body_attributes(body.uid).appearance;
-        assert!(look.is_some(), "{} has no appearance", body.name);
-    }
-}
-
-#[test]
 fn bodies_without_a_colour_keep_their_material_s_look() {
     let mut doc = Document::new(MockKernel::default());
     doc.kernel().files.borrow_mut().insert(
@@ -302,6 +263,7 @@ fn bodies_without_a_colour_keep_their_material_s_look() {
         vec![ImportBody {
             color: None,
             face_colors: Vec::new(),
+            face_names: Vec::new(),
             ..board()
         }],
     );

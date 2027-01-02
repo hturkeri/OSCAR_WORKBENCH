@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Edit Surface, Rebuild Surface and the `surface_poles` query on the mock
+//! Edit Surface, Refit Surface and the `surface_poles` query on the mock
 //! kernel: what the kernel is asked for, what is refused, what is saved
 //! and how a turned design turns the moves. A mock face has a flat net of
 //! 4 by 4 control points 10 mm apart. The geometry is checked with OCCT by
 //! `geometry/tests/test_surface_poles.cpp` (`geometry.surface_poles`) and
-//! `cli.edit_surface` and `cli.rebuild_surface`.
+//! `cli.edit_surface` and `cli.refit_surface`.
 
 use serde_json::{Value, json};
 
@@ -120,7 +120,7 @@ fn defaults_are_not_saved_and_a_design_opens_as_saved() {
     add(&mut doc, edit()).unwrap();
     add(
         &mut doc,
-        json!({"type": "rebuild_surface", "body": "F2.b0", "u_degree": 5, "tolerance": "t"}),
+        json!({"type": "refit_surface", "body": "F2.b0", "u_degree": 5, "tolerance": "t"}),
     )
     .unwrap();
     ok(&doc, "F4");
@@ -244,14 +244,14 @@ fn moves_saved_with_degree_and_patches_fail_on_a_net_of_the_same_size() {
 #[test]
 fn a_rebuild_tells_how_far_the_face_went() {
     let mut doc = sheet();
-    let value = json!({"type": "rebuild_surface", "body": "F2.b0", "u_degree": 5, "v_patches": 4,
+    let value = json!({"type": "refit_surface", "body": "F2.b0", "u_degree": 5, "v_patches": 4,
                        "borders": "g1", "tolerance": "t"});
     add(&mut doc, value.clone()).unwrap();
     ok(&doc, "F3");
-    assert_eq!(doc.feature(uid("F3")).unwrap().name, "RebuildSurface1");
+    assert_eq!(doc.feature(uid("F3")).unwrap().name, "RefitSurface1");
     assert_eq!(
-        spec(&doc, "rebuild_surface"),
-        "rebuild_surface(its face, degrees 5 own, patches own 4, borders g1, 0.6)"
+        spec(&doc, "refit_surface"),
+        "refit_surface(its face, degrees 5 own, patches own 4, borders g1, 0.6)"
     );
     let infos = doc.infos(uid("F3")).join(
         "

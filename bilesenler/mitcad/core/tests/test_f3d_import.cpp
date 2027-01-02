@@ -62,6 +62,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef __linux__
@@ -229,6 +230,54 @@ void test_watchdog_before_replay(const fs::path& dir) {
   set_env("MITCAD_IMPORT_STALL", "");
   CHECK(contains(report, "the stored bodies come in without the timeline"));
   CHECK(contains(std::string(document->query(R"({"query": "document"})")), "\"bodies\":2"));
+
+  // Memory pressure and an expired time limit at once (mitcad#5892): the
+  // root with only linked bodies stalls in every try with a timeline, also
+  // in the one run again with the time limit over; the stored bodies alone
+  // cannot recover it, and the import fails without touching the document.
+  auto linked_only = mitcad::new_document();
+  const std::string untouched(linked_only->to_json());
+  set_env("MITCAD_IMPORT_STALL", "start");
+  error.clear();
+  try {
+    linked_only->import_f3d_timeline((package / "Package.f3z").string(),
+                                     R"({"hang_limit": 0.5, "time_limit": 0.001, "memory_limit": 1})");
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  set_env("MITCAD_IMPORT_STALL", "");
+  CHECK(contains(error, "the import stopped before it could recover the design"));
+  CHECK(std::string(linked_only->to_json()) == untouched);
+
+  // The same package with the first try stalled only and a time limit that
+  // is over when it is run again (mitcad#5892): the try run again keeps the
+  // limit's one deadline (it does not start it again) and replays the
+  // timeline with its modelling items taking the file's bodies, so the
+  // documents it refers to fill its components and the design is
+  // recovered.
+  auto recovered = mitcad::new_document();
+  const std::string empty(recovered->to_json());
+  set_env("MITCAD_IMPORT_STALL", "first");
+  error.clear();
+  report.clear();
+  try {
+    report = std::string(recovered->import_f3d_timeline((package / "Package.f3z").string(),
+                                                         R"({"hang_limit": 0.5, "time_limit": 0.001})"));
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  set_env("MITCAD_IMPORT_STALL", "");
+  if (!error.empty()) {
+    std::fprintf(stderr, "test_f3d_import: package run again after its time limit: %s\n", error.c_str());
+  }
+  CHECK(error.empty());
+  CHECK(contains(report, "the geometry kernel did not return for 0.5 s on the import before its first item; it "
+                         "runs again with the time limit over"));
+  CHECK(contains(report, "the import's time limit of 0.001 s was over when it ran again"));
+  CHECK(!contains(report, "the stored bodies come in without the timeline"));
+  CHECK(contains(report, R"("status": "linked")"));
+  CHECK(!contains(report, R"("status": "missing")"));
+  CHECK(std::string(recovered->to_json()) != empty);
 }
 
 // A build of a stored body longer than the hang limit that returns
@@ -343,6 +392,84 @@ const char kBlockDump[] = R"({
      "_f3d": {"extrude": {"operation_code": 4, "direction": 1.0}}}]}
 })";
 
+// The watchdog once the timeline is replayed and the bodies are in
+// (mitcad#6827). A step after that which does not return (the bodies' names
+// and appearances) costs that step only: the design comes in as it was
+// before it, its sketch and extrusion with it, in one undo step and without
+// another try. Before, it was taken for a hang of the comparison, the whole
+// timeline was replayed again, and the second time the stored bodies came in
+// without the timeline: a package's components and their places were lost.
+void test_watchdog_after_the_bodies(const fs::path& dir) {
+  const fs::path file = dir / "bodies.f3d";
+  const fs::path dump = dir / "block-dump.json";
+  std::ofstream(dump) << kBlockDump;
+  set_env("MITCAD_IMPORT_STALL", "dressing");
+  auto document = mitcad::new_document();
+  std::string report;
+  std::string error;
+  try {
+    report = std::string(document->import_f3d_timeline(file.string(),
+                                                       R"({"dump": )" + json_path(dump) + R"(, "hang_limit": 0.5})"));
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  set_env("MITCAD_IMPORT_STALL", "");
+  if (!error.empty()) {
+    std::fprintf(stderr, "test_f3d_import: a hang after the bodies are in: %s\n", error.c_str());
+  }
+  CHECK(error.empty());
+  CHECK(contains(report, "the geometry kernel did not return for 0.5 s on the import's last steps"));
+  CHECK(!contains(report, "without the timeline"));
+  CHECK(!contains(report, "they are compared by volume only"));
+  CHECK(contains(report, "\"name\": \"Extrude1\""));
+  const std::string timeline(document->query(R"({"query": "timeline"})"));
+  CHECK(contains(timeline, "Sketch1") && contains(timeline, "Extrude1"));
+  const std::string kept(document->query(R"({"query": "document"})"));
+  CHECK(contains(kept, "\"bodies\":2"));
+  CHECK(contains(kept, "\"undo\":\"Import bodies.f3d\""));
+  document->command(R"({"cmd": "undo"})");
+  CHECK(contains(std::string(document->query(R"({"query": "document"})")), "\"bodies\":0"));
+}
+
+// A comparison of a final body that does not return (mitcad#6827) is given
+// up alone, at the end of the time it has of its own: the import ends after
+// one try, the bodies are in and none of them is measured. Every kernel call
+// on a thread of its own hangs for a minute here, deaf to every cancel, and
+// each of the two comparisons is given up after a second. The hang limit is
+// half of that, and does not take the wait for a hang.
+void test_comparison_that_does_not_return(const fs::path& dir) {
+  const fs::path file = dir / "bodies.f3d";
+  constexpr double kHang = 60.0;
+  set_env("MITCAD_TEST_COMPARE_LIMIT", "1");
+  mitcad::set_test_kernel_hang(kHang);
+  const auto started = std::chrono::steady_clock::now();
+  auto document = mitcad::new_document();
+  std::string report;
+  std::string error;
+  try {
+    report = std::string(document->import_f3d_timeline(file.string(), R"({"hang_limit": 0.5})"));
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+  mitcad::set_test_kernel_hang(0.0);
+  set_env("MITCAD_TEST_COMPARE_LIMIT", "");
+  if (!error.empty()) {
+    std::fprintf(stderr, "test_f3d_import: a comparison that does not return: %s\n", error.c_str());
+  }
+  CHECK(error.empty());
+  CHECK(!contains(report, "did not return"));
+  if (contains(report, "did not return")) {
+    // Which step the watchdog took for a hang.
+    std::fprintf(stderr, "test_f3d_import: a comparison that does not return: %s\n", report.c_str());
+  }
+  CHECK(numbers_of(report, "file_volume").size() == 2);
+  CHECK(numbers_of(report, "max_deviation").empty());
+  CHECK(contains(std::string(document->query(R"({"query": "document"})")), "\"bodies\":2"));
+  // Not times MITCAD_TEST_TIME_SCALE (mitcad#2683): below one call's hang.
+  CHECK(elapsed.count() < kHang);
+}
+
 // Memory (mitcad#80), with the watchdog and without: an allocation that
 // fails in an item's kernel operation (MITCAD_TEST_OCCT_OUT_OF_MEMORY) does
 // not end the process; the item takes the file's bodies, saying why, the
@@ -386,6 +513,35 @@ void test_out_of_memory(const fs::path& dir) {
                            "items took the file's bodies; the final bodies were compared by volume only"));
     CHECK(contains(std::string(limited->query(R"({"query": "document"})")), "\"bodies\":2"));
   }
+
+  // Memory pressure, an expired time limit and a forced retry at once
+  // (mitcad#5892): the first try stalls before its first item, the time
+  // limit is over when the import runs again, and the memory limit is
+  // passed from the start. The try run again keeps the timeline, its
+  // modelling item takes the file's bodies saying the memory ran low, the
+  // report says the time was over, and the stored bodies are the design.
+  set_env("MITCAD_IMPORT_STALL", "first");
+  auto combined = mitcad::new_document();
+  std::string report;
+  std::string error;
+  try {
+    report = std::string(combined->import_f3d_timeline(
+        file.string(),
+        R"({"dump": )" + json_path(dump) + R"(, "memory_limit": 1, "time_limit": 0.001, "hang_limit": 0.5})"));
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  set_env("MITCAD_IMPORT_STALL", "");
+  if (!error.empty()) {
+    std::fprintf(stderr, "test_f3d_import: memory, time and a retry at once: %s\n", error.c_str());
+  }
+  CHECK(error.empty());
+  CHECK(contains(report, "the geometry kernel did not return for 0.5 s on the import before its first item; it "
+                         "runs again with the time limit over"));
+  CHECK(contains(report, "the import's time limit of 0.001 s was over when it ran again"));
+  CHECK(contains(report, "the import ran low on memory before its first item ("));
+  CHECK(contains(report, R"("outcome": "fallback")"));
+  CHECK(contains(std::string(combined->query(R"({"query": "document"})")), "\"bodies\":2"));
 }
 
 // An allocation that fails inside OCCT (mitcad#132), caught there as its
@@ -419,6 +575,69 @@ void test_failed_occt_allocation(const fs::path& dir) {
       CHECK(contains(report, "extrude: out of memory"));
     }
   }
+}
+
+// The time limit, a cancel and the hang limit end the reading of the file
+// too (mitcad#6090: a large package was read for hours that none of them
+// ended). MITCAD_IMPORT_STALL=reading makes a reading that never gets done
+// by itself, with all it read held: each limit ends it with an error, the
+// open design stays as it was, and none of its threads is left, with the
+// watchdog and without, on one thread and on several.
+void test_reading_ended(const fs::path& dir) {
+  const fs::path file = dir / "bodies.f3d";
+  const fs::path package = dir / "package" / "Package.f3z";
+  const int running = static_cast<int>(mitcad::abandoned_imports());
+  // The error of an import of `path` into `document`; "" when it came in.
+  const auto import = [](mitcad::Document& document, const fs::path& path, const std::string& options) {
+    try {
+      document.import_f3d_timeline(path.string(), options);
+    } catch (const std::exception& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  // A new document (imported into with the watchdog where it has a hang
+  // limit) and one with features (never with it).
+  auto fresh = mitcad::new_document();
+  auto used = mitcad::new_demo_document();
+  const std::string fresh_before(fresh->to_json());
+  const std::string used_before(used->to_json());
+  const auto unchanged = [&] {
+    CHECK(std::string(fresh->to_json()) == fresh_before);
+    CHECK(std::string(used->to_json()) == used_before);
+    CHECK(static_cast<int>(mitcad::abandoned_imports()) <= running);
+  };
+
+  set_env("MITCAD_IMPORT_STALL", "reading");
+  const std::string over = "the import's time limit of 0.05 s was over before the file was read";
+  CHECK(contains(import(*fresh, file, R"({"time_limit": 0.05, "hang_limit": 60})"), over));
+  CHECK(contains(import(*fresh, package, R"({"time_limit": 0.05, "hang_limit": 60, "threads": 4})"), over));
+  CHECK(contains(import(*used, file, R"({"time_limit": 0.05})"), over));
+  unchanged();
+
+  CHECK(contains(import(*fresh, file, R"({"hang_limit": 0.3})"),
+                 "the import stopped: reading the file made no progress for 0.3 s"));
+  unchanged();
+
+  // A cancel from another thread while the file is read.
+  for (mitcad::Document* document : {&*fresh, &*used}) {
+    const rust::Box<mitcad::JobControl> control = mitcad::new_job_control();
+    document->attach_job(*control);
+    std::thread canceller([&control] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      control->cancel();
+    });
+    const std::string error = import(*document, file, R"({"hang_limit": 60})");
+    canceller.join();
+    document->detach_job();
+    CHECK(contains(error, "the import was stopped before the file was read"));
+  }
+  unchanged();
+  set_env("MITCAD_IMPORT_STALL", "");
+
+  // The same document takes the file afterwards.
+  CHECK(import(*fresh, file, R"({"hang_limit": 60})").empty());
+  CHECK(contains(std::string(fresh->query(R"({"query": "document"})")), "\"bodies\":2"));
 }
 
 void test_bad_input(const fs::path& dir) {
@@ -832,7 +1051,7 @@ int corpus(const fs::path& dir, const CorpusOptions& o) {
 // and the import (checked against the file's history) keeping its loft or
 // sweep as a feature, parametric, from the dump and from the file's own
 // streams alike. Some differ by the fit of the stored surfaces, which
-// Mitcad's own loft rules do not reproduce (commands.md, loft): their
+// Mitcad's own loft rules do not reproduce (reference/sweeps-surfaces.md, loft): their
 // tolerances are the differences known, so that a change in Mitcad's lofts
 // shows. A model whose loft or sweep falls back (comes in as the file's
 // stored body) is listed in the models folder's lab queue and skipped
@@ -1216,8 +1435,11 @@ int main(int argc, char** argv) {
     test_watchdog(dir);
     test_watchdog_before_replay(dir);
     test_watchdog_slow_build(dir);
+    test_watchdog_after_the_bodies(dir);
+    test_comparison_that_does_not_return(dir);
     test_out_of_memory(dir);
     test_failed_occt_allocation(dir);
+    test_reading_ended(dir);
     test_bad_input(dir);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "test_f3d_import: %s\n", e.what());

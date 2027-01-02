@@ -20,9 +20,15 @@ pub use chamfer::{
     ChamferEdge, ChamferOp, chamfer, chamfer_check_heights, unused_chamfer_entry_positions,
 };
 pub use contour::{ContourOp, Side, contour};
-pub use drill::{DrillOp, drill};
-pub use face::{FaceOp, face};
+pub use drill::{DrillOp, HopCheck, drill, drill_with};
+pub use face::{FaceOp, StockOutline, check_ways_down, face};
 pub use pocket::{PocketOp, pocket, pockets_by_depth};
+
+// Slot Feedrate: a Pocket's and a Contour's cuts slowed where the cutter is
+// buried (mitcad#8014).
+pub mod slot_feed;
+
+pub use slot_feed::{FeedReduction, SlotFeed};
 
 // Entries, tabs, leads, adaptive clearing and rest clean-up (phase 2 of
 // mitcad#1013).
@@ -31,13 +37,19 @@ pub mod entry;
 pub(crate) mod path;
 pub mod rest;
 
-pub use adaptive::{Adaptive, adaptive_face, adaptive_pocket, engagement};
+pub use adaptive::{
+    Adaptive, EarlierCut, adaptive_face, adaptive_open_sides, adaptive_pocket, engagement,
+    engagement_after, left_after, left_for_smaller_tool, open_sides_after, pocket_after,
+    pocket_leaving, predrill_unused, straight_down, too_large_to_measure,
+};
 pub use contour::ContourRamp;
-pub use contour::{Lead, LeadKind, TabLayout, Tabs, unused_entry_positions};
+pub use contour::{Lead, LeadKind, TabLayout, TabShape, Tabs, unused_entry_positions};
 // The leads and the extension checked against the part (mitcad#3079).
 pub use contour::{PART_TOLERANCE, PartLevel, contour_with_part};
-pub use entry::{Entry, EntryUsed};
-pub use rest::{RestOp, RestStockOp, rest, rest_from_stock, rest_pieces};
+pub use entry::{Entry, EntryUsed, plunged};
+pub use rest::{
+    REST_TOLERANCE, RestOp, RestStockOp, bigger_tool_cut, rest, rest_from_stock, rest_pieces,
+};
 
 // 3-axis machining of freeform bodies on their triangle meshes: roughing
 // by levels, raster and waterline finishing (phase 3 of mitcad#1013).
@@ -48,15 +60,88 @@ pub mod waterline;
 pub(crate) mod zlevel;
 
 pub use raster::{RasterOp, raster};
-pub use roughing::{Roughing3dOp, roughing};
-pub use surface::{Contact, Surface, SurfaceCutter};
+pub use roughing::{Roughing3dOp, Told, roughing, roughing_after, roughing_told};
+pub use surface::{Contact, Surface, SurfaceCutter, held_by_shank};
 pub use waterline::{WaterlineOp, waterline};
+
+// Horizontal finishing: the level areas of the bodies, each at its own
+// height (mitcad#6015).
+pub mod horizontal;
+
+pub use horizontal::{Floor, HorizontalOp, HorizontalPath, horizontal};
+
+// Slope finishing: rows on the shallow ground and levels round the steep
+// walls in one operation, spaced by one cusp height.
+pub mod slope;
+
+// What earlier operations left standing in a finishing's way.
+pub mod leftover;
+
+pub use leftover::{Leftover, MOST_STOCK, Standing, runs_into};
+
+pub use slope::{
+    Avoid, ShallowPasses, SlopeAreas, SlopeOp, SlopeOrder, SlopePath, SlopeSpacing, slope_finish,
+    slope_finish_clear_of,
+};
 
 // Router Edge milling: a router bit along the centre lines of the model's
 // Router Edge cut (mitcad#2604, step 7).
 pub mod router;
 
 pub use router::{RouterOp, router_edge};
+
+// V-Carve: a V-bit along the medial axis of closed outlines, as deep as
+// they are wide (mitcad#5828).
+pub mod vcarve;
+
+pub use vcarve::{VCarveArea, VCarveLetter, VCarveOp, VCarveStats, VCarved, vcarve};
+// Its clearance tools (VC4, mitcad#5834).
+pub use vcarve::{ClearedBy, VCarveClearOp, vcarve_clearance};
+// Inlay: the pocket and the piece of an inlay (mitcad#8015).
+pub mod inlay;
+
+pub use inlay::{
+    InlayFit, InlayHalf, InlayShape, InlaySizes, InlayStraightOp, InlayWallKind, InlayWalls,
+    inlay_shape, inlay_straight,
+};
+// Round finishing: a spiral or radii round a center over the bodies'
+// surfaces (mitcad#6017).
+pub mod round;
+
+pub use round::{RoundOp, RoundPattern, round_finish};
+
+// Helical Bore: round holes milled to size down a helix (mitcad#6014).
+pub mod helical_bore;
+
+pub use helical_bore::{BoreFinish, BoreHole, HelicalBoreOp, helical_bore};
+
+// Trace: the tool along lines, on them or beside them.
+pub mod trace;
+
+pub use trace::{
+    FadeShape, Fades, FadesTold, Hop, Sideways, TraceLine, TraceOp, line_depth, single_strokes,
+    specks_on_strokes, trace, trace_sweep, trace_told, trace_with,
+};
+
+// Thread Milling: a thread mill round holes and bosses on the thread's
+// helix.
+pub mod thread_mill;
+
+pub use thread_mill::{ThreadMillOp, ThreadPlace, ThreadSchedule, thread_mill};
+
+// Deburr: a chamfer mill along every sharp edge it reaches from above.
+pub mod deburr;
+
+pub use deburr::{
+    DeburrHolder, DeburrOnly, DeburrOp, DeburrPart, Deburred, Left, Way, Why, deburr,
+    deburr_uncovered,
+};
+
+// Texture: short strokes that scoop in and out, in seeded rows over an area
+// or along picked curves (GitHub #2036).
+pub mod texture;
+
+pub use texture::{TextureOp, TextureSite, TextureStroke, Textured, texture};
 
 /// The depths an operation cuts between: from `top` down to `bottom` in
 /// passes of at most `step_down`.
@@ -109,8 +194,14 @@ pub struct Heights {
     /// stock and the clamps.
     pub clearance: f64,
     /// Rapids end here above the material before a plunge at the plunge
-    /// feed; between `top` and `clearance`.
+    /// feed; between `top` and `clearance`. The tool lifts here between
+    /// passes.
     pub retract: f64,
+    /// Feed Height (LK4a): where the rapid down before a plunge or an
+    /// entry ends, the feed starting there; between `top` and `retract`.
+    /// None: at `retract`, as before (files without it unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed: Option<f64>,
 }
 
 impl Heights {
@@ -128,7 +219,26 @@ impl Heights {
                 "The clearance height must not be below the retract height.",
             ));
         }
+        if let Some(feed) = self.feed {
+            if !feed.is_finite() {
+                return Err(CamError::new("The heights must be numbers."));
+            }
+            if feed < top - 1e-9 {
+                return Err(CamError::new("The feed height must not be below the top."));
+            }
+            if feed > self.retract + 1e-9 {
+                return Err(CamError::new(
+                    "The feed height must not be above the retract height.",
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Where the rapid down before a plunge or an entry ends (LK4a): the
+    /// Feed Height, else the retract height.
+    pub fn approach(&self) -> f64 {
+        self.feed.unwrap_or(self.retract)
     }
 }
 
@@ -181,21 +291,14 @@ pub(crate) fn check_cutter(
 }
 
 #[cfg(test)]
+mod adaptive_large_7840_tests;
+#[cfg(test)]
+mod even_passes_7317_tests;
+#[cfg(test)]
+mod feed_height_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The pass depths of `d`'s levels, top to bottom.
-    fn pass_depths(d: &Depths, levels: &[f64]) -> Vec<f64> {
-        let mut above = d.top;
-        levels
-            .iter()
-            .map(|&z| {
-                let depth = above - z;
-                above = z;
-                depth
-            })
-            .collect()
-    }
 
     #[test]
     fn a_depth_a_hair_over_the_step_is_one_pass() {
@@ -219,101 +322,6 @@ mod tests {
         assert_eq!(levels.len(), 2);
         assert!((levels[0] + 9.995).abs() < 1e-12, "{levels:?}");
         assert_eq!(levels[1], -20.0);
-    }
-
-    #[test]
-    fn a_depth_a_hair_over_several_steps_is_that_many_passes() {
-        let d = Depths {
-            top: 1e-7,
-            bottom: -60.0,
-            step_down: 20.0,
-        };
-        let levels = d.levels().unwrap();
-        assert_eq!(levels.len(), 3, "{levels:?}");
-        assert_eq!(*levels.last().unwrap(), -60.0);
-        let depths = pass_depths(&d, &levels);
-        for p in &depths {
-            assert!((p - depths[0]).abs() < 1e-9, "{depths:?}");
-        }
-        // 1.5 mm over three steps: a fourth pass, the four equal.
-        let d = Depths {
-            top: 1.5,
-            bottom: -60.0,
-            step_down: 20.0,
-        };
-        let levels = d.levels().unwrap();
-        assert_eq!(levels.len(), 4, "{levels:?}");
-        assert_eq!(*levels.last().unwrap(), -60.0);
-        for p in pass_depths(&d, &levels) {
-            assert!((p - 15.375).abs() < 1e-9, "{levels:?}");
-        }
-        let d = Depths {
-            top: 0.01,
-            bottom: -60.0,
-            step_down: 20.0,
-        };
-        assert_eq!(d.levels().unwrap().len(), 4);
-    }
-
-    #[test]
-    fn a_very_short_step_keeps_its_passes() {
-        // A step far below the position tolerance: the slack shrinks with
-        // it, so no pass is deeper than the step by more than a hair of it.
-        let d = Depths {
-            top: 0.0,
-            bottom: -3e-6,
-            step_down: 1e-6,
-        };
-        let levels = d.levels().unwrap();
-        assert_eq!(levels.len(), 3, "{levels:?}");
-        assert_eq!(*levels.last().unwrap(), -3e-6);
-        let d = Depths {
-            top: 0.0,
-            bottom: -1.5e-6,
-            step_down: 1e-6,
-        };
-        assert_eq!(d.levels().unwrap().len(), 2);
-        // A short step at a whole number of steps, and a hair over it.
-        for top in [0.0, 1e-7] {
-            let d = Depths {
-                top,
-                bottom: -0.3,
-                step_down: 0.01,
-            };
-            let levels = d.levels().unwrap();
-            assert_eq!(levels.len(), 30, "top {top}");
-            assert_eq!(*levels.last().unwrap(), -0.3);
-            for p in pass_depths(&d, &levels) {
-                assert!(p <= d.step_down * (1.0 + 1e-3), "{p}");
-            }
-        }
-    }
-
-    #[test]
-    fn depths_off_a_step_boundary_keep_their_pass_count() {
-        // The count before mitcad#3011, for depths not within the position
-        // tolerance of a whole number of steps: unchanged.
-        let old = |total: f64, step: f64| ((total / step) - 1e-9).ceil().max(1.0) as usize;
-        for step in [0.05, 0.3, 1.0, 2.5, 3.0, 7.0, 20.0] {
-            for k in 1..400 {
-                let total = k as f64 * 0.037;
-                let off = (total / step - (total / step).round()).abs() * step;
-                if off < 1e-5 {
-                    continue;
-                }
-                let d = Depths {
-                    top: 0.0,
-                    bottom: -total,
-                    step_down: step,
-                };
-                let levels = d.levels().unwrap();
-                assert_eq!(levels.len(), old(total, step), "{total} at {step}");
-                assert_eq!(*levels.last().unwrap(), -total);
-                for p in pass_depths(&d, &levels) {
-                    assert!(p <= step + 1e-9, "{total} at {step}: {p}");
-                }
-            }
-        }
     }
 
     #[test]
@@ -361,7 +369,8 @@ mod tests {
         assert!(
             Heights {
                 clearance: 10.0,
-                retract: 2.0
+                retract: 2.0,
+                feed: None,
             }
             .validate(0.0)
             .is_ok()
@@ -369,7 +378,8 @@ mod tests {
         assert!(
             Heights {
                 clearance: 1.0,
-                retract: 2.0
+                retract: 2.0,
+                feed: None,
             }
             .validate(0.0)
             .is_err()
@@ -377,7 +387,8 @@ mod tests {
         assert!(
             Heights {
                 clearance: 10.0,
-                retract: -1.0
+                retract: -1.0,
+                feed: None,
             }
             .validate(0.0)
             .is_err()

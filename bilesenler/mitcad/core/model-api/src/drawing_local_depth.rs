@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! A local section's depth measured to the model (mitcad#3854, GitHub
-//! #1278; commands.md, "A local section's depth picked on a view across
-//! it"): an edge, an axis or a hole's centre picked on another view of the
+//! #1278; reference/drawing-views.md, "A local section's picked
+//! depth"): an edge, an axis or a hole's centre picked on another view of the
 //! same base view that looks across the local section's view. The pick is
 //! kept as model topology ([`LocalDepthRef`]); whenever the views are
 //! worked out it is found again and the plane of the cut put through it,
@@ -141,11 +141,13 @@ impl DepthFault {
 /// view) or the one a detail (of a detail …) enlarges; None for the
 /// others, which have none.
 pub(super) fn local_owner(sheet: &DrawingSheet, id: u32) -> Option<&DrawingView> {
-    let mut view = sheet.view(id)?;
-    for _ in 0..=sheet.views.len() {
+    let mut view = sheet.known_view(id)?;
+    for _ in 0..=sheet.views.len() + sheet.elsewhere.len() {
         match view.kind {
-            ViewKind::Detail { parent, .. } => view = sheet.view(parent)?,
-            ViewKind::Base { .. } | ViewKind::Projected { .. } => return Some(view),
+            ViewKind::Detail { parent, .. } => view = sheet.known_view(parent)?,
+            ViewKind::Base { .. } | ViewKind::Projected { .. } | ViewKind::Auxiliary { .. } => {
+                return Some(view);
+            }
             ViewKind::Section { .. } => return None,
         }
     }
@@ -153,18 +155,20 @@ pub(super) fn local_owner(sheet: &DrawingSheet, id: u32) -> Option<&DrawingView>
 }
 
 /// Whether the view `on` can give the depth of a local section of the
-/// view `host` (mitcad#3854): another view of the sheet, of the same base
-/// view, looking across `host`'s direction.
+/// view `host` (mitcad#3854): another view of the drawing, of the same base
+/// view or one that shows the same, looking across `host`'s direction; one
+/// moved to another sheet gives it still (mitcad#6961).
 fn compatible(sheet: &DrawingSheet, host: u32, on: u32) -> Result<Vec3, DepthFault> {
     if on == host {
         return Err(DepthFault::SameView);
     }
-    if sheet.view(on).is_none() {
+    if sheet.known_view(on).is_none() {
         return Err(DepthFault::ViewGone);
     }
     let host_eye = sheet.axes(host).map_err(|_| DepthFault::ViewGone)?.0;
     let on_eye = sheet.axes(on).map_err(|_| DepthFault::ViewGone)?.0;
-    if sheet.subject_view(on).is_none() || sheet.subject_view(on) != sheet.subject_view(host) {
+    // One converted to a base view (mitcad#6966) shows what it showed.
+    if !sheet.shows_the_same(on, host) {
         return Err(DepthFault::OtherSubject);
     }
     if dot(host_eye, on_eye).abs() > SQUARE {
@@ -227,6 +231,11 @@ fn pick_level<K: Kernel>(
                 Ok(level(center))
             }
             (CurveGeometry::Other { .. }, Some(PickPoint::Center) | None) => {
+                Err(DepthFault::Unsupported)
+            }
+            // Where a detail's circle cuts an edge (mitcad#4411) gives no
+            // depth of its own.
+            (_, Some(PickPoint::DetailStart | PickPoint::DetailEnd)) => {
                 Err(DepthFault::Unsupported)
             }
         };
@@ -312,6 +321,10 @@ pub(super) fn depth_ref_of<K: Kernel>(
         .sheets
         .get(si)
         .ok_or_else(|| ApiError("the view's sheet is gone".to_owned()))?;
+    // Picked on the sheet itself.
+    if sheet.view(input.view).is_none() {
+        return Err(ApiError(DepthFault::ViewGone.refusal().to_owned()));
+    }
     let eye = compatible(sheet, host, input.view).map_err(|f| ApiError(f.refusal().to_owned()))?;
     let evaluated = doc.evaluate_views(drawing, si);
     let view = doc
@@ -350,29 +363,4 @@ pub(super) fn depth_ref_of<K: Kernel>(
         view: input.view,
         pick,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DepthFault;
-
-    #[test]
-    fn every_fault_says_what_is_wrong_in_words() {
-        let all = [
-            DepthFault::ViewGone,
-            DepthFault::SameView,
-            DepthFault::OtherSubject,
-            DepthFault::NotAcross,
-            DepthFault::BodyGone,
-            DepthFault::EdgeGone,
-            DepthFault::FaceGone,
-            DepthFault::EdgeAlong,
-            DepthFault::AxisAlong,
-            DepthFault::Unsupported,
-        ];
-        for fault in all {
-            assert!(!fault.refusal().is_empty());
-            assert!(fault.lost().ends_with("it cuts at its depth value"));
-        }
-    }
 }

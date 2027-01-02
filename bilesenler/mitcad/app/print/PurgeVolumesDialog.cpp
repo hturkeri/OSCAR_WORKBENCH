@@ -35,12 +35,16 @@
 #include <QtLogging>
 
 #include "../browser/DocumentHost.hpp"
+#include "../framework/AlignedValues.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Icons.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../platform/MacDialogs.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "PrintKeys.hpp"
+#include "../framework/InputTurn.hpp"
 
 namespace mitcad {
 namespace {
@@ -111,6 +115,14 @@ public:
     // The text as typed, as the AppKit table commits it: the cell and the
     // window take it from there.
     model->setData(index, static_cast<QLineEdit*>(editor)->text(), Qt::EditRole);
+  }
+
+protected:
+  // The volumes in tabular digits (mitcad#4540): right-aligned in one unit,
+  // their digits stand under each other.
+  void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override {
+    QStyledItemDelegate::initStyleOption(option, index);
+    option->font = tabularDigits(option->font);
   }
 };
 
@@ -312,7 +324,7 @@ void PurgeVolumesDialog::cellEdited(int row, int column) {
   const QString to = slotMaterial(column);
   const QString pair = QStringLiteral("%1 → %2").arg(slotName(row), slotName(column));
   // The model command rebuilds the table: not while the cell commits.
-  TestSync::singleShot(0, this, [this, value, from, to, pair] {
+  TestSync::singleShot(0, this, onceReadable(this, [this, value, from, to, pair] {
     double volume = 0.0;
     if (!parseVolume(value, &volume)) {
       setMessage(tr("%1 is not a volume in mm³.").arg(value), true);
@@ -326,7 +338,7 @@ void PurgeVolumesDialog::cellEdited(int row, int column) {
       qDebug().noquote() << QStringLiteral("Purge volume set: %1 = %2 mm³").arg(pair, printNumberText(volume));
     }
     refresh();
-  });
+  }));
 }
 
 void PurgeVolumesDialog::resetSelected() {
@@ -368,7 +380,7 @@ bool PurgeVolumesDialog::run(const QJsonArray& volumes) {
   }
   if (!m_host.lastCancelled()) {
     setMessage(mitcad::modelMessage(m_host.lastError()), true);
-    qDebug().noquote() << QStringLiteral("Purge volumes refused: %1").arg(m_host.lastError());
+    qDebug().noquote() << QStringLiteral("Purge volumes refused: %1").arg(logname::text(m_host.lastError()));
   }
   return false;
 }
@@ -394,6 +406,9 @@ void PurgeVolumesDialog::scheduleLogPlaces() {
 }
 
 void PurgeVolumesDialog::logPlaces() {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (!isVisible() || parentWidget() == nullptr) {
     return;
   }

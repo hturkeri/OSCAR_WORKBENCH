@@ -22,7 +22,9 @@
 // origin plane, axis or point, picked from its Origin folder in the
 // Browser (mitcad#3322), asks as its other planes do; kept in the active
 // component, an input does not take it (originRefusal), as the model
-// would read the active component's own.
+// would read the active component's own; the joint family's origins
+// (Joint, As-Built Joint, Constraint, Constraint Set; mitcad#6000) take it,
+// as their sides carry the occurrence's path.
 #include "MainWindow.hpp"
 
 #include <exception>
@@ -37,6 +39,8 @@
 #include "browser/BrowserController.hpp"
 #include "browser/ComponentOrigin.hpp"
 #include "framework/CommandLayout.hpp"
+#include "framework/CommandRegistry.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 
@@ -102,7 +106,7 @@ bool MainWindow::askToActivatePicked(const SelectionItem& item, const QString& r
     qDebug().noquote() << QStringLiteral("Activate component answer: keep in %1%2").arg(question.active, again);
   }
   if (answer.dontAskAgain) {
-    // Preferences > General asks again.
+    // Preferences > Design asks again.
     saveAskToActivateComponent(false);
     qDebug().noquote() << QStringLiteral("Preferences: ask to activate the component of a picked face off");
   }
@@ -168,9 +172,11 @@ void MainWindow::pickComing(const CommandDef& def, const InputDef& input, const 
   askToActivatePicked(item, QString(), madeBy(def.featureType));
 }
 
-QString MainWindow::originRefusal(const SelectionItem& item) const {
-  return component_origin::foreignOriginRefusal(m_snapshot, item);
+QString MainWindow::originRefusal(const SelectionItem& item, bool takesOtherOrigins) const {
+  return component_origin::originRefusal(m_snapshot, item, takesOtherOrigins);
 }
+
+QString MainWindow::originDrawnAt() const { return originOccurrence(); }
 
 bool MainWindow::activateForPick(const CommandDef& def, const InputDef& input, const SelectionItem& item) {
   // An agent's request never activates by itself: it gets the model's
@@ -199,7 +205,7 @@ bool MainWindow::activateForPick(const CommandDef& def, const InputDef& input, c
   if (!m_session->runActivation(commands, tr("Activate %1").arg(activation.name))) {
     activationRefused(m_controller);
     qDebug().noquote() << QStringLiteral("Activate %1 for %2 refused: %3")
-                              .arg(activation.name, def.name, m_lastError);
+                              .arg(activation.name, def.name, logname::text(m_lastError));
     return false;
   }
   qDebug().noquote() << QStringLiteral("Activated %1 for %2 (picked %3)")
@@ -248,6 +254,47 @@ QString MainWindow::activateForPreselection(const CommandDef& def, const Selecti
   return activatedNotice(def.name, activation.name, 0);
 }
 
+void MainWindow::openNextCommand(const CommandDef::Next& next) {
+  if (modelBusy()) {
+    // The kept analysis is being computed for the view.
+    whenIdle(this, [this, next] { openNextCommand(next); });
+    return;
+  }
+  const CommandDef* def = m_registry->find(next.command);
+  if (m_session || m_mode != Mode::Idle || def == nullptr || !isAvailable(*def)) {
+    // Another command started meanwhile, or it cannot run now.
+    qDebug().noquote() << QStringLiteral("%1 not opened after OK").arg(def != nullptr ? def->name : next.command);
+    if (!m_session) {
+      endCommandDockReveal(); // the dock as before the first panel
+    }
+    return;
+  }
+  // The feature goes into its bodies' component, as one that changes a
+  // picked body does (activateForPreselection).
+  QString notice;
+  const QString active = m_snapshot.activeComponent.isEmpty() ? QStringLiteral("C0") : m_snapshot.activeComponent;
+  if (!next.component.isEmpty() && next.component != active) {
+    const QString name = m_snapshot.componentName(next.component);
+    expectActivation(m_controller, next.component, m_snapshot.firstOccurrence(next.component));
+    if (!runModelCommand(activateCommand(next.component))) {
+      activationRefused(m_controller);
+      endCommandDockReveal();
+      return;
+    }
+    qDebug().noquote() << QStringLiteral("Activated %1 for %2").arg(name, def->name);
+    notice = activatedNotice(def->name, name, 0);
+  }
+  setSelection({}); // its inputs are the definition's
+  m_startDefinition = next.definition;
+  startFeatureCommand(*def);
+  m_startDefinition = QJsonObject();
+  if (!m_session) {
+    endCommandDockReveal();
+  } else if (!notice.isEmpty()) {
+    m_session->setActivationNotice(notice);
+  }
+}
+
 QJsonObject MainWindow::activationOffer(const CommandSession& session) const {
   const QStringList inputs = activatingInputs(session.def().id);
   if (inputs.isEmpty() || session.isEditing()) {
@@ -276,7 +323,7 @@ void MainWindow::takeActivationOffer(CommandSession& session) {
   if (!session.runActivation(commands, tr("Activate %1").arg(offer.name))) {
     activationRefused(m_controller);
     qDebug().noquote() << QStringLiteral("Activate %1 for %2 refused: %3")
-                              .arg(offer.name, session.def().name, m_lastError);
+                              .arg(offer.name, session.def().name, logname::text(m_lastError));
     return;
   }
   // Only the picks of the activated component stay (and those of no

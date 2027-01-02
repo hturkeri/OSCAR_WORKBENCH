@@ -11,9 +11,8 @@
 #      after it are not reached: the runner checks that the run ended
 #      ("Document windows closed: empty process registry", the session
 #      log's end line) without the driver's end.
-# Run by tools/ui-last-design-close-test.sh (Linux) and
-# tools/ui-windows-last-design-close-test.ps1 (Windows) in the Docked and
-# Floating layouts.
+# Run by tools/ui-last-design-close-test.sh (Linux) in the Docked and Floating
+# layouts.
 expect-ever 'View area'
 wait-idle
 set-setting documents/quitOnLastClose false
@@ -31,12 +30,11 @@ expect-document-windows 1
 sleep 1500
 expect-document-windows 1
 expect-no-log '^Document windows closed'
-screenshot '${MITCAD_TEST_WORK}/last-design-tab-closed.png'
 
 # 2. Open again; with the preference on, the tab's × quits.
 mark
 open-file '${MITCAD_TEST_WORK}/part.mitcad'
-wait-log '^Design shown again after the last design closed$' 30
+wait-log '^Design shown from the Start page$' 30
 wait-idle 30
 expect-document-frame-design open
 expect-document-windows 1

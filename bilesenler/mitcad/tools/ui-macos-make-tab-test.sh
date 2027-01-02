@@ -11,8 +11,7 @@
 # set on the body, and the Browser marks Body2. AppKit: the outline's row
 # of Body2 has the Make marker after its name, with its tooltip, Body1's
 # none, and back on Solid Body2's goes (mitcad#1352).
-# tools/ui-make-tab-test.sh (Linux) and tools/ui-windows-make-tab-test.ps1
-# do the rest of the Make tab.
+# tools/ui-make-tab-test.sh (Linux) do the rest of the Make tab.
 # Usage: tools/ui-macos-make-tab-test.sh <app> <cli> <output> [qt|native|both]
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -62,7 +61,10 @@ cancel() {
 }
 
 for frontend in $frontends; do
-  for scheme in light dark; do
+  # Nothing in the Qt steps looks at the theme: qt runs light, native both.
+  schemes=light
+  [ "$frontend" = qt ] || schemes='light dark'
+  for scheme in $schemes; do
   script=$UI_OUT/make-tab-$frontend-$scheme.mitcad-ui
   {
     echo '# SPDX-License-Identifier: MIT'
@@ -83,7 +85,7 @@ for frontend in $frontends; do
     else
       echo 'window-resize 1280 820'
     fi
-    echo "expect-ribbon-labels Start Solid Surface 'Sheet Parts' Assembly Build '3D Print' Laser CNC Manage"
+    echo "expect-ribbon-labels Start Solid Surface Mesh 'Sheet Parts' Assembly Build Static Modal Buckling Thermal 'Thermal Stress' Nonlinear Fatigue 'Drop Test' Vibration Topology 'Print Strength' Aircraft Propeller 'Wind Turbine' Fan Pump 'External Flow' '3D Print' Laser Saw CNC Manage"
     if [ "$frontend" = qt ]; then
       echo 'mark'
       # Make's workspace first where the toolbar panel has the selector
@@ -133,7 +135,7 @@ for frontend in $frontends; do
       echo "click-logged 'Browser Root/Bodies/Body2'"
       echo "expect-log 'printer Bench \\(component Root\\); process Standard \\(component Root\\); own: Walls = 5 \\(body Body2\\)'"
     fi
-    # The picture for the ticket (light and dark, Qt and AppKit).
+    # The picture for the ticket (Qt light; AppKit light and dark).
     echo "screenshot '$MITCAD_TEST_WORK/make-tab-$frontend-$scheme.png'"
     if [ "$frontend" = native ]; then
       # No markers on the other tabs.

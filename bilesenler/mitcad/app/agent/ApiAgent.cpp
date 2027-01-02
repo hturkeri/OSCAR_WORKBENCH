@@ -27,13 +27,15 @@
 #include <qtkeychain/keychain.h>
 
 #include "../mcp/LocalEndpoint.hpp"
+#include "../mcp/LogNames.hpp"
 #include "ChatLogic.hpp"
 #include "ChatSettings.hpp"
 
 namespace mitcad::agent {
 namespace {
 
-const QString kKeychainService = programName() + QStringLiteral(" AI chat");
+// Asked each time: a trial's own name is known only once main() runs.
+QString keychainService() { return keychainServiceName(programName() + QStringLiteral(" AI chat")); }
 // The longest line read from MitCad's listener (a picture of the view is a
 // few megabytes) and from a service's answer.
 constexpr qsizetype kMaxLine = 32 * 1024 * 1024;
@@ -44,6 +46,19 @@ constexpr int kConnectMs = 5000;
 // UI tests keep their keys out of the user's keychain
 // (MITCAD_TEST_KEYCHAIN=off): for the run only.
 bool keychainOff() { return qEnvironmentVariable("MITCAD_TEST_KEYCHAIN") == QStringLiteral("off"); }
+
+// The Anthropic API's key of MitCad's environment, logged when it is taken
+// (with the keychain on or off, mitcad#5480: the UI test waits for it).
+QString environmentKey(const QString& presetId, const QString& name) {
+  if (presetId != QStringLiteral("anthropic")) {
+    return QString();
+  }
+  const QString key = qEnvironmentVariable("ANTHROPIC_API_KEY").trimmed();
+  if (!key.isEmpty()) {
+    qInfo().noquote() << QStringLiteral("Chat: %1 uses ANTHROPIC_API_KEY").arg(name);
+  }
+  return key;
+}
 
 // Keys given in this run where no keychain keeps them.
 QHash<QString, QString>& sessionKeys() {
@@ -165,12 +180,12 @@ void ApiAgent::withKey(std::function<void(const QString& key)> done) {
     return;
   }
   if (keychainOff()) {
-    m_key = m_preset.id == QStringLiteral("anthropic") ? qEnvironmentVariable("ANTHROPIC_API_KEY").trimmed() : QString();
+    m_key = environmentKey(m_preset.id, name());
     m_keyKnown = true;
     done(m_key);
     return;
   }
-  auto* job = new QKeychain::ReadPasswordJob(kKeychainService);
+  auto* job = new QKeychain::ReadPasswordJob(keychainService());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(m_preset.id);
@@ -187,12 +202,8 @@ void ApiAgent::withKey(std::function<void(const QString& key)> done) {
                                                      ? QStringLiteral("not found")
                                                      : QStringLiteral("unavailable (%1)").arg(reading->errorString()));
     }
-    if (key.isEmpty() && m_preset.id == QStringLiteral("anthropic")) {
-      // The Anthropic API's key of MitCad's environment.
-      key = qEnvironmentVariable("ANTHROPIC_API_KEY").trimmed();
-      if (!key.isEmpty()) {
-        qInfo().noquote() << QStringLiteral("Chat: %1 uses ANTHROPIC_API_KEY").arg(name());
-      }
+    if (key.isEmpty()) {
+      key = environmentKey(m_preset.id, name());
     }
     if (generation != m_generation && m_keyKnown) {
       done(m_key); // a key given meanwhile wins
@@ -283,7 +294,7 @@ void ApiAgent::listModels(const QString& base, const QString& key, int generatio
     if (status == 0) {
       // No answer: a local model's server not running, no network.
       const QString why = listed.value(QStringLiteral("text")).toString();
-      qInfo().noquote() << QStringLiteral("Chat: no answer from %1 at %2: %3").arg(name(), base, why);
+      qInfo().noquote() << QStringLiteral("Chat: no answer from %1 at %2: %3").arg(name(), base, logname::text(why));
       const bool local = chatRequest({{QStringLiteral("op"), QStringLiteral("api_endpoint")}, {QStringLiteral("url"), base}})
                              .value(QStringLiteral("local"))
                              .toBool();
@@ -369,12 +380,12 @@ QString ApiAgent::privacyNotice() const {
                                             .value(QStringLiteral("local"))
                                             .toBool();
   if (local) {
-    return tr("What you write here, the selection, the open comments, pictures of the view and the pictures you attach go "
+    return tr("What you write here, the selection, the open to-dos, pictures of the view and the pictures you attach go "
               "to %1 at %2, on this "
               "computer. The model changes this design through MitCad's tools.")
         .arg(name(), base);
   }
-  return tr("What you write here, the selection, the open comments, pictures of the view and the pictures you attach go "
+  return tr("What you write here, the selection, the open to-dos, pictures of the view and the pictures you attach go "
             "to %1 at %2, whose "
             "terms apply. The model changes this design through MitCad's tools.")
       .arg(name(), base.isEmpty() ? m_preset.url : base);
@@ -796,7 +807,8 @@ void ApiAgent::stop() {
   qInfo().noquote() << QStringLiteral("Chat: stopping %1").arg(name());
   QString error;
   if (!control({{QStringLiteral("op"), QStringLiteral("interrupt")}}, &error)) {
-    qInfo().noquote() << QStringLiteral("Chat: %1's message could not be stopped (%2)").arg(name(), error);
+    qInfo().noquote() << QStringLiteral("Chat: %1's message could not be stopped (%2)")
+                             .arg(name(), logname::text(error));
     emit panelEvent({{QStringLiteral("kind"), QStringLiteral("status")},
                      {QStringLiteral("subtype"), QStringLiteral("interrupt_failed")}});
     endConversation(error);
@@ -831,7 +843,7 @@ void ApiAgent::endConversation(const QString& text) {
     qInfo().noquote() << QStringLiteral("Chat: %1's conversation closed").arg(name());
     return;
   }
-  qInfo().noquote() << QStringLiteral("Chat: %1 ended: %2").arg(name(), text);
+  qInfo().noquote() << QStringLiteral("Chat: %1 ended: %2").arg(name(), logname::text(text));
   emit exited(1, text, false);
 }
 
@@ -845,7 +857,7 @@ void saveApiKey(const QString& agent, const QString& key, QObject* context,
     QTimer::singleShot(0, context, [done = std::move(done)] { done(false, QString()); });
     return;
   }
-  auto* job = new QKeychain::WritePasswordJob(kKeychainService);
+  auto* job = new QKeychain::WritePasswordJob(keychainService());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(agent);
@@ -866,7 +878,7 @@ void removeApiKey(const QString& agent, QObject* context, std::function<void(con
     QTimer::singleShot(0, context, [done = std::move(done)] { done(QString()); });
     return;
   }
-  auto* job = new QKeychain::DeletePasswordJob(kKeychainService);
+  auto* job = new QKeychain::DeletePasswordJob(keychainService());
   job->setAutoDelete(true);
   job->setInsecureFallback(false);
   job->setKey(agent);
@@ -875,7 +887,7 @@ void removeApiKey(const QString& agent, QObject* context, std::function<void(con
                               ? QString()
                               : finished->errorString();
     qInfo().noquote() << (error.isEmpty() ? QStringLiteral("Keychain: removed %1's API key").arg(agent)
-                                          : QStringLiteral("Keychain: remove %1's API key failed (%2)").arg(agent, error));
+                                          : QStringLiteral("Keychain: remove %1's API key failed (%2)").arg(agent, logname::text(error)));
     done(error);
   });
   job->start();

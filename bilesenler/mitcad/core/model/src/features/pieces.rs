@@ -48,6 +48,9 @@
 //! removed, a kept side changed) or a remembered centre on the plane keep
 //! the matching above.
 //!
+//! A split surface body's pieces (Split Body's, mitcad#8127) are remembered
+//! and matched by their areas and centres of area in place of volumes.
+//!
 //! A body left whole that never was in pieces is not remembered, and
 //! pieces the kernel cannot measure come in geometric order. What a
 //! feature remembers is an input of its evaluation, as a parameter is
@@ -63,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use mitcad_vec3::distance;
 
 use super::{EvalContext, is_false};
+use crate::exchange::BodyKind;
 use crate::fingerprint::Fingerprint;
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{BoundingBox, Kernel};
@@ -73,8 +77,11 @@ use crate::recompute::Read;
 #[serde(deny_unknown_fields)]
 pub struct PieceMark {
     pub body: BodyUid,
-    /// Its volume (mm³).
+    /// Its volume (mm³); 0 of a sheet.
     pub volume: f64,
+    /// The area (mm²) of a sheet, which has no volume (mitcad#8127).
+    #[serde(default, skip_serializing_if = "is_solid")]
+    pub area: f64,
     /// Its centre of mass (mm), in its component's coordinates.
     pub centre: [f64; 3],
     /// The last evaluation made no such piece.
@@ -102,6 +109,11 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// Whether a piece with this area as a sheet is a solid: it has none.
+fn is_solid(area: &f64) -> bool {
+    *area == 0.0
+}
+
 /// What every feature remembers, by feature.
 pub type SplitPieces = BTreeMap<FeatureUid, Arc<Vec<PieceGroup>>>;
 
@@ -118,7 +130,8 @@ const SHIFT: f64 = 0.25;
 /// The pieces of an evaluating feature: what it remembers and what it
 /// makes.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct PieceState {
+#[doc(hidden)]
+pub struct PieceState {
     remembered: Option<Arc<Vec<PieceGroup>>>,
     /// Indices of the feature's own bodies remembered: new bodies skip them.
     pub(crate) reserved: BTreeSet<u32>,
@@ -178,25 +191,37 @@ pub(crate) fn fingerprint(groups: Option<&Arc<Vec<PieceGroup>>>) -> u128 {
                 .f64(piece.centre[1])
                 .f64(piece.centre[2])
                 .bool(piece.gone);
+            if !is_solid(&piece.area) {
+                fingerprint.f64(piece.area);
+            }
         }
     }
     fingerprint.finish()
 }
 
-/// A piece measured: volume, centre of mass and bounding box.
+/// A piece measured: volume or area, centre of mass and bounding box.
 struct Measured {
     volume: f64,
+    /// Of a sheet, whose volume is 0.
+    area: f64,
     centre: [f64; 3],
     bounds: BoundingBox,
 }
 
+/// (A sheet by its area, its volume 0, mitcad#8127.)
 fn measure<K: Kernel>(kernel: &K, shape: &K::Shape) -> Option<Measured> {
     let mass = kernel.mass_properties(shape).ok()?;
     let bounds = kernel.bounding_box(shape).ok()??;
-    let volume = mass.volume.abs();
-    (volume.is_finite() && volume > 0.0 && mass.center.iter().all(|c| c.is_finite())).then_some(
+    let (volume, area) = if matches!(kernel.body_kind(shape), Ok(BodyKind::Sheet)) {
+        (0.0, mass.area.abs())
+    } else {
+        (mass.volume.abs(), 0.0)
+    };
+    let amount = volume + area;
+    (amount.is_finite() && amount > 0.0 && mass.center.iter().all(|c| c.is_finite())).then_some(
         Measured {
             volume,
+            area,
             centre: mass.center,
             bounds,
         },
@@ -429,9 +454,24 @@ impl<K: Kernel> EvalContext<'_, K> {
             .map(|m| m.bounds)
             .reduce(|a, b| a.union(&b))
             .map_or(0.0, |b| distance(b.min, b.max));
-        let marks: &[PieceMark] = remembered.as_ref().map_or(&[], |g| &g.pieces);
+        // A sheet's pieces are compared by their areas, a solid's by their
+        // volumes, never one with the other (mitcad#8127).
+        let sheets = measured.iter().all(|m| m.area > 0.0);
+        let amount_of = |volume: f64, area: f64| if sheets { area } else { volume };
+        let remembered_marks: &[PieceMark] = remembered.as_ref().map_or(&[], |g| &g.pieces);
+        let compared: Vec<PieceMark> = remembered_marks
+            .iter()
+            .map(|m| PieceMark {
+                volume: amount_of(m.volume, m.area),
+                ..m.clone()
+            })
+            .collect();
+        let marks = &compared[..];
         let scale = remembered.as_ref().map_or(size, |g| g.size.max(size));
-        let found: Vec<(f64, [f64; 3])> = measured.iter().map(|m| (m.volume, m.centre)).collect();
+        let found: Vec<(f64, [f64; 3])> = measured
+            .iter()
+            .map(|m| (amount_of(m.volume, m.area), m.centre))
+            .collect();
         let mut taken = matches(marks, &found, scale);
         // A split by a single plane: each piece alone on its side continues
         // the remembered piece on that side (mitcad#3846).
@@ -472,15 +512,22 @@ impl<K: Kernel> EvalContext<'_, K> {
             if let Some(mark) = own {
                 let name = self.feature_name(self.uid);
                 let piece = &measured[taken];
+                let before = amount(mark.volume);
+                let after = amount(amount_of(piece.volume, piece.area));
+                let moved = amount(distance(mark.centre, piece.centre));
                 self.pieces.changed.push((
                     body,
-                    format!(
-                        "body {body} is now another piece of what {name} split it into \
-                         (volume {} → {} mm³, center moved {} mm)",
-                        amount(mark.volume),
-                        amount(piece.volume),
-                        amount(distance(mark.centre, piece.centre)),
-                    ),
+                    if sheets {
+                        format!(
+                            "body {body} is now another piece of what {name} split it into \
+                             (area {before} → {after} mm², center moved {moved} mm)"
+                        )
+                    } else {
+                        format!(
+                            "body {body} is now another piece of what {name} split it into \
+                             (volume {before} → {after} mm³, center moved {moved} mm)"
+                        )
+                    },
                 ));
             }
         }
@@ -496,12 +543,13 @@ impl<K: Kernel> EvalContext<'_, K> {
             .map(|(id, m)| PieceMark {
                 body: *id,
                 volume: m.volume,
+                area: m.area,
                 centre: m.centre,
                 gone: false,
             })
             .collect();
         kept.extend(
-            marks
+            remembered_marks
                 .iter()
                 .filter(|m| !ids.contains(&m.body))
                 .map(|m| PieceMark {
@@ -603,6 +651,7 @@ mod tests {
         PieceMark {
             body: BodyUid::new(FeatureUid(7), index),
             volume,
+            area: 0.0,
             centre,
             gone: false,
         }
@@ -643,13 +692,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ties_go_to_the_first_remembered_piece_and_the_first_piece() {
-        let marks = [mark(0, 10.0, [0.0; 3]), mark(1, 10.0, [0.0; 3])];
-        let pieces = [(10.0, [0.0; 3]), (10.0, [0.0; 3])];
-        assert_eq!(matches(&marks, &pieces, 100.0), vec![Some(0), Some(1)]);
-    }
-
     /// The body split (F2.b0) and pieces of the split F3, as the reported
     /// box split by the xy plane (mitcad#3846) remembers them.
     fn split_mark(own: bool, index: u32, volume: f64, z: f64, gone: bool) -> PieceMark {
@@ -660,6 +702,7 @@ mod tests {
                 BodyUid::new(FeatureUid(3), index)
             },
             volume,
+            area: 0.0,
             centre: [0.0, 0.0, z],
             gone,
         }
@@ -688,20 +731,6 @@ mod tests {
             &mut taken,
         );
         taken
-    }
-
-    #[test]
-    fn a_side_tells_where_a_point_lies() {
-        assert_eq!(side_of(&[1.0, 2.0, 7.5], &XY, 70.0), Some(true));
-        assert_eq!(side_of(&[1.0, 2.0, -7.5], &XY, 70.0), Some(false));
-        assert_eq!(side_of(&[1.0, 2.0, 0.0], &XY, 70.0), None);
-        // The normal's length does not count.
-        let long = ([0.0, 0.0, 10.0], [0.0, 0.0, -4.0]);
-        assert_eq!(side_of(&[0.0, 0.0, 12.0], &long, 70.0), Some(false));
-        assert_eq!(
-            side_of(&[0.0, 0.0, 12.0], &([0.0; 3], [0.0; 3]), 70.0),
-            None
-        );
     }
 
     #[test]

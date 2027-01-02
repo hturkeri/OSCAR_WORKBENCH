@@ -17,8 +17,8 @@ contour it stopped at:
 | Where OCCT stops | The import's note (after "fillet failed; ") |
 |---|---|
 | no start section | the geometry kernel finds no start for the rounding along *edge*: no ball of the radius touches both faces there |
-| the walk between the two faces | the rounding along *edge* stops part of the way: the geometry kernel's walk between the two faces fails |
-| the walk rolling on an edge | the rounding along *edge* stops part of the way where it rolls on an edge of a neighbouring face |
+| the walk between the two faces | the rounding along *edge* stops part of the way on *the edge where it stopped* at *point*: the geometry kernel could not keep the rounding between face *f1* and face *f2*, which meet there (since mitcad#5890, `walk_failure`: that edge, the chain's other edges, the two faces and the point are its places; before: "... stops part of the way: the geometry kernel's walk between the two faces fails") |
+| the walk rolling on an edge | the rounding along *edge* stops part of the way where it rolls on an edge of a neighbouring face (since mitcad#7331, where the kernel tells the point: "... stops part of the way on *the edge where it stopped* at *point*, where it rolls on an edge of a neighboring face", the point among its places) |
 | a twisted surface | the rounding's surface along *edge* twists: the radius is larger than a face's curvature there |
 | an exception in the rounding's computation | the geometry kernel's computation of the rounding along *edge* fails |
 | roundings overlapping on a face, computed again across it | the roundings of two edges overlap on the face between them (one along *edge*), and the geometry kernel cannot run them across that face |
@@ -378,7 +378,10 @@ copy of the design):
   document GUID is the design's own (the third GUID of its manifest), and
   its names (faces of operation 357 that the history's operation 357 did
   not make; it made six others) are in none of the history's 47 states:
-  a selection older than the design's last edits.
+  a selection older than the design's last edits. (mitcad#4225: the file
+  keeps the face in its `.smb` blob and extrudes it from there, which the
+  import now reads; `f3d-history.md`, *Profile faces the design no longer
+  has, by their stored copies*.)
 - **A cut that fails on the replay's body** (`9e53857a` item 10): the
   decoded cut builds an unorientable face on the replay's body, which
   measures as the state's (signature within 0 mm) but carries 0.57 mm³

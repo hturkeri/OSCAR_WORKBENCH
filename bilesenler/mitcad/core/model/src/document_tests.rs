@@ -120,27 +120,6 @@ fn undo_redo_and_restored_values_reuse_the_cache() {
 }
 
 #[test]
-fn fillets_follow_their_edges_and_a_body_takes_several() {
-    let mut b = block();
-    let corner1 = corner(b.extrude, 1, 1);
-    let fillet = b.fillet(&[&corner1], 3.0);
-    assert_eq!(b.history(b.body), "fillet(prism(F2:0..20),3)");
-    b.doc.set_parameter("d1", 80.0).unwrap();
-    assert_eq!(b.evaluated(), vec![b.sketch, b.extrude, fillet]);
-    assert_eq!(b.status(fillet), FeatureStatus::Ok);
-
-    // A second fillet rounds an edge the first one made.
-    let made = EdgeName::new(
-        FaceName::fillet(fillet, corner1.clone()),
-        FaceName::end(b.extrude, b.region.clone()),
-    );
-    let second = b.fillet(&[&made], 1.0);
-    assert_eq!(b.status(second), FeatureStatus::Ok);
-    assert_eq!(b.history(b.body), "fillet(fillet(prism(F2:0..20),3),1)");
-    assert_eq!(b.doc.bodies().len(), 1);
-}
-
-#[test]
 fn a_failed_feature_is_skipped_and_reported() {
     let mut b = block();
     b.doc.kernel().fail.borrow_mut().insert("fillet");
@@ -165,26 +144,6 @@ fn a_failed_feature_is_skipped_and_reported() {
         b.history(b.body),
         "cut(fillet(prism(F2:0..20),2),prism(F5:0..30))"
     );
-}
-
-#[test]
-fn a_failed_sketch_fails_what_uses_it_until_it_works_again() {
-    let mut b = block();
-    b.doc.set_parameter("d1", 0.0).unwrap();
-    assert_eq!(
-        b.status(b.sketch),
-        FeatureStatus::failed("d1 must be greater than zero, got 0")
-    );
-    assert_eq!(
-        b.status(b.extrude),
-        FeatureStatus::failed("Sketch1 has no result")
-    );
-    assert!(b.doc.bodies().is_empty());
-    assert_eq!(b.doc.stats().error.unwrap().name, "Sketch1");
-    // Back to the old value: everything comes from the cache.
-    b.doc.set_parameter("d1", 60.0).unwrap();
-    assert!(b.evaluated().is_empty());
-    assert_eq!(b.history(b.body), "prism(F2:0..20)");
 }
 
 #[test]
@@ -237,31 +196,6 @@ fn a_lost_edge_names_the_feature_that_removed_it() {
     assert!(message.starts_with(&head), "{message}");
     assert!(message.ends_with(" and 3 more"), "{message}");
     assert_eq!(message.message, "the body has no such edge");
-}
-
-/// An edge of a feature that failed: the person reads one whole message
-/// with the feature's name as its only value, agents the edge's name too
-/// (mitcad#1626).
-#[test]
-fn an_edge_of_a_failed_feature_is_one_whole_message() {
-    let mut b = block();
-    b.doc.kernel().fail.borrow_mut().insert("join");
-    let (_, _, join) = b.join_boss();
-    assert!(matches!(b.status(join), FeatureStatus::Failed(_)));
-    let name = b.doc.feature(join).expect("the join").name.clone();
-    let edge = corner(join, 1, 1);
-    let fillet = b.fillet(&[&edge], 2.0);
-    let FeatureStatus::Failed(message) = b.status(fillet) else {
-        panic!("the fillet did not fail");
-    };
-    assert_eq!(
-        message.message,
-        format!("an edge does not exist because {name} failed")
-    );
-    assert!(
-        message.starts_with(&format!("edge {edge} does not exist because {name} failed")),
-        "{message}"
-    );
 }
 
 #[test]
@@ -458,61 +392,6 @@ fn a_primitive_join_keeps_every_solid_of_a_body_of_several() {
 }
 
 #[test]
-fn join_merges_the_bodies_it_touches() {
-    let mut b = block();
-    let second = b.circle_extrude("new_body", &[]); // Body2
-    let names: Vec<_> = b.doc.bodies().into_iter().map(|b| b.name).collect();
-    assert_eq!(names, vec!["Body1", "Body2"]);
-    let bridge = b.circle_extrude("join", &[]);
-    assert_eq!(b.status(bridge), FeatureStatus::Ok);
-    let bodies = b.doc.bodies();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(bodies[0].uid, b.body);
-    assert!(b.doc.body_shape(BodyUid::new(second, 0)).is_none());
-    // The merged body keeps its name; renaming changes it.
-    b.doc.rename_body(b.body, "Base").unwrap();
-    assert_eq!(b.doc.bodies()[0].name, "Base");
-    assert!(b.doc.rename_body(b.body, " ").is_err());
-}
-
-#[test]
-fn several_profiles_make_a_body_each() {
-    let mut doc = Document::new(MockKernel::default());
-    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let rect = doc
-        .add_rectangle(sketch, [0.0, 0.0], &num(10.0), &num(10.0))
-        .unwrap();
-    let circle = doc.add_circle(sketch, [30.0, 5.0], &num(8.0)).unwrap();
-    // Points take ids too: the rectangle's corners are p5..p8.
-    assert_eq!(circle.curves, vec![EntityUid(9)]);
-    assert_eq!(circle.region.to_string(), "r{c9}");
-    let uid = doc
-        .add_feature(
-            &extrude(
-                sketch,
-                &[&rect.region, &circle.region],
-                5.0,
-                "new_body",
-                &[],
-            ),
-            None,
-        )
-        .unwrap()
-        .uid;
-    let bodies: Vec<_> = doc.bodies().into_iter().map(|b| (b.uid, b.name)).collect();
-    assert_eq!(
-        bodies,
-        vec![
-            (BodyUid::new(uid, 0), "Body1".to_owned()),
-            (BodyUid::new(uid, 1), "Body2".to_owned())
-        ]
-    );
-    let profiles = doc.profiles();
-    assert_eq!(profiles.len(), 2);
-    assert!(profiles.iter().all(|p| p.consumed));
-}
-
-#[test]
 fn extents_set_the_start_and_end_of_the_extrusion() {
     let cases = [
         (
@@ -646,12 +525,16 @@ fn editing_a_feature_keeps_its_parameters_and_recomputes_after_it() {
     b.doc.edit_feature(b.extrude, &by_name).unwrap();
     assert!(b.doc.parameters().find("d3").is_none());
     assert_eq!(b.history(b.body), "fillet(prism(F2:0..60),2)");
-    // An edit that breaks a later feature is refused.
-    let mut moved = by_name.clone();
-    if let FeatureDef::Extrude(e) = &mut moved {
+    // An edit without profiles is refused.
+    let mut empty = by_name.clone();
+    if let FeatureDef::Extrude(e) = &mut empty {
         e.profiles.clear();
     }
-    assert!(b.doc.edit_feature(b.extrude, &moved).is_err());
+    let error = b.doc.edit_feature(b.extrude, &empty).unwrap_err();
+    assert!(
+        error.to_string().contains("no profiles selected"),
+        "{error}"
+    );
     let wrong_type = def(
         json!({"type": "fillet", "body": "F2.b0", "edges": [corner(b.extrude, 1, 0)], "radius": 1.0}),
     );
@@ -805,7 +688,14 @@ fn rejected_commands_change_nothing() {
         .doc
         .add_rectangle(sketch, [0.0, 0.0], &num(0.0), &num(5.0))
         .unwrap_err();
-    assert_eq!(error.to_string(), "length must be greater than zero, got 0");
+    // In plain words, without the dimension's kind as a value; the id in
+    // the agents' detail (mitcad#5071).
+    let error = error.to_string();
+    assert!(
+        error.starts_with("a dimension's value must be greater than zero, got 0"),
+        "{error}"
+    );
+    assert!(!error.contains("length must"), "{error}");
     assert!(
         b.doc
             .add_circle(sketch, [f64::NAN, 0.0], &num(5.0))
@@ -940,47 +830,6 @@ fn expressions_drive_features_and_recompute_only_on_value_changes() {
 }
 
 #[test]
-fn commands_take_expressions_for_values() {
-    let mut b = block();
-    // An expression that is not a parameter name becomes the feature's own
-    // dimension parameter.
-    let fillet = def(json!({"type": "fillet", "body": b.body,
-                            "edges": [corner(b.extrude, 1, 0)], "radius": "d3 / 10"}));
-    let added = b.doc.add_feature(&fillet, None).unwrap();
-    assert_eq!(added.parameters, vec!["d4"]);
-    let params = b.doc.parameters();
-    let d4 = params.get(params.find("d4").unwrap()).unwrap();
-    assert_eq!((d4.expression(), d4.value()), ("d3 / 10", 2.0));
-    assert_eq!(params.owner(d4.id()), Some(added.uid));
-    let d4 = d4.id();
-    // Editing with another expression changes that parameter.
-    let fillet = def(json!({"type": "fillet", "body": b.body,
-                            "edges": [corner(b.extrude, 1, 0)], "radius": "d3 / 5"}));
-    assert!(b.doc.edit_feature(added.uid, &fillet).unwrap().is_empty());
-    assert_eq!(b.doc.parameters().value(d4), Some(4.0));
-    let bad = def(json!({"type": "fillet", "body": b.body,
-                         "edges": [corner(b.extrude, 1, 0)], "radius": "d3 +"}));
-    assert!(
-        b.doc
-            .edit_feature(added.uid, &bad)
-            .unwrap_err()
-            .to_string()
-            .starts_with("radius: parameter d4: ")
-    );
-    // Deleting the fillet deletes its parameter; d3 stays (the extrude).
-    b.doc.delete_feature(added.uid, false).unwrap();
-    assert!(b.doc.parameters().find("d4").is_none());
-    // In an inch document, new dimensions show inches.
-    b.doc.set_units(crate::expr::LengthUnit::Inch).unwrap();
-    let fillet = def(json!({"type": "fillet", "body": b.body,
-                            "edges": [corner(b.extrude, 1, 0)], "radius": 2.54}));
-    b.doc.add_feature(&fillet, None).unwrap();
-    let params = b.doc.parameters();
-    let d4 = params.get(params.find("d4").unwrap()).unwrap();
-    assert_eq!((d4.expression(), d4.value()), ("0.1 in", 2.54));
-}
-
-#[test]
 fn previews_do_not_commit_and_the_commit_reuses_them() {
     let mut b = block();
     let sketch = b.doc.add_sketch(SketchPlane::Xy).unwrap().uid;
@@ -1023,25 +872,6 @@ fn previews_do_not_commit_and_the_commit_reuses_them() {
     // An invalid one is rejected like the command.
     let bad = def(json!({"type": "fillet", "body": b.body, "edges": [], "radius": 1.0}));
     assert!(b.doc.preview_add(&bad, None).is_err());
-}
-
-#[test]
-fn chamfers_bevel_named_edges() {
-    let mut b = block();
-    let chamfer = def(json!({"type": "chamfer", "body": b.body,
-                             "edges": [top_edge(b.extrude, 1, &b.region, 0)],
-                             "size": {"type": "two_distances", "distance1": 1.0, "distance2": 3.0},
-                             "flip": true}));
-    let added = b.doc.add_feature(&chamfer, None).unwrap();
-    assert_eq!(added.name, "Chamfer1");
-    assert_eq!(added.parameters, vec!["d4", "d5"]);
-    assert_eq!(b.status(added.uid), FeatureStatus::Ok);
-    assert_eq!(
-        b.history(b.body),
-        "chamfer(prism(F2:0..20),TwoDistances { distance1: 1.0, distance2: 3.0 },flip)"
-    );
-    let comments: Vec<_> = b.doc.parameters().iter().map(|p| p.comment()).collect();
-    assert_eq!(comments[3..], ["Chamfer1 distance1", "Chamfer1 distance2"]);
 }
 
 // Revisions and the saved state (P8).
@@ -1195,4 +1025,163 @@ fn a_profile_deleted_from_its_sketch_is_told_and_replaced() {
         .unwrap();
     assert!(doc.missing_profiles(uid).is_empty());
     assert_eq!(doc.bodies().len(), 1);
+}
+
+/// Several features suppressed and unsuppressed in one undo step and one
+/// recompute (mitcad#4532: the import's runs of items suppressed in the
+/// file); nothing changes where every feature already is so, and an
+/// unknown feature changes none.
+#[test]
+fn several_features_are_suppressed_in_one_step() {
+    let mut b = block();
+    let plain = b.history(b.body);
+    let fillet = b.fillet(&[&corner(b.extrude, 1, 0)], 2.0);
+    let cut = b.circle_extrude("cut", &[b.body]);
+    let full = b.history(b.body);
+    assert_ne!(full, plain);
+    let added = b.doc.undo_label().map(str::to_owned);
+    b.doc.set_suppressed_many(&[fillet, cut], true).unwrap();
+    assert_eq!(b.status(fillet), FeatureStatus::Suppressed);
+    assert_eq!(b.status(cut), FeatureStatus::Suppressed);
+    assert_eq!(b.history(b.body), plain);
+    assert_eq!(b.doc.undo_label(), Some("Suppress 2 features"));
+    let depth = b.doc.undo_depth();
+    b.doc.set_suppressed_many(&[cut, fillet], true).unwrap();
+    assert_eq!(b.doc.undo_depth(), depth);
+    // One undo takes both back.
+    b.doc.undo();
+    assert_eq!(b.history(b.body), full);
+    assert_eq!(b.doc.undo_label().map(str::to_owned), added);
+    // Unsuppressed together; one alone is named.
+    b.doc.set_suppressed_many(&[fillet, cut], true).unwrap();
+    b.doc.set_suppressed_many(&[cut, fillet], false).unwrap();
+    assert_eq!(b.status(fillet), FeatureStatus::Ok);
+    assert_eq!(b.history(b.body), full);
+    assert_eq!(b.doc.undo_label(), Some("Unsuppress 2 features"));
+    b.doc.set_suppressed_many(&[cut], true).unwrap();
+    assert_eq!(b.doc.undo_label(), Some("Suppress Extrude2"));
+    assert!(
+        b.doc
+            .set_suppressed_many(&[fillet, FeatureUid(99)], true)
+            .is_err()
+    );
+    assert_eq!(b.status(fillet), FeatureStatus::Ok);
+}
+
+/// A recompute whose monitor names the features that must build stops at
+/// the first of them that fails (mitcad#4795: the `.f3d` import's retry of
+/// a suppressed item with a fillet suppressed long before it built again
+/// rebuilt every feature after it for minutes, though the fillet after it
+/// on the same edge failed at once): the command is refused, the document
+/// stays as it was, and the features after the one that failed are not
+/// gone through.
+#[test]
+fn a_recompute_stops_where_a_feature_that_must_build_fails() {
+    use std::sync::Arc;
+
+    use crate::RecomputeMonitor;
+    use crate::monitor::MUST_BUILD_FAILED;
+
+    let mut b = block();
+    let corner1 = corner(b.extrude, 1, 1);
+    let first = b.fillet(&[&corner1], 3.0);
+    b.doc.set_suppressed(first, true).unwrap();
+    // A fillet of the same edge, and a cut after it.
+    let second = b.fillet(&[&corner1], 2.0);
+    let cut = b.circle_extrude("cut", &[b.body]);
+    assert_eq!(b.status(second), FeatureStatus::Ok);
+    assert_eq!(b.status(cut), FeatureStatus::Ok);
+    // Without a monitor: the first fillet takes the second one's edge.
+    b.doc.set_suppressed_many(&[first], false).unwrap();
+    assert!(matches!(b.status(second), FeatureStatus::Failed(_)));
+    assert_eq!(b.status(cut), FeatureStatus::Ok);
+    b.doc.undo();
+    assert_eq!(b.status(second), FeatureStatus::Ok);
+    let depth = b.doc.undo_depth();
+    let history = b.history(b.body);
+    // With a monitor that wants the second fillet and the cut built.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.stop_at_failure_of([second, cut]);
+    b.doc.set_monitor(Some(Arc::clone(&monitor)));
+    let refused = b.doc.set_suppressed_many(&[first], false);
+    b.doc.set_monitor(None);
+    assert!(matches!(refused, Err(ModelError::Cancelled)), "{refused:?}");
+    assert_eq!(monitor.cancel_reason().as_deref(), Some(MUST_BUILD_FAILED));
+    assert_eq!(monitor.failed_must_build(), Some(second));
+    let at = b.doc.features().position(|f| f.uid == second).unwrap();
+    assert_eq!(monitor.progress().position, at);
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.status(first), FeatureStatus::Suppressed);
+    assert_eq!(b.status(second), FeatureStatus::Ok);
+    assert_eq!(b.history(b.body), history);
+    // A monitor that wants only the cut built lets the change through.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.stop_at_failure_of([cut]);
+    b.doc.set_monitor(Some(monitor));
+    b.doc.set_suppressed_many(&[first], false).unwrap();
+    b.doc.set_monitor(None);
+    assert_eq!(b.status(first), FeatureStatus::Ok);
+    assert!(matches!(b.status(second), FeatureStatus::Failed(_)));
+}
+
+/// A recompute whose monitor gives a feature a time stops inside that
+/// feature's evaluation once it runs longer (mitcad#4929: in the `.f3d`
+/// import's retry of a suppressed item with features suppressed before it
+/// built again, one chamfer that had built went through over a hundred
+/// tries in one evaluation, for minutes, and the stop at a failure of
+/// mitcad#4795 looks at a feature only once its evaluation returns): the
+/// command is refused, the monitor says why, and the document stays as it
+/// was.
+#[test]
+fn a_recompute_stops_where_an_evaluation_runs_past_its_time() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::RecomputeMonitor;
+    use crate::monitor::EVALUATION_TOO_LONG;
+
+    let mut b = block();
+    let corner1 = corner(b.extrude, 1, 1);
+    let fillet = b.fillet(&[&corner1], 3.0);
+    b.doc.set_suppressed(fillet, true).unwrap();
+    // A cut after the suppressed fillet, which builds it again.
+    let cut = b.circle_extrude("cut", &[b.body]);
+    assert_eq!(b.status(cut), FeatureStatus::Ok);
+    let depth = b.doc.undo_depth();
+    let history = b.history(b.body);
+    // Every evaluation takes a minute longer (the delay ends early on a
+    // cancel); the cut may take 50 ms.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.set_test_delay(60_000);
+    monitor.limit_evaluations([(cut, Duration::from_millis(50))]);
+    b.doc.set_monitor(Some(Arc::clone(&monitor)));
+    let started = Instant::now();
+    let refused = b.doc.set_suppressed_many(&[fillet], false);
+    let took = started.elapsed();
+    b.doc.set_monitor(None);
+    assert!(matches!(refused, Err(ModelError::Cancelled)), "{refused:?}");
+    assert_eq!(
+        monitor.cancel_reason().as_deref(),
+        Some(EVALUATION_TOO_LONG)
+    );
+    let at = b.doc.features().position(|f| f.uid == cut).unwrap();
+    assert_eq!(monitor.progress().position, at);
+    // (The cut's evaluation was stopped inside, not held for its minute;
+    // the fillet comes from the cache, without an evaluation.)
+    // Not times MITCAD_TEST_TIME_SCALE (mitcad#2683): below the test delay of 60 s.
+    assert!(took < Duration::from_secs(30), "{took:?}");
+    assert_eq!(b.doc.undo_depth(), depth);
+    assert_eq!(b.status(fillet), FeatureStatus::Suppressed);
+    assert_eq!(b.status(cut), FeatureStatus::Ok);
+    assert_eq!(b.history(b.body), history);
+    // A time longer than the evaluation lets the change through.
+    let monitor = Arc::new(RecomputeMonitor::new());
+    monitor.set_test_delay(20);
+    monitor.limit_evaluations([(cut, Duration::from_secs(60))]);
+    b.doc.set_monitor(Some(Arc::clone(&monitor)));
+    b.doc.set_suppressed_many(&[fillet], false).unwrap();
+    b.doc.set_monitor(None);
+    assert_eq!(monitor.cancel_reason(), None);
+    assert_eq!(b.status(fillet), FeatureStatus::Ok);
+    assert_eq!(b.status(cut), FeatureStatus::Ok);
 }

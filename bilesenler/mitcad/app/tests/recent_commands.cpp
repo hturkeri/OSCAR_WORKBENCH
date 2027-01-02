@@ -93,21 +93,7 @@ int recentCommandsTests() {
     // Extrude, Fillet and Extrude again: Extrude, then Fillet; each once.
     const QStringList used = started({extrude, fillet, extrude});
     CHECK(used == (QStringList{extrude, fillet}));
-    // At most 20, the newest kept.
-    QStringList many;
-    for (int i = 0; i < kRecentCommandList + 5; ++i) {
-      many.append(QStringLiteral("command.%1").arg(i));
-    }
-    const QStringList kept = started(many);
     CHECK(kRecentCommandList == 20);
-    CHECK(kept.size() == kRecentCommandList);
-    CHECK(kept.front() == QStringLiteral("command.%1").arg(kRecentCommandList + 4));
-    CHECK(kept.back() == QStringLiteral("command.5"));
-    // One started again moves to the top, the list keeps its length.
-    const QStringList again = mitcad::search::withRecentCommand(kept, QStringLiteral("command.10"), kRecentCommandList);
-    CHECK(again.size() == kRecentCommandList);
-    CHECK(again.front() == QStringLiteral("command.10"));
-    CHECK(again.count(QStringLiteral("command.10")) == 1);
   }
   {
     // The starts that are recorded: outside sketch editing, not the dialogs
@@ -119,6 +105,17 @@ int recentCommandsTests() {
     CHECK(!recordsRecentStart(QStringLiteral("tools.search"), false));
     CHECK(!recordsRecentStart(QStringLiteral("tools.recent"), false));
     CHECK(!recordsRecentStart(QString(), false));
+    // The sketch's list (mitcad#4127): the starts in sketch editing only,
+    // not the dialogs themselves.
+    using mitcad::search::recordsRecentSketchStart;
+    CHECK(recordsRecentSketchStart(rectangle, true));
+    CHECK(recordsRecentSketchStart(extrude, true));
+    CHECK(!recordsRecentSketchStart(rectangle, false));
+    CHECK(!recordsRecentSketchStart(QStringLiteral("tools.search"), true));
+    CHECK(!recordsRecentSketchStart(QStringLiteral("tools.recent"), true));
+    CHECK(!recordsRecentSketchStart(QString(), true));
+    CHECK(!recordsRecentSketchStart(QStringLiteral("sketch.finish"), true));
+    CHECK(recordsRecentStart(QStringLiteral("sketch.create"), false));
   }
   const std::vector<Candidate> all = commands();
   {
@@ -202,12 +199,20 @@ int recentCommandsTests() {
       settings.clear();
       settings.sync();
     }
+    QSettings settings;
     CHECK(mitcad::search::recentCommandList().isEmpty());
-    mitcad::search::rememberRecentListCommand(extrude);
-    mitcad::search::rememberRecentListCommand(fillet);
-    mitcad::search::rememberRecentListCommand(extrude);
+    mitcad::search::rememberRecentListCommand(extrude, settings);
+    mitcad::search::rememberRecentListCommand(fillet, settings);
+    mitcad::search::rememberRecentListCommand(extrude, settings);
     CHECK(mitcad::search::recentCommandList() == (QStringList{extrude, fillet}));
     CHECK(QSettings().value(QStringLiteral("recentCommands")).toStringList() == (QStringList{extrude, fillet}));
+    // At most 20 written, the newest kept.
+    for (int i = 0; i < kRecentCommandList + 5; ++i) {
+      mitcad::search::rememberRecentListCommand(QStringLiteral("command.%1").arg(i), settings);
+    }
+    const QStringList written = QSettings().value(QStringLiteral("recentCommands")).toStringList();
+    CHECK(written.size() == 20);
+    CHECK(written.value(0) == QStringLiteral("command.24"));
     // The search's own list is a separate one.
     CHECK(!QSettings().contains(QStringLiteral("commands/recent")));
     QStringList edited{fillet, fillet};
@@ -219,6 +224,21 @@ int recentCommandsTests() {
     CHECK(read.size() == kRecentCommandList);
     CHECK(read.front() == fillet);
     CHECK(read.count(fillet) == 1);
+    // The sketch's own list (mitcad#4127): apart from the model's, which
+    // stays as it is; the newest first, each once, at most the limit.
+    CHECK(mitcad::search::recentSketchCommandList().isEmpty());
+    const QStringList model = mitcad::search::recentCommandList();
+    mitcad::search::rememberRecentSketchCommand(rectangle, settings);
+    mitcad::search::rememberRecentSketchCommand(QStringLiteral("sketch.circle"), settings);
+    mitcad::search::rememberRecentSketchCommand(rectangle, settings);
+    CHECK(mitcad::search::recentSketchCommandList() == (QStringList{rectangle, QStringLiteral("sketch.circle")}));
+    CHECK(QSettings().value(QStringLiteral("recentSketchCommands")).toStringList() ==
+          (QStringList{rectangle, QStringLiteral("sketch.circle")}));
+    CHECK(mitcad::search::recentCommandList() == model);
+    mitcad::search::rememberRecentListCommand(extrude, settings);
+    CHECK(mitcad::search::recentSketchCommandList().front() == rectangle);
+    QSettings().setValue(QStringLiteral("recentSketchCommands"), edited);
+    CHECK(mitcad::search::recentSketchCommandList().size() == kRecentCommandList);
     QCoreApplication::setOrganizationName(organization);
     QCoreApplication::setApplicationName(application);
     QSettings::setDefaultFormat(format);

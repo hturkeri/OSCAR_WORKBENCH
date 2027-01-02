@@ -66,7 +66,33 @@ the face into the face beyond the edge before the spine's end (a pocket
 whose floor is a lens narrower than the radius between its wall and a post's
 rim), the blend is walked on, still rolling on the edge, until the ball
 reaches that face, and cut by it (`RolledCutToEnd`); the stripe ends in a
-point on the edge. Before, the corner at the lens's tip was invalid.
+point on the edge. Before, the corner at the lens's tip was invalid. Where the
+ball's contact on the edge turns back before that (a wall that widens
+upwards), the walk ends there, its section tangent to that face, if that face
+bends away from the ball (6340). The cut's curve on the blend is kept
+within the blend's surface, whose polynomials leave it at once past the
+point (7070).
+
+The sections crowd towards that point, where the projection of the cut on the
+blend may stray: the cut then takes the curve on the blend that the
+intersection made along with it (7105). Each is measured on the blend's bounds
+and past them, the smaller distance counting, and knots are inserted where a
+curve's poles lie on both sides of a bound before they are moved onto it, so
+that the move bends the curve nowhere else (7140).
+
+Where the ball touches that face, two solutions of the section's equations
+meet (the ball and its mirror image). The sections that the blend's
+approximation asks for near that end are kept on the walked one by the sign
+of the equations' determinant (7115).
+
+Far from the origin the rounding of the coordinates is what limits both the
+sections beside that point and the cut that ends there. A section is found where
+its equations are solved to within that rounding, and the cut is computed with its
+start at the origin and moved back (7816). The contacts' derivative along the
+guide is infinite at that point. Where the equations' derivatives are singular to
+within that rounding, with a margin of 100, they are taken as singular, and the
+derivative is the finite one taken at the origin (7898). A section farther from the
+point keeps its own, large as it is.
 
 ### 0173-chfi3d-stripe-computed-again-with-occt-inverse-where-rolling-walk-fails
 

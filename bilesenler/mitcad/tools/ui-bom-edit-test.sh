@@ -3,18 +3,17 @@
 # check-all sources: app/build/BuildLists.cpp app/build/ProjectBom.cpp app/files/MainWindowProjectBom.cpp
 # check-all sources: app/files/ProjectSettings.cpp app/framework/TestDriver.cpp tools/cli
 # check-all sources: core/model/src/document/bom.rs core/model/src/document/properties.rs
-# check-all sources: core/model/src/document/library_parts.rs core/model/src/file/part_numbering.rs
+# check-all sources: core/model/src/document/library_parts.rs core/model-leaves/src/file/part_numbering.rs
 # check-all sources: core/model-api/src/libraries.rs core/model-api/src/drawing_tables.rs
 # check-all sources: core/vcs/src/projects/part_numbers.rs core/vcs/src/projects/settings.rs
 # check-all sources: tools/ui-scripts/bom-edit.mitcad-ui tools/ui-scripts/bom-edit-assembly.json
 # check-all sources: tools/ui-scripts/bom-edit-bracket.json
 # Editing the Bill of Materials (mitcad#3538; its UI test mitcad#3601)
 # through the real UI, Docked and Floating, by the shared steps
-# tools/ui-scripts/bom-edit.mitcad-ui (also run by
-# tools/ui-windows-bom-edit-test.ps1) on a project Bench that mitcad-cli
-# makes for each run: assembly.mitcad (open; Base, Rail twice and a drawing
-# with a Bill of Materials and its balloons) and parts/bracket.mitcad
-# (another Base and Bracket):
+# tools/ui-scripts/bom-edit.mitcad-ui on a project Bench that mitcad-cli makes
+# for each run: assembly.mitcad (open; Base, Rail twice and a drawing with a
+# Bill of Materials and its balloons) and parts/bracket.mitcad (another Base
+# and Bracket):
 #   - Part Number, Supplier and a property column typed in their cells,
 #     one undo step each; the drawing's table shows the number, its
 #     balloons keep their items;
@@ -44,7 +43,6 @@ printf '[user]\n\tname = Ada Tester\n\temail = ada@example.invalid\n[init]\n\tde
   > "$GIT_CONFIG_GLOBAL"
 export MITCAD_PROJECTS_DIR=$work/projects
 mkdir -p "$MITCAD_PROJECTS_DIR"
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/bom-edit.mitcad-ui
 
 # make_project folder: the project Bench of the two designs, its first
@@ -101,6 +99,8 @@ run() {
 }
 
 ui_start_display
-run docked
+if ui_layout_part docked; then
+  run docked
+fi
 run floating
 ui_finish 'UI Bill of Materials editing'

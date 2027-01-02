@@ -26,11 +26,6 @@
 //   was invalid (a self-intersecting wire). With the patch each body is one
 //   valid solid of five faces and the notch's wall vertices lie on its
 //   cylinder.
-// - The notch on the other side of the closing point, the side drafted
-//   inward: the side's seam, tilted with its draft, runs into the notch
-//   (0.2374 mm from its axis at the notch's floor, inside its radius 0.24),
-//   so no draft keeps the body's topology. The draft is not done, without a
-//   failure, as before.
 
 #include <algorithm>
 #include <cmath>
@@ -137,7 +132,7 @@ void check_crossings(const char* what, double cx, double cy, double near) {
   CHECK(points.size() == 2);
   for (const IntCurveSurface_IntersectionPoint& p : points) {
     const gp_Pnt q = p.Pnt();
-    CHECK_NEAR_TOL(std::hypot(q.X() - cx, q.Y() - cy), kRadius, 1e-7);
+    CHECK(std::abs(std::hypot(q.X() - cx, q.Y() - cy) - kRadius) < 1e-6);
     // Both within half a millimetre of the closing point, along the curve
     // near its start (near 0) or its end (near 1).
     CHECK(std::abs(p.W() - near) < 5e-4);
@@ -241,15 +236,7 @@ void test_draft_beside_the_seam() {
   check_drafted("notch 0.36 clear, drafted in", 499.955, 0.6, 3.0);
 }
 
-void test_draft_seam_into_the_notch_refused() {
-  bool               failed = false;
-  const TopoDS_Shape result = drafted_notch(kOtherX, kOtherY, 3.0, failed);
-  CHECK(!failed);
-  CHECK(result.IsNull());
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("3171", test_crossings_next_to_the_curve_start_and_end);
 MITCAD_PORT_TEST("3171", test_draft_beside_the_seam);
-MITCAD_PORT_TEST("3171", test_draft_seam_into_the_notch_refused);

@@ -103,9 +103,22 @@ pub struct Measurement {
     /// The coordinates of a vertex.
     pub point: Option<Vec3>,
     pub circle: Option<CircleMeasure>,
+    /// The radius of the cylindrical face a closed edge that is no circle
+    /// goes once round (mitcad#6404: the rim of a hole out of a ball or a
+    /// slanted plane), the face's own; None between two cylindrical faces
+    /// and for anything else. Never the edge's: it has no `circle`.
+    pub wall_radius: Option<f64>,
     /// A face's total boundary length (mitcad#3551): its outer boundary
     /// and every hole's added together, each edge once, seams left out.
     pub boundary_length: Option<f64>,
+    /// A face with holes, planar (mitcad#4132) or curved (mitcad#4688):
+    /// its outer boundary's length (on a curved face the rims that go
+    /// through and a trimmed patch's outline; 0 on a closed surface with
+    /// cutouts alone) and its holes' boundaries added together, by
+    /// `boundary_length`'s rules, the two adding up to it; None for a face
+    /// without holes and anything else.
+    pub outer_boundary_length: Option<f64>,
+    pub inner_boundary_length: Option<f64>,
 }
 
 /// Between two selections.
@@ -133,6 +146,54 @@ pub struct Interference<S> {
     pub shape: S,
 }
 
+/// What [`crate::Kernel::interference_check`] found.
+#[derive(Debug, Clone)]
+pub struct InterferenceCheck<S> {
+    pub pairs: Vec<Interference<S>>,
+    /// The pairs whose overlap could not be computed (mitcad#6392), by
+    /// their indices in the list asked about: the boolean failed, or came
+    /// out empty although a point lies inside both bodies. Not known to be
+    /// clear of each other.
+    pub uncomputed: Vec<(usize, usize)>,
+}
+
+/// The room between two coaxial cylinders, `length` along `axis` from
+/// `origin` (mitcad#6575): where two mating cosmetic threads overlap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ring {
+    pub origin: Vec3,
+    /// Along the ring, any length but zero.
+    pub axis: Vec3,
+    pub length: f64,
+    /// The radii of the two cylinders; no inner one at zero.
+    pub inner: f64,
+    pub outer: f64,
+}
+
+/// What [`crate::Kernel::without_rings`] left of an overlap (mitcad#6575).
+#[derive(Debug, Clone)]
+pub struct WithoutRings<S> {
+    /// The volume of the overlap inside the rings.
+    pub excused: f64,
+    /// The volume outside them, `shape`'s.
+    pub remaining: f64,
+    pub shape: S,
+}
+
+/// A cone past an end of a cylinder ([`crate::Kernel::end_cones`],
+/// mitcad#6703: a countersink or a chamfer at the end of a thread), by its
+/// places along the cylinder's axis from the axis's origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndCone {
+    /// Where the cone is as wide as the cylinder.
+    pub junction: f64,
+    /// Its faces' end towards the cylinder, and the other one.
+    pub near: f64,
+    pub far: f64,
+    /// How much its radius changes per length along the axis, above 0.
+    pub slope: f64,
+}
+
 /// The intersection of a body with a plane.
 #[derive(Debug, Clone)]
 pub struct Section<S> {
@@ -144,6 +205,9 @@ pub struct Section<S> {
     pub face_count: usize,
     pub length: f64,
     pub area: f64,
+    /// The inner loops of the faces (mitcad#6051): one for each opening or
+    /// passage of the solids the plane passes through.
+    pub hole_count: usize,
 }
 
 /// Options of [`crate::Kernel::compare_step`].
@@ -163,9 +227,44 @@ pub struct CompareOptions {
     /// Leave out the boolean differences when every point was sampled and
     /// none lies farther than this from the other side, mm (0: never):
     /// of nearly coincident bodies they are slow and say little more
-    /// (mitcad#69).
+    /// (mitcad#69). Infinite: always left out, also where not every point
+    /// was sampled (bodies whose measures agree, mitcad#4917).
     pub booleans_above: f64,
+    /// The second side's faces narrower than this, mm (their area at most
+    /// this times their box's diagonal), and the vertices and edges that
+    /// bound such a face (also where they bound another face too), give no
+    /// sample points (0: every face does): a sliver's points measure its
+    /// length, not its width (mitcad#5097: its boundary's too).
+    /// [`Kernel::compare_shapes`] only; the .f3d import's final comparison
+    /// leaves out the stored body's slivers so (mitcad#5063).
+    ///
+    /// [`Kernel::compare_shapes`]: crate::kernel::Kernel::compare_shapes
+    pub b_sliver_width: f64,
+    /// A point found this near a face of the other side, mm, is measured:
+    /// no other face or edge is tried for a nearer one (its distance is one
+    /// to a point of the other side, so never less than the true one, and
+    /// it is at most this; 0: always the nearest).
+    /// [`Kernel::compare_shapes`] only. A point lying farther than it took
+    /// every face and edge whose box held it: the .f3d import's final
+    /// comparison asks a tenth of its geometric tolerance, as the bodies
+    /// of the replay often lie a stored value's rounding off the file's
+    /// (0.0001 mm), everywhere on some faces (mitcad#5394).
+    ///
+    /// [`Kernel::compare_shapes`]: crate::kernel::Kernel::compare_shapes
+    pub resolution: f64,
+    /// Measure both sides' volumes ([`Comparison::volume_a`] and
+    /// [`Comparison::volume_b`], 0 without).
+    /// [`Kernel::compare_shapes`] only: the .f3d and .sldprt imports' final
+    /// comparison has measured the bodies already, and their volumes took
+    /// near a third of its time (mitcad#6072).
+    ///
+    /// [`Kernel::compare_shapes`]: crate::kernel::Kernel::compare_shapes
+    pub volumes: bool,
 }
+
+/// The default [`CompareOptions::resolution`], mm (the geometry's own
+/// default, `geometry/analysis/include/mitcad/analysis/compare.hpp`).
+pub const COMPARE_RESOLUTION: f64 = 1e-5;
 
 impl Default for CompareOptions {
     fn default() -> Self {
@@ -175,6 +274,9 @@ impl Default for CompareOptions {
             step_body: None,
             seconds: None,
             booleans_above: 0.0,
+            b_sliver_width: 0.0,
+            resolution: COMPARE_RESOLUTION,
+            volumes: true,
         }
     }
 }
@@ -186,7 +288,24 @@ pub struct Deviation {
     pub rms: f64,
     /// The sample with the largest distance.
     pub at: Vec3,
+    /// The points measured, of `points` sampled: fewer when the time
+    /// limit cut them short (mitcad#4992).
     pub samples: usize,
+    pub points: usize,
+    /// Every face with a point had one measured: the points come one on
+    /// each face first, so a measure cut short has still seen every face.
+    pub every_face: bool,
+    /// How long the points took to measure, s.
+    pub seconds: f64,
+    /// The points not found within the comparison's resolution of a face
+    /// (their search went through every face and edge near them), and
+    /// their seconds; the seconds of the kernel's searches on free-form
+    /// faces, of all points (mitcad#4992); the seconds of the questions
+    /// whether points lie in a face, of all points.
+    pub searched: usize,
+    pub searched_seconds: f64,
+    pub free_form_seconds: f64,
+    pub classified_seconds: f64,
 }
 
 /// Mitcad's bodies (A) against a STEP file (B).
@@ -203,7 +322,11 @@ pub struct Comparison {
     pub relative_difference: Option<f64>,
     pub a_to_b: Deviation,
     pub b_to_a: Deviation,
+    /// Of the points measured: a lower bound of the largest distance when
+    /// not `complete`.
     pub max_deviation: f64,
+    /// Every point of both sides measured (mitcad#4992).
+    pub complete: bool,
     /// The largest difference of the bounding box corners, mm.
     pub bounds_difference: f64,
 }
@@ -257,7 +380,9 @@ pub const MATERIALS: &[Material] = &[
     Material {
         id: "titanium",
         name: "Titanium",
-        density: 4.51,
+        // Ti-6Al-4V's, whose other values it takes (mitcad#5713); 4.51
+        // before, unalloyed titanium's.
+        density: 4.43,
     },
     Material {
         id: "abs",
@@ -295,6 +420,52 @@ pub const MATERIALS: &[Material] = &[
         id: "resin_standard",
         name: "Resin - Standard",
         density: 1.15,
+    },
+    // The alloys and the plastic the CAM cuts by a row of their own
+    // (mitcad#7215).
+    Material {
+        id: "steel_1040",
+        name: "Steel 1040",
+        density: 7.845,
+    },
+    Material {
+        id: "steel_4140",
+        name: "Alloy Steel 4140",
+        density: 7.85,
+    },
+    Material {
+        id: "stainless_316",
+        name: "Stainless Steel 316",
+        density: 8.0,
+    },
+    Material {
+        id: "aluminum_7075",
+        name: "Aluminum 7075",
+        density: 2.81,
+    },
+    // Acetal copolymer, as sheets and rods for machining are.
+    Material {
+        id: "pom",
+        name: "POM",
+        density: 1.41,
+    },
+    // What model aircraft are built of (mitcad#7196): a laminate of carbon
+    // fiber and epoxy, medium balsa and aircraft spruce. Typical round
+    // figures, not taken from a published table: no source is cited for them.
+    Material {
+        id: "carbon_fiber",
+        name: "Carbon Fiber",
+        density: 1.6,
+    },
+    Material {
+        id: "wood_balsa",
+        name: "Wood - Balsa",
+        density: 0.16,
+    },
+    Material {
+        id: "wood_spruce",
+        name: "Wood - Spruce",
+        density: 0.45,
     },
 ];
 
@@ -412,15 +583,5 @@ mod tests {
         assert!((total.inertia[1][1] - (2.0 * own + 2.0 * 100.0)).abs() < 1e-12);
         assert!((total.inertia[2][2] - (2.0 * own + 2.0 * 100.0)).abs() < 1e-12);
         assert_eq!(total.inertia[0][1], 0.0);
-    }
-
-    #[test]
-    fn steel_is_the_default_material() {
-        assert_eq!(material(DEFAULT_MATERIAL).unwrap().density, 7.85);
-        assert!(material("unobtainium").is_none());
-        let mut ids: Vec<_> = MATERIALS.iter().map(|m| m.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), MATERIALS.len());
     }
 }

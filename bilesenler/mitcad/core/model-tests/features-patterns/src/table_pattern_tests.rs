@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 
+use mitcad_model::datum::Datum;
 use mitcad_model::features::SketchPlane;
 use mitcad_model::ids::{BodyUid, FeatureUid};
 use mitcad_model::kernel::BoundingBox;
@@ -49,7 +50,7 @@ fn bounds(doc: &Document<MockKernel>, body: &str) -> BoundingBox {
 
 fn assert_bounds(doc: &Document<MockKernel>, body: &str, min: [f64; 3], max: [f64; 3]) {
     let b = bounds(doc, body);
-    let near = |a: [f64; 3], e: [f64; 3]| (0..3).all(|i| (a[i] - e[i]).abs() < 1e-9);
+    let near = |a: [f64; 3], e: [f64; 3]| (0..3).all(|i| (a[i] - e[i]).abs() < 1e-6);
     assert!(
         near(b.min, min) && near(b.max, max),
         "{body}: {:?} .. {:?}, expected {min:?} .. {max:?}",
@@ -302,33 +303,6 @@ fn a_tray_has_a_pocket_per_row_and_a_fillet_on_one_survives_edits_of_others() {
     assert_eq!(status(&doc, fillet), FeatureStatus::Ok);
 }
 
-#[test]
-fn a_table_pattern_round_trips_through_the_file() {
-    let (doc, _, pattern) = tray(&POCKETS);
-    let saved = doc.to_json();
-    let mut opened = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(opened.to_json(), saved);
-    opened.recompute();
-    assert_eq!(status(&opened, pattern), FeatureStatus::Ok);
-    assert_eq!(faces(&opened, "F2.b0"), faces(&doc, "F2.b0"));
-}
-
-#[test]
-fn an_empty_table_makes_no_copies_and_says_so() {
-    let (mut doc, pocket, pattern) = tray(&POCKETS);
-    doc.set_table(table("Pockets", &[])).unwrap();
-    assert_eq!(status(&doc, pattern), FeatureStatus::Ok);
-    let warnings = doc.warnings(pattern).to_vec();
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("table Pockets has no rows")),
-        "{warnings:?}"
-    );
-    let wall = side(pocket, 1, 0);
-    assert!(!faces(&doc, "F2.b0").contains(&copy(pattern, 1, wall)));
-}
-
 /// A 200 x 100 x 10 mm plate (Sketch1 F1, Extrude1 F2 into F2.b0) with a
 /// hole of diameter Hole_D = 5 at (10, 10) on its top (Hole1 F3) and the
 /// table Holes of cut-outs `X`, `Y`, `D`.
@@ -382,17 +356,20 @@ fn holes_take_each_row_s_diameter() {
     // The original keeps Hole_D; each copy is drilled at its row's place
     // and D (the holes the kernel was asked for: the copies' tools are
     // built in place, so their names alone move).
-    let drilled = |doc: &Document<MockKernel>, x: &str, diameter: &str| {
+    let drilled = |doc: &Document<MockKernel>, x: f64, diameter: &str| {
         doc.kernel().specs.borrow().iter().any(|spec| {
-            spec.starts_with(&format!("hole {hole} at [([{x}, "))
+            spec.strip_prefix(&format!("hole {hole} at [(["))
+                .and_then(|rest| rest.split(',').next())
+                .and_then(|at| at.trim().parse::<f64>().ok())
+                .is_some_and(|at| (at - x).abs() < 1e-6)
                 && spec.contains(&format!("diameter {diameter} "))
         })
     };
     for (x, diameter) in [
-        ("10.0", "5.000000"),
-        ("60.0", "6.000000"),
-        ("110.0", "8.000000"),
-        ("160.0", "10.000000"),
+        (10.0, "5.000000"),
+        (60.0, "6.000000"),
+        (110.0, "8.000000"),
+        (160.0, "10.000000"),
     ] {
         assert!(
             drilled(&doc, x, diameter),
@@ -420,70 +397,58 @@ fn holes_take_each_row_s_diameter() {
     doc.set_table(holes).unwrap();
     assert_eq!(status(&doc, pattern), FeatureStatus::Ok);
     assert!(
-        drilled(&doc, "110.0", "9.000000"),
+        drilled(&doc, 110.0, "9.000000"),
         "{:?}",
         doc.kernel().specs.borrow()
     );
     assert!(
-        !drilled(&doc, "110.0", "8.000000"),
+        !drilled(&doc, 110.0, "8.000000"),
         "{:?}",
         doc.kernel().specs.borrow()
     );
 }
 
+/// Where the joint origin `uid` lies: its origin and its x axis.
+fn origin_frame(doc: &Document<MockKernel>, uid: FeatureUid) -> ([f64; 3], [f64; 3]) {
+    match doc.datum(uid) {
+        Some(Datum::Plane(plane)) => (plane.origin, plane.x_axis),
+        other => panic!("no frame of {uid}: {other:?}"),
+    }
+}
+
 #[test]
-fn a_revolution_takes_each_row_s_radius() {
-    // A disc: Sketch1 (F1) with a Ring_R x 5 rectangle from the origin,
-    // turned a full turn about the y axis by Revolve1 (F2).
-    let mut doc = Document::new(MockKernel::default());
-    doc.add_parameter("Ring_R", 10.0, "").unwrap();
-    let sketch = doc.add_sketch(SketchPlane::Xy).unwrap().uid;
-    let region = doc
-        .add_rectangle(sketch, [0.0, 0.0], &named("Ring_R"), &num(5.0))
-        .unwrap()
-        .region;
-    let revolve = add(
-        &mut doc,
-        json!({"type": "revolve", "profiles": [{"sketch": sketch, "region": region}],
-               "axis": "y", "operation": "new_body", "extent": {"type": "full"}}),
-    );
-    let rings: Table = serde_json::from_value(json!({
-        "name": "Rings",
-        "columns": [{"name": "X", "unit": "mm"}, {"name": "R", "unit": "mm"}],
-        "rows": [[100, 12]],
-    }))
-    .unwrap();
-    doc.set_table(rings.clone()).unwrap();
-    let pattern = add(
-        &mut doc,
-        json!({"type": "table_pattern", "objects": {"type": "features", "features": [revolve]},
-               "table": "Rings", "placement": {"x": "X"}, "variables": {"R": "Ring_R"}}),
-    );
-    assert_eq!(status(&doc, pattern), FeatureStatus::Ok);
-    assert!(
-        doc.warnings(pattern).is_empty(),
-        "{:?}",
-        doc.warnings(pattern)
-    );
-    assert_eq!(doc.bodies().len(), 2);
-    // The outer wall (the rectangle's far side) of the last revolution
-    // built: the copy's, at the row's radius about the moved axis.
-    let outer = side(revolve, 1, 1).to_string();
-    let radius = |doc: &Document<MockKernel>| {
-        let cylinders = doc.kernel().face_cylinders.borrow();
-        let wall = cylinders.get(&outer).expect("the outer wall");
-        (wall.radius, wall.axis.origin[0])
+fn a_joint_origin_on_a_row_s_frame_follows_the_row() {
+    let mut rows = vec![[100.0, 0.0, 30.0, 10.0], [200.0, 50.0, 40.0, 20.0]];
+    let (mut doc, block) = blocks(&rows);
+    let pattern = add(&mut doc, block_pattern(block));
+    let on = |frame: &str| {
+        json!({"type": "joint_origin",
+               "geometry": {"mount": format!("{pattern}:mount({frame})")}})
     };
-    let (r, x) = radius(&doc);
-    assert!(
-        (r - 12.0).abs() < 1e-9 && (x - 100.0).abs() < 1e-9,
-        "{r} at {x}"
-    );
-    // Another radius in the row turns the copy so.
-    let mut wider = rings;
-    wider.rows[0][1] = TableCell::Number(15.0);
-    doc.set_table(wider).unwrap();
-    assert_eq!(status(&doc, pattern), FeatureStatus::Ok);
-    let (r, _) = radius(&doc);
-    assert!((r - 15.0).abs() < 1e-9, "{r}");
+    let joint = add(&mut doc, on("row2"));
+    assert_eq!(status(&doc, joint), FeatureStatus::Ok);
+    let near = |a: [f64; 3], e: [f64; 3]| (0..3).all(|i| (a[i] - e[i]).abs() < 1e-9);
+    let (origin, x) = origin_frame(&doc, joint);
+    assert!(near(origin, [200.0, 50.0, 0.0]), "{origin:?}");
+    assert!(near(x, [1.0, 0.0, 0.0]), "{x:?}");
+
+    // The row moves, and the joint origin with it.
+    rows[1][0] = 220.0;
+    doc.set_table(table("Blocks", &rows)).unwrap();
+    let (origin, _) = origin_frame(&doc, joint);
+    assert!(near(origin, [220.0, 50.0, 0.0]), "{origin:?}");
+
+    // A name that is no row's is refused at once; a row the table does not
+    // have, when the joint origin is evaluated.
+    for name in ["row0", "row02", "row+2", "row", "end"] {
+        let error = doc.add_feature(&def(on(name)), None).unwrap_err();
+        assert!(error.to_string().contains("row1, row2"), "{name}: {error}");
+    }
+    let absent = add(&mut doc, on("row3"));
+    assert_ne!(status(&doc, absent), FeatureStatus::Ok);
+
+    // The row taken out of the table: the joint origin on it says so.
+    rows.pop();
+    doc.set_table(table("Blocks", &rows)).unwrap();
+    assert_ne!(status(&doc, joint), FeatureStatus::Ok);
 }

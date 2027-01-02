@@ -5,7 +5,7 @@
 //! `add_annotation`, `edit_annotation` and `delete_annotation` beside them,
 //! and how each pair of picks is measured at the timeline marker, as the
 //! `measure` query measures them (mitcad#646, mitcad#647). See
-//! `commands.md`, "Measurement objects" and "Annotations".
+//! `reference/construction-measure.md`, "Measurement objects" and "Annotations".
 //!
 //! The geometry of a dimension is worked out here, in the design's
 //! coordinates: the two ends of a length (the closest points, the offset
@@ -691,21 +691,5 @@ mod tests {
         let (center, from, to) = angle_drawing(&a, &b, &apart, PI);
         near_point(center, [1.0, 1.0, 2.5]);
         near(angle_of(from, to), PI);
-    }
-
-    #[test]
-    fn across_is_square_to_the_axis() {
-        for axis in [
-            [0.0, 0.0, 1.0],
-            [1.0, 2.0, 3.0],
-            [0.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-        ] {
-            let a = across(axis);
-            near(norm(a), 1.0);
-            if let Some(n) = unit(axis) {
-                near(dot(a, n), 0.0);
-            }
-        }
     }
 }

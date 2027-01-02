@@ -57,12 +57,30 @@ int drawingWeldToolsTests() {
     // Every symbol with its icon.
     for (const ToolOption& option : weld->options) {
       if (option.kind == ToolOption::Kind::Icons) {
-        CHECK(option.choices.size() == 16);
+        CHECK(option.choices.size() == 18);
         CHECK(choiceIcon(option, QStringLiteral("flare_v")) == QStringLiteral("weld-flare-v"));
         CHECK(choiceIcon(option, QStringLiteral("none")) == QStringLiteral("weld-none"));
       }
     }
-    CHECK(weldSymbolChoices(false).size() == 15 && weldSymbolChoices(false).first().first == QStringLiteral("fillet"));
+    CHECK(weldSymbolChoices(false).size() == 17 && weldSymbolChoices(false).first().first == QStringLiteral("fillet"));
+    // A bevel with a broad root face in both hands (mitcad#4710), right
+    // after the Y, each with its own icon and its hand in its name.
+    {
+      const QList<QPair<QString, QString>> choices = weldSymbolChoices(false);
+      QStringList values;
+      for (const auto& choice : choices) {
+        values.append(choice.first);
+      }
+      const qsizetype y = values.indexOf(QStringLiteral("y"));
+      CHECK(y >= 0 && values.value(y + 1) == QStringLiteral("bevel_root_face_left") &&
+            values.value(y + 2) == QStringLiteral("bevel_root_face_right"));
+      CHECK(choices.value(y + 1).second == QStringLiteral("Bevel Butt with Broad Root Face (Left Chamfer)"));
+      CHECK(choices.value(y + 2).second == QStringLiteral("Bevel Butt with Broad Root Face (Right Chamfer)"));
+      CHECK(values.contains(QStringLiteral("bevel")) && values.contains(QStringLiteral("y")));
+      const ToolOption& first = weld->options.first();
+      CHECK(choiceIcon(first, QStringLiteral("bevel_root_face_left")) == QStringLiteral("weld-bevel-root-face-left"));
+      CHECK(choiceIcon(first, QStringLiteral("bevel_root_face_right")) == QStringLiteral("weld-bevel-root-face-right"));
+    }
     // Nothing before its pick and its place.
     CHECK(weld->command(QStringLiteral("D1"), 0, pickedOn(1, {}, 1), none).isEmpty());
     // A 5 mm fillet all around with its process.
@@ -95,7 +113,24 @@ int drawingWeldToolsTests() {
   CHECK(symbol.value(QStringLiteral("arrow_side")).toObject().value(QStringLiteral("measure")).toString() ==
         QStringLiteral("leg"));
   CHECK(symbol.value(QStringLiteral("arrow_side")).toObject().value(QStringLiteral("size")).toDouble() == 4.5);
+  // A second leg (mitcad#6571), gone with a size that measures the throat,
+  // without a size and with another symbol; given to a throat, the size
+  // measures the first leg.
+  symbol = weldEdit(symbol, QStringLiteral("leg2"), QStringLiteral("3"));
+  {
+    const auto arrowOf = [](const QJsonObject& w) { return w.value(QStringLiteral("arrow_side")).toObject(); };
+    const QString leg2 = QStringLiteral("leg2");
+    CHECK(arrowOf(symbol).value(leg2).toDouble() == 3.0);
+    CHECK(weldFields(symbol).value(leg2) == QStringLiteral("3"));
+    CHECK(weldOf(weldFields(symbol)) == symbol);
+    CHECK(arrowOf(weldEdit(symbol, QStringLiteral("size"), QStringLiteral("6"))).value(leg2).toDouble() == 3.0);
+    CHECK(!arrowOf(weldEdit(symbol, QStringLiteral("size"), QString())).contains(leg2));
+    const QJsonObject throat = weldEdit(symbol, QStringLiteral("measure"), QStringLiteral("throat"));
+    CHECK(!arrowOf(throat).contains(leg2));
+    CHECK(arrowOf(weldEdit(throat, leg2, QStringLiteral("3"))) == arrowOf(symbol));
+  }
   symbol = weldEdit(symbol, QStringLiteral("arrow_symbol"), QStringLiteral("v"));
+  CHECK(!symbol.value(QStringLiteral("arrow_side")).toObject().contains(QStringLiteral("leg2")));
   CHECK(symbol.value(QStringLiteral("arrow_side")).toObject().value(QStringLiteral("symbol")).toString() ==
         QStringLiteral("v"));
   CHECK(!symbol.value(QStringLiteral("arrow_side")).toObject().contains(QStringLiteral("measure")));
@@ -124,6 +159,28 @@ int drawingWeldToolsTests() {
   symbol = weldEdit(symbol, QStringLiteral("other_symbol"), QStringLiteral("none"));
   CHECK(!symbol.contains(QStringLiteral("other_side")));
   CHECK(weldEdit(symbol, QStringLiteral("other_size"), QStringLiteral("3")).isEmpty());
+  // Both hands of the bevel with a broad root face, one on each side and
+  // then the other way round, each side's kept on its own (mitcad#4710).
+  {
+    QJsonObject hands = weldOf({{QStringLiteral("arrow_symbol"), QStringLiteral("bevel_root_face_left")},
+                                {QStringLiteral("other_symbol"), QStringLiteral("bevel_root_face_right")},
+                                {QStringLiteral("penetration"), QStringLiteral("6")}});
+    const auto symbolOf = [](const QJsonObject& w, const char* key) {
+      return w.value(QLatin1String(key)).toObject().value(QStringLiteral("symbol")).toString();
+    };
+    CHECK(symbolOf(hands, "arrow_side") == QStringLiteral("bevel_root_face_left"));
+    CHECK(symbolOf(hands, "other_side") == QStringLiteral("bevel_root_face_right"));
+    CHECK(hands.value(QStringLiteral("arrow_side")).toObject().value(QStringLiteral("penetration")).toDouble() == 6.0);
+    hands = weldEdit(hands, QStringLiteral("arrow_symbol"), QStringLiteral("bevel_root_face_right"));
+    CHECK(symbolOf(hands, "arrow_side") == QStringLiteral("bevel_root_face_right"));
+    CHECK(symbolOf(hands, "other_side") == QStringLiteral("bevel_root_face_right"));
+    hands = weldEdit(hands, QStringLiteral("other_symbol"), QStringLiteral("bevel_root_face_left"));
+    CHECK(symbolOf(hands, "other_side") == QStringLiteral("bevel_root_face_left"));
+    const QHash<QString, QString> shown = weldFields(hands);
+    CHECK(shown.value(QStringLiteral("arrow_symbol")) == QStringLiteral("bevel_root_face_right"));
+    CHECK(shown.value(QStringLiteral("other_symbol")) == QStringLiteral("bevel_root_face_left"));
+    CHECK(weldOf(shown) == hands);
+  }
   // A proposal's joint stays through an edit.
   QJsonObject proposal{{QStringLiteral("arrow_side"), QJsonObject{{QStringLiteral("symbol"), QStringLiteral("fillet")}}},
                        {QStringLiteral("joint"), QStringLiteral("C3:end_a|C2:side")}};

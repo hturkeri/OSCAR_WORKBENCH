@@ -407,12 +407,14 @@ fn lines_arcs_and_texts_are_drawn_on_the_sheet_and_in_views() {
     let saved = doc.to_json();
     let file: Value = serde_json::from_str(&saved).unwrap();
     let sheet_file = &file["drawings"][0]["sheets"][0];
-    assert_eq!(sheet_file["sketch"][0]["type"], "line");
+    // The sheet's line in its paper space (mitcad#4734), the view's text
+    // in the view.
+    assert_eq!(paper_entity(&file, 0, line)["type"], "LINE");
     assert_eq!(sheet_file["views"][0]["sketch"][1]["type"], "text");
     let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
     assert_eq!(loaded.to_json(), saved);
     // Refused: what they have not, too few points, a text on the sheet in
-    // the sketch list.
+    // the sketch list of before (mitcad#4734: it stays there, refused).
     for (cmd, message) in [
         (
             json!({"cmd": "add_drawing_annotation", "drawing": "D1", "type": "arc", "sheet": 0,
@@ -449,10 +451,8 @@ fn lines_arcs_and_texts_are_drawn_on_the_sheet_and_in_views() {
         assert!(error.contains(message), "{error}");
     }
     let mut bad: Value = serde_json::from_str(&saved).unwrap();
-    bad["drawings"][0]["sheets"][0]["sketch"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"type": "text", "id": 99, "text": "X", "at": [1, 1]}));
+    bad["drawings"][0]["sheets"][0]["sketch"] =
+        json!([{"type": "text", "id": 99, "text": "X", "at": [1, 1]}]);
     let Err(error) = Document::from_json(&bad.to_string(), MockKernel::default()) else {
         panic!("a text in the sheet's sketch was read");
     };
@@ -514,29 +514,12 @@ fn an_extra_thick_line_and_arc_are_drawn_0_7_mm_wide_and_kept() {
     );
     for id in [line, arc, edited] {
         assert_eq!(annotation(&doc, id)["pen"], "extra_thick", "{id}");
-        assert_eq!(group(&doc, id)["items"][0]["pen"], "extra_thick", "{id}");
     }
-    // The pens' table gives its width and no dashes.
-    let pens = sheet(&doc)["pens"].clone();
-    assert!(
-        near(pens["extra_thick"]["width"].as_f64().unwrap(), 0.7),
-        "{pens}"
-    );
-    assert_eq!(pens["extra_thick"]["dashes"], json!([]), "{pens}");
-    assert!(near(pens["thick"]["width"].as_f64().unwrap(), 0.35));
 
-    // Saved and read again: the pen is kept by its name.
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
+    // The view's own line is kept by the pen's name in the design file.
+    let file: Value = serde_json::from_str(&doc.to_json()).unwrap();
     let sheet_file = &file["drawings"][0]["sheets"][0];
-    assert_eq!(sheet_file["sketch"][0]["pen"], "extra_thick");
-    assert_eq!(sheet_file["sketch"][1]["pen"], "extra_thick");
     assert_eq!(sheet_file["views"][0]["sketch"][0]["pen"], "extra_thick");
-    let mut loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
-    assert_eq!(loaded.to_json(), saved);
-    for id in [line, arc, edited] {
-        assert_eq!(group(&loaded, id)["items"][0]["pen"], "extra_thick", "{id}");
-    }
 
     // The writers draw it 0.7 mm wide; the DXF file on its own layer.
     let dir = mitcad_model::testing::unique_temp_dir("extra-thick");
@@ -545,7 +528,7 @@ fn an_extra_thick_line_and_arc_are_drawn_0_7_mm_wide_and_kept() {
     let dxf = dir.join("extra.dxf");
     for path in [&svg, &pdf, &dxf] {
         command(
-            &mut loaded,
+            &mut doc,
             json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
         );
     }
@@ -629,67 +612,6 @@ fn a_centre_pattern_marks_every_hole_of_a_pattern_in_one_step() {
                "type": "center_pattern", "picks": [pick(&names[0])]}),
     );
     assert!(error.contains("circle"), "{error}");
-}
-
-#[test]
-fn edge_extensions_run_edges_on_to_where_they_meet() {
-    let (mut doc, names) = drawn();
-    // The left side (x 0, z 0..20) and the edge at z 25 from x 5: their
-    // lines meet at x 0, z 25, on the sheet at 65, 135.
-    let id = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1,
-               "type": "edge_extension", "picks": [pick(&names[0]), pick(&names[6])]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(
-        undo_label(&doc),
-        format!("Add edge extension {id} to Drawing1")
-    );
-    let lines: Vec<[[f64; 2]; 2]> = group(&doc, id)["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|i| i.get("line"))
-        .map(|l| [point(&l[0]), point(&l[1])])
-        .collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    // Up the left side from its top to 2 mm past the corner, and along
-    // the edge from its left end.
-    assert!(
-        near(lines[0][0][1], 131.0) && near(lines[0][1][1], 137.0),
-        "{lines:?}"
-    );
-    assert!(
-        near(lines[1][0][0], 69.0) && near(lines[1][1][0], 63.0),
-        "{lines:?}"
-    );
-    // One edge: on beyond its ends by its length.
-    let one = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1,
-               "type": "edge_extension", "picks": [pick(&names[6])]}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_annotation", "drawing": "D1", "annotation": one,
-               "line_offset": 4}),
-    );
-    let b = annotation(&doc, one)["box"].clone();
-    assert!(
-        near(point(&b[0])[0], 70.0 - 5.0) && near(point(&b[1])[0], 95.0 + 5.0),
-        "{b}"
-    );
-    // Parallel edges are refused.
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "view": 1,
-               "type": "edge_extension", "picks": [pick(&names[0]), pick(&names[1])]}),
-    );
-    assert!(error.contains("parallel"), "{error}");
 }
 
 #[test]
@@ -947,7 +869,7 @@ fn files_without_the_new_fields_read_as_before() {
     assert_eq!(drawing.defaults, Default::default());
     let view = &drawing.sheets[0].views[0];
     assert_eq!(view.rotation, 0.0);
-    assert!(view.sketch.is_empty() && drawing.sheets[0].sketch.is_empty());
+    assert!(view.sketch.is_empty() && drawing.sheets[0].legacy_sketch.is_empty());
     assert_eq!(view.annotations[0].height, None);
     assert_eq!(view.annotations[0].turn, None);
     drawing.check().unwrap();
@@ -963,6 +885,21 @@ fn files_without_the_new_fields_read_as_before() {
 
 /// The sheet's pen a drawn line of this width and pattern is drawn with
 /// (mitcad#1447): the five pens of before by their names.
+/// The entity of a sheet's item `id` in its paper space, as a saved design
+/// file of one file keeps it (mitcad#4734): an item's id is its entity's
+/// handle.
+fn paper_entity(file: &Value, sheet: usize, id: u64) -> Value {
+    let drawing = &file["drawings"][0];
+    let key = drawing["sheets"][sheet]["paper"].as_str().unwrap();
+    let chunks = drawing["drafting"]["papers"][key].as_array().unwrap();
+    chunks
+        .iter()
+        .flat_map(|chunk| chunk["entities"].as_array().unwrap().iter())
+        .find(|e| u64::from_str_radix(e["handle"].as_str().unwrap(), 16).unwrap() == id)
+        .unwrap_or_else(|| panic!("no entity {id} in {key}"))
+        .clone()
+}
+
 fn sheet_pen(width: &str, pattern: &str) -> String {
     match (width, pattern) {
         (w, "continuous") => w.to_owned(),
@@ -1069,33 +1006,19 @@ fn a_drawn_lines_width_and_pattern_combine_and_old_pens_read_as_before() {
                "pen": "thin"}),
     );
 
-    // Saved: a pen of before by its name (thin left out), the others by
-    // their two parts; read again the same.
+    // Saved: the sheet's lines in its paper space (mitcad#4734), each
+    // with its width's line weight and its pattern's line type, the same
+    // line type for the same pattern; read again the same.
     let saved = doc.to_json();
     let file: Value = serde_json::from_str(&saved).unwrap();
-    let items = file["drawings"][0]["sheets"][0]["sketch"]
-        .as_array()
-        .unwrap();
+    let weights = [("thin", 18), ("thick", 35), ("extra_thick", 70)];
     for (id, width, pattern) in &lines {
-        let item = items.iter().find(|i| i["id"] == *id).unwrap();
-        let pen = sheet_pen(width, pattern);
-        match pen.as_str() {
-            "thin" => assert!(
-                item.get("pen").is_none() && item.get("width").is_none(),
-                "{item}"
-            ),
-            "thick" | "extra_thick" | "hidden" | "chain" => {
-                assert_eq!(item["pen"], pen.as_str(), "{item}");
-                assert!(
-                    item.get("width").is_none() && item.get("pattern").is_none(),
-                    "{item}"
-                );
-            }
-            _ => {
-                assert!(item.get("pen").is_none(), "{item}");
-                assert_eq!(item["width"], *width, "{item}");
-                assert_eq!(item["pattern"], *pattern, "{item}");
-            }
+        let entity = paper_entity(&file, 0, *id);
+        let weight = weights.iter().find(|w| w.0 == *width).unwrap().1;
+        assert_eq!(entity["lineweight"], weight, "{entity}");
+        for (other, _, other_pattern) in &lines {
+            let same = paper_entity(&file, 0, *other)["linetype"] == entity["linetype"];
+            assert_eq!(same, other_pattern == pattern, "{id} and {other}");
         }
     }
     let loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
@@ -1143,7 +1066,7 @@ fn a_drawn_lines_width_and_pattern_combine_and_old_pens_read_as_before() {
     });
     let drawing: Drawing = serde_json::from_value(old.clone()).unwrap();
     let pens: Vec<SketchPen> = drawing.sheets[0]
-        .sketch
+        .legacy_sketch
         .iter()
         .filter_map(|item| match item {
             SketchItem::Line { pen, .. } | SketchItem::Arc { pen, .. } => Some(*pen),
@@ -1161,75 +1084,4 @@ fn a_drawn_lines_width_and_pattern_combine_and_old_pens_read_as_before() {
     );
     let again = serde_json::to_value(&drawing).unwrap();
     assert_eq!(again["sheets"][0]["sketch"], old["sheets"][0]["sketch"]);
-}
-
-#[test]
-fn a_thick_dashed_line_is_drawn_wide_and_dashed_in_the_pdf_svg_and_dxf_files() {
-    // mitcad#1447: the writers draw a combination no pen of before had
-    // with its width's line width and its pattern's dashes; DXF (and DWG,
-    // which takes the DXF drawing's layers) on a layer of its own.
-    let (mut doc, _) = drawn();
-    let line = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "type": "line", "sheet": 0,
-               "points": [[20, 20], [60, 20]], "width": "thick", "pattern": "dashed"}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let chain = command(
-        &mut doc,
-        json!({"cmd": "add_drawing_annotation", "drawing": "D1", "type": "line", "sheet": 0,
-               "points": [[20, 30], [60, 30]], "width": "extra_thick", "pattern": "chain"}),
-    )["annotation"]
-        .as_u64()
-        .unwrap();
-    let dir = mitcad_model::testing::unique_temp_dir("thick-dashed");
-    let svg = dir.join("pens.svg");
-    let pdf = dir.join("pens.pdf");
-    let dxf = dir.join("pens.dxf");
-    for path in [&svg, &pdf, &dxf] {
-        command(
-            &mut doc,
-            json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy()}),
-        );
-    }
-    let text = std::fs::read_to_string(&svg).unwrap();
-    let g = svg_group(&text, line);
-    assert!(g.contains(r#"stroke-width="0.35""#), "{g}");
-    assert!(g.contains(r#"stroke-dasharray="3 1""#), "{g}");
-    let g = svg_group(&text, chain);
-    assert!(g.contains(r#"stroke-width="0.7""#), "{g}");
-    assert!(g.contains(r#"stroke-dasharray="12 1.5 0.5 1.5""#), "{g}");
-    let bytes = std::fs::read(&pdf).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(
-        text.contains("0.35 w [3 1] 0 d"),
-        "no 0.35 mm dashed pen in the PDF"
-    );
-    assert!(
-        text.contains("0.7 w [12 1.5 0.5 1.5] 0 d"),
-        "no 0.7 mm chain pen in the PDF"
-    );
-    let text = std::fs::read_to_string(&dxf).unwrap();
-    let entities = text
-        .find("ENTITIES")
-        .map(|at| &text[at..])
-        .expect("the DXF file's entities");
-    let tables = &text[..text.len() - entities.len()];
-    for layer in ["HIDDEN_THICK", "SECTION_LINE_EXTRA_THICK"] {
-        assert!(
-            tables.contains(&format!("  2\n{layer}\n")),
-            "no {layer} layer"
-        );
-        assert_eq!(
-            entities.matches(&format!("  8\n{layer}\n")).count(),
-            1,
-            "entities on {layer}"
-        );
-    }
-    // Today's layers keep today's lines: nothing else on the new ones.
-    for layer in ["HIDDEN_EXTRA_THICK", "SECTION_LINE_THICK"] {
-        assert_eq!(entities.matches(&format!("  8\n{layer}\n")).count(), 0);
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }

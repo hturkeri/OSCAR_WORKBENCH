@@ -2,13 +2,16 @@
 #include "bridge/query.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <TopExp_Explorer.hxx>
 
 #include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/transform.hpp"
 #include "mitcad_bridge/kernel/query.h"
 
 namespace mitcad::bridge {
@@ -66,6 +69,12 @@ double signed_volume_about(const geometry::Shape& shape, std::array<double, 3> a
   return geometry::signed_volume_about(shape, gp_Pnt(at[0], at[1], at[2]));
 }
 
+SecondMoments second_moments(const geometry::Shape& shape) {
+  SecondMoments result;
+  result.values = geometry::second_moments(shape);
+  return result;
+}
+
 VertexMean vertex_mean(const geometry::Shape& shape) {
   const geometry::VertexMean mean = geometry::vertex_mean(shape);
   VertexMean result;
@@ -76,6 +85,21 @@ VertexMean vertex_mean(const geometry::Shape& shape) {
 
 BoundingBox bounding_box(const geometry::Shape& shape) {
   const geometry::BoundingBox box = geometry::bounding_box(shape);
+  BoundingBox result;
+  result.empty = box.empty;
+  result.min = xyz(box.min);
+  result.max = xyz(box.max);
+  return result;
+}
+
+BoundingBox placed_bounding_box(const geometry::Shape& shape, std::array<double, 9> linear,
+                                std::array<double, 3> translation) {
+  geometry::Affine placement;
+  for (std::size_t i = 0; i < 9; ++i) {
+    placement.linear[i / 3][i % 3] = linear[i];
+  }
+  placement.translation = translation;
+  const geometry::BoundingBox box = geometry::placed_bounding_box(shape, placement);
   BoundingBox result;
   result.empty = box.empty;
   result.min = xyz(box.min);
@@ -97,7 +121,10 @@ std::size_t count_edges(const geometry::Shape& shape, rust::Str name) {
 }
 
 std::size_t count_faces(const geometry::Shape& shape, rust::Str name) {
-  return shape.find_faces(std::string(name)).size();
+  // The faces a reference matches, without find_faces' geometric order:
+  // that measures every face when several match, 5 s for the 8316 faces
+  // of a crossed knurl (mitcad#4861), and a count needs no order.
+  return shape.matching_faces(std::string(name)).size();
 }
 
 std::unique_ptr<ShapeList> solids(const geometry::Shape& shape) {
@@ -151,6 +178,23 @@ rust::Vec<BoundingBox> edge_bounding_boxes(const geometry::Shape& shape, rust::S
 
 rust::Vec<BoundingBox> bounding_boxes(const ShapeList& shapes) {
   return boxes(geometry::bounding_boxes(shapes.items()));
+}
+
+rust::Vec<FaceInfo> face_name_lists(const geometry::Shape& shape) {
+  // The names the shape keeps by face index: nothing is measured, unlike
+  // `faces` (geometry::face_infos measures every face's area).
+  rust::Vec<FaceInfo> result;
+  const int count = shape.face_count();
+  result.reserve(static_cast<std::size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    FaceInfo info;
+    for (const std::string& name : shape.face_names(i)) {
+      info.names.push_back(rust::String(name));
+    }
+    info.area = 0.0;
+    result.push_back(std::move(info));
+  }
+  return result;
 }
 
 } // namespace mitcad::bridge

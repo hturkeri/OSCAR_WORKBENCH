@@ -15,7 +15,7 @@ use crate::ids::BodyUid;
 use crate::kernel::{Axis, Kernel, Plane, Target};
 use crate::links::OccurrenceLink;
 use crate::profile::SketchFrame;
-use crate::topo::FaceName;
+use crate::topo::{FaceName, TopoName};
 use mitcad_vec3::{dot, norm, scale, sub};
 
 /// An object a sweep runs up to (the "To Object" extent) or starts
@@ -238,11 +238,28 @@ impl ExtentObject {
                     // pattern's copy: the face as the original found it,
                     // where the original itself took it away (a join up to
                     // the face of the body it joins).
-                    match super::renamed::find_face(ctx.kernel, &shape, face) {
+                    match super::renamed::face_again(
+                        ctx.kernel,
+                        &shape,
+                        ctx.cut_walls_on(*body),
+                        face,
+                    ) {
                         Ok(Some(renamed)) => {
-                            ctx.found_renamed("face", face, &renamed, face.feature);
-                            found = renamed;
+                            found = super::renamed::taken(ctx, "face", face, renamed);
                         }
+                        // A part of a larger face since a join (W-768): to
+                        // the face's whole surface that is the same extent.
+                        Err(super::renamed::Lost::Part(part)) => match part.whole {
+                            TopoName::Face(name) if !chained => {
+                                let cause = Some(super::renamed::Cause::Joined);
+                                let whole = super::renamed::Again { name, cause };
+                                found = super::renamed::taken(ctx, "face", face, whole);
+                            }
+                            _ => {
+                                let lost = super::renamed::Lost::Part(part);
+                                return Err(lost.message(String::new));
+                            }
+                        },
                         Err(super::renamed::Lost::Ambiguous(message)) => return Err(message),
                         _ => {
                             let before = match ctx.objects_before {

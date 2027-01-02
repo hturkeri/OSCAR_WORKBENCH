@@ -24,6 +24,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "copy_occurrence",
     "paste_new",
     "delete_occurrence",
+    "remove_component",
     "reparent_occurrence",
     "set_component_parameters",
     "set_occurrence_transparent",
@@ -42,8 +43,16 @@ pub(super) const COMMANDS: &[&str] = &[
     "set_occurrence_folder",
     "rename_occurrence_folder",
     "rename_body_folder",
+    // Folders of a component's Sketches and Construction folders
+    // (mitcad#7754).
+    "set_sketch_folder",
+    "rename_sketch_folder",
+    "set_construction_folder",
+    "rename_construction_folder",
     // An occurrence's place among its siblings (mitcad#2104).
     "reorder_occurrence",
+    // A folder's place among the folders of its list (mitcad#8211).
+    "reorder_folder",
     // A library's component in its model form (mitcad#2691).
     "insert_component",
     // Values an occurrence of an inserted component keeps of its own
@@ -55,6 +64,10 @@ pub(super) const COMMANDS: &[&str] = &[
     "update_assembly_projections",
     // Re-attach's Use Proposed (mitcad#3643).
     "reattach_feature",
+    // Keep as Placement (mitcad#6688).
+    "fold_occurrence_move",
+    // Replace Component without a design file (mitcad#7465).
+    "replace_component",
 ];
 
 /// MCP's form of `insert_component` (`command_class_with` in
@@ -67,10 +80,11 @@ const POLICY_SETTINGS: &str = "sketches, features, components, attach_to_others,
 
 /// A placement (`TransformInput`): rows of a rotation and a translation, or
 /// a translation with an optional rotation about an axis through the
-/// origin (applied first).
-fn transform(description: &str) -> Value {
+/// origin (applied first). Its `angle` is a number in radians or a text
+/// with an angle unit (mitcad#4403). Also `pose_occurrence`'s `by`.
+pub(super) fn transform(description: &str) -> Value {
     json!({
-        "description": format!("{description}: 3 or 4 rows of 4 numbers (a rotation and a translation in mm), or {{\"translation\": [x, y, z] (mm, default 0), \"rotation\": {{\"axis\": [x, y, z], \"angle\": radians, right-handed}}}} (the rotation about an axis through the origin, applied first)"),
+        "description": format!("{description}: 3 or 4 rows of 4 numbers (a rotation and a translation in mm), or {{\"translation\": [x, y, z] (mm, default 0), \"rotation\": {{\"axis\": [x, y, z], \"angle\": a number in radians or a text with an angle unit (\"90 deg\"), right-handed}}}} (the rotation about an axis through the origin, applied first)"),
         "oneOf": [
             {"type": "array", "minItems": 3, "maxItems": 4,
              "items": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}}},
@@ -80,7 +94,8 @@ fn transform(description: &str) -> Value {
                  "rotation": {"type": "object",
                               "properties": {
                                   "axis": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
-                                  "angle": {"type": "number"}
+                                  "angle": {"type": ["number", "string"],
+                                            "description": "Radians, or a text with an angle unit (\"90 deg\", \"1.5 rad\"), read once"}
                               },
                               "required": ["axis", "angle"],
                               "additionalProperties": false}
@@ -143,7 +158,7 @@ fn components(name: &str) -> Option<Value> {
                 "name": text("Its name; default the next Component<n>"),
                 "transform": transform("Where its occurrence is placed; default where it is"),
                 "activate": flag(true, "Activate the new component"),
-                "policy": {"type": ["string", "object"], "description": format!("Its design policy: a preset (hybrid, part or assembly) or an object of settings (true or false) over the general defaults: {POLICY_SETTINGS}; the general defaults when left out")}
+                "policy": {"type": ["string", "object"], "description": format!("Its design policy: a preset (hybrid, part or assembly) or an object of settings (true or false) over the general defaults: {POLICY_SETTINGS}, and movement (free, joints or play); the general defaults when left out")}
             },
             "required": [],
             "examples": [{"cmd": "create_component", "name": "Bracket"},
@@ -167,7 +182,7 @@ fn components(name: &str) -> Option<Value> {
             "examples": [{"cmd": "activate_component", "component": "C2"}]
         }),
         "rename_component" => json!({
-            "description": "Renames a component, by a name or by a text formula (one of the two). With a name, its only body, default-named, is renamed with it and the component's formula is taken off; a formula's value becomes the name and follows its parameters. Result: renamed_body (uid, name) or null, and with a formula name.",
+            "description": "Renames a component, by a name or by a text formula (one of the two). With a name, its only body, default-named (Body<n>) or named as the component is now, is renamed with it and the component's formula is taken off; a formula's value becomes the name and follows its parameters. Result: renamed_body (uid, name) or null, and with a formula name.",
             "properties": {
                 "component": component(),
                 "name": {"type": "string", "minLength": 1, "description": "Its new name (unique); leave out with formula"},
@@ -193,7 +208,7 @@ fn components(name: &str) -> Option<Value> {
             "properties": {
                 "occurrence": occurrence(),
                 "visible": {"type": "boolean", "description": "Shown or hidden"},
-                "expression": text("Instead of visible: a condition it is shown while it holds (Holes = 'Yes'); \"\" removes it")
+                "expression": text("Instead of visible: a condition it is shown while it holds (Holes == 'Yes'); \"\" removes it")
             },
             "required": ["occurrence"],
             "examples": [{"cmd": "set_occurrence_visible", "occurrence": "O1", "visible": false},
@@ -236,6 +251,15 @@ fn components(name: &str) -> Option<Value> {
             "required": ["occurrence"],
             "examples": [{"cmd": "delete_occurrence", "occurrence": "O2"}]
         }),
+        "remove_component" => json!({
+            "description": "Ends one placement of a component (with all placed below it) at the timeline marker, by a remove_component feature in the root: from there on it is in no tree, view, count or pick, while the component, its features and its other placements stay, so what was made from it before (a body transfer, a joint) still recomputes. delete_occurrence deletes instead. Result: uid and name (the feature's), occurrence (its path).",
+            "properties": {
+                "occurrence": path("The placement")
+            },
+            "required": ["occurrence"],
+            "examples": [{"cmd": "remove_component", "occurrence": "O1"},
+                         {"cmd": "remove_component", "occurrence": "O1/O4"}]
+        }),
         "reparent_occurrence" => json!({
             "description": "Moves an occurrence (and others of the same parent) under another parent, staying where it is in space. Result: as model_reference {\"section\": \"Moving an occurrence to another parent\"} says.",
             "properties": {
@@ -253,9 +277,10 @@ fn components(name: &str) -> Option<Value> {
                 "component": component(),
                 "parameters": {"type": "object", "default": {}, "additionalProperties": {"type": ["number", "string", "boolean", "null"]}, "description": "{option: an expression of this design's parameters or a number; true or false for a boolean option}; null removes the component's own value, so the configuration row's holds"},
                 "config": text("Another configuration row to start from (not for a BUILD part: build_edit sets its row)"),
-                "occurrence": text("One occurrence of the component only (uid, name or path); component may then be left out")
+                "occurrence": text("One occurrence of the component only (uid, name or path); component may then be left out"),
+                "modeled_threads": {"type": "boolean", "description": "A library component's threads modeled (true) or thread data only (false); left out: as they are. For a component whose configure answer has modeled_threads other than null"}
             },
-            "examples": [{"cmd": "set_component_parameters", "component": "Shelf board", "parameters": {"length": "600 mm", "holes": null}}, {"cmd": "set_component_parameters", "occurrence": "Shelf board:2", "parameters": {"length": "800 mm"}}]
+            "examples": [{"cmd": "set_component_parameters", "component": "Shelf board", "parameters": {"length": "600 mm", "holes": null}}, {"cmd": "set_component_parameters", "occurrence": "Shelf board:2", "parameters": {"length": "800 mm"}}, {"cmd": "set_component_parameters", "component": "ISO 4762 M6x20", "modeled_threads": true}]
         }),
         "set_occurrence_parameters" => json!({
             "description": "Sets the values an occurrence of an inserted component keeps of its own: its source's user parameters marked per_occurrence (a label's text). The occurrence moves to the variant of its component in those values (one the design has, else a new one named after them); a component left without occurrences goes. Result: as set_component_parameters' with occurrence.",
@@ -325,6 +350,46 @@ fn components(name: &str) -> Option<Value> {
             "required": ["component", "folder", "name"],
             "examples": [{"cmd": "rename_body_folder", "component": "C0", "folder": "Glass", "name": "Panes"}]
         }),
+        // Folders of a component's Sketches and Construction folders
+        // (mitcad#7754): organization only, nothing recomputed.
+        "set_sketch_folder" => json!({
+            "description": "Lists a sketch or 3D sketch in a folder of its component's Sketches folder in the browser (organization only; a folder is a name the sketches in it share, gone when none has it), or in the Sketches folder itself. Result: folder.",
+            "properties": {
+                "uid": feature_uid("The sketch or 3D sketch"),
+                "folder": {"type": ["string", "null"], "description": "The folder's name; null or left out: the Sketches folder itself"}
+            },
+            "required": ["uid"],
+            "examples": [{"cmd": "set_sketch_folder", "uid": "F1", "folder": "Wing"}]
+        }),
+        "rename_sketch_folder" => json!({
+            "description": "Renames a folder of a component's Sketches folder in the browser: every sketch in it takes the new name. Refused when another of its folders has the name. Result: folder.",
+            "properties": {
+                "component": component(),
+                "folder": text("The folder's name"),
+                "name": text("Its new name")
+            },
+            "required": ["component", "folder", "name"],
+            "examples": [{"cmd": "rename_sketch_folder", "component": "C0", "folder": "Wing", "name": "Left Wing"}]
+        }),
+        "set_construction_folder" => json!({
+            "description": "Lists construction geometry (a plane, axis, point, coordinate system or curve feature) in a folder of its component's Construction folder in the browser (organization only), or in the Construction folder itself. Result: folder.",
+            "properties": {
+                "uid": feature_uid("The construction feature"),
+                "folder": {"type": ["string", "null"], "description": "The folder's name; null or left out: the Construction folder itself"}
+            },
+            "required": ["uid"],
+            "examples": [{"cmd": "set_construction_folder", "uid": "F1", "folder": "Ribs"}]
+        }),
+        "rename_construction_folder" => json!({
+            "description": "Renames a folder of a component's Construction folder in the browser: everything in it takes the new name. Refused when another of its folders has the name. Result: folder.",
+            "properties": {
+                "component": component(),
+                "folder": text("The folder's name"),
+                "name": text("Its new name")
+            },
+            "required": ["component", "folder", "name"],
+            "examples": [{"cmd": "rename_construction_folder", "component": "C0", "folder": "Ribs", "name": "Rib Planes"}]
+        }),
         // An occurrence's place among its siblings (mitcad#2104).
         "reorder_occurrence" => json!({
             "description": "Moves an occurrence (with `with`, several of the same parent, in that order) to a place among the occurrences of its parent: the order the browser and the queries list them in, kept in the design. Nothing is recomputed; placements, joints and the timeline stay. Refused: an index past the end, a parent linked from another file. Result: index.",
@@ -336,6 +401,19 @@ fn components(name: &str) -> Option<Value> {
             "required": ["occurrence", "index"],
             "examples": [{"cmd": "reorder_occurrence", "occurrence": "Arm:2", "index": 0},
                          {"cmd": "reorder_occurrence", "occurrence": "O3", "with": ["O4"], "index": 1}]
+        }),
+        // A folder's place among the folders of its list (mitcad#8211).
+        "reorder_folder" => json!({
+            "description": "Moves a folder of a component in the browser (with `with`, several of the same list, in that order) to a place among the folders of its list; the design keeps the order. The folders stay before the rows in no folder, and nothing in a folder changes its place. One undo step that recomputes nothing. Refused: a folder the list does not have, an index past the end, the folders of components in a component linked from another file. Result: index, folders (the list's folders in their order).",
+            "properties": {
+                "component": component(),
+                "kind": choice(&["components", "bodies", "sketches", "construction"], "The list: the components placed in it, or its Bodies, Sketches or Construction folder"),
+                "folder": text("The folder's name"),
+                "index": {"type": "integer", "minimum": 0, "description": "Its new place among the list's folders, counted without those moved (0: first)"},
+                "with": {"type": "array", "items": {"type": "string"}, "default": [], "description": "Other folders of the list that go after it, in this order"}
+            },
+            "required": ["component", "kind", "folder", "index"],
+            "examples": [{"cmd": "reorder_folder", "component": "C0", "kind": "bodies", "folder": "Glass", "index": 0}]
         }),
         "insert_component" => json!({
             "description": "Inserts a library's component into the active component, linked (read only, default) or as an editable copy, with its options set by parameters and placed by transform or on a mount frame. One undo step, Insert <name>. The installed_libraries query lists the libraries and components it can name. Result: component, occurrence, name, bodies, frames, joint and joint_name (a mount placement's), mount; with parameters also moves and refused. The configure query with library reads its options before; after it, set_component_parameters changes them and configure with component reads them.",
@@ -358,13 +436,15 @@ fn components(name: &str) -> Option<Value> {
                 "link": flag(true, "Linked (read only, its bodies read again from the version recorded); false: a copy of its design with its history"),
                 "transform": transform("Where it is placed; default at the origin"),
                 "name": text("The component's name; default its designation"),
-                "mount": {"type": "object", "description": "Placed by one of its mount frames instead of transform: {\"frame\", \"at\": {\"occurrence\", \"geometry\", \"point\", \"toward\"}, \"rotate\", \"offset\", \"flip\"}; model_reference {\"section\": \"Mount frames\"}. The mount_preview query with the same fields shows the placement first"},
+                "mount": {"type": "object", "description": "Placed by one of its mount frames instead of transform: {\"frame\" (one of its mount frames by its name; left out: its first), \"frame_choice\": \"fit\" (instead of frame, and the way to ask when you do not know which end goes there: the end whose thread goes with the one at the place, else the one that fits by its diameter, else the first of a kind that goes there, also when the outside of a collar with a hole is picked; the answer's mount.frame says which it took and mount.frame_choice why: by is thread, diameter, kind or first), \"at\": {\"occurrence\", \"geometry\" or \"frame\" (the name of a mount frame there, a hole's for a pin), \"point\", \"toward\"}, \"rotate\", \"offset\", \"flip\", \"size\": \"by_hole\" (the size of a pin, a pipe's end or a screw follows the hole: its thread, else its diameter; no size that fits leaves the size and says why in size_problem) or \"by_diameter\" (the same, refused when no size fits); left out: the size the options give, \"size_kept\" (with frame_choice and size: the names of its frames whose size stays as the options give it). The answer's mount.size says by what it was chosen (by: thread or diameter) and which hole gave it (from)}; model_reference {\"section\": \"Mount frames\"} and {\"section\": \"Placing on a hole frame\"} and {\"section\": \"The frame that fits\"}. The mount_preview query with the same fields shows the placement first"},
                 "path": text("A design file instead of library (refused through MCP)"),
                 "base": text("The folder of a relative path (refused through MCP)"),
                 "copy_into_project": flag(false, "A design file copied into the project first (refused through MCP)"),
                 "parts": {"type": "object", "description": "Chosen parts of a linked design file (refused through MCP)"},
                 "config": text("The configuration row of a linked design file (path) to start from (refused through MCP); a library's row is library.config"),
-                "show_origins": {"type": "boolean", "description": "The new component's origin and joint origins shown; left out: hidden for a library's component, shown for a design file's"}
+                "show_origins": {"type": "boolean", "description": "The new component's origin and joint origins shown; left out: hidden for a library's component, shown for a design file's"},
+                "ground_first": flag(false, "As the application's own inserts: a free placement (no mount) into an active component with no occurrences yet is grounded as the base, in the insert's undo step; the answer's grounded names it"),
+                "modeled_threads": flag(false, "A library component's threads modeled in its bodies instead of thread data only (Modeled Threads); refused for a component without a cosmetic thread, which configure's modeled_threads: null says. A thread that cannot be modeled stays cosmetic: the answer's cosmetic_threads counts them, cosmetic_threads_message says it")
             },
             "required": [],
             "examples": [
@@ -405,6 +485,16 @@ fn components(name: &str) -> Option<Value> {
             "required": ["uid"],
             "examples": [{"cmd": "reattach_feature", "uid": "F12"}]
         }),
+        // Keep as Placement (mitcad#6688).
+        "fold_occurrence_move" => json!({
+            "description": "Keep as Placement: deletes a Move of components (move_occurrence) and keeps the place it gives each of them as the component's own placement, all in one undo step; nothing moves. Result: deleted (the Move), occurrences (occurrence, name, transform).",
+            "properties": {
+                "feature": feature_uid("The Move (move_occurrence)")
+            },
+            "required": ["feature"],
+            "examples": [{"cmd": "fold_occurrence_move", "feature": "F7"}],
+            "restrictions": ["Refused, naming it, while another feature places a component too or a feature before the Move uses where one is (a joint, a constraint, a rigid group, a cut or geometry linked across components), and for a grounded component."]
+        }),
         _ => return None,
     };
     Some(spec)
@@ -440,7 +530,7 @@ fn others(name: &str) -> Option<Value> {
             "examples": [{"cmd": "move_history_into_component", "feature": "F3"}]
         }),
         "set_hybrid_assembly" => json!({
-            "description": "Allows components beside modelled bodies in the root (a hybrid assembly) without asking again, or asks again.",
+            "description": "Allows components beside modeled bodies in the root (a hybrid assembly) without asking again, or asks again.",
             "properties": {
                 "allowed": flag(true, "Allowed")
             },
@@ -470,7 +560,7 @@ fn others(name: &str) -> Option<Value> {
             "properties": {
                 "component": component(),
                 "preset": choice(&["hybrid", "defaults", "part", "assembly"], "A preset applied first (defaults is hybrid)"),
-                "policy": {"type": "object", "additionalProperties": {"type": "boolean"}, "description": format!("Settings to change, each true or false: {POLICY_SETTINGS}")}
+                "policy": {"type": "object", "additionalProperties": {"type": ["boolean", "string"]}, "description": format!("Settings to change, each true or false: {POLICY_SETTINGS}; and movement, how its components may be moved and kept moved: free (default), joints (only along their joints, assembly constraints and rigid groups) or play (no kept moves, poses only)")}
             },
             "required": [],
             "examples": [{"cmd": "set_policy", "preset": "part"},
@@ -486,6 +576,46 @@ fn others(name: &str) -> Option<Value> {
             "required": [],
             "examples": [{"cmd": "reorient_design", "axis": "x", "degrees": 90}, {"cmd": "reorient_design", "plane": "xz"}],
             "restrictions": ["axis with degrees, or plane alone."]
+        }),
+        "replace_component" => json!({
+            "description": "Replaces a component with a library's component or with another component of the design, in all its occurrences or the one picked: the occurrences keep their ids, places and joints, and what named the old component's geometry goes to the replacement's. A placed Build profile replaced with a library's profile cut to length is changed as build_edit with part changes it, and stays a Build part; with anything else it is no Build part and leaves the cut list (the answer's build_part and warnings). One undo step. Result: component, name, replaced, removed, occurrences, references (what was re-pointed, and to what), unmatched, warnings. model_reference {\"section\": \"Replace Component\"}.",
+            "properties": {
+                "occurrence": occurrence(),
+                "component": id("Instead of occurrence: the component to replace (uid or name), its first occurrence"),
+                "library": {
+                    "type": "object",
+                    "description": "The replacement from a library: the library's id, its version and the component's id (as installed_libraries lists them), and a configuration row",
+                    "properties": {
+                        "id": text("The library's id"),
+                        "url": text("The library's address; left out: any installed library of that id"),
+                        "rev": text("A version: a tag or a commit; left out: the newest installed"),
+                        "component": text("The component's id in the library"),
+                        "config": text("The configuration row to start from; left out: the design's default row"),
+                        "standard": text("The standard the part is named by when its row names several")
+                    },
+                    "required": ["id", "component"],
+                    "additionalProperties": false
+                },
+                "with": id("The replacement: another component of the design (uid or name)"),
+                "parameters": {"type": "object", "additionalProperties": {"type": ["number", "string", "boolean"]}, "description": "With library: its options by name, as insert_component's"},
+                "link": flag(true, "With library: linked (read only), or false: a copy of its design with its history"),
+                "all": flag(true, "Every occurrence of the component; false: the one picked"),
+                "name": text("The inserted replacement's name; left out: its own"),
+                "modeled_threads": flag(false, "With library: its threads modeled in its bodies, as insert_component's"),
+                "mount_setup": {"type": ["string", "object"], "description": "A mounted component's replacement without a mount setup: \"later\" leaves the mount to be set up, or the setup's picks {\"face\", \"holes\", \"name\"} as build_mount_setup's"},
+                "path": text("A design file instead of library (refused through MCP)"),
+                "base": text("The folder of a relative path (refused through MCP)"),
+                "structure": {"type": "string", "enum": ["components", "base"], "description": "How a STEP file's assembly comes in (refused through MCP, as path)"}
+            },
+            "required": [],
+            "examples": [
+                {"cmd": "replace_component", "component": "C2", "library": {"id": "example-profiles", "component": "p20x20"}},
+                {"cmd": "replace_component", "occurrence": "O3", "with": "C5", "all": false}
+            ],
+            "restrictions": [
+                "occurrence or component, one of them; library or with, one of them.",
+                "MCP runs it only with library, a component of a library installed in MitCad (read from this computer, never fetched), or with another component of the design; path and base read a design file and are refused, and a library that is not installed is refused: install it in MitCad first."
+            ]
         }),
         "convert_derived_part" => json!({
             "description": "Convert to Features: a derived part becomes features of its own. Result: check, component, features (uid, name), history, bodies, rewritten.",
@@ -504,12 +634,13 @@ fn others(name: &str) -> Option<Value> {
                 "sketch": feature_uid("Into this sketch; or plane"),
                 "plane": {"description": "Instead of sketch: a new sketch on this plane: xy, xz, yz, a construction plane \"F4\" or a planar face {\"face\", \"body\"}", "type": ["string", "object"]},
                 "tolerance": number("How far a curve may lie from the section's points, mm (more than 0, at most 10; default 0.05)"),
-                "count": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Sections in all (default 1)"},
-                "spacing": number("mm between neighbouring sections along the first sketch's normal (not 0 with count above 1)")
+                "count": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Sections in all (default 1; 10 with extent mesh)"},
+                "spacing": number("mm between neighboring sections along the first sketch's normal (not 0 with count above 1; not with extent mesh)"),
+                "extent": {"type": "string", "enum": ["plane", "mesh"], "description": "plane (default): the first section on the plane, the rest spacing apart; mesh: count sections spread over the mesh's extent along the plane's normal, the plane need not cut the mesh"}
             },
             "required": ["body"],
-            "examples": [{"cmd": "mesh_section", "body": "F2.b0", "plane": "F4", "count": 3, "spacing": 2}, {"cmd": "mesh_section", "body": "F2.b0", "sketch": "F5"}],
-            "restrictions": ["sketch or plane, one of the two."]
+            "examples": [{"cmd": "mesh_section", "body": "F2.b0", "plane": "F4", "count": 3, "spacing": 2}, {"cmd": "mesh_section", "body": "F2.b0", "sketch": "F5"}, {"cmd": "mesh_section", "body": "F2.b0", "plane": "xy", "extent": "mesh", "count": 10}],
+            "restrictions": ["sketch or plane, one of the two.", "extent mesh: plane only, no spacing."]
         }),
         _ => return None,
     };

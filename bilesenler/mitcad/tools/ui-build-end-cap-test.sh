@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/commands/BuildEndCapCommand.cpp app/commands/BuildCommands.cpp app/build/BuildModel.cpp
+# check-all sources: app/commands/BuildEndCapCommand.cpp app/commands/BuildCommands.cpp app/build/BuildModel.cpp app/build/BuildParts.cpp
 # check-all sources: app/build/BuildLists.cpp app/framework/Selection.cpp app/framework/CommandSession.cpp
 # check-all sources: app/MainWindow.cpp app/framework/TestDriver.cpp app/framework/TestDriverOrbitCenter.cpp
 # check-all sources: core/model/src/features/end_cap.rs core/model/src/features/derived_part.rs
@@ -8,14 +8,12 @@
 # check-all sources: tools/ui-scripts/build-end-cap.mitcad-ui tools/ui-scripts/build-end-cap.json
 # check-all sources: tools/ui-scripts/build-end-cap-profile.json tools/ui-scripts/build-end-cap-library.json
 # End Cap (mitcad#2243) through the real UI, the shared input script
-# tools/ui-scripts/build-end-cap.mitcad-ui (also run by
-# tools/ui-windows-build-end-cap-test.ps1 and
-# tools/ui-macos-build-end-cap-test.sh), with a library of one synthetic
-# steel tube made here (mitcad-cli; no supplier's files), fetched from a
-# local git repository, and a design of one tube placed by BUILD: a click
-# near each end chooses it, both ends are capped outward in one undo step,
-# one is switched to Inward (the tube cut back in the cut list), and the
-# lists' window shows the plates.
+# tools/ui-scripts/build-end-cap.mitcad-ui, with a library of one synthetic
+# steel tube made here (mitcad-cli; no supplier's files), fetched from a local
+# git repository, and a design of one tube placed by BUILD: a click near each
+# end chooses it, both ends are capped outward in one undo step, one is
+# switched to Inward (the tube cut back in the cut list), and the lists' window
+# shows the plates.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-build-end-cap-test.sh
@@ -25,7 +23,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-build-end-cap.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-build-end-cap.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-tubes
@@ -47,7 +45,7 @@ sed "s|LIBRARY_URL|$lib|g" "$here/ui-scripts/build-end-cap.json" > "$work/design
 "$cli" run "$work/design.json" --save "$work/build-end-cap.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/build-end-cap.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/build-end-cap.mitcad"

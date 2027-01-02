@@ -39,7 +39,9 @@ struct MaterialPickerRow {
 // filaments imported from a 3MF ("Imported from plate.3mf"), This
 // project, My library, Built-in. The other materials' headings say so
 // ("Other materials: Built-in"). In a heading the query's order stays.
-QVector<MaterialPickerRow> materialPickerRows(const QVector<LibraryItem>& items);
+// Without `filamentsFirst` (a CAM setup's Stock Material, mitcad#7215) all
+// are one part, under where they live.
+QVector<MaterialPickerRow> materialPickerRows(const QVector<LibraryItem>& items, bool filamentsFirst = true);
 
 // What a body prints with, as the `body_material` query says: its uid
 // and name, the material's id and name, whether the body or a component
@@ -71,6 +73,12 @@ struct FilamentGroup {
 
 // The groups in the order of the bodies (their first body's place).
 QVector<FilamentGroup> filamentGroups(const QVector<BodyMaterial>& bodies);
+
+// Whether the rows print with different materials (Send to Slicer's Merge
+// into One Part, mitcad#5564): two rows differ when one has a material
+// and the other none, or both have one, not the same. Rows without a
+// material are alike, whatever default they show.
+bool filamentsDiffer(const QVector<FilamentGroup>& rows);
 
 // A row's label: "Material" for one group, else "Filament 2" (`index`
 // from 0).

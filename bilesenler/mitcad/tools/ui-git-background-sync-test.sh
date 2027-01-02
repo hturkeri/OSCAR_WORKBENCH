@@ -32,7 +32,7 @@ command -v git > /dev/null || { echo "git is required (apt-get install git)" >&2
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-git-background-sync.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-git-background-sync.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export HOME=$work/home
 mkdir -p "$HOME"
@@ -95,7 +95,7 @@ cli run "$(box 7)" --save "$MITCAD_PROJECTS_DIR/Bench/plate.mitcad"
   ui_fail "Bench's change is not seen by git"
 echo "ok   three clones behind by one version"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/git-background-sync.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$MITCAD_PROJECTS_DIR/Desk/other.mitcad"

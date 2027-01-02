@@ -57,9 +57,20 @@ impl<K: Kernel> Importer<'_, '_, K> {
             Some(n) => vec![self.body(n).ok()?],
             None => self.component_bodies(component),
         };
+        self.named_faces_on(&bodies, name)
+    }
+
+    /// The faces of `bodies` that a SolidCraft face name may mean; None
+    /// when the name is not one the import translates.
+    pub(crate) fn named_faces_on(
+        &self,
+        bodies: &[BodyUid],
+        name: &str,
+    ) -> Option<Vec<(BodyUid, String)>> {
+        self.want(name)?;
         let kernel = self.doc.kernel();
         let mut out = Vec::new();
-        for b in bodies {
+        for &b in bodies {
             let Some(shape) = self.doc.body_shape(b) else {
                 continue;
             };
@@ -245,6 +256,11 @@ impl<K: Kernel> Importer<'_, '_, K> {
 
     /// The face a pick and a SolidCraft name mean: of the faces the name
     /// translates to, the one nearest the pick; else the face at the pick.
+    /// A pick that names no body and whose name no body of the feature's
+    /// own component has is looked for by the name on the other
+    /// components' bodies first (mitcad#5088): the name tells whose face
+    /// it is where a body of the own component has a face at the same
+    /// place.
     pub(crate) fn face_named(
         &self,
         component: ComponentUid,
@@ -252,22 +268,26 @@ impl<K: Kernel> Importer<'_, '_, K> {
         pick: [f64; 3],
         name: Option<&str>,
     ) -> Result<(BodyUid, String), String> {
-        if let Some(candidates) = name.and_then(|n| self.named_faces(component, body, n))
-            && !candidates.is_empty()
-        {
+        let own = name.and_then(|n| self.named_faces(component, body, n));
+        if let Some(candidates) = own.as_ref().filter(|c| !c.is_empty()) {
             let kernel = self.doc.kernel();
             let nearest = candidates
-                .into_iter()
+                .iter()
                 .filter_map(|(b, f)| {
-                    let shape = self.doc.body_shape(b)?;
+                    let shape = self.doc.body_shape(*b)?;
                     let parsed: FaceName = f.parse().ok()?;
                     let near = kernel.face_point_normal(shape, &parsed, pick).ok()?;
-                    Some((distance(near.point, pick), b, f))
+                    Some((distance(near.point, pick), *b, f))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, b, f)) = nearest {
-                return Ok((b, f));
+                return Ok((b, f.clone()));
             }
+        } else if own.is_some()
+            && body.is_none_or(str::is_empty)
+            && let Some(found) = name.and_then(|n| self.named_face_elsewhere(component, pick, n))
+        {
+            return Ok(found);
         }
         self.face_at(component, body, pick)
     }
@@ -453,6 +473,35 @@ fn top_level_bars(name: &str) -> Vec<usize> {
     out
 }
 
+/// The face names of an edge name (`<face>|<face>`), without its marks.
+pub(crate) fn edge_faces(name: &str) -> Vec<&str> {
+    let name = name.trim_start_matches('?');
+    let name = name.split('~').next().unwrap_or(name);
+    let mut out = Vec::new();
+    let mut from = 0;
+    for i in top_level_bars(name) {
+        out.push(&name[from..i]);
+        from = i + 1;
+    }
+    out.push(&name[from..]);
+    out
+}
+
+/// The feature that made the bend a sheet corner's source edge name gives
+/// (`F3:top(F2:side:l2)|F3:bend.inner(F2:side:l2)`), and the name of the
+/// face whose edge it was made on, when the name says it.
+pub(crate) fn bend_source(name: &str) -> Option<(u64, Option<&str>)> {
+    edge_faces(name).into_iter().find_map(|face| {
+        let (id, role) = face.strip_prefix('F')?.split_once(':')?;
+        let id = id.parse().ok()?;
+        ["bend.inner", "bend.outer"].into_iter().find_map(|bend| {
+            let rest = role.strip_prefix(bend)?;
+            let edge = nested(role, bend);
+            (edge.is_some() || cut_piece(rest).is_empty()).then_some((id, edge))
+        })
+    })
+}
+
 /// The name a role of a face name holds: `<role>:<name>` (designs before
 /// format 52) or `<role>(<name>)` (format 52, `nested-face-name`), a piece
 /// qualifier after the parentheses left out.
@@ -500,6 +549,26 @@ mod tests {
         );
         assert_eq!(nested("side:l2", "blend"), None);
         assert_eq!(nested("inner(F2:top", "inner"), None);
+    }
+
+    /// The bend a corner's source name gives: its feature, and the rim it
+    /// was made on where the name holds one (in both forms, before and
+    /// since format 52).
+    #[test]
+    fn a_corners_source_names_its_bend_and_its_rim() {
+        assert_eq!(
+            bend_source("F3:bend.inner(F2:side:l2)|F3:top(F2:side:l2)"),
+            Some((3, Some("F2:side:l2")))
+        );
+        assert_eq!(
+            bend_source("F3:bend.inner:F2:side:l2|F3:top:F2:side:l2"),
+            Some((3, Some("F2:side:l2")))
+        );
+        assert_eq!(
+            bend_source("F12:tab(F7:cap.surface)|F12:bend.inner"),
+            Some((12, None))
+        );
+        assert_eq!(bend_source("F2:side:l2|F2:top"), None);
     }
 
     /// An edge's two faces split at the `|` outside parentheses only: a

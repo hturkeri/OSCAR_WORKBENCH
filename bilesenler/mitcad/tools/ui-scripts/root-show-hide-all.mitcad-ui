@@ -11,6 +11,18 @@
 #   3. Hide All again, then Show All: the top level is back, F3.b0 and
 #      Inner:1 still hidden (nested light bulbs unchanged by both); Undo of
 #      Show All takes the one step back to all hidden.
+#   4. Show All, Including Nested (mitcad#7392, GitHub mitcad/Mitcad#1999)
+#      in the root's menu, with F4.b0 and the Bodies folder of Inner hidden
+#      too and Right:1 hidden by its condition: everything is shown in one
+#      undo step, Right:1 still follows its Show When. Its command then has
+#      nothing to show; Undo hides all of it again.
+#   5. The same entry on Inner:1's row, hidden in the hidden Left:1: Left:1,
+#      Inner:1 and what is in it are shown, nothing outside it.
+#   6. The same down to the fourth level (mitcad#8154, GitHub
+#      mitcad/Mitcad#2157), Inner:1 holding one component twice, Deep:1 and
+#      Deep:2, each with Leaf:1 in it: bodies, Bodies folders and components
+#      hidden there, each kind alone and all together, are shown from the
+#      root's menu, the command search and Deep:1's row, in one undo step.
 # Run by tools/ui-root-show-hide-all-test.sh (Linux) and
 # tools/ui-macos-root-show-hide-all-test.sh (macOS).
 expect-ever 'View area'
@@ -59,5 +71,186 @@ mark
 command edit.undo
 wait-log '^Undo: Show All$'
 wait-log '^Bodies shown: F6\.b0 in O4$'
+wait-idle
+
+# 4. Show All, Including Nested on the root: every level at once.
+mark
+model-command '{"cmd":"set_body_visible","uid":"F4.b0","visible":false}'
+model-command '{"cmd":"set_folder_visible","component":"C2","folder":"bodies","visible":false}'
+model-command "{\"cmd\":\"set_parameter\",\"name\":\"Shown\",\"expression\":\"'No'\"}"
+wait-log '^Bodies shown: none$'
+wait-idle
+mark
+context-menu-logged '^Browser Root at ' 'Show All, Including Nested'
+wait-log '^Context menu: .*[|] Show All [|] Hide All [|] Show All, Including Nested [|]'
+wait-log '^Show All, Including Nested Root: kept 1 following Show When: Right:1$'
+wait-log '^Status: Show All, Including Nested left Show When in place for Right:1$'
+wait-log '^All nested Root: shown \(6\): (?=.*Left:1)(?=.*Inner:1)(?=.*Middle:1)'
+wait-log '^Bodies shown: (?=(.*, )?F1\.b0(,|$))(?=.*F2\.b0 in O1(,|$))(?=.*F3\.b0 in O1(,|$))(?=.*F4\.b0 in O1/O2(,|$))(?=.*F5\.b0 in O3(,|$))(?!.*F6\.b0)'
+wait-idle
+expect-no-log '^(Sketches|Construction) shown: '
+expect-no-log '^Design origin '
+mark
+command view.show_all_including_nested
+wait-log '^All nested Root: already shown$'
+wait-idle
+expect-no-log '^Bodies shown: '
+mark
+command edit.undo
+wait-log '^Undo: Show All, Including Nested$'
+wait-log '^Bodies shown: none$'
+wait-idle
+
+# 5. On Inner:1's row. The Browser opens folded or not by its height, so
+#    its rows are folded first and Left:1 opened by its arrow.
+mark
+context-menu-logged '^Browser Root at ' 'Collapse All'
+wait-log '^Browser collapsed all$' 10
+wait-idle
+mark
+click-logged '^Browser arrow Root/Left:1 at '
+wait-log '^Browser Root/Left:1/Inner:1 at ' 30
+wait-idle
+mark
+context-menu-logged '^Browser Root/Left:1/Inner:1 at ' 'Show All, Including Nested'
+wait-log '^All nested O1/O2: shown \(3\): Left:1, Inner:1, '
+wait-log '^Bodies shown: (?=.*F2\.b0 in O1(,|$))(?=.*F4\.b0 in O1/O2(,|$))(?=.*F9\.b0 in O1/O2/O5(,|$))(?!.*F1\.b0)(?!.*F3\.b0)(?!.*F5\.b0)(?!.*F6\.b0)'
+wait-idle
+mark
+command edit.undo
+wait-log '^Undo: Show All, Including Nested$'
+wait-log '^Bodies shown: none$'
+wait-idle
+
+# 6. Four levels deep: Deep:1 (O1/O2/O5) and Deep:2 (O1/O2/O7), two places of
+#    one component (C5, F9.b0), each with Leaf:1 (O6 of C6, F10.b0) in it.
+#    First everything is shown.
+mark
+command view.show_all_including_nested
+wait-log '^All nested Root: shown \(6\): '
+wait-log '^Bodies shown: (?=.*F4\.b0 in O1/O2(,|$))(?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?=.*F9\.b0 in O1/O2/O7(,|$))(?=.*F10\.b0 in O1/O2/O7/O6(,|$))'
+wait-idle
+
+# 6a. The bodies' eyes alone, from the root's menu.
+mark
+model-command '{"cmd":"set_body_visible","uid":"F9.b0","visible":false}'
+model-command '{"cmd":"set_body_visible","uid":"F10.b0","visible":false}'
+wait-log '^Bodies shown: (?!.*F9\.b0)(?!.*F10\.b0)'
+wait-idle
+mark
+context-menu-logged '^Browser Root at ' 'Show All, Including Nested'
+wait-log '^All nested Root: shown \(2\): '
+wait-log '^Bodies shown: (?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?=.*F9\.b0 in O1/O2/O7(,|$))(?=.*F10\.b0 in O1/O2/O7/O6(,|$))'
+wait-idle
+
+# 6b. The Bodies folders' eyes alone, from the command search.
+mark
+model-command '{"cmd":"set_folder_visible","component":"C5","folder":"bodies","visible":false}'
+model-command '{"cmd":"set_folder_visible","component":"C6","folder":"bodies","visible":false}'
+wait-log '^Bodies shown: (?!.*F9\.b0)(?!.*F10\.b0)'
+wait-idle
+command tools.search
+focus-widget commandSearchInput
+type 'Show All, Including Nested'
+expect-command-search 'Show All, Including Nested' view.show_all_including_nested
+mark
+key Return
+wait-log '^Command search chose view[.]show_all_including_nested$'
+wait-log '^All nested Root: shown \(0\): '
+wait-log '^Bodies shown: (?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?=.*F9\.b0 in O1/O2/O7(,|$))(?=.*F10\.b0 in O1/O2/O7/O6(,|$))'
+focus-main
+wait-idle
+
+# 6c. The occurrences' eyes alone: Leaf:1's is one for both places of Deep.
+mark
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2/O5/O6","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2/O7","visible":false}'
+wait-log '^Bodies shown: (?=.*F9\.b0 in O1/O2/O5(,|$))(?!.*O7)(?!.*F10\.b0)'
+wait-idle
+mark
+command view.show_all_including_nested
+wait-log '^All nested Root: shown \(2\): (?=.*Leaf:1)(?=.*Deep:2)'
+wait-log '^Bodies shown: (?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?=.*F9\.b0 in O1/O2/O7(,|$))(?=.*F10\.b0 in O1/O2/O7/O6(,|$))'
+wait-idle
+
+# 6d. All of them together: one undo step, then nothing left to show, and
+#     Undo hides each of them again.
+mark
+model-command '{"cmd":"set_body_visible","uid":"F9.b0","visible":false}'
+model-command '{"cmd":"set_body_visible","uid":"F10.b0","visible":false}'
+model-command '{"cmd":"set_folder_visible","component":"C5","folder":"bodies","visible":false}'
+model-command '{"cmd":"set_folder_visible","component":"C6","folder":"bodies","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2/O5/O6","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2/O5","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2/O7","visible":false}'
+wait-log '^Bodies shown: (?=.*F4\.b0 in O1/O2(,|$))(?!.*F9\.b0)(?!.*F10\.b0)'
+wait-idle
+capture-undo-depth together
+mark
+command view.show_all_including_nested
+wait-log '^All nested Root: shown \(5\): (?=.*Deep:1)(?=.*Leaf:1)(?=.*Deep:2)'
+wait-log '^Bodies shown: (?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?=.*F9\.b0 in O1/O2/O7(,|$))(?=.*F10\.b0 in O1/O2/O7/O6(,|$))'
+wait-idle
+expect-undo-depth ${together} 1
+mark
+command view.show_all_including_nested
+wait-log '^All nested Root: already shown$'
+wait-idle
+expect-no-log '^Bodies shown: '
+expect-undo-depth ${together} 1
+mark
+command edit.undo
+wait-log '^Undo: Show All, Including Nested$'
+wait-log '^Bodies shown: (?=.*F4\.b0 in O1/O2(,|$))(?!.*F9\.b0)(?!.*F10\.b0)'
+wait-idle
+expect-undo-depth ${together} 0
+expect-model-text '{"query":"document"}' 'display.folders.C5.bodies' '^false$'
+expect-model-text '{"query":"document"}' 'display.folders.C6.bodies' '^false$'
+expect-model-text '{"query":"components"}' 'occurrences.0.children.0.children.0.visible' '^false$'
+expect-model-text '{"query":"components"}' 'occurrences.0.children.0.children.0.children.0.visible' '^false$'
+expect-model-text '{"query":"components"}' 'occurrences.0.children.0.children.1.visible' '^false$'
+
+# 6e. On the row of Deep:1, folded, with Left:1 and Inner:1 above it hidden
+#     too: what is in it is shown with the two above it; Inner's body,
+#     Deep:2 beside it and Middle:1 stay hidden.
+mark
+model-command '{"cmd":"set_body_visible","uid":"F4.b0","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1/O2","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O1","visible":false}'
+model-command '{"cmd":"set_occurrence_visible","occurrence":"O3","visible":false}'
+wait-log '^Bodies shown: F1\.b0$'
+wait-idle
+mark
+context-menu-logged '^Browser Root at ' 'Collapse All'
+wait-log '^Browser collapsed all$' 10
+wait-idle
+mark
+click-logged '^Browser arrow Root/Left:1 at '
+wait-log '^Browser arrow Root/Left:1/Inner:1 at ' 30
+wait-idle
+mark
+click-logged '^Browser arrow Root/Left:1/Inner:1 at '
+wait-log '^Browser Root/Left:1/Inner:1/Deep:1 at ' 30
+wait-idle
+expect-no-log '^Browser Root/Left:1/Inner:1/Deep:1/Leaf:1 at '
+capture-undo-depth row
+mark
+context-menu-logged '^Browser Root/Left:1/Inner:1/Deep:1 at ' 'Show All, Including Nested'
+wait-log '^All nested O1/O2/O5: shown \(6\): Left:1, Inner:1, Deep:1, (?=.*Leaf:1)'
+wait-log '^Bodies shown: (?=.*F1\.b0(,|$))(?=.*F9\.b0 in O1/O2/O5(,|$))(?=.*F10\.b0 in O1/O2/O5/O6(,|$))(?!.*F4\.b0)(?!.*F5\.b0)(?!.*O7)'
+wait-idle
+expect-undo-depth ${row} 1
+expect-model-text '{"query":"components"}' 'occurrences.0.children.0.children.1.visible' '^false$'
+expect-model-text '{"query":"components"}' 'occurrences.1.visible' '^false$'
+mark
+context-menu-logged '^Browser Root/Left:1/Inner:1/Deep:1 at ' 'Show All, Including Nested'
+wait-log '^All nested O1/O2/O5: already shown$'
+wait-idle
+expect-no-log '^Bodies shown: '
+expect-undo-depth ${row} 1
+mark
+command edit.undo
+wait-log '^Undo: Show All, Including Nested$'
+wait-log '^Bodies shown: F1\.b0$'
 wait-idle
 expect-never 'OCCT view event failed|Recompute failed|TestDriver: FAIL'

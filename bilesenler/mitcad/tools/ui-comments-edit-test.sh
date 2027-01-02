@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/MainWindowComments.cpp app/view/Comments.cpp app/view/CommentsWindow.cpp
 # check-all sources: app/view/CommentImages.cpp app/view/CommentMarkup.cpp app/framework/TestDriver.cpp
-# check-all sources: core/model/src/document core/model/src/file core/model-api/src tools/cli
+# check-all sources: core/model/src/document core/model/src/file core/model-leaves/src/file core/model-api/src tools/cli
 # check-all sources: tools/ui-scripts/comments-edit.mitcad-ui tools/ui-scripts/comments-edit-reopen.mitcad-ui
 # check-all sources: tools/ui-scripts/comments-attachments.json
 # Editing comments and replies after they were written (mitcad#3549,
@@ -33,11 +33,10 @@ root=$(cd "$here/.." && pwd)
 command -v jq > /dev/null || { echo "jq is required"; exit 2; }
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-comments-edit.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-comments-edit.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 design=$work/comments-edit.mitcad
 export MITCAD_TEST_WORK=$work
-export MITCAD_TEST_STEP_MS=100
 png=$root/app/branding/png
 # The image file Attach Image… takes: a 256 x 256 PNG.
 cp "$png/mitcad-256.png" "$work/photo.png"

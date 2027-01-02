@@ -2,7 +2,7 @@
 //! Queries on construction geometry and analysis (F5): datums, physical
 //! properties, measurement, interference, sections and comparison with a
 //! STEP file, their text form for `mitcad-cli`, and shapes for display.
-//! See `commands.md`.
+//! See `reference/README.md`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write;
@@ -10,23 +10,35 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::accepted_overlaps::{
+    Checked, Judgement, accepted_lines, grown_line, in_job, measured_in_job,
+};
+use super::interference_motion::{
+    MotionAsk, MotionInput, checked_motion, motion_text, over_motion, place_along,
+};
 use super::measure_axes::{self, Element};
+use super::measure_sketch_picks::sketch_pick;
 use super::physical_extent::{
-    BodyIdentities, ComponentArg, Extent, PhysicalExtentOps, PlacedProperties, Placement,
+    BodyIdentities, ComponentArg, Counted, Extent, PhysicalExtentOps, PlacedProperties, Placement,
+    mass_override_json, measure_ahead, resolve_masses,
 };
 use super::prelude::*;
+use super::thread_joints::{JointSide, ThreadJoint, joint_of, thread_lines};
+use super::wing_structures::WingStructuresOps;
 use super::{ApiError, parse, read_json};
 use mitcad_model::analysis::{
     self, CompareOptions, Comparison, Measurement, PhysicalProperties, Selection, Separation,
 };
-use mitcad_model::datum::{CurveGeometry, Datum, DatumPlane, OriginDatum, SurfaceGeometry, Vec3};
-use mitcad_model::features::OccurrencePath;
-use mitcad_model::features::construction::{DrawnExtent, DrawnSource};
+use mitcad_model::datum::{Datum, DatumPlane, OriginDatum, SurfaceGeometry, Vec3};
+use mitcad_model::features::construction::{DisplaySize, DrawnExtent, DrawnSource};
 use mitcad_model::features::geom_ref::GeomRef;
+use mitcad_model::features::sheet_edges::single_free_edge;
+use mitcad_model::features::{OccurrencePath, Opening};
 use mitcad_model::ids::{BodyUid, ComponentUid, FeatureUid, OccurrenceUid};
 use mitcad_model::internal::fingerprint::Fingerprint;
 use mitcad_model::internal::joints::path_component;
 use mitcad_model::kernel::{Kernel, KernelError, Plane};
+use mitcad_model::sketch::Ref;
 use mitcad_model::topo::{EdgeName, FaceName, TopoName, VertexName};
 use mitcad_model::transform::Transform;
 use mitcad_model::{BodyView, Document, MeasurePick, ModelError};
@@ -53,6 +65,34 @@ fn interference_warning(whole: bool, bodies: usize) -> Option<String> {
              only those that can meet."
         )
     })
+}
+
+/// The `interference` answer's warning about the pairs whose overlap could
+/// not be computed (mitcad#6392), for an agent: each by its two bodies'
+/// names, as the answer's `uncomputed` lists them.
+fn uncomputed_warning(uncomputed: &[Value]) -> Option<String> {
+    let named: Vec<String> = uncomputed
+        .iter()
+        .map(|pair| {
+            format!(
+                "{} and {}",
+                interference_side(pair, 0),
+                interference_side(pair, 1)
+            )
+        })
+        .collect();
+    match named.as_slice() {
+        [] => None,
+        [pair] => Some(format!(
+            "The overlap of {pair} could not be computed: they are not known to be clear of each \
+             other."
+        )),
+        pairs => Some(format!(
+            "The overlaps of these pairs of bodies could not be computed: {}. They are not known \
+             to be clear of each other.",
+            pairs.join("; ")
+        )),
+    }
 }
 
 /// Two planes whose normals are closer than this (radians, either way) are
@@ -98,7 +138,8 @@ pub(super) struct PropertiesQuery {
     temperature: Option<String>,
 }
 
-/// A body, a face, edge or vertex of it, or a datum.
+/// A body, a face, edge, open edge or vertex of it, a datum, or a sketch's
+/// curve or point.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SelectionInput {
@@ -110,10 +151,26 @@ pub(super) struct SelectionInput {
     edge: Option<EdgeName>,
     #[serde(default)]
     vertex: Option<VertexName>,
+    /// One open edge of a surface body (mitcad#6374), an edge of one face
+    /// only, which has no name: the opening it lies on, with `at`.
+    #[serde(default)]
+    opening: Option<Opening>,
+    /// The point that picks one edge of `opening`, the nearest, in the
+    /// coordinates of the body (its component's).
+    #[serde(default)]
+    at: Option<[f64; 3]>,
     /// A construction feature (`F5`) or an origin datum by its id or name
     /// in any case (`xy`, `XY`, `origin`; mitcad#985).
     #[serde(default)]
     datum: Option<String>,
+    /// A planar or 3D sketch (mitcad#6968), with one of its curves
+    /// (`curve`, `c<n>`) or points (`point`, `p<n>`).
+    #[serde(default)]
+    sketch: Option<FeatureUid>,
+    #[serde(default)]
+    curve: Option<Ref>,
+    #[serde(default)]
+    point: Option<Ref>,
     /// The occurrence that places the body or datum in the design, a path
     /// from the root (`"O1/O4"`, mitcad#646), also by the occurrences'
     /// names (`"Arm:1/Pin:2"`, mitcad#985); left out, the owner's only
@@ -122,10 +179,10 @@ pub(super) struct SelectionInput {
     occurrence: Option<String>,
     /// The entity form `ui_state` lists the selection in and `ui_select`
     /// takes (mitcad#985): `kind` (`face`, `edge`, `vertex`, `body`,
-    /// `plane`, `axis` or `point`), `owner` (the body or the datum) and
-    /// `name` (the face, edge or vertex name; empty otherwise), with
-    /// `occurrence`. In place of `body`, `face`, `edge`, `vertex` and
-    /// `datum`.
+    /// `plane`, `axis`, `point`, `sketch_curve` or `sketch_point`),
+    /// `owner` (the body, the datum or the sketch) and `name` (the face,
+    /// edge or vertex name, or the sketch's curve or point; empty
+    /// otherwise), with `occurrence`. In place of the fields above.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -140,6 +197,14 @@ pub(super) struct SelectionInput {
     _reference: Option<Value>,
     #[serde(default, rename = "text")]
     _text: Option<Value>,
+}
+
+/// An open edge as the view names a picked one (mitcad#6374).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenEdgeName {
+    opening: Opening,
+    at: [f64; 3],
 }
 
 /// A selection as fields, or as text: a datum (`xy`, `F5`), or a body
@@ -220,9 +285,27 @@ pub(super) struct InterferenceQuery {
     /// mm³; smaller overlaps are not reported.
     #[serde(default = "min_volume")]
     min_volume: f64,
+    /// Whether mating cosmetic threads are recognised (mitcad#6575,
+    /// `thread_joints.rs`); left out: as the kept check has it, else yes.
+    #[serde(default)]
+    threads: Option<bool>,
+    /// Over a motion (mitcad#7238, `interference_motion.rs`), not where the
+    /// design shows the bodies; left out: the kept check's.
+    #[serde(default)]
+    motion: Option<Box<MotionInput>>,
+    /// The least clearance wanted over the motion, mm (0: collisions only);
+    /// left out: the kept check's.
+    #[serde(default)]
+    clearance: Option<f64>,
+    /// The equal steps the bodies are placed at first.
+    #[serde(default)]
+    steps: Option<u32>,
+    /// How long the check over the motion may take, s.
+    #[serde(default)]
+    time_limit: Option<f64>,
 }
 
-fn min_volume() -> f64 {
+pub(super) fn min_volume() -> f64 {
     1e-6
 }
 
@@ -276,17 +359,54 @@ impl From<&mitcad_model::InterferenceBody> for InterferenceTarget {
     }
 }
 
+impl InterferenceTarget {
+    /// As a kept check lists it (mitcad#7238).
+    fn kept<K: Kernel>(
+        &self,
+        doc: &Document<K>,
+    ) -> Result<mitcad_model::InterferenceBody, ApiError> {
+        Ok(mitcad_model::InterferenceBody {
+            body: self.body,
+            occurrence: self
+                .occurrence
+                .as_deref()
+                .map(|text| doc.occurrence_path(text))
+                .transpose()?,
+        })
+    }
+}
+
 /// A body as the design places it, for `interference` (mitcad#2685).
-struct CheckedInstance<'a, S> {
-    uid: BodyUid,
-    name: String,
+pub(super) struct CheckedInstance<'a, S> {
+    pub(super) uid: BodyUid,
+    pub(super) name: String,
     /// In the body's own coordinates.
-    shape: &'a S,
+    pub(super) shape: &'a S,
     /// From the body's coordinates into the design's.
-    placed: Transform,
+    pub(super) placed: Transform,
     /// The occurrences from the root down to the body's component; empty
     /// for the root's bodies (and a component placed nowhere).
-    occurrence: OccurrencePath,
+    pub(super) occurrence: OccurrencePath,
+}
+
+/// Two bodies of an `interference` answer: their uids and names, and which
+/// placements they are (mitcad#2685), where a component places either:
+/// their paths by ids and by names.
+pub(super) fn pair_json<K: Kernel>(
+    doc: &Document<K>,
+    a: &CheckedInstance<'_, K::Shape>,
+    b: &CheckedInstance<'_, K::Shape>,
+) -> Value {
+    let mut pair = json!({"a": a.uid, "b": b.uid, "names": [a.name, b.name]});
+    if !(a.occurrence.is_empty() && b.occurrence.is_empty()) {
+        let assembly = doc.assembly();
+        pair["occurrences"] = json!([a.occurrence, b.occurrence]);
+        pair["occurrence_names"] = json!([
+            assembly.path_name(&a.occurrence.0),
+            assembly.path_name(&b.occurrence.0)
+        ]);
+    }
+    pair
 }
 
 /// An instance of the design to check for interference (mitcad#2685).
@@ -314,16 +434,21 @@ fn add_once<'a, S>(checked: &mut Vec<CheckedInstance<'a, S>>, instance: CheckedI
     }
 }
 
+/// Whether one rigid motion places all the instances.
+fn placed_alike<S>(checked: &[CheckedInstance<'_, S>]) -> bool {
+    checked.windows(2).all(|w| w[0].placed == w[1].placed)
+        && checked.first().is_none_or(|c| c.placed.is_rigid())
+}
+
 /// The instances' shapes where the design places them (mitcad#2685): their
 /// own when one rigid motion places them all (their overlaps are the same
 /// there), else each moved by its placement. `moved` holds the copies.
-fn placed_shapes<'s, K: Kernel>(
+pub(super) fn placed_shapes<'s, K: Kernel>(
     kernel: &K,
     checked: &'s [CheckedInstance<'s, K::Shape>],
     moved: &'s mut Vec<Option<K::Shape>>,
 ) -> Result<Vec<&'s K::Shape>, ApiError> {
-    let same = checked.windows(2).all(|w| w[0].placed == w[1].placed)
-        && checked.first().is_none_or(|c| c.placed.is_rigid());
+    let same = placed_alike(checked);
     *moved = checked
         .iter()
         .map(|c| {
@@ -343,6 +468,17 @@ fn placed_shapes<'s, K: Kernel>(
         .zip(moved)
         .map(|(c, m)| m.as_ref().unwrap_or(c.shape))
         .collect())
+}
+
+/// From each instance's body into the coordinates its shape was checked in
+/// ([`placed_shapes`]): its placement where it was moved, none where all are
+/// checked where they are made.
+pub(super) fn placements<S>(checked: &[CheckedInstance<'_, S>]) -> Vec<Transform> {
+    let same = placed_alike(checked);
+    checked
+        .iter()
+        .map(|c| if same { Transform::IDENTITY } else { c.placed })
+        .collect()
 }
 
 /// An interference pair's side as text (mitcad#2685): the body's name, and
@@ -377,7 +513,8 @@ pub(super) struct SectionQuery {
 pub(super) struct CompareStepQuery {
     /// Path of the STEP file.
     file: String,
-    /// MitCad's side; empty for all bodies at the marker.
+    /// MitCad's side; empty for all bodies at the marker that an export of
+    /// the design writes.
     #[serde(default)]
     bodies: Vec<BodyUid>,
     /// A body of the file by name or index; all bodies of the file when
@@ -433,6 +570,16 @@ enum ShapeRequest {
     Interference {
         a: InterferenceTarget,
         b: InterferenceTarget,
+        /// Without what mating cosmetic threads overlap by design, where
+        /// something else is left (mitcad#6575).
+        #[serde(default)]
+        threads: bool,
+        /// Where a motion puts the two (mitcad#7238), with `at`.
+        #[serde(default)]
+        motion: Option<Box<MotionInput>>,
+        /// The joint's value (mm, radians) or the study's step.
+        #[serde(default)]
+        at: Option<f64>,
     },
     /// The developed solid of a body's valid Flat Pattern (mitcad#210), in
     /// the body's coordinates; none for an invalid one.
@@ -488,7 +635,7 @@ enum TextQuery {
 /// How many of the slowest features the text of `recompute_times` lists.
 const SLOWEST: usize = 10;
 
-fn kernel_error(what: &str) -> impl Fn(KernelError) -> ApiError + '_ {
+pub(super) fn kernel_error(what: &str) -> impl Fn(KernelError) -> ApiError + '_ {
     move |e| ApiError(format!("{what}: {e}"))
 }
 
@@ -525,7 +672,8 @@ pub(super) fn datum_json(datum: &Datum) -> Value {
 /// made from, `default`: nothing to measure), a plane's `rect` {`center`,
 /// `x_axis`, `y_axis`, `width`, `height`}, an axis's `segment` {`start`,
 /// `end`} and `length`; `size` too where it is drawn at a size (the square's
-/// side, the line's length) rather than fitted.
+/// side, a rectangle's `[width, height]`, the line's length) rather than
+/// fitted.
 pub(super) fn drawn_json(drawn: &DrawnExtent, source: DrawnSource) -> Value {
     let v = |v: Vec3| v.map(|x| x + 0.0);
     let (mut value, size) = match *drawn {
@@ -539,19 +687,19 @@ pub(super) fn drawn_json(drawn: &DrawnExtent, source: DrawnSource) -> Value {
         } => (
             json!({"rect": {"center": v(center), "x_axis": v(x_axis), "y_axis": v(y_axis),
                 "width": width, "height": height}}),
-            width,
+            json!(DisplaySize::Rectangle([width, height]).simplified()),
         ),
         DrawnExtent::Segment { start, end, .. } => {
             let length = mitcad_vec3::distance(start, end);
             (
                 json!({"segment": {"start": v(start), "end": v(end)}, "length": length}),
-                length,
+                json!(length),
             )
         }
     };
     value["source"] = json!(source.name());
     if source != DrawnSource::Fitted {
-        value["size"] = json!(size);
+        value["size"] = size;
     }
     value
 }
@@ -583,8 +731,17 @@ fn measurement_json(m: &Measurement) -> Value {
         value["circle"] = json!({"center": c.center, "axis": c.axis, "radius": c.radius,
                                  "sweep": c.sweep});
     }
+    // A rim's wall (mitcad#6404): a field of its own, as the edge is no circle.
+    if let Some(radius) = m.wall_radius {
+        value["wall"] = json!({"diameter": 2.0 * radius, "radius": radius});
+    }
     if let Some(v) = m.boundary_length {
         value["boundary_length"] = json!(v);
+    }
+    // A face's outline and holes apart (planar mitcad#4132, curved mitcad#4688).
+    if let (Some(outer), Some(inner)) = (m.outer_boundary_length, m.inner_boundary_length) {
+        value["outer_boundary_length"] = json!(outer);
+        value["inner_boundary_length"] = json!(inner);
     }
     value
 }
@@ -595,7 +752,10 @@ fn separation_json(s: &Separation) -> Value {
 }
 
 fn comparison_json(c: &Comparison) -> Value {
-    let deviation = |d: &analysis::Deviation| json!({"max": d.max, "rms": d.rms, "at": d.at, "samples": d.samples});
+    let deviation = |d: &analysis::Deviation| {
+        json!({"max": d.max, "rms": d.rms, "at": d.at, "samples": d.samples, "points": d.points,
+               "every_face": d.every_face})
+    };
     json!({
         "step_bodies": c.step_bodies,
         "volume": c.volume_a,
@@ -604,6 +764,7 @@ fn comparison_json(c: &Comparison) -> Value {
         "volume_only_step": c.b_minus_a,
         "relative_difference": c.relative_difference,
         "max_deviation": c.max_deviation,
+        "complete": c.complete,
         "mitcad_to_step": deviation(&c.a_to_b),
         "step_to_mitcad": deviation(&c.b_to_a),
         "bounds_difference": c.bounds_difference,
@@ -611,9 +772,18 @@ fn comparison_json(c: &Comparison) -> Value {
 }
 
 impl SelectionInput {
+    /// Whether it gives a sketch's curve or point, or a part of one
+    /// (mitcad#6968).
+    fn names_sketch(&self) -> bool {
+        self.sketch.is_some() || self.curve.is_some() || self.point.is_some()
+    }
+
     fn describe(&self) -> String {
         if let Some(datum) = &self.datum {
             return datum.clone();
+        }
+        if let (Some(sketch), Some(entity)) = (self.sketch, self.curve.or(self.point)) {
+            return format!("{sketch}/{entity}");
         }
         if let Some(kind) = &self.kind {
             let owner = self.owner.as_deref().unwrap_or_default();
@@ -623,6 +793,9 @@ impl SelectionInput {
             };
         }
         let body = self.body.map(|b| b.to_string()).unwrap_or_default();
+        if self.opening.is_some() {
+            return format!("{body} open edge");
+        }
         match (&self.face, &self.edge, &self.vertex) {
             (Some(face), _, _) => format!("{body} face {face}"),
             (_, Some(edge), _) => format!("{body} edge {edge}"),
@@ -814,6 +987,39 @@ impl MeasureCache {
     }
 }
 
+/// The nearest points of picks found before (mitcad#6677,
+/// [`AnalysisOps::nearest_on_pick`]), by the pick's key
+/// ([`AnalysisOps::picks_key`]) and the point asked about: the annotations
+/// are answered again after every command, and only a leader whose body,
+/// placement or point changed asks the kernel again. A pick the kernel
+/// found none on is kept as such. The least recently used go first, as in
+/// [`MeasureCache`].
+#[derive(Default)]
+pub(crate) struct NearestCache {
+    entries: std::sync::Mutex<VecDeque<(u128, Option<Vec3>)>>,
+}
+
+impl NearestCache {
+    fn found(&self, key: u128) -> Option<Option<Vec3>> {
+        // A hit moves to the back.
+        let mut entries = self.entries.lock().ok()?;
+        let i = entries.iter().position(|(k, _)| *k == key)?;
+        let entry = entries.remove(i)?;
+        entries.push_back(entry);
+        Some(entry.1)
+    }
+
+    fn keep(&self, key: u128, point: Option<Vec3>, most: usize) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.retain(|(k, _)| *k != key);
+            entries.push_back((key, point));
+            while entries.len() > most {
+                entries.pop_front();
+            }
+        }
+    }
+}
+
 /// A measurement object's pick (mitcad#649) as a selection given as fields.
 fn selection_arg(pick: &MeasurePick) -> SelectionArg {
     SelectionArg::Fields(Box::new(SelectionInput {
@@ -864,14 +1070,14 @@ pub trait AnalysisApi<K: Kernel> {
     fn analysis(&self, json: &str, as_json: bool) -> Result<String, ApiError>;
 
     /// A shape for display: a datum, a section, a clipped body or the
-    /// overlap of two bodies (see `commands.md`). None when there is none
+    /// overlap of two bodies (see `reference/assemblies.md`). None when there is none
     /// (an empty section or no overlap).
     fn analysis_shape(&self, json: &str) -> Result<Option<K::Shape>, ApiError>;
 
     /// The `clip` shapes of [`Document::analysis_shape`] for several bodies
     /// at one plane, worked out together (the OCCT kernel clips them on
     /// all cores, mitcad#438): one result per body, in the request's order,
-    /// each with the error `clip` would give it (see `commands.md`).
+    /// each with the error `clip` would give it (see `reference/construction-measure.md`).
     fn analysis_clips(&self, json: &str) -> Result<Vec<Result<K::Shape, ApiError>>, ApiError>;
 
     /// [`Document::analysis_clips`] prepared to be worked out later without
@@ -907,6 +1113,22 @@ impl<K: Kernel> AnalysisApi<K> for Document<K> {
                 for body in result["bodies"].as_array().into_iter().flatten() {
                     properties_text(&mut text, body);
                 }
+                // Components' and occurrences' mass overrides (mitcad#5822),
+                // each once for the bodies it stands for.
+                for group in result["overrides"].as_array().into_iter().flatten() {
+                    let _ = writeln!(
+                        text,
+                        "Mass override of {} for {} placed bodies: mass {:.6} kg, center of mass {}",
+                        group["target"]["name"].as_str().unwrap_or_default(),
+                        group["bodies"].as_u64().unwrap_or(0),
+                        group["mass"].as_f64().unwrap_or(0.0),
+                        if group["center_of_mass"].is_array() {
+                            point(vec3(&group["center_of_mass"]))
+                        } else {
+                            "unavailable".to_owned()
+                        }
+                    );
+                }
                 let total = &result["total"];
                 extent_text(&mut text, "Total ", total);
                 match total["mass"].as_f64() {
@@ -916,7 +1138,11 @@ impl<K: Kernel> AnalysisApi<K> for Document<K> {
                             "Total: mass {:.6} kg, volume {:.3} mm3, center of mass {}",
                             mass,
                             total["volume"].as_f64().unwrap_or(0.0),
-                            point(vec3(&total["center_of_mass"]))
+                            if total["center_of_mass"].is_array() {
+                                point(vec3(&total["center_of_mass"]))
+                            } else {
+                                "unavailable".to_owned()
+                            }
                         );
                     }
                     // Bodies without a material (mitcad#1817): no mass.
@@ -979,20 +1205,62 @@ impl<K: Kernel> AnalysisApi<K> for Document<K> {
                     if let Some(d) = between["center_distance"].as_f64() {
                         let _ = writeln!(text, "Center distance: {d:.6} mm");
                     }
+                    if let Some(d) = between["max_distance"].as_f64() {
+                        let _ = writeln!(
+                            text,
+                            "Maximum distance: {d:.6} mm, from {} to {}",
+                            point(vec3(&between["max_points"][0])),
+                            point(vec3(&between["max_points"][1]))
+                        );
+                    }
                 }
             }
             TextQuery::Interference(q) => {
                 let result = self.interference_json(&q)?;
+                // Over a motion (mitcad#7238).
+                if result["motion"].is_object() {
+                    text.push_str(&motion_text(&result, interference_side));
+                    return Ok(text);
+                }
                 let pairs = result["pairs"].as_array().cloned().unwrap_or_default();
+                // Threaded joints apart (mitcad#6575).
+                let (joints, pairs): (Vec<Value>, Vec<Value>) =
+                    pairs.into_iter().partition(|pair| pair["kind"] == "thread");
                 let _ = writeln!(text, "Interferences: {}", pairs.len());
                 for pair in pairs {
+                    let volume = pair["remaining_volume"]
+                        .as_f64()
+                        .or_else(|| pair["volume"].as_f64());
                     let _ = writeln!(
                         text,
                         "  {} and {}: {:.3} mm3",
                         interference_side(&pair, 0),
                         interference_side(&pair, 1),
-                        pair["volume"].as_f64().unwrap_or(0.0)
+                        volume.unwrap_or(0.0)
                     );
+                    for line in thread_lines(&pair).into_iter().chain(grown_line(&pair)) {
+                        let _ = writeln!(text, "    {line}");
+                    }
+                }
+                // The overlaps that are meant, never left out (mitcad#7242).
+                if let Some(accepted) = result["accepted"].as_array() {
+                    for line in accepted_lines(accepted, interference_side) {
+                        let _ = writeln!(text, "{line}");
+                    }
+                }
+                if !joints.is_empty() {
+                    let _ = writeln!(text, "Threaded joints: {}", joints.len());
+                    for pair in joints {
+                        let _ = writeln!(
+                            text,
+                            "  {} and {}",
+                            interference_side(&pair, 0),
+                            interference_side(&pair, 1)
+                        );
+                        for line in thread_lines(&pair) {
+                            let _ = writeln!(text, "    {line}");
+                        }
+                    }
                 }
                 if let Some(warning) = result["warning"].as_str() {
                     let _ = writeln!(text, "Warning: {warning}");
@@ -1120,15 +1388,34 @@ impl<K: Kernel> AnalysisApi<K> for Document<K> {
                     .map(Some)
                     .map_err(kernel_error("section"))
             }
-            ShapeRequest::Interference { a, b } => {
-                let checked = [self.placed_target(&a)?, self.placed_target(&b)?];
+            ShapeRequest::Interference {
+                a,
+                b,
+                threads,
+                motion,
+                at,
+            } => {
+                let mut checked = [self.placed_target(&a)?, self.placed_target(&b)?];
+                if let Some(motion) = &motion {
+                    place_along(self, motion, at, &mut checked)?;
+                }
                 let mut moved = Vec::new();
                 let shapes = placed_shapes(kernel, &checked, &mut moved)?;
                 let found = kernel
                     .interferences(&shapes, min_volume())
                     .map_err(kernel_error("interference"))?;
-                let Some(overlap) = found.into_iter().next().map(|i| i.shape) else {
+                let Some(overlap) = found.into_iter().next() else {
                     return Ok(None);
+                };
+                let overlap = if threads {
+                    let known = self.mating_threads_on(&checked.iter().map(|c| c.uid).collect());
+                    let placed = placements(&checked);
+                    let pair = [0, 1].map(|i| JointSide::new(&known, checked[i].uid, &placed[i]));
+                    joint_of(kernel, &overlap, &pair, min_volume())
+                        .left
+                        .unwrap_or(overlap.shape)
+                } else {
+                    overlap.shape
                 };
                 // Found where both are made: moved into the design.
                 let placed = checked[0].placed;
@@ -1168,6 +1455,11 @@ pub(super) trait AnalysisOps<K: Kernel> {
     /// own coordinates follows it with this (mitcad#702).
     fn pick_transform(&self, pick: &MeasurePick) -> Result<Transform, ApiError>;
 
+    /// `pick` by the names its body has now, where it names the wall of a
+    /// hole cut into a sheet, or its rim, by the cut's own name and the sheet
+    /// was built again since, or the other way (mitcad#7790).
+    fn pick_named_now(&self, pick: &MeasurePick) -> MeasurePick;
+
     /// What a measurement object's picks give at the marker (mitcad#649,
     /// `measurements.rs`): placed in the design as the `measure` query
     /// places them, the first measured alone when there is no second (its
@@ -1179,6 +1471,13 @@ pub(super) trait AnalysisOps<K: Kernel> {
         a: &MeasurePick,
         b: Option<&MeasurePick>,
     ) -> Result<MeasuredPicks, ApiError>;
+
+    /// The point of a body's face, edge or whole body picked nearest `to`
+    /// (mitcad#6677), both in the design's coordinates: on the bounded
+    /// geometry the pick names now ([`Kernel::nearest_point`]). None for
+    /// other picks (a vertex, a datum, a sketch's geometry) and where the
+    /// kernel finds none. Asked once, then kept ([`NearestCache`]).
+    fn nearest_on_pick(&self, pick: &MeasurePick, to: Vec3) -> Option<Vec3>;
 
     /// The fingerprint of what a measurement object's picks are measured
     /// from (mitcad#716), found without the kernel: each pick as named, its
@@ -1258,8 +1557,18 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
             if let Some(size) = self.datum_display_size(view.uid) {
                 value["display_size"] = json!(size);
             }
+            if let Some(offset) = self.datum_display_offset(view.uid) {
+                value["display_offset"] = json!(offset);
+            }
             if let Some((drawn, source)) = self.datum_drawn(view.uid) {
                 value["drawn"] = drawn_json(&drawn, source);
+            }
+            // Drawn at a size on the screen (Keep Screen Size, mitcad#4634).
+            if self.datum_screen_size(view.uid) {
+                value["screen_size"] = json!(true);
+            }
+            if let Some(folder) = super::components::feature_folder(self, view.uid) {
+                value["folder"] = json!(folder);
             }
             datums.push(value);
         }
@@ -1273,8 +1582,17 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
             if let Some(size) = self.datum_display_size(feature) {
                 value["display_size"] = json!(size);
             }
+            if let Some(offset) = self.datum_display_offset(feature) {
+                value["display_offset"] = json!(offset);
+            }
             if let Some((drawn, source)) = self.datum_drawn(feature) {
                 value["drawn"] = drawn_json(&drawn, source);
+            }
+            if self.datum_screen_size(feature) {
+                value["screen_size"] = json!(true);
+            }
+            if let Some(folder) = super::components::feature_folder(self, feature) {
+                value["folder"] = json!(folder);
             }
         }
         value["uid"] = json!(uid);
@@ -1292,15 +1610,28 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
         let temperature = super::materials::temperature_of(query.temperature.as_deref())?;
         let system = super::materials::MaterialsOps::material_system(self);
         let mut bodies = Vec::new();
-        let mut all = Vec::new();
+        // The placements the totals count, resolved with the mass
+        // overrides once all are known (mitcad#5822); the geometry's
+        // volume and area, which no override changes.
+        let mut counted: Vec<Counted<'_, K::Shape>> = Vec::new();
+        let (mut volume, mut area) = (0.0, 0.0);
         // One entry per placement of a body, its properties, box and
         // material where the occurrence places it (mitcad#1095, #1110).
         let scope = self.properties_scope(&query.bodies, &query.components)?;
         let mut computed = PlacedProperties::new(self);
         let mut extent = Extent::default();
         let identities = BodyIdentities::new(self);
-        let mut without_material = 0usize;
         let own = [Placement::OWN];
+        let mut placed_shapes = Vec::new();
+        for (view, placements) in &scope.bodies {
+            let placements = if placements.is_empty() {
+                &own[..]
+            } else {
+                placements.as_slice()
+            };
+            placed_shapes.extend(placements.iter().map(|p| (view.shape, p.transform)));
+        }
+        measure_ahead(self, &placed_shapes, true)?;
         for (BodyView { uid, name, shape }, placements) in &scope.bodies {
             let (uid, name, shape) = (*uid, name.as_str(), *shape);
             let placements = if placements.is_empty() {
@@ -1355,7 +1686,6 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                                 fields.remove(key);
                             }
                         }
-                        without_material += 1;
                     }
                 }
                 identities.write(self, uid, placement, &mut value);
@@ -1393,13 +1723,87 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                 placed.write(&mut value);
                 extent.add(&placed);
                 bodies.push(value);
-                all.push(properties);
+                volume += properties.volume;
+                area += properties.area;
+                counted.push(Counted {
+                    uid,
+                    shape,
+                    name,
+                    placement,
+                    density,
+                });
             }
         }
-        let total = analysis::combine(&all);
+        // Mass overrides (mitcad#5822): a body's own replaces its mass,
+        // center and inertia; a component's or an occurrence's stands for
+        // the bodies it covers once, in `overrides`.
+        let resolution = resolve_masses(self, &mut computed, &counted)?;
+        for (i, row) in resolution.rows.iter().enumerate() {
+            let value = &mut bodies[i];
+            if let Some((applied, resolved)) = &row.own {
+                let mut calculated = json!({"center_of_mass": value["center_of_mass"]});
+                for key in ["mass", "inertia"] {
+                    if let Some(found) = value.get(key) {
+                        calculated[key] = found.clone();
+                    }
+                }
+                let p = &resolved.properties;
+                value["mass"] = json!(p.mass);
+                if resolved.center_known {
+                    value["center_of_mass"] = json!(p.center_of_mass);
+                }
+                if resolved.inertia_known {
+                    value["inertia"] = json!(p.inertia);
+                    value["principal_moments"] = json!(p.principal_moments);
+                    value["principal_axes"] = json!(p.principal_axes);
+                } else if let Some(fields) = value.as_object_mut() {
+                    for key in ["inertia", "principal_moments", "principal_axes"] {
+                        fields.remove(key);
+                    }
+                }
+                value["calculated"] = calculated;
+                value["mass_override"] = mass_override_json(self, applied, resolved);
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("no_material");
+                }
+            }
+            if let Some(group) = row.covered_by {
+                value["covered_by"] = json!(group);
+            }
+            if let Some(mass) = resolution.counted_mass(i) {
+                value["counted_mass"] = json!(mass);
+            }
+        }
+        let overrides: Vec<Value> = resolution
+            .groups
+            .iter()
+            .map(|group| {
+                let p = &group.resolved.properties;
+                let mut value = mass_override_json(self, &group.applied, &group.resolved);
+                value["path"] = json!(OccurrencePath(group.prefix.clone()).to_string());
+                value["occurrence"] = json!(self.assembly().path_name(&group.prefix));
+                value["bodies"] = json!(group.rows.len());
+                value["mass"] = json!(p.mass);
+                if group.resolved.center_known {
+                    value["center_of_mass"] = json!(p.center_of_mass);
+                }
+                if group.resolved.inertia_known {
+                    value["inertia"] = json!(p.inertia);
+                    value["principal_moments"] = json!(p.principal_moments);
+                    value["principal_axes"] = json!(p.principal_axes);
+                }
+                if let Some(c) = &group.calculated {
+                    value["calculated"] = json!({"mass": c.mass,
+                        "center_of_mass": c.center_of_mass, "inertia": c.inertia});
+                }
+                value
+            })
+            .collect();
+        let totals = resolution.totals();
+        let total = analysis::combine(&totals.parts);
         let mut result = json!({
             "bodies": bodies,
-            "total": {"volume": total.volume, "area": total.area, "mass": total.mass,
+            "total": {"volume": volume, "area": area, "mass": total.mass,
                       "center_of_mass": total.center_of_mass, "inertia": total.inertia},
             // The design's unit system: what the window shows by default
             // (mitcad#2905).
@@ -1410,20 +1814,60 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
         if let Some(decimals) = self.physical_decimals() {
             result["decimals"] = json!(decimals);
         }
+        // Its Thousands separator of property values (mitcad#4791), when
+        // on: the window's check box shows it.
+        if self.thousands_separator() {
+            result["thousands_separator"] = json!(true);
+        }
         extent.write(&mut result["total"]);
         // Bodies without a material (mitcad#1817): the total has no mass,
-        // and so no center of mass or inertia, but how many they are.
-        if without_material > 0 {
+        // and so no center of mass or inertia, but how many they are; and
+        // the mass and center of what has a mass (`known_mass`,
+        // `known_center_of_mass`, mitcad#5822: the window's summary).
+        if totals.without_material > 0 {
             if let Some(fields) = result["total"].as_object_mut() {
                 for key in ["mass", "inertia", "center_of_mass"] {
                     fields.remove(key);
                 }
             }
-            result["total"]["no_material"] = json!(without_material);
+            result["total"]["no_material"] = json!(totals.without_material);
+            if !totals.parts.is_empty() {
+                result["total"]["known_mass"] = json!(total.mass);
+                if totals.center_unknown == 0 {
+                    result["total"]["known_center_of_mass"] = json!(total.center_of_mass);
+                }
+            }
+        }
+        // An override whose center or inertia could not be had (mitcad#5822):
+        // none of the total either, never an invented one.
+        let mut unavailable = Vec::new();
+        if totals.center_unknown > 0 {
+            unavailable.extend(["center", "inertia"]);
+        } else if totals.inertia_unknown > 0 {
+            unavailable.push("inertia");
+        }
+        if !unavailable.is_empty() {
+            if let Some(fields) = result["total"].as_object_mut() {
+                for key in &unavailable {
+                    fields.remove(if *key == "center" {
+                        "center_of_mass"
+                    } else {
+                        "inertia"
+                    });
+                }
+            }
+            result["total"]["unavailable"] = json!(unavailable);
+        }
+        if totals.overridden > 0 {
+            result["total"]["overridden"] = json!(totals.overridden);
+        }
+        if !overrides.is_empty() {
+            result["overrides"] = Value::Array(overrides);
         }
         if !scope.components.is_empty() {
             result["components"] = Value::Array(scope.components);
         }
+        self.tell_left_out(&scope.left_out, &mut result);
         Ok(result)
     }
 
@@ -1435,9 +1879,34 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                 .and_then(|uid| self.feature(uid))
                 .map(|entry| entry.component),
             (None, Some(body)) => self.body_component(body),
-            _ => None,
+            // A sketch's curve or point (mitcad#5780): its sketch's.
+            _ => pick
+                .sketch
+                .and_then(|uid| self.feature(uid))
+                .map(|entry| entry.component),
         };
         self.selection_transform(owner, pick.occurrence.as_ref(), "the pick")
+    }
+
+    fn pick_named_now(&self, pick: &MeasurePick) -> MeasurePick {
+        let mut pick = pick.clone();
+        let Some(body) = pick.body else {
+            return pick;
+        };
+        let face = pick.face.clone().map(TopoName::Face);
+        if let Some(TopoName::Face(face)) = face.and_then(|name| self.named_now(body, &name)) {
+            pick.face = Some(face);
+        }
+        let edge = pick.edge.clone().map(TopoName::Edge);
+        if let Some(TopoName::Edge(edge)) = edge.and_then(|name| self.named_now(body, &name)) {
+            pick.edge = Some(edge);
+        }
+        let vertex = pick.vertex.clone().map(TopoName::Vertex);
+        if let Some(TopoName::Vertex(vertex)) = vertex.and_then(|name| self.named_now(body, &name))
+        {
+            pick.vertex = Some(vertex);
+        }
+        pick
     }
 
     fn measure_picks(
@@ -1452,6 +1921,29 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
         let found = self.measure_picks_now(a, b)?;
         self.side_cache::<MeasureCache>().keep(key, found.clone());
         Ok(found)
+    }
+
+    fn nearest_on_pick(&self, pick: &MeasurePick, to: Vec3) -> Option<Vec3> {
+        if pick.body.is_none() || pick.vertex.is_some() {
+            return None;
+        }
+        let mut fp = Fingerprint::new("nearest-on-pick-v1");
+        fp.u128(self.picks_key(pick, None).ok()?);
+        for c in to {
+            fp.f64(c);
+        }
+        let key = fp.finish();
+        let cache = self.side_cache::<NearestCache>();
+        if let Some(found) = cache.found(key) {
+            return found;
+        }
+        let point = self.nearest_on_pick_now(pick, to);
+        cache.keep(
+            key,
+            point,
+            CACHED_MEASURES.max(self.annotations().len() + 1),
+        );
+        point
     }
 
     fn picks_key(&self, a: &MeasurePick, b: Option<&MeasurePick>) -> Result<u128, ApiError> {
@@ -1480,23 +1972,44 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                 None => Ok(resolved),
             }
         };
+        // In a model job (the selection card's reads, a live MCP query) the
+        // job's Cancel stops the measuring (mitcad#7910: a body's area and
+        // volume can take seconds); for tests the job's delay
+        // (RecomputeMonitor::set_test_delay) makes it that much longer.
+        if let Some(monitor) = self.monitor() {
+            monitor.test_pause();
+            if monitor.is_cancelled() {
+                return Err(ModelError::Cancelled.into());
+            }
+        }
+        let measured = |resolved: &Resolved<K::Shape>, arg: &SelectionArg| {
+            measured_in_job(self, || measure_resolved(kernel, resolved, &arg.describe()))
+        };
         let a = resolve(&query.a)?;
         let mut value = json!({
-            "a": measurement_json(&measure_resolved(kernel, &a, &query.a.describe())?),
+            "a": measurement_json(&measured(&a, &query.a)?),
         });
         add_axis_json(&mut value["a"], a.element.as_ref());
         add_torus_json(&mut value["a"], torus_of(kernel, &a));
         add_plane_json(&mut value["a"], a.element.as_ref());
+        add_line_json(&mut value["a"], a.element.as_ref());
         add_occurrence_json(&mut value["a"], a.occurrence.as_ref());
         add_click_json(&mut value["a"], query.a_at, &a.placed);
+        if let Some(flat) = flat_pattern_boundary_json(self, &query.a) {
+            value["a"]["flat_pattern"] = flat;
+        }
         if let Some(b_input) = &query.b {
             let b = resolve(b_input)?;
-            value["b"] = measurement_json(&measure_resolved(kernel, &b, &b_input.describe())?);
+            value["b"] = measurement_json(&measured(&b, b_input)?);
             add_axis_json(&mut value["b"], b.element.as_ref());
             add_torus_json(&mut value["b"], torus_of(kernel, &b));
             add_plane_json(&mut value["b"], b.element.as_ref());
+            add_line_json(&mut value["b"], b.element.as_ref());
             add_occurrence_json(&mut value["b"], b.occurrence.as_ref());
             add_click_json(&mut value["b"], query.b_at, &b.placed);
+            if let Some(flat) = flat_pattern_boundary_json(self, b_input) {
+                value["b"]["flat_pattern"] = flat;
+            }
             let (shape_a, shape_b, placed) = common_frame(kernel, &a, &b, "measure")?;
             let in_frame_a = Selection {
                 shape: &shape_a,
@@ -1552,6 +2065,15 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                     value["between"]["center_distance"] = json!(d);
                 }
             }
+            // Two round picks with parallel axes: their farthest points
+            // across the axes (mitcad#5531), where both lie on the picks.
+            if value["between"]["axis_distance"].is_number()
+                && let Some(points) = farthest_on_picks(kernel, &a, &b)
+            {
+                value["between"]["max_distance"] =
+                    json!(mitcad_vec3::distance(points[0], points[1]) + 0.0);
+                value["between"]["max_points"] = json!(points);
+            }
         }
         if query.face_range && query.b.is_none() {
             return Err(ApiError("face_range needs two faces".into()));
@@ -1562,6 +2084,17 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
     fn interference_json(&self, query: &InterferenceQuery) -> Result<Value, ApiError> {
         // A kept check's bodies (mitcad#2664), or why they are not there.
         let kept: Vec<InterferenceTarget>;
+        let mut recognise = true;
+        let mut over = MotionAsk {
+            motion: query
+                .motion
+                .as_ref()
+                .map(|motion| checked_motion(self, motion))
+                .transpose()?,
+            clearance: query.clearance,
+            steps: query.steps,
+            time_limit: query.time_limit,
+        };
         let targets: &[InterferenceTarget] = match &query.name {
             Some(name) => {
                 if !query.bodies.is_empty() {
@@ -1578,6 +2111,13 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                     return Err(ApiError(format!("{name} is not an interference check")));
                 };
                 self.interference_check(def).map_err(ApiError)?;
+                recognise = def.threads;
+                if over.motion.is_none() {
+                    over.motion.clone_from(&def.motion);
+                    if def.motion.is_some() {
+                        over.clearance.get_or_insert(def.clearance);
+                    }
+                }
                 kept = def.bodies.iter().map(InterferenceTarget::from).collect();
                 &kept
             }
@@ -1586,6 +2126,14 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
         // Each body where the design places it (mitcad#2685): a component
         // placed twice is two bodies to check, also against each other.
         let bodies = self.interference_instances(targets)?;
+        let recognise = query.threads.unwrap_or(recognise);
+        if let Some(over) = over.checked()? {
+            let targets = targets
+                .iter()
+                .map(|target| target.kept(self))
+                .collect::<Result<_, _>>()?;
+            return over_motion(self, &bodies, targets, recognise, query.min_volume, &over);
+        }
         let mut moved = Vec::new();
         let shapes = placed_shapes(self.kernel(), &bodies, &mut moved)?;
         // In a model job (a live MCP query, mitcad#2540) the job's Cancel
@@ -1600,38 +2148,96 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
                     return Err(ModelError::Cancelled.into());
                 }
                 let found = self.kernel().interruptible(monitor, || {
-                    self.kernel().interferences(&shapes, query.min_volume)
+                    self.kernel().interference_check(&shapes, query.min_volume)
                 });
                 if monitor.is_cancelled() {
                     return Err(ModelError::Cancelled.into());
                 }
                 found
             }
-            None => self.kernel().interferences(&shapes, query.min_volume),
+            None => self.kernel().interference_check(&shapes, query.min_volume),
         }
         .map_err(kernel_error("interference"))?;
-        let assembly = self.assembly();
-        let pairs: Vec<Value> = found
+        // The mating cosmetic threads of the pairs found (mitcad#6575).
+        let involved = found
+            .pairs
             .iter()
-            .map(|i| {
-                let (a, b) = (&bodies[i.first], &bodies[i.second]);
-                let mut pair = json!({"a": a.uid, "b": b.uid, "volume": i.volume,
-                       "names": [a.name, b.name]});
-                // Which placements overlap (mitcad#2685), where a component
-                // places either: their paths by ids and by names.
-                if !(a.occurrence.is_empty() && b.occurrence.is_empty()) {
-                    pair["occurrences"] = json!([a.occurrence, b.occurrence]);
-                    pair["occurrence_names"] = json!([
-                        assembly.path_name(&a.occurrence.0),
-                        assembly.path_name(&b.occurrence.0)
-                    ]);
-                }
-                pair
-            })
+            .filter(|_| recognise)
+            .flat_map(|pair| [bodies[pair.first].uid, bodies[pair.second].uid])
             .collect();
+        let known = self.mating_threads_on(&involved);
+        let placed = placements(&bodies);
+        let joint = |pair: &analysis::Interference<K::Shape>| {
+            let sides = [pair.first, pair.second]
+                .map(|i| JointSide::new(&known, bodies[i].uid, &placed[i]));
+            joint_of(self.kernel(), pair, &sides, query.min_volume)
+        };
+        let joints: Vec<Option<ThreadJoint<K::Shape>>> = {
+            let all = || {
+                found
+                    .pairs
+                    .iter()
+                    .map(|pair| recognise.then(|| joint(pair)))
+                    .collect()
+            };
+            match self.monitor() {
+                Some(monitor) => {
+                    let joints = self.kernel().interruptible(monitor, all);
+                    if monitor.is_cancelled() {
+                        return Err(ModelError::Cancelled.into());
+                    }
+                    joints
+                }
+                None => all(),
+            }
+        };
+        // What of it the design accepts (mitcad#7242).
+        let checked = Checked {
+            bodies: &bodies,
+            shapes: &shapes,
+            placed: &placed,
+            found: &found,
+            joints: &joints,
+            whole: targets.is_empty(),
+        };
+        let judgement = in_job(self, || Judgement::of(self, &checked))?;
+        let pair_of =
+            |first: usize, second: usize| pair_json(self, &bodies[first], &bodies[second]);
+        let mut pairs: Vec<Value> = Vec::new();
+        let mut taken: Vec<(usize, Value)> = Vec::new();
+        for (at, (i, joint)) in found.pairs.iter().zip(&joints).enumerate() {
+            let mut pair = pair_of(i.first, i.second);
+            pair["volume"] = json!(i.volume);
+            if let Some(joint) = joint {
+                joint.write(&mut pair);
+            }
+            if judgement.write(self, at, &mut pair) {
+                taken.push((at, pair));
+            } else {
+                pairs.push(pair);
+            }
+        }
         let mut answer = json!({"bodies": bodies.len(), "pairs": pairs});
-        if let Some(warning) = interference_warning(targets.is_empty(), bodies.len()) {
-            answer["warning"] = json!(warning);
+        let accepted = judgement.rows(self, &checked, taken, pair_of);
+        if !accepted.is_empty() {
+            answer["accepted"] = Value::Array(accepted);
+        }
+        // The pairs the check has no answer for (mitcad#6392): named beside
+        // the others, never left out as if they were clear.
+        let uncomputed: Vec<Value> = found
+            .uncomputed
+            .iter()
+            .map(|&(first, second)| pair_of(first, second))
+            .collect();
+        let warnings: Vec<String> = uncomputed_warning(&uncomputed)
+            .into_iter()
+            .chain(interference_warning(targets.is_empty(), bodies.len()))
+            .collect();
+        if !uncomputed.is_empty() {
+            answer["uncomputed"] = Value::Array(uncomputed);
+        }
+        if !warnings.is_empty() {
+            answer["warning"] = json!(warnings.join(" "));
         }
         Ok(answer)
     }
@@ -1641,7 +2247,12 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
     }
 
     fn compare_step_json(&self, query: &CompareStepQuery) -> Result<Value, ApiError> {
-        let bodies = self.chosen_bodies(&query.bodies)?;
+        // The bodies that an export of the design writes (mitcad#7196).
+        let bodies = if query.bodies.is_empty() {
+            self.physical_bodies()
+        } else {
+            self.chosen_bodies(&query.bodies)?
+        };
         if bodies.is_empty() {
             return Err(ApiError("there are no bodies to compare".to_owned()));
         }
@@ -1756,20 +2367,55 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
             if self.appearance_set_by_hand(uid) {
                 value["appearance_set_by_hand"] = json!(true);
             }
+        } else if let Some(look) = self.component_look(uid) {
+            // Its component's, with the default material it is made of
+            // (mitcad#6570): shown, not its own.
+            value["component_appearance"] = json!(look);
         }
-        // The way its wood grain runs when its Build panel sets it
-        // (mitcad#2604): the views lay their wood textures along it.
+        // The way its wood grain runs when it is set: its own (mitcad#4366),
+        // else its Build panel's (mitcad#2604); the views lay their wood
+        // textures along it. `grain_own` when it is the body's own; a
+        // Build panel's body says so, its Grain being set in the panel.
         if let Some(grain) = self.body_grain(uid) {
             value["grain"] = json!(grain);
         }
+        if self.body_own_grain(uid).is_some() {
+            value["grain_own"] = json!(true);
+        }
+        if self.is_build_panel_body(uid) {
+            value["build_panel"] = json!(true);
+        }
         // Faces with their own appearance (mitcad#53), with the faces each
-        // finds at the marker.
+        // finds at the marker; first the appearances that follow features'
+        // faces (mitcad#5754), by their `feature` instead of a `face`.
+        // Before all of them, the faces that show the appearance of a face
+        // they came from (Combine's Keep Appearances, mitcad#5759), each
+        // with `kept` and the body it came from: a face named twice takes
+        // the later entry, and no face the others paint is among them.
         let faces = self.face_appearances(uid);
-        if !faces.is_empty() {
+        let kept = self.kept_face_looks(uid);
+        if !faces.is_empty() || !kept.is_empty() {
             value["face_appearances"] = json!(
-                faces
-                    .into_iter()
-                    .map(|f| json!({"face": f.face, "appearance": f.appearance, "faces": f.faces}))
+                kept.into_iter()
+                    .map(|k| {
+                        json!({"face": k.face, "appearance": k.appearance, "faces": [k.face],
+                               "kept": true, "from": k.from})
+                    })
+                    .chain(faces.into_iter().map(|f| {
+                        let mut entry = match f.feature {
+                            Some(feature) => json!({"feature": feature,
+                                                    "appearance": f.appearance,
+                                                    "faces": f.faces}),
+                            None => json!({"face": f.face, "appearance": f.appearance,
+                                           "faces": f.faces}),
+                        };
+                        // Its filament material (mitcad#5758), when it has
+                        // one of its own.
+                        if let Some(material) = f.material {
+                            entry["filament_material"] = json!(material);
+                        }
+                        entry
+                    }))
                     .collect::<Vec<_>>()
             );
         }
@@ -1777,6 +2423,10 @@ impl<K: Kernel> AnalysisOps<K> for Document<K> {
         // marker or why it cannot lie on the bed.
         if let Some(bed) = self.print_bed_face_json(uid) {
             value["print_bed_face"] = bed;
+        }
+        // Its relief in the 3D print (mitcad#6169).
+        if let Some(print) = super::print_appearances::body_json(self, uid) {
+            value["print_appearance"] = print;
         }
         // The print orientation (mitcad#2910): that face, or a direction
         // down in the body's own coordinates.
@@ -1867,6 +2517,16 @@ pub(crate) fn occurrence_path_of<K: Kernel>(
     text: &str,
 ) -> Result<OccurrencePath, ApiError> {
     doc.occurrence_path(text)
+}
+
+/// The placements an `interference` target takes in
+/// ([`AnalysisLocal::interference_instances`]), for accepted overlaps
+/// (mitcad#7242).
+pub(super) fn instances_of<'a, K: Kernel>(
+    doc: &'a Document<K>,
+    target: &InterferenceTarget,
+) -> Result<Vec<CheckedInstance<'a, K::Shape>>, ApiError> {
+    doc.interference_instances(std::slice::from_ref(target))
 }
 
 /// The document's methods used only in this module, as an
@@ -1973,6 +2633,9 @@ trait AnalysisLocal<K: Kernel> {
         b: Option<&MeasurePick>,
     ) -> Result<MeasuredPicks, ApiError>;
 
+    /// [`AnalysisOps::nearest_on_pick`] asked of the kernel.
+    fn nearest_on_pick_now(&self, pick: &MeasurePick, to: Vec3) -> Option<Vec3>;
+
     /// What an annotation of these picks is placed by (mitcad#894,
     /// [`MeasuredPicks::extent`] and [`MeasuredPicks::faces`]): the corners
     /// of their bodies' boxes and the normals of the planar faces at them,
@@ -2040,7 +2703,7 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
 
     fn chosen_bodies(&self, uids: &[BodyUid]) -> Result<Vec<BodyView<'_, K::Shape>>, ApiError> {
         if uids.is_empty() {
-            return Ok(self.bodies());
+            return Ok(self.live_bodies());
         }
         uids.iter()
             .map(|uid| {
@@ -2064,9 +2727,10 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         let mut checked = Vec::new();
         if targets.is_empty() {
             // The bodies the check took before placements counted
-            // (`Document::bodies`), each where the design places it.
+            // (`Document::bodies`), each where the design places it; not a
+            // wing that its structure is made in (mitcad#7196).
             let chosen: std::collections::BTreeSet<BodyUid> =
-                self.bodies().iter().map(|b| b.uid).collect();
+                self.physical_bodies().iter().map(|b| b.uid).collect();
             for instance in instances
                 .iter()
                 .filter(|i| chosen.contains(&source(i.body)))
@@ -2113,10 +2777,12 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         let occurrence = given.unwrap_or_else(|| {
             owner
                 .filter(|owner| !owner.is_root())
-                .and_then(|owner| match self.assembly().paths_to(owner).as_slice() {
-                    [path] => Some(OccurrencePath(path.clone())),
-                    _ => None,
-                })
+                .and_then(
+                    |owner| match self.live_assembly().paths_to(owner).as_slice() {
+                        [path] => Some(OccurrencePath(path.clone())),
+                        _ => None,
+                    },
+                )
                 .unwrap_or_default()
         });
         Ok(CheckedInstance {
@@ -2188,11 +2854,14 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             || input.edge.is_some()
             || input.vertex.is_some()
             || input.datum.is_some()
+            || input.opening.is_some()
+            || input.at.is_some()
+            || input.names_sketch()
         {
             return Err(ApiError(
                 "a selection is an entity (\"kind\", \"owner\", \"name\", \"occurrence\") or \
-                 fields (\"body\" with \"face\", \"edge\" or \"vertex\", or \"datum\", with \
-                 \"occurrence\"), not both"
+                 fields (\"body\" with \"face\", \"edge\" or \"vertex\", \"datum\", or \
+                 \"sketch\" with \"curve\" or \"point\", with \"occurrence\"), not both"
                     .to_owned(),
             ));
         }
@@ -2208,6 +2877,18 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             ..SelectionInput::default()
         };
         match kind {
+            // An open edge as the view names it (mitcad#6374).
+            "edge" if name.starts_with('{') => {
+                let edge: OpenEdgeName = serde_json::from_str(name).map_err(|e| {
+                    ApiError(format!(
+                        "the edge entity's \"name\" {name} is no open edge ({{\"at\": [x, y, z], \
+                         \"opening\": {{\"faces\": [...]}}}}): {e}"
+                    ))
+                })?;
+                fields.body = Some(self.body_by_text(owner)?);
+                fields.opening = Some(edge.opening);
+                fields.at = Some(edge.at);
+            }
             "face" | "edge" | "vertex" => {
                 fields.body = Some(self.body_by_text(owner)?);
                 let wrong = || {
@@ -2229,10 +2910,27 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             }
             "body" => fields.body = Some(self.body_by_text(owner)?),
             "plane" | "axis" | "point" => fields.datum = Some(owner.to_owned()),
+            // A sketch's curve or point (mitcad#6968); resolve_selection
+            // checks that the name is of the kind given.
+            "sketch_curve" | "sketch_point" => {
+                let wrong = || {
+                    ApiError(format!(
+                        "the {kind} entity's \"owner\" {owner} and \"name\" {name} are no sketch \
+                         and one of its curves (c<n>) or points (p<n>)"
+                    ))
+                };
+                fields.sketch = Some(owner.parse().map_err(|_| wrong())?);
+                let entity: Ref = name.parse().map_err(|_| wrong())?;
+                if kind == "sketch_curve" {
+                    fields.curve = Some(entity);
+                } else {
+                    fields.point = Some(entity);
+                }
+            }
             other => {
                 return Err(ApiError(format!(
                     "a {other} entity cannot be measured: a selection is a face, edge, vertex, \
-                     body, plane, axis or point"
+                     body, plane, axis, point, sketch curve or sketch point"
                 )));
             }
         }
@@ -2357,7 +3055,7 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         if owner.is_root() {
             return format!("{what} is in the root: give no occurrence, or \"\"");
         }
-        let paths = self.assembly().paths_to(owner);
+        let paths = self.live_assembly().paths_to(owner);
         if paths.is_empty() {
             return format!(
                 "{what} is in {}, which is placed nowhere in the design",
@@ -2392,7 +3090,8 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         let Some(owner) = owner.filter(|owner| !owner.is_root()) else {
             return Ok(Transform::IDENTITY);
         };
-        match self.assembly().paths_to(owner).as_slice() {
+        // (Of the placements still in the design, mitcad#8216.)
+        match self.live_assembly().paths_to(owner).as_slice() {
             [] => Ok(Transform::IDENTITY),
             [path] => Ok(self.path_transform(path)),
             paths => Err(ApiError(format!(
@@ -2410,8 +3109,8 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         explode: &mitcad_model::ExplodeState,
     ) -> Result<Resolved<K::Shape>, ApiError> {
         let input = &self.selection_fields(arg)?;
-        let (owner, body) = match (&input.datum, input.body) {
-            (Some(id), None) => (
+        let (owner, body) = match (&input.datum, input.body, input.sketch) {
+            (Some(id), None, None) => (
                 id.trim()
                     .parse::<FeatureUid>()
                     .ok()
@@ -2419,7 +3118,8 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
                     .map(|entry| entry.component),
                 None,
             ),
-            (None, Some(body)) => (self.body_component(body), Some(body)),
+            (None, Some(body), None) => (self.body_component(body), Some(body)),
+            (None, None, Some(sketch)) => (self.feature(sketch).map(|entry| entry.component), None),
             _ => return Ok(resolved),
         };
         // Its path from the root: the one given, else the owner's only
@@ -2428,10 +3128,12 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             Some(path) => path.0.clone(),
             None => owner
                 .filter(|owner| !owner.is_root())
-                .and_then(|owner| match self.assembly().paths_to(owner).as_slice() {
-                    [path] => Some(path.clone()),
-                    _ => None,
-                })
+                .and_then(
+                    |owner| match self.live_assembly().paths_to(owner).as_slice() {
+                        [path] => Some(path.clone()),
+                        _ => None,
+                    },
+                )
                 .unwrap_or_default(),
         };
         let motion = self.explode_motion(explode, &path, body);
@@ -2441,8 +3143,8 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         resolved.element = resolved
             .element
             .as_ref()
-            .and_then(|element| moved_element(element, &motion));
-        if body.is_some() {
+            .and_then(|element| measure_axes::moved_element(element, &motion));
+        if body.is_some() || input.sketch.is_some() {
             resolved.placed = motion.after(&resolved.placed);
         } else {
             // A datum's shape is made where it is in the design.
@@ -2469,13 +3171,54 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         ];
         let mut names = names.into_iter().flatten();
         let name = names.next();
-        if names.next().is_some() {
+        if names.next().is_some() || (name.is_some() && input.opening.is_some()) {
             return Err(ApiError(
-                "a selection names one face, edge or vertex".to_owned(),
+                "a selection names one face, edge, open edge or vertex".to_owned(),
             ));
         }
+        // An open edge (mitcad#6374): its opening and the point on it.
+        let open_edge = match (&input.opening, input.at) {
+            (Some(opening), Some(at)) => Some((opening, at)),
+            (None, None) => None,
+            _ => {
+                return Err(ApiError(
+                    "an open edge is given by its \"opening\" and a point on it, \"at\"".to_owned(),
+                ));
+            }
+        };
+        // A sketch's curve or point (mitcad#6968).
+        if input.names_sketch() {
+            let entity = match (input.curve, input.point) {
+                (Some(curve), None) if !curve.is_point() => Some(curve),
+                (None, Some(point)) if point.is_point() => Some(point),
+                _ => None,
+            };
+            let alone = input.datum.is_none()
+                && input.body.is_none()
+                && name.is_none()
+                && open_edge.is_none();
+            let (Some(sketch), Some(entity), true) = (input.sketch, entity, alone) else {
+                return Err(ApiError(
+                    "a sketch's curve or point is given by its \"sketch\" and one \"curve\" \
+                     (c<n>) or \"point\" (p<n>)"
+                        .to_owned(),
+                ));
+            };
+            let picked = sketch_pick(self, sketch, entity)?;
+            let owner = self.feature(sketch).map(|entry| entry.component);
+            let placed = self.selection_transform(owner, occurrence.as_ref(), &input.describe())?;
+            return Ok(Resolved {
+                shape: picked.shape,
+                name: picked.name,
+                element: picked
+                    .element
+                    .and_then(|element| measure_axes::moved_element(&element, &placed)),
+                placed,
+                occurrence,
+            });
+        }
         match (&input.datum, input.body) {
-            (Some(id), None) if name.is_none() => {
+            (Some(id), None) if name.is_none() && open_edge.is_none() => {
                 let (_, label, datum) = self.datum_by_id(id)?;
                 // A construction feature's datum is in its component's
                 // coordinates; an origin datum in the occurrence's given.
@@ -2491,14 +3234,7 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
                     .kernel()
                     .datum_shape(&datum, DATUM_EXTENT)
                     .map_err(kernel_error(&label))?;
-                let element = match datum {
-                    Datum::Plane(p) => Some(Element::Plane {
-                        origin: p.origin,
-                        normal: p.normal(),
-                    }),
-                    Datum::Axis(a) => axis_element(a.origin, a.direction, false),
-                    Datum::Point(p) => Some(Element::Point(p.point)),
-                };
+                let element = measure_axes::datum_element(&datum);
                 Ok(Resolved {
                     shape,
                     name: None,
@@ -2514,16 +3250,31 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
                     occurrence.as_ref(),
                     &format!("body {body}"),
                 )?;
+                // An open edge is measured on a copy of that edge alone,
+                // by the copy's name (mitcad#6374); any other pick on the
+                // body itself.
+                let (shape, name) = match open_edge {
+                    Some((opening, at)) => {
+                        let maker = self
+                            .feature(body.feature)
+                            .map_or_else(|| body.feature.to_string(), |e| e.name.clone());
+                        let (copy, edge) =
+                            single_free_edge(self.kernel(), body, &maker, local, opening, at)
+                                .map_err(ApiError)?;
+                        (copy, Some(TopoName::Edge(edge)))
+                    }
+                    None => (local.clone(), name),
+                };
                 // The pick's plane, axis, line or point in its body's
                 // coordinates, then placed.
                 let element = name
                     .as_ref()
-                    .and_then(|name| self.measure_element(local, name))
-                    .and_then(|element| moved_element(&element, &transform));
+                    .and_then(|name| self.measure_element(&shape, name))
+                    .and_then(|element| measure_axes::moved_element(&element, &transform));
                 // The body itself, placed only where a measurement needs it
                 // (placed_shape, mitcad#981).
                 Ok(Resolved {
-                    shape: local.clone(),
+                    shape,
                     name,
                     element,
                     placed: transform,
@@ -2532,52 +3283,27 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             }
             _ => Err(ApiError(
                 "a selection is {\"body\": ...} with an optional \"face\", \"edge\" or \
-                 \"vertex\", or {\"datum\": ...}, each with an optional \"occurrence\", or an \
-                 entity as ui_state lists it ({\"kind\", \"owner\", \"name\", \"occurrence\"})"
+                 \"vertex\" (or \"opening\" and \"at\", an open edge), {\"datum\": ...}, or \
+                 {\"sketch\": ...} with a \"curve\" or a \"point\", each with an optional \
+                 \"occurrence\", or an entity as ui_state lists it ({\"kind\", \"owner\", \
+                 \"name\", \"occurrence\"})"
                     .to_owned(),
             )),
         }
     }
 
     fn measure_element(&self, shape: &K::Shape, name: &TopoName) -> Option<Element> {
-        let kernel = self.kernel();
-        match name {
-            TopoName::Face(face) => {
-                let plane = || {
-                    kernel.face_plane(shape, face).ok().map(|p| Element::Plane {
-                        origin: p.origin,
-                        normal: p.normal,
-                    })
-                };
-                match kernel.face_geometry(shape, face) {
-                    Ok(
-                        SurfaceGeometry::Cylinder { origin, axis, .. }
-                        | SurfaceGeometry::Cone { origin, axis, .. }
-                        | SurfaceGeometry::Torus {
-                            center: origin,
-                            axis,
-                            ..
-                        },
-                    ) => axis_element(origin, axis, false),
-                    Ok(SurfaceGeometry::Sphere { center, .. }) => Some(Element::Point(center)),
-                    Ok(SurfaceGeometry::Plane { origin, normal }) => {
-                        plane().or(Some(Element::Plane { origin, normal }))
-                    }
-                    _ => plane(),
-                }
-            }
-            TopoName::Edge(edge) => match kernel.edge_geometry(shape, edge).ok()? {
-                CurveGeometry::Line { start, end } => Some(Element::Line { start, end }),
-                CurveGeometry::Circle { center, normal, .. } => axis_element(center, normal, true),
-                CurveGeometry::Other { .. } => None,
-            },
-            TopoName::Vertex(vertex) => kernel.vertex_point(shape, vertex).ok().map(Element::Point),
-        }
+        // Shared with the measured parameter (mitcad#5597).
+        measure_axes::element_of(self.kernel(), shape, name)
     }
 
     fn pick_key(&self, fp: &mut Fingerprint, pick: &MeasurePick) -> Result<(), ApiError> {
         let named = serde_json::to_string(pick).map_err(|e| ApiError(e.to_string()))?;
         fp.str(&named);
+        // A sketch's curve or point (mitcad#5780): as the sketch solves it.
+        if pick.is_sketch() {
+            return super::annotation_sketch_picks::sketch_pick_key(self, fp, pick);
+        }
         match (&pick.datum, pick.body) {
             (Some(id), None) => {
                 // As `resolve_selection` places it.
@@ -2621,6 +3347,20 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
         a: &MeasurePick,
         b: Option<&MeasurePick>,
     ) -> Result<MeasuredPicks, ApiError> {
+        // A note's sketch curve or point (mitcad#5780): no kernel measure,
+        // its point where the sketch solves it; nothing measured between it
+        // and another pick.
+        if a.is_sketch() || b.is_some_and(MeasurePick::is_sketch) {
+            if b.is_some() {
+                return Err(ApiError(
+                    super::annotation_sketch_picks::NOTE_ONLY.to_owned(),
+                ));
+            }
+            return super::annotation_sketch_picks::sketch_measured(self, a);
+        }
+        let a = &self.pick_named_now(a);
+        let b = b.map(|b| self.pick_named_now(b));
+        let b = b.as_ref();
         let a_arg = selection_arg(a);
         let ra = self.resolve_selection(&a_arg)?;
         let kernel = self.kernel();
@@ -2660,6 +3400,32 @@ impl<K: Kernel> AnalysisLocal<K> for Document<K> {
             faces,
             outlines: [self.pick_outline(a), self.pick_outline(b)],
         })
+    }
+
+    fn nearest_on_pick_now(&self, pick: &MeasurePick, to: Vec3) -> Option<Vec3> {
+        let pick = self.pick_named_now(pick);
+        let resolved = self.resolve_selection(&selection_arg(&pick)).ok()?;
+        let kernel = self.kernel();
+        let t = resolved.placed;
+        // In the body's own coordinates where a rigid motion places it, as
+        // it is measured (measure_resolved); else on a placed copy.
+        if t.is_rigid() {
+            let local = mitcad_model::assembly::inverse(&t).apply_point(to);
+            return kernel
+                .nearest_point(&resolved.selection(), local)
+                .ok()
+                .map(|p| t.apply_point(p));
+        }
+        let shape = placed_shape(kernel, &resolved, "the nearest point").ok()?;
+        kernel
+            .nearest_point(
+                &Selection {
+                    shape: &shape,
+                    name: resolved.name.as_ref(),
+                },
+                to,
+            )
+            .ok()
     }
 
     fn pick_surroundings(&self, picks: &[&MeasurePick]) -> (Vec<Vec3>, Vec<Vec3>) {
@@ -2993,7 +3759,7 @@ impl<K: Kernel> PreparedClips<K> {
     }
 
     /// The clips, one per body in the request's order, each with the error
-    /// `clip` would give it (see `commands.md`).
+    /// `clip` would give it (see `reference/construction-measure.md`).
     pub fn run(&self, kernel: &K) -> Vec<Result<K::Shape, ApiError>> {
         let mut results = Vec::with_capacity(self.items.len());
         let mut items = Vec::new();
@@ -3126,7 +3892,7 @@ impl<K: Kernel> PreparedSection<K> {
         // (mitcad#824): none cut tells the panel why the section is empty.
         let mut counts = [0usize; 3];
         for (((fields, name), item), side) in self.bodies.iter().zip(&self.items).zip(&self.sides) {
-            let (edges, faces, body_length, body_area) = match item {
+            let (edges, faces, body_length, body_area, holes) = match item {
                 SectionInput::Cut(..) => {
                     let section = sections
                         .next()
@@ -3137,9 +3903,10 @@ impl<K: Kernel> PreparedSection<K> {
                         section.face_count,
                         section.length,
                         section.area,
+                        section.hole_count,
                     )
                 }
-                SectionInput::Passes => (0, 0, 0.0, 0.0),
+                SectionInput::Passes => (0, 0, 0.0, 0.0, 0),
                 SectionInput::Failed(error) => return Err(kernel_error(name)(error.clone())),
             };
             length += body_length;
@@ -3149,6 +3916,9 @@ impl<K: Kernel> PreparedSection<K> {
             body["faces"] = json!(faces);
             body["length"] = json!(body_length);
             body["area"] = json!(body_area);
+            // The faces' inner loops: the openings the plane passes through
+            // (mitcad#6051).
+            body["holes"] = json!(holes);
             body["clip"] = json!(side.as_str());
             counts[match side {
                 ClipSide::Cut => 0,
@@ -3184,36 +3954,6 @@ fn moved_datum(datum: &Datum, t: &Transform) -> Datum {
     }
 }
 
-/// An axis through `origin` along `direction` (made a unit vector), for
-/// Measure (mitcad#647); `center`: `origin` is a circle's centre.
-fn axis_element(origin: Vec3, direction: Vec3, center: bool) -> Option<Element> {
-    Some(Element::Axis {
-        origin,
-        direction: mitcad_vec3::unit(direction)?,
-        center,
-    })
-}
-
-/// An element of Measure moved by `t` (mitcad#647).
-fn moved_element(element: &Element, t: &Transform) -> Option<Element> {
-    Some(match element {
-        Element::Plane { origin, normal } => Element::Plane {
-            origin: t.apply_point(*origin),
-            normal: t.apply_vector(*normal),
-        },
-        Element::Line { start, end } => Element::Line {
-            start: t.apply_point(*start),
-            end: t.apply_point(*end),
-        },
-        Element::Axis {
-            origin,
-            direction,
-            center,
-        } => return axis_element(t.apply_point(*origin), t.apply_vector(*direction), *center),
-        Element::Point(p) => Element::Point(t.apply_point(*p)),
-    })
-}
-
 /// The plane of a planar face or a datum plane.
 pub(super) fn element_plane(element: &Element) -> Option<Plane> {
     match element {
@@ -3232,6 +3972,19 @@ fn add_axis_json(value: &mut Value, element: Option<&Element>) {
         // + 0.0 turns -0.0 into 0.0.
         let v = |v: Vec3| v.map(|x| x + 0.0);
         value["axis"] = json!({"origin": v(origin), "direction": v(direction)});
+    }
+}
+
+/// A straight edge's `line` {`origin`, `direction`} in the measure query's
+/// answer (mitcad#8215): its start and the unit direction to its end, as
+/// `axis` is a round face's.
+fn add_line_json(value: &mut Value, element: Option<&Element>) {
+    if let Some(Element::Line { start, end }) = element
+        && let Some(direction) = mitcad_vec3::unit(mitcad_vec3::sub(*end, *start))
+    {
+        // + 0.0 turns -0.0 into 0.0.
+        let v = |v: Vec3| v.map(|x| x + 0.0);
+        value["line"] = json!({"origin": v(*start), "direction": v(direction)});
     }
 }
 
@@ -3297,12 +4050,61 @@ fn add_torus_json(value: &mut Value, torus: Option<(f64, f64)>) {
     value["torus"] = ring;
 }
 
+/// The farthest points of two round picks with parallel axes
+/// (`measure_axes::farthest_on_picks`, mitcad#5531), only where each lies
+/// on its pick: a partial face or an arc that does not reach there has no
+/// Maximum distance (nothing approximated).
+fn farthest_on_picks<K: Kernel>(
+    kernel: &K,
+    a: &Resolved<K::Shape>,
+    b: &Resolved<K::Shape>,
+) -> Option<[Vec3; 2]> {
+    let round = |r: &Resolved<K::Shape>| {
+        measure_axes::round_pick(kernel, &r.shape, r.name.as_ref()?, &r.placed)
+    };
+    measure_axes::farthest_on_picks(kernel, &round(a)?, &round(b)?, PARALLEL)
+}
+
 /// The occurrence a selection gave, as ids (mitcad#985): a path given by
 /// names is answered resolved.
 fn add_occurrence_json(value: &mut Value, occurrence: Option<&OccurrencePath>) {
     if let Some(path) = occurrence {
         value["occurrence"] = json!(path);
     }
+}
+
+/// A whole sheet body's Flat Pattern boundary (mitcad#5421, GitHub
+/// mitcad/Mitcad#1740; construction-measure.md "Measure: a sheet body's
+/// Flat Pattern boundary lengths"): the developed blank's
+/// `outer_boundary_length`, `inner_boundary_length` (its holes and
+/// cut-outs) and their sum `boundary_length`, as the Flat Pattern DXF
+/// cuts them; `refusal` (in words, with the agent's `detail` where it
+/// says more) when the pattern cannot be developed. None for a face,
+/// edge, vertex or datum and for a body that is no sheet.
+fn flat_pattern_boundary_json<K: Kernel>(doc: &Document<K>, arg: &SelectionArg) -> Option<Value> {
+    let input = doc.selection_fields(arg).ok()?;
+    if input.datum.is_some()
+        || input.face.is_some()
+        || input.edge.is_some()
+        || input.vertex.is_some()
+        || input.opening.is_some()
+    {
+        return None;
+    }
+    Some(match doc.flat_pattern_boundary(input.body?)? {
+        Ok(lengths) => json!({
+            "outer_boundary_length": lengths.outer,
+            "inner_boundary_length": lengths.inner,
+            "boundary_length": lengths.outer + lengths.inner,
+        }),
+        Err(refusal) => {
+            let mut value = json!({"refusal": refusal.message});
+            if !refusal.detail.is_empty() {
+                value["detail"] = json!(refusal.detail);
+            }
+            value
+        }
+    })
 }
 
 /// A pick's click (mitcad#3551) in the design's coordinates, placed as the
@@ -3363,8 +4165,10 @@ fn properties_text(text: &mut String, body: &Value) {
         .as_str()
         .map(|path| format!(" in {path}"))
         .unwrap_or_default();
-    // No material (mitcad#1817): no density, mass or moments.
-    if body["no_material"].as_bool() == Some(true) {
+    // No material (mitcad#1817): no density, mass or moments; unless a mass
+    // override gives them (mitcad#5822).
+    let manual = body.get("mass_override").is_some();
+    if body["no_material"].as_bool() == Some(true) && !manual {
         let _ = writeln!(
             text,
             "{} ({}){placed}: no material",
@@ -3385,12 +4189,21 @@ fn properties_text(text: &mut String, body: &Value) {
         extent_text(text, "    ", body);
         return;
     }
+    let made_of = if body["density"].is_number() {
+        format!("{material}, density {} g/cm3", number("density"))
+    } else {
+        "no material".to_owned()
+    };
     let _ = writeln!(
         text,
-        "{} ({}){placed}: {material}, density {} g/cm3",
+        "{} ({}){placed}: {made_of}{}",
         body["name"].as_str().unwrap_or_default(),
         body["uid"].as_str().unwrap_or_default(),
-        number("density")
+        if manual {
+            ", manual mass properties"
+        } else {
+            ""
+        }
     );
     let _ = writeln!(
         text,
@@ -3463,6 +4276,14 @@ fn measurement_text(text: &mut String, label: &str, m: &Value) {
     if let Some(v) = m["boundary_length"].as_f64() {
         parts.push(format!("boundary length {v:.6} mm"));
     }
+    // A face's outline and holes apart (planar mitcad#4132, curved mitcad#4688).
+    if let (Some(outer), Some(inner)) = (
+        m["outer_boundary_length"].as_f64(),
+        m["inner_boundary_length"].as_f64(),
+    ) {
+        parts.push(format!("outer boundary length {outer:.6} mm"));
+        parts.push(format!("inner boundary length {inner:.6} mm"));
+    }
     if m.get("point").is_some() {
         parts.push(format!("at {}", point(vec3(&m["point"]))));
     }
@@ -3473,6 +4294,14 @@ fn measurement_text(text: &mut String, label: &str, m: &Value) {
             "radius {radius:.6} mm, diameter {:.6} mm, center {}",
             2.0 * radius,
             point(vec3(&circle["center"]))
+        ));
+    }
+    if let Some(wall) = m.get("wall") {
+        // The cylindrical face a rim goes round (mitcad#6404).
+        parts.push(format!(
+            "cylinder radius {:.6} mm, cylinder diameter {:.6} mm",
+            wall["radius"].as_f64().unwrap_or(0.0),
+            wall["diameter"].as_f64().unwrap_or(0.0)
         ));
     }
     if let Some(axis) = m.get("axis") {
@@ -3634,18 +4463,85 @@ pub(super) fn component_placement<K: Kernel>(
 }
 
 #[cfg(test)]
-mod interference_warning_tests {
-    use super::{INTERFERENCE_PAIRS_WARNED, interference_warning};
+mod boundary_split_tests {
+    use super::{Measurement, measurement_json, measurement_text};
 
+    // A planar face with holes (mitcad#4132): the measure query gives its
+    // outline and its holes apart beside the total; the CLI's text names
+    // them after it. A face without holes keeps the total alone.
     #[test]
-    fn a_whole_design_of_many_pairs_is_warned_and_chosen_bodies_are_not() {
-        // 45 bodies: 990 pairs, under the limit of 1000; 46: 1035, over it.
-        assert_eq!(INTERFERENCE_PAIRS_WARNED, 1000);
-        assert_eq!(interference_warning(true, 45), None);
-        let warning = interference_warning(true, 46).unwrap();
-        assert!(warning.contains("1035 pairs"), "{warning}");
-        // The bodies given: what was asked for, no warning.
-        assert_eq!(interference_warning(false, 100), None);
-        assert_eq!(interference_warning(true, 0), None);
+    fn a_face_with_holes_has_its_outline_and_holes_apart() {
+        let inner = 12.0 * std::f64::consts::PI;
+        let drilled = Measurement {
+            kind: "face".to_owned(),
+            area: Some(537.168),
+            boundary_length: Some(100.0 + inner),
+            outer_boundary_length: Some(100.0),
+            inner_boundary_length: Some(inner),
+            ..Measurement::default()
+        };
+        let value = measurement_json(&drilled);
+        assert_eq!(value["boundary_length"].as_f64(), Some(100.0 + inner));
+        assert_eq!(value["outer_boundary_length"].as_f64(), Some(100.0));
+        assert_eq!(value["inner_boundary_length"].as_f64(), Some(inner));
+        let mut text = String::new();
+        measurement_text(&mut text, "top", &value);
+        assert!(
+            text.contains(
+                "boundary length 137.699112 mm, outer boundary length 100.000000 mm, \
+                 inner boundary length 37.699112 mm"
+            ),
+            "{text}"
+        );
+
+        let plain = Measurement {
+            kind: "face".to_owned(),
+            area: Some(600.0),
+            boundary_length: Some(100.0),
+            ..Measurement::default()
+        };
+        let value = measurement_json(&plain);
+        assert_eq!(value["boundary_length"].as_f64(), Some(100.0));
+        assert!(value.get("outer_boundary_length").is_none());
+        assert!(value.get("inner_boundary_length").is_none());
+        let mut text = String::new();
+        measurement_text(&mut text, "top", &value);
+        assert!(!text.contains("outer boundary length"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod rim_wall_6404_tests {
+    use super::{Measurement, measurement_json, measurement_text};
+
+    // A rim that is no circle has the cylindrical face's diameter in a
+    // field of its own and no `circle`; the text says it is the cylinder's.
+    #[test]
+    fn a_rims_wall_is_no_circle_of_the_edge() {
+        let rim = Measurement {
+            kind: "edge".to_owned(),
+            length: Some(19.479367),
+            wall_radius: Some(3.1),
+            ..Measurement::default()
+        };
+        let value = measurement_json(&rim);
+        assert_eq!(value["wall"]["diameter"].as_f64(), Some(6.2));
+        assert_eq!(value["wall"]["radius"].as_f64(), Some(3.1));
+        assert_eq!(value["length"].as_f64(), Some(19.479367));
+        assert!(value.get("circle").is_none(), "{value}");
+        let mut text = String::new();
+        measurement_text(&mut text, "rim", &value);
+        assert_eq!(
+            text,
+            "rim (edge): length 19.479367 mm, cylinder radius 3.100000 mm, \
+             cylinder diameter 6.200000 mm\n"
+        );
+
+        let free = Measurement {
+            wall_radius: None,
+            ..rim
+        };
+        let value = measurement_json(&free);
+        assert!(value.get("wall").is_none(), "{value}");
     }
 }

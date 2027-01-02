@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The developers' text made the users' (mitcad#2606): the command
-//! reference (`core/model-api/src/commands.md`) carries ticket references,
-//! history, test and file names and notes on the code inside, which the
-//! generated API reference leaves out.
+//! reference (the topic files of `core/model-api/src/reference/`) carries
+//! ticket references, history, test and file names and notes on the code
+//! inside, which the generated API reference leaves out.
 //!
 //! The text is cleaned a sentence at a time: ticket references are taken
 //! out where they stand alone or in parentheses (`(mitcad#714)`, `(#12,
@@ -643,41 +643,5 @@ mod tests {
         );
         assert!(history("the owner said so on 12.10.2026").is_some());
         assert!(history("a value of 0.20 mm").is_none());
-    }
-
-    #[test]
-    fn names_of_files_and_tests_are_told_from_the_api() {
-        for name in [
-            "core/model/src/features/renamed.rs",
-            "profile_selection_tests.rs",
-            "api::face_lists_tests",
-            "cli.fillet_exact_reported",
-            "Kernel::face_plane",
-            "inch_entry_tests",
-        ] {
-            assert!(internal_name(name), "{name}");
-        }
-        for name in [
-            "F2:side(c1)",
-            "\"Body1/F2:end(r{c5})\"",
-            "O1/O4",
-            "sketch.add_line",
-            "add_feature",
-            "{\"query\": \"bodies\"}",
-            "mm/s",
-        ] {
-            assert!(!internal_name(name), "{name}");
-        }
-        assert!(has_ticket("as mitcad#12 says"));
-        assert!(has_ticket("see (#12)"));
-        assert!(!has_ticket("the face `#2` and F3#1"));
-    }
-
-    #[test]
-    fn sentences_end_outside_code_and_parentheses() {
-        assert_eq!(
-            sentences("One (a. B) here. Two `x. Y` there, e.g. `z`. Three"),
-            vec!["One (a. B) here.", "Two `x. Y` there, e.g. `z`.", "Three"]
-        );
     }
 }

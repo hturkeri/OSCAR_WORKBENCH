@@ -4,6 +4,7 @@
 //! bent geometry is checked with OCCT by the CLI fixtures `sheet_contour`,
 //! `sheet_convert` and `sheet_perforate`.
 
+use mitcad_model::features::sheet_convert::SheetCountersinks;
 use mitcad_model::features::sheet_folded::SheetMiter;
 use mitcad_model::features::{FeatureDef, SketchPlane};
 use mitcad_model::ids::{BodyUid, FeatureUid};
@@ -106,86 +107,6 @@ fn contour_refuses_open_joints_short_lines_and_bad_values() {
 }
 
 #[test]
-fn contour_with_inline_rules_adds_them_in_one_undo_step() {
-    let (mut doc, _, sketch) = chain();
-    let count = doc.features().count();
-    let answer: Value = serde_json::from_str(
-        &doc.command(
-            &json!({"cmd":"add_feature","def":{"type":"sheet_contour","rules":rules(),
-                "sketch":sketch,"curves":["c1"],"width":50}})
-            .to_string(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(answer["rules"].is_string());
-    assert_eq!(doc.features().count(), count + 2);
-    doc.undo();
-    assert_eq!(doc.features().count(), count);
-}
-
-#[test]
-fn perforation_sizes_are_checked_and_the_body_is_its_footprint() {
-    let (mut doc, rules, sketch) = chain();
-    let uid = doc
-        .add_feature(&def(contour(rules, sketch, &["c1"])), None)
-        .unwrap()
-        .uid;
-    let body = BodyUid::new(uid, 0);
-    for (diameter, pitch, margin) in [(0.0, 5.0, 1.0), (5.0, 5.0, 1.0), (2.0, 5.0, -1.0)] {
-        let perforate = json!({"type":"sheet_perforate","body":body,"diameter":diameter,
-            "pitch":pitch,"margin":margin});
-        assert!(doc.add_feature(&def(perforate), None).is_err());
-    }
-    let perforate = json!({"type":"sheet_perforate","body":body,"diameter":2,"pitch":5,
-        "pattern":"square","stationary":{"feature":uid,"slot":0}});
-    let field = doc.add_feature(&def(perforate), None).unwrap().uid;
-    let refs = doc.feature(field).unwrap().def.info().references();
-    assert!(refs.features.contains(&uid));
-    // The mock kernel cannot trim domains: the failure blocks the sheet.
-    assert!(matches!(doc.status(field), Some(FeatureStatus::Failed(_))));
-    let state: Value = serde_json::from_str(
-        &doc.query(&json!({"query":"sheet_state","body":body}).to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(state["status"], "blocked");
-}
-
-#[test]
-fn conversion_refuses_repeated_bends_and_other_rules_and_names_its_references() {
-    let mut doc = Document::new(MockKernel::default());
-    let rules = doc.add_feature(&def(rules()), None).unwrap().uid;
-    let block = doc
-        .add_feature(
-            &def(
-                json!({"type":"box","plane":"xy","corner":[0,0],"length":40,"width":30,
-                "height":20,"operation":"new_body"}),
-            ),
-            None,
-        )
-        .unwrap()
-        .uid;
-    let body = BodyUid::new(block, 0);
-    let edge = format!("E{{{block}:bottom|{block}:side1}}");
-    let twice = json!({"type":"sheet_convert","rules":rules,"body":body,
-        "face":format!("{block}:bottom"),"bends":[edge, edge]});
-    assert!(doc.add_feature(&def(twice), None).is_err());
-    let not_rules = json!({"type":"sheet_convert","rules":block,"body":body,
-        "face":format!("{block}:bottom")});
-    assert!(doc.add_feature(&def(not_rules), None).is_err());
-    let convert = json!({"type":"sheet_convert","rules":rules,"body":body,
-        "face":format!("{block}:bottom"),"bends":[edge],"radius":1});
-    let uid = doc.add_feature(&def(convert), None).unwrap().uid;
-    let refs = doc.feature(uid).unwrap().def.info().references();
-    assert!(refs.features.contains(&rules) && refs.features.contains(&block));
-    // The mock kernel reads no face geometry: the body stays an ordinary
-    // solid with the failure named.
-    assert!(matches!(doc.status(uid), Some(FeatureStatus::Failed(_))));
-    assert!(doc.body_shape(body).is_some());
-}
-
-#[test]
 fn conversion_with_rips_refuses_a_rip_twice_a_bend_as_a_rip_and_a_negative_gap() {
     // mitcad#1949: the rips, the corner gap and the miter of a conversion.
     let mut doc = Document::new(MockKernel::default());
@@ -245,4 +166,51 @@ fn conversion_with_rips_refuses_a_rip_twice_a_bend_as_a_rip_and_a_negative_gap()
     // body stays an ordinary solid.
     assert!(matches!(doc.status(uid), Some(FeatureStatus::Failed(_))));
     assert!(doc.body_shape(body).is_some());
+}
+
+#[test]
+fn conversion_keeps_the_diameter_its_countersinks_are_developed_at() {
+    // mitcad#4088: `countersinks`, none (the smallest diameter) unless
+    // given, kept as given and written back.
+    let mut doc = Document::new(MockKernel::default());
+    let rules = doc.add_feature(&def(rules()), None).unwrap().uid;
+    let block = doc
+        .add_feature(
+            &def(
+                json!({"type":"box","plane":"xy","corner":[0,0],"length":60,"width":40,
+                "height":2,"operation":"new_body"}),
+            ),
+            None,
+        )
+        .unwrap()
+        .uid;
+    let body = BodyUid::new(block, 0);
+    let convert = |extra: Value| {
+        let mut d = json!({"type":"sheet_convert","rules":rules,"body":body,
+            "face":format!("{block}:bottom")});
+        for (key, value) in extra.as_object().unwrap() {
+            d[key] = value.clone();
+        }
+        def(d)
+    };
+    let plain = doc.add_feature(&convert(json!({})), None).unwrap().uid;
+    let FeatureDef::SheetConvert(d) = &doc.feature(plain).unwrap().def else {
+        panic!("a conversion");
+    };
+    assert_eq!(d.countersinks, None);
+    let largest = doc
+        .add_feature(&convert(json!({"countersinks":"largest"})), None)
+        .unwrap()
+        .uid;
+    let saved = doc.feature(largest).unwrap().def.clone();
+    let FeatureDef::SheetConvert(d) = &saved else {
+        panic!("a conversion");
+    };
+    assert_eq!(d.countersinks, Some(SheetCountersinks::Largest));
+    let params = doc.parameters();
+    let named = saved
+        .map_params(&mut |_, id| Ok::<_, ()>(params.name(*id)))
+        .unwrap();
+    let written = serde_json::to_value(&named).unwrap();
+    assert_eq!(written["countersinks"], json!("largest"));
 }

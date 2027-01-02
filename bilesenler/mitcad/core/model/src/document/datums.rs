@@ -6,16 +6,19 @@ use std::sync::Arc;
 
 use super::Document;
 use crate::datum::{Datum, DatumAxis, DatumPlane, Vec3};
-use crate::features::SketchOutput;
 use crate::features::construction::drawn::DEFAULT_SIZE;
-use crate::features::construction::{DrawnExtent, DrawnSource};
+use crate::features::construction::{DisplaySize, DrawnExtent, DrawnSource};
 use crate::features::geom_ref::{self, GeomRef, Resolver};
+use crate::features::{Extras, SketchOutput};
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::Kernel;
 use crate::sweeps::PathCurve;
+use mitcad_vec3::{add, scale};
 
-/// An Intersection Curve's curve (mitcad#1405), its pieces in order along
-/// it, in its component's coordinates.
+/// The curve of a feature that makes one (an Intersection Curve's,
+/// mitcad#1405, or any other curve feature's, see
+/// [`Document::feature_curves`]), its pieces in order along it, in its
+/// component's coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeatureCurveView {
     pub uid: FeatureUid,
@@ -53,19 +56,24 @@ impl<K: Kernel> Document<K> {
             .collect()
     }
 
-    /// The curve of an Intersection Curve before the marker (mitcad#1405),
-    /// its pieces in order along it, in its component's coordinates; None
-    /// when it did not evaluate or failed.
+    /// The curve of a feature that makes one before the marker (an
+    /// Intersection Curve, mitcad#1405, or another curve feature, see
+    /// [`Document::feature_curves`]), its pieces in order along it, in its
+    /// component's coordinates; None when it did not evaluate or failed.
     pub fn feature_curve(&self, uid: FeatureUid) -> Option<Arc<Vec<PathCurve>>> {
         let output = self.feature_result(uid)?.output.as_deref()?;
         if output.result.is_err() {
             return None;
         }
-        output.curve.clone()
+        output.extras.curve.clone()
     }
 
-    /// The curves of the Intersection Curves (mitcad#1405) and Helix Curves
-    /// (mitcad#1777) before the marker, in timeline order, with their names.
+    /// The curves of the features that make one before the marker
+    /// (`FeatureDef::makes_curve`: Intersection Curve, mitcad#1405, Helix
+    /// Curve, mitcad#1777, Isoparametric Curve, Blend Curve, Reference
+    /// Edges, 3D Equation Curve, Curve on Face, Offset Curve, Composite
+    /// Curve, Curve Through Points, Silhouette Curve, a cosmetic weld's
+    /// runs and a Move of curves), in timeline order, with their names.
     /// A curve a Move before the marker moved without a copy (mitcad#3223)
     /// is not listed: it is drawn where the Move put it, as the Move's own.
     pub fn feature_curves(&self) -> Vec<FeatureCurveView> {
@@ -105,47 +113,63 @@ impl<K: Kernel> Document<K> {
     /// (mitcad#1827): at its resize handles' size where they set one
     /// (mitcad#1748), about the middle of what it is made from; else over
     /// what it is made from; else the default size
-    /// ([`DEFAULT_SIZE`]) centred on its origin. None
-    /// for another datum (a point, a joint origin) or a feature without a
-    /// datum.
+    /// ([`DEFAULT_SIZE`]) centred on its origin (or on the point a plane is
+    /// made through). A plane's rectangle moved from there by its stored
+    /// shift (mitcad#8084). None for another datum (a point, a joint
+    /// origin) or a feature without a datum.
     pub fn datum_drawn(&self, uid: FeatureUid) -> Option<(DrawnExtent, DrawnSource)> {
         let entry = self.feature(uid)?;
         if !super::has_display_size(&entry.def) {
             return None;
         }
         let datum = self.datum(uid)?;
-        let fitted = self
+        let extras = self
             .feature_result(uid)
             .and_then(|result| result.output.as_deref())
-            .and_then(|output| output.drawn);
-        drawn_at(&datum, fitted, self.datum_display_size(uid))
+            .map(|output| &output.extras);
+        drawn_at(
+            &datum,
+            extras,
+            self.datum_display_size(uid),
+            self.datum_display_offset(uid),
+        )
     }
 
     /// Where the previewed construction plane or axis is drawn, as
     /// [`Self::datum_drawn`] gives the finished one: an edited feature at
-    /// its own display size where it has one.
-    pub fn preview_drawn(&self) -> Option<(DrawnExtent, DrawnSource)> {
+    /// its own display size where it has one. `size` is the display size
+    /// the panel's Display Size gives instead (mitcad#4634): `Some(None)`
+    /// draws it fitted (the field cleared), `Some(Some(size))` at that size,
+    /// None at the edited feature's own; `offset` likewise the shift of a
+    /// plane's rectangle (mitcad#8084).
+    pub fn preview_drawn(
+        &self,
+        size: Option<Option<DisplaySize>>,
+        offset: Option<Option<[f64; 2]>>,
+    ) -> Option<(DrawnExtent, DrawnSource)> {
         let preview = self.preview.as_ref()?;
         let datum = preview.result.datums.get(&preview.uid).map(|d| d.value)?;
-        let fitted = preview
+        let extras = preview
             .result
             .result(preview.uid)
             .and_then(|result| result.output.as_deref())
-            .and_then(|output| output.drawn);
-        let stored = self.datum_display_size(preview.uid);
-        drawn_at(&datum, fitted, stored)
+            .map(|output| &output.extras);
+        let size = size.unwrap_or_else(|| self.datum_display_size(preview.uid));
+        let offset = offset.unwrap_or_else(|| self.datum_display_offset(preview.uid));
+        drawn_at(&datum, extras, size, offset)
     }
 
     /// Where the previewed Plane Along Path's path begins and ends as the
     /// plane reaches them (mitcad#3529), in the coordinates of its datum;
-    /// None for another feature or when the preview failed.
+    /// the previewed Point Along Path's alike (mitcad#4639). None for
+    /// another feature or when the preview failed.
     pub fn preview_path_limits(&self) -> Option<crate::features::construction::PathLimits> {
         let preview = self.preview.as_ref()?;
         let output = preview.result.result(preview.uid)?.output.as_deref()?;
         if output.result.is_err() {
             return None;
         }
-        output.path_limits
+        output.extras.path_limits
     }
 
     /// The datum of the previewed construction feature.
@@ -164,7 +188,7 @@ impl<K: Kernel> Document<K> {
         if output.result.is_err() {
             return None;
         }
-        output.curve.clone()
+        output.extras.curve.clone()
     }
 
     /// How the previewed Composite Curve runs (mitcad#3866): its length,
@@ -182,6 +206,46 @@ impl<K: Kernel> Document<K> {
             return None;
         }
         crate::features::curve_run(&self.preview_curve()?)
+    }
+
+    /// How the previewed Curve Through Points runs (mitcad#4130): its
+    /// length, its start and end and its direction at the start, for its
+    /// panel's readout and its Start and End markers; None for another
+    /// feature or when the preview failed.
+    pub fn preview_through_points_run(&self) -> Option<crate::features::CurveRun> {
+        let preview = self.preview.as_ref()?;
+        let entry = preview
+            .state
+            .features
+            .iter()
+            .find(|entry| entry.uid == preview.uid)?;
+        if !matches!(
+            entry.def,
+            crate::features::FeatureDef::CurveThroughPoints(_)
+        ) {
+            return None;
+        }
+        crate::features::curve_run(&self.preview_curve()?)
+    }
+
+    /// Where the previewed Curve on Face's held ends lie (mitcad#4413): its
+    /// curve's start and end where those are held, in its component's
+    /// coordinates, for its panel's markers of the held ends; None for
+    /// another feature, a curve with both ends free or when the preview
+    /// failed.
+    pub fn preview_curve_on_face_held(
+        &self,
+    ) -> Option<crate::features::curve_on_face::CurveOnFaceHeld> {
+        let preview = self.preview.as_ref()?;
+        let entry = preview
+            .state
+            .features
+            .iter()
+            .find(|entry| entry.uid == preview.uid)?;
+        let crate::features::FeatureDef::CurveOnFace(def) = &entry.def else {
+            return None;
+        };
+        crate::features::curve_on_face::held_ends(def, &self.preview_curve()?)
     }
 
     pub fn resolver(&self) -> DocResolver<'_, K> {
@@ -213,23 +277,48 @@ impl<K: Kernel> Document<K> {
     ) -> Result<crate::datum::PathPoint, String> {
         geom_ref::resolve_path(&mut self.resolver(), path, at)
     }
+
+    /// The length of a path at the marker (mm), as
+    /// [`Document::resolve_path_point`] measures along it (mitcad#7141: an
+    /// import spreads a pattern's copies over it).
+    pub fn resolve_path_length(&self, path: &crate::features::PathRef) -> Result<f64, String> {
+        geom_ref::resolve_path_length(&mut self.resolver(), path)
+    }
 }
 
 /// Where a datum is drawn: at the stored size about the middle of its
-/// fitted extent (or its origin), else its fitted extent, else the default
-/// size about its origin (mitcad#1827).
+/// fitted extent (or its origin, or the point it is made through), else its
+/// fitted extent, else the default size there (mitcad#1827); a plane's
+/// rectangle moved from there by `offset` along the plane's x and y axes
+/// (mitcad#8084).
 fn drawn_at(
     datum: &Datum,
-    fitted: Option<DrawnExtent>,
-    stored: Option<f64>,
+    extras: Option<&Extras>,
+    stored: Option<DisplaySize>,
+    offset: Option<[f64; 2]>,
 ) -> Option<(DrawnExtent, DrawnSource)> {
     use DrawnSource as S;
-    match (fitted, stored) {
-        (Some(fitted), Some(size)) => Some((fitted.sized(size), S::DisplaySize)),
-        (None, Some(size)) => DrawnExtent::centred(datum, size).map(|e| (e, S::DisplaySize)),
-        (Some(fitted), None) => Some((fitted, S::Fitted)),
-        (None, None) => DrawnExtent::centred(datum, DEFAULT_SIZE).map(|e| (e, S::Default)),
-    }
+    let fitted = extras.and_then(|extras| extras.drawn);
+    let centred = |size: DisplaySize| {
+        let extent = DrawnExtent::centred(datum, size)?;
+        Some(match extras.and_then(|extras| extras.drawn_about) {
+            Some(point) => extent.about(point),
+            None => extent,
+        })
+    };
+    let (extent, source) = match (fitted, stored) {
+        (Some(fitted), Some(size)) => (fitted.sized(size), S::DisplaySize),
+        (None, Some(size)) => (centred(size)?, S::DisplaySize),
+        (Some(fitted), None) => (fitted, S::Fitted),
+        (None, None) => (centred(DEFAULT_SIZE.into())?, S::Default),
+    };
+    let extent = match (offset, datum) {
+        (Some([x, y]), Datum::Plane(plane)) => {
+            extent.moved(add(scale(plane.x_axis, x), scale(plane.y_axis, y)))
+        }
+        _ => extent,
+    };
+    Some((extent, source))
 }
 
 /// Resolves references at the timeline marker.
@@ -242,6 +331,10 @@ impl<K: Kernel> Resolver for DocResolver<'_, K> {
 
     fn kernel(&self) -> &K {
         self.document.kernel()
+    }
+
+    fn sheets(&self) -> Option<&crate::sheet::SheetStates> {
+        Some(&self.document.result.sheets)
     }
 
     fn name(&self, uid: FeatureUid) -> String {
@@ -258,6 +351,12 @@ impl<K: Kernel> Resolver for DocResolver<'_, K> {
                 Some(_) => format!("{name} has no result at the timeline marker"),
             }
         })
+    }
+
+    fn joint_origin(&self, uid: FeatureUid) -> bool {
+        self.document
+            .feature(uid)
+            .is_some_and(|f| matches!(f.def, crate::features::FeatureDef::JointOrigin(_)))
     }
 
     fn shape(&mut self, body: BodyUid) -> Result<K::Shape, String> {

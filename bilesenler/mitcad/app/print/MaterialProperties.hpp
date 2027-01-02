@@ -15,6 +15,7 @@
 #include <QVector>
 #include <QWidget>
 
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -25,6 +26,8 @@ class QTreeWidgetItem;
 namespace mitcad {
 
 class CommandContext;
+class MachiningBox;
+class RubberBox;
 
 // A unit of a material's values (mitcad#1213, the `material_units` query):
 // its symbol and how a value in the model's unit (g/cm³, MPa, °C,
@@ -50,7 +53,7 @@ struct MaterialUnits {
   // {key, name, group, group_title, quantity}, Mechanical then Thermal.
   QJsonArray properties;
   // The properties that are lists of points (mitcad#3353: the
-  // stress–strain curve): {key, name, group, group_title, strain_name,
+  // stress–strain curve; mitcad#6150: the S-N curve): {key, name, group, group_title, strain_name,
   // stress_name, stress_quantity, max_points}.
   QJsonArray curves;
   // The print settings' {key, name}: the extruder and the bed temperature.
@@ -87,16 +90,19 @@ QString materialCurveText(const QJsonArray& points, const MaterialUnit& unit);
 
 // A material's mechanical, thermal and printing values on the General tab
 // of the Materials window (mitcad#1213): Mechanical (Young's modulus,
-// Poisson's ratio, yield strength, tensile strength and, mitcad#3353, the
-// stress–strain curve as a table of points: Strain and True stress, Add
-// Point and Remove Point under it), Thermal (maximum service temperature,
+// Poisson's ratio, yield strength, tensile strength, endurance limit and,
+// mitcad#3353, the stress–strain curve as a table of points: Strain and
+// True stress, Add Point and Remove Point under it, and, mitcad#6150, the
+// S-N curve: Cycles and Stress amplitude), Thermal (maximum service temperature,
 // coefficient of thermal expansion) and, for an FDM plastic, Printing (the
 // print settings' extruder and bed temperatures: the same values as the
-// Filament tab's, no second set), each a field with its unit in the
+// Filament tab's, no second set), Machining (mitcad#7215: what it cuts like
+// and its own cutting values, MachiningProperties.hpp) and Rubber
+// (mitcad#6862: the law of a rubber or a TPU, RubberProperties.hpp), each a field with its unit in the
 // design's units; a value not given is empty with the placeholder "Not
 // given", never 0. Then where the values came from (the reference) and
-// one line that they are typical, to be checked against the supplier's
-// data. A field is saved at Enter or when it is left: changeRequested
+// one line to check them against the supplier's data. A field is saved
+// at Enter or when it is left: changeRequested
 // with `edit_material`'s `properties` or `filament` in the model's units,
 // an emptied field as null. The curve is saved whole when a point's cell is
 // left with every point given (an empty row is left out, a half-filled one
@@ -110,6 +116,9 @@ public:
 
   // The units the fields show (a design's).
   void setUnits(const MaterialUnits& units);
+  // Asks the model a query, for what it makes of a rubber's values
+  // (mitcad#6862) and for the shop's cutting values (mitcad#7215); throws what the model refuses.
+  void setQuery(std::function<QJsonObject(const QJsonObject&)> query);
   // Shows a material's values (its fields as the `materials` query or a
   // library item gives them); `printing` shows the Printing group.
   void setMaterial(const QJsonObject& fields, bool editable, bool printing);
@@ -124,12 +133,16 @@ public:
   QString shownText() const;
   // The fields' places, "<prefix> property <key> at x,y"; the curve's
   // table as a property, its buttons "<prefix> curve add at x,y" and
-  // "<prefix> curve remove at x,y".
+  // "<prefix> curve remove at x,y", the S-N curve's "<prefix> sn_curve add
+  // at x,y" and "<prefix> sn_curve remove at x,y"; the Rubber group's
+  // "<prefix> rubber <name> at x,y".
   QStringList places(const QString& prefix, const std::function<QString(QWidget*, const QPoint&)>& at) const;
 
 signals:
   // A value changed: `edit_material`'s fields, a description for the log.
   void changeRequested(const QJsonObject& change, const QString& what);
+  // The Rubber group's fields came or went: the places are others.
+  void fieldsChanged();
 
 private:
   struct Field {
@@ -144,8 +157,12 @@ private:
     bool given = false;
   };
 
-  // The stress–strain curve's table, its label and buttons (mitcad#3353).
+  // A curve's table, its label and buttons (mitcad#3353: the stress–strain
+  // curve; mitcad#6150: the S-N curve).
   struct Curve {
+    // The stress–strain curve, whose buttons and places have no key in
+    // their names.
+    bool isFirst() const { return key == QStringLiteral("stress_strain_curve"); }
     QString key;
     QString name;
     QString quantity; // the stress's
@@ -165,20 +182,23 @@ private:
   void rebuild();
   void finish(int index);
   void addCurve(const QJsonObject& entry);
-  void fillCurve(const QJsonArray& points);
-  // A cell of the curve was left: the whole curve saved when complete.
-  void curveEdited();
+  void fillCurve(Curve& curve, const QJsonArray& points);
+  // A cell of the curve (its index) was left: the whole curve saved when
+  // complete.
+  void curveEdited(qsizetype index);
   // The rows shown: Printing for an FDM plastic, those Search finds.
   void applyVisibility();
 
   MaterialUnits m_units;
   QVector<Field> m_fields;
-  Curve m_curve;
+  QVector<Curve> m_curves;
   // The groups' headings and their fields' indices (Mechanical, Thermal,
   // Printing), a heading shown with any of its fields.
   QVector<std::pair<QLabel*, QVector<int>>> m_groups;
   QString m_search; // setSearch's
   QWidget* m_rows = nullptr;
+  MachiningBox* m_machining = nullptr;
+  RubberBox* m_rubber = nullptr;
   QLabel* m_reference = nullptr;
   QLabel* m_caution = nullptr;
   QLabel* m_error = nullptr;
@@ -192,9 +212,15 @@ private:
 // query), materials and grades picked, the current one's values shown in
 // the design's units; Create makes the user's own material of each one
 // picked (mitcad#1706: Ctrl and Shift pick several, Select All every one
-// the search shows). Says where the values come from and that they are
-// typical. Logs "Material dataset opened: <n> materials", "Material
-// dataset search: <text>, <n> shown", "Material dataset selected: <name>:
+// the search shows). Grades lists all of them, or the European or the
+// American grades alone (mitcad#7235), remembered in the settings
+// (`materials/datasetRegion`). A European grade says of each value what it
+// is (a least or a typical one, the thicknesses it holds for) and lists the
+// sources by the numbers beside the values. A number and its unit
+// stay on one line (mitcad#7498). Says where the values come from and to
+// check them against the supplier's data. Logs "Material dataset opened: <n> materials", "Material
+// dataset search: <text>, <n> shown", "Material dataset grades: <All |
+// European | American>, <n> shown", "Material dataset selected: <name>:
 // <values>", "Material dataset picked: <n>: <name> | <name>" and the
 // places "Material dataset search at x,y", "Material dataset item <name>
 // at x,y", "Material dataset create at x,y", "Material dataset select all
@@ -203,7 +229,10 @@ class MaterialDatasetDialog : public QDialog {
   Q_OBJECT
 
 public:
-  MaterialDatasetDialog(const CommandContext& model, const MaterialUnits& units, QWidget* parent = nullptr);
+  // `wanted`: the text it opens searching for (mitcad#7235, the Materials
+  // window's search carried on).
+  MaterialDatasetDialog(const CommandContext& model, const MaterialUnits& units, const QString& wanted,
+                        QWidget* parent = nullptr);
 
   // The picked entries' ids (`aluminum/6061/t6`) and names, in the list's
   // order; empty when none.
@@ -225,8 +254,10 @@ private:
   QJsonObject m_about;   // the `material_dataset` query's answer: name, licence, caution
   QJsonArray m_entries; // the search's
   QLineEdit* m_search = nullptr;
+  QComboBox* m_region = nullptr; // All, European, American
   QTreeWidget* m_list = nullptr;
   QLabel* m_details = nullptr;
+  QLabel* m_sources = nullptr; // the current one's sources, with their addresses as links
   QPushButton* m_create = nullptr;
   QPushButton* m_selectAll = nullptr;
   QString m_loggedSelected;

@@ -26,8 +26,12 @@ std::shared_ptr<geometry::Shape> extrude_face(rust::Str feature, const geometry:
   spec.distance1 = extrusion.side1;
   // A side up to a target (mitcad#2033) has no distance.
   spec.target1 = target_of(target1, bodies);
-  spec.target2 = target_of(target2, bodies);
-  if (extrusion.two_sides && !spec.target2) {
+  // Side two as side one mirrored (mitcad#6958) has neither.
+  spec.mirrored = extrusion.two_sides && is_mirrored(target2);
+  if (!spec.mirrored) {
+    spec.target2 = target_of(target2, bodies);
+  }
+  if (extrusion.two_sides && !spec.target2 && !spec.mirrored) {
     spec.distance2 = extrusion.side2;
   }
   if (spec.target2 && !extrusion.two_sides) {
@@ -48,6 +52,7 @@ std::shared_ptr<geometry::Shape> extrude_face(rust::Str feature, const geometry:
   spec.walls2 = wall_tapers(extrusion.walls2_selected, extrusion.wall_faces2, extrusion.wall_tapers2);
   // A profile offset (mitcad#3903).
   spec.profile_offset = extrusion.profile_offset;
+  spec.direction_by_offset = extrusion.direction_by_offset;
   return geometry::extrude_face(body, spec);
 }
 

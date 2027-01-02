@@ -2,18 +2,23 @@
 // Annotations (mitcad#702, app/COMMANDS.md "Annotations"): the Annotations
 // window (View > Annotations…, the browser's Annotations folder, the
 // Measure panel's Annotations…), the editor of one, and what the view's
-// annotations do with the mouse: a click selects one (its row and its
-// highlight, its picks highlighted in its colour), a drag of its text or
-// its dimension line moves it, a double-click opens its editor, a right
-// click its menu. The editor's Pick Again… and Pick… take the next click in
+// annotations do with the mouse: a click selects one (its row, its
+// highlight and what it is attached to, outlined), Delete then removes it, a
+// drag of its text or its dimension line moves it, a double-click opens its
+// editor, a right click its menu. The editor's Pick Again… and Pick… take the next click in
 // the view as a pick or the plane. Every change is one undo step of the
 // model's add_annotation, edit_annotation or delete_annotation, outside a
 // panel's undo range as a light bulb's (runVisibilityCommands).
 #include "MainWindow.hpp"
+#include "framework/DesignWindows.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,15 +27,32 @@
 #include <QAction>
 #include <QColor>
 #include <QMenu>
+#include <QSet>
 #include <QTimer>
 #include <QtLogging>
 
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shape.hxx>
+
+#include "flex/FlexEditController.hpp"
 #include "framework/Dialogs.hpp"
 #include "framework/Icons.hpp"
 #include "framework/IdleCall.hpp"
+#include "mcp/LogNames.hpp"
 #include "view/AnnotationDialogs.hpp"
 #include "view/AnnotationsWindow.hpp"
 #include "view/MeasurementDrawing.hpp"
+#include "view/MeshShading.hpp"
+#include "view/SelectionLook.hpp"
 
 namespace mitcad {
 namespace {
@@ -68,6 +90,54 @@ bool marksFeature(const QJsonArray& annotations, const QString& name) {
   return kind == QLatin1String("datum") || kind == QLatin1String("frame") || kind == QLatin1String("hole_callout");
 }
 
+// A note: its pick may also be a sketch's curve or point (mitcad#5780).
+bool isNote(const QJsonArray& annotations, const QString& name) {
+  return annotationIn(annotations, name).value(QStringLiteral("kind")).toString() == QLatin1String("note");
+}
+
+// The lines that show a face, an edge, a body, a plane or an axis without
+// filling it (mitcad#6677): its edges, each once; not the line a round face
+// is closed along, unless it has no other (a sphere). A mesh body's face,
+// which has triangles alone, by what `meshLines` gives of it (mitcad#6849).
+// Null without lines.
+template <class MeshLines>
+TopoDS_Shape outlineOf(const TopoDS_Shape& shape, const MeshLines& meshLines) {
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> lines;
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> seams;
+  for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next()) {
+    const TopoDS_Face face = TopoDS::Face(faces.Current());
+    TopLoc_Location location;
+    if (BRep_Tool::Surface(face, location).IsNull()) {
+      if (const TopoDS_Shape mesh = meshLines(face); !mesh.IsNull()) {
+        lines.Add(mesh);
+      }
+      continue;
+    }
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.Current());
+      if (!BRep_Tool::Degenerated(edge)) {
+        (BRep_Tool::IsClosed(edge, face) ? seams : lines).Add(edge);
+      }
+    }
+  }
+  for (TopExp_Explorer edges(shape, TopAbs_EDGE, TopAbs_FACE); edges.More(); edges.Next()) {
+    if (!BRep_Tool::Degenerated(TopoDS::Edge(edges.Current()))) {
+      lines.Add(edges.Current());
+    }
+  }
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& shown = lines.IsEmpty() ? seams : lines;
+  if (shown.IsEmpty()) {
+    return {};
+  }
+  TopoDS_Compound outline;
+  BRep_Builder builder;
+  builder.MakeCompound(outline);
+  for (int i = 1; i <= shown.Extent(); ++i) {
+    builder.Add(outline, shown.FindKey(i));
+  }
+  return outline;
+}
+
 } // namespace
 
 void MainWindow::connectAnnotations() {
@@ -75,18 +145,20 @@ void MainWindow::connectAnnotations() {
   // Only outside commands and sketches: there the view takes picks; and
   // not while a pick of an annotation's is waited for.
   actions.active = [this] { return m_mode == Mode::Idle && !m_annotationPick; };
+  // The window's row first: where its filters leave the annotation out, no
+  // row is selected, which must not take the highlight away again.
   actions.clicked = [this](const QString& name) {
-    highlightAnnotations({name});
     if (auto* window = static_cast<AnnotationsWindow*>(m_annotationsWindow.data())) {
       window->selectNames({name});
     }
+    highlightAnnotations({name});
   };
   // The dialogs and menus after the mouse event that asked for them, and
   // never while a job computes the model (mitcad#888).
   actions.opened = [this](const QString& name) {
-    afterEventWhenIdle(*this, this, [this, name] { editAnnotationNamed(name); });
+    afterEventWhenIdle(*this, this, [this, name] { editAnnotationNamed(name, true); });
   };
-  actions.menu = [this](const QString& name, const QPoint& global) {
+  actions.menu =[this](const QString& name, const QPoint& global) {
     afterEventWhenIdle(*this, this, [this, name, global] { annotationMenu(name, global); });
   };
   actions.moved = [this](const QString& name, bool line, double alongX, double alongY) {
@@ -107,14 +179,18 @@ bool MainWindow::runAnnotationCommand(const QJsonObject& command, const QString&
   // Keep's does (mitcad#764: the Measure panel's Annotations… opens the
   // window, whose edits were refused there).
   const bool inPanel = m_mode == Mode::Command && m_session && !windowReadOnly();
-  if (!visibilityOnly && !inPanel && !canChangeModel(true)) {
+  // In an open sketch too (mitcad#5780: a note on its geometry edited
+  // there): a step inside the sketch's range, which Cancel Sketch takes
+  // back with the sketch's own steps and Finish keeps.
+  const bool inSketch = m_mode == Mode::Sketch && !keepsNoChange();
+  if (!visibilityOnly && !inPanel && !inSketch && !canChangeModel(true)) {
     showHint(changeBlockedReason());
-    qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(changeBlockedReason());
+    qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(logname::text(changeBlockedReason()));
     return false;
   }
   qDebug().noquote() << QStringLiteral("Annotation command: %1").arg(compactJson(command));
   if (!runVisibilityCommands(QJsonArray{command}, what)) {
-    qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(lastError());
+    qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(logname::text(lastError()));
     return false;
   }
   return true;
@@ -125,6 +201,7 @@ void MainWindow::openAnnotations() {
   if (window == nullptr) {
     window = new AnnotationsWindow(this);
     m_annotationsWindow = window;
+    markDesignWindow(window, QStringLiteral("annotations"));
     AnnotationsWindow::Actions actions;
     actions.selected = [this](const QStringList& names) { highlightAnnotations(names); };
     actions.edit = [this](const QString& name) {
@@ -152,7 +229,8 @@ void MainWindow::openAnnotations() {
         try {
           current = query({{QStringLiteral("query"), QStringLiteral("annotation_text_height")}}).toObject();
         } catch (const std::exception& error) {
-          qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(QString::fromUtf8(error.what()));
+          qDebug().noquote() << QStringLiteral("Annotation command refused: %1")
+                                    .arg(logname::text(QString::fromUtf8(error.what())));
           return;
         }
         QWidget* parent = m_annotationsWindow && m_annotationsWindow->isVisible() ? m_annotationsWindow.data()
@@ -164,6 +242,7 @@ void MainWindow::openAnnotations() {
         }
       });
     };
+    actions.lengthUnit = [this] { return lengthUnit(); };
     window->setActions(std::move(actions));
     // Nothing highlighted once it closes.
     connect(window, &QDialog::finished, this, [this] { highlightAnnotations({}); });
@@ -176,7 +255,7 @@ void MainWindow::openAnnotations() {
                             .arg(m_snapshot.measurements.size());
 }
 
-void MainWindow::editAnnotationNamed(const QString& name) {
+void MainWindow::editAnnotationNamed(const QString& name, bool fromView) {
   // An editor open is no pick waited for, of this annotation or another.
   endAnnotationPick();
   // Hidden ones too, with the kinds their picks have (mitcad#716).
@@ -209,6 +288,7 @@ void MainWindow::editAnnotationNamed(const QString& name) {
     }
   }
   context.describe = [this](const QJsonValue& pick) { return describeAnnotationPick(pick); };
+  context.lengthUnit = lengthUnit();
   context.canPick = m_mode == Mode::Idle && !m_session;
   QWidget* parent = m_annotationsWindow && m_annotationsWindow->isVisible() ? m_annotationsWindow.data()
                                                                             : static_cast<QWidget*>(this);
@@ -234,6 +314,16 @@ void MainWindow::editAnnotationNamed(const QString& name) {
         }
       }
     }
+    // A new colour chosen from the view shows at once (mitcad#6042): the
+    // view's highlight, drawn in the selection's colour, leaves the edited
+    // annotation. The Annotations window's rows stay selected; its Color
+    // column shows the colour.
+    if (fromView && edit->change.contains(QStringLiteral("color"))) {
+      QStringList kept = m_viewer->highlightedAnnotations();
+      kept.removeAll(name);
+      kept.removeAll(current);
+      highlightAnnotations(kept);
+    }
   }
   if (!edit->pick.isEmpty()) {
     startAnnotationPick(current, edit->pick, edit->withPick);
@@ -252,7 +342,7 @@ void MainWindow::annotationMenu(const QString& name, const QPoint& global) {
     connect(action, &QAction::triggered, &menu, std::move(call));
     entries << text;
   };
-  add(QStringLiteral("edit"), tr("Edit…"), [this, name] { editAnnotationNamed(name); });
+  add(QStringLiteral("edit"), tr("Edit…"), [this, name] { editAnnotationNamed(name, true); });
   add(QStringLiteral("eye-off"), tr("Hide"), [this, name] {
     runAnnotationCommand({{QStringLiteral("cmd"), QStringLiteral("edit_annotation")},
                           {QStringLiteral("name"), name},
@@ -273,6 +363,43 @@ void MainWindow::annotationMenu(const QString& name, const QPoint& global) {
   execMenu(&menu, global);
 }
 
+bool MainWindow::deleteActiveAnnotation() {
+  // While a drawing is open the key is its views' (keyDeletesModel); while a
+  // pick of an annotation's is waited for, nothing is active.
+  if (m_mode != Mode::Idle || m_annotationPick || isDrawingOpen()) {
+    return false;
+  }
+  // The active ones the view draws: a hidden annotation's row selected in the
+  // window is not what the key in the view is about.
+  QStringList names;
+  for (const MeasurementDisplay& drawn : m_viewer->measurements()) {
+    if (m_viewer->highlightedAnnotations().contains(drawn.name)) {
+      names << drawn.name;
+    }
+  }
+  if (names.isEmpty()) {
+    return false;
+  }
+  qDebug().noquote() << QStringLiteral("Delete key: annotation %1").arg(names.join(QStringLiteral(", ")));
+  // Refused or not, the key was theirs: it never goes on to the geometry
+  // selected before them.
+  if (!canChangeModel(false)) {
+    showStatus(changeBlockedReason(), NoticeLevel::Error);
+    qDebug().noquote() << QStringLiteral("Annotation command refused: %1").arg(logname::text(changeBlockedReason()));
+    return true;
+  }
+  if (names.size() == 1) {
+    runAnnotationCommand(
+        {{QStringLiteral("cmd"), QStringLiteral("delete_annotation")}, {QStringLiteral("name"), names.front()}},
+        tr("Delete %1").arg(names.front()));
+  } else {
+    runAnnotationCommand({{QStringLiteral("cmd"), QStringLiteral("delete_annotation")},
+                          {QStringLiteral("names"), QJsonArray::fromStringList(names)}},
+                         tr("Delete Annotations"));
+  }
+  return true;
+}
+
 void MainWindow::annotationMoved(const QString& name, bool line, double alongX, double alongY) {
   const QJsonObject annotation = annotationIn(m_snapshot.measurements, name);
   const QJsonObject drawing = annotation.value(QStringLiteral("drawing")).toObject();
@@ -280,18 +407,32 @@ void MainWindow::annotationMoved(const QString& name, bool line, double alongX, 
     return;
   }
   QJsonObject command{{QStringLiteral("cmd"), QStringLiteral("edit_annotation")}, {QStringLiteral("name"), name}};
+  // A length as the drag showed it.
+  std::optional<MovedLength> moved;
+  for (const MeasurementDisplay& drawn : m_viewer->measurements()) {
+    if (drawn.name == name) {
+      moved = line ? movedLengthLine(drawn, alongY) : movedLength(drawn, alongX, alongY);
+    }
+  }
   if (line) {
     // Across the line: a length's line farther from or nearer its ends,
-    // an angle's arc out or in.
-    double offset = drawing.value(QStringLiteral("line_offset")).toDouble() + alongY;
+    // between two flat faces measured from their edge on the side it is
+    // then on (mitcad#6683); an angle's arc out or in.
+    double offset = moved ? moved->lineOffset : drawing.value(QStringLiteral("line_offset")).toDouble() + alongY;
     if (annotation.value(QStringLiteral("kind")).toString() == QLatin1String("angle") && offset <= 0.0) {
       offset = drawing.value(QStringLiteral("line_offset")).toDouble() * 0.1;
     }
     command.insert(QStringLiteral("line_offset"), offset);
   } else {
-    const QJsonArray current = drawing.value(QStringLiteral("text_offset")).toArray();
-    command.insert(QStringLiteral("text_offset"),
-                   QJsonArray{current.at(0).toDouble() + alongX, current.at(1).toDouble() + alongY});
+    // A length's line goes with its text (mitcad#6677), in one edit.
+    if (moved) {
+      command.insert(QStringLiteral("line_offset"), moved->lineOffset);
+      command.insert(QStringLiteral("text_offset"), QJsonArray{moved->textOffset[0], moved->textOffset[1]});
+    } else {
+      const QJsonArray current = drawing.value(QStringLiteral("text_offset")).toArray();
+      command.insert(QStringLiteral("text_offset"),
+                     QJsonArray{current.at(0).toDouble() + alongX, current.at(1).toDouble() + alongY});
+    }
   }
   if (runAnnotationCommand(command, line ? tr("Move %1's Line").arg(name) : tr("Move %1's Text").arg(name))) {
     qDebug().noquote() << QStringLiteral("Annotation %1 moved: %2").arg(name, compactJson(command));
@@ -331,7 +472,8 @@ QJsonArray MainWindow::measuredAnnotations() const {
     return query({{QStringLiteral("query"), QStringLiteral("annotations")}, {QStringLiteral("measure_hidden"), true}})
         .toArray();
   } catch (const std::exception& error) {
-    qDebug().noquote() << QStringLiteral("Annotations not measured: %1").arg(QString::fromUtf8(error.what()));
+    qDebug().noquote() << QStringLiteral("Annotations not measured: %1")
+                              .arg(logname::text(QString::fromUtf8(error.what())));
     return m_snapshot.measurements;
   }
 }
@@ -371,6 +513,17 @@ std::optional<SelectionItem> MainWindow::annotationPickItem(const QJsonValue& pi
   const QJsonObject fields = pick.toObject();
   SelectionItem item;
   item.occurrence = fields.value(QStringLiteral("occurrence")).toString();
+  // A sketch's curve or point (mitcad#5780): as the view picks it.
+  if (fields.contains(QStringLiteral("sketch"))) {
+    item.owner = fields.value(QStringLiteral("sketch")).toString();
+    const bool point = fields.contains(QStringLiteral("point"));
+    item.kind = point ? SelectKind::SketchPoint : SelectKind::SketchCurve;
+    item.name = fields.value(point ? QStringLiteral("point") : QStringLiteral("curve")).toString();
+    if (item.owner.isEmpty() || item.name.isEmpty()) {
+      return std::nullopt;
+    }
+    return item;
+  }
   if (fields.contains(QStringLiteral("datum"))) {
     // xy, xz, yz, x, y, z and origin, or a construction feature's uid.
     const QString uid = fields.value(QStringLiteral("datum")).toString();
@@ -409,16 +562,48 @@ QString MainWindow::describeAnnotationPick(const QJsonValue& pick) const {
 
 void MainWindow::highlightAnnotations(const QStringList& names) {
   const bool changed = names != m_viewer->highlightedAnnotations();
+  // A Flex item's node in hand is put down: Delete is for what was taken
+  // last (mitcad#6677).
+  if (changed && !names.isEmpty() && m_mode == Mode::Idle && m_flexEdit != nullptr) {
+    m_flexEdit->cancel();
+  }
   m_viewer->setHighlightedAnnotations(names);
   if (changed) {
     updateIdleView(); // their picks
   }
 }
 
-void MainWindow::addAnnotationHighlights(std::vector<HighlightDisplay>& /*highlights*/) {
+void MainWindow::addAnnotationHighlights(std::vector<HighlightDisplay>& highlights) {
   QStringList logged;
+  // The mesh faces' outlines shown before are taken again (mitcad#6849):
+  // this runs at each update of the idle view, and a scan's triangles are
+  // looked through once. What is no longer shown is let go.
+  const std::vector<std::pair<TopoDS_Shape, TopoDS_Shape>> before = std::exchange(m_annotationMeshOutlines, {});
+  const auto meshLines = [this, &before](const TopoDS_Face& face) {
+    const auto of = [&face](const std::pair<TopoDS_Shape, TopoDS_Shape>& made) { return made.first.IsPartner(face); };
+    auto made = std::find_if(m_annotationMeshOutlines.cbegin(), m_annotationMeshOutlines.cend(), of);
+    if (made == m_annotationMeshOutlines.cend()) {
+      const auto kept = std::find_if(before.cbegin(), before.cend(), of);
+      m_annotationMeshOutlines.emplace_back(face, kept != before.cend() ? kept->second : meshOutline(face));
+      made = std::prev(m_annotationMeshOutlines.cend());
+    }
+    return made->second.IsNull() ? made->second : made->second.Located(face.Location());
+  };
   if (m_mode == Mode::Idle && !m_annotationPick) {
-    for (const QString& name : m_viewer->highlightedAnnotations()) {
+    // Only of those the view draws: not a hidden or broken one's, whose row
+    // the window may have selected.
+    QSet<QString> drawn;
+    for (const MeasurementDisplay& display : m_viewer->measurements()) {
+      drawn.insert(display.name);
+    }
+    QSet<SelectionItem> outlined; // each element once, also of several annotations
+    // A copy: the picks' reads may wait with the window's events running
+    // (mitcad#7748, SelectionPasses.hpp).
+    const QStringList highlighted = m_viewer->highlightedAnnotations();
+    for (const QString& name : highlighted) {
+      if (!drawn.contains(name)) {
+        continue;
+      }
       const QJsonObject annotation = annotationIn(m_snapshot.measurements, name);
       // A frame under a dimension: that dimension's picks (its own copy
       // is only an anchor and may be stale).
@@ -428,9 +613,17 @@ void MainWindow::addAnnotationHighlights(std::vector<HighlightDisplay>& /*highli
       const QJsonValue planePick = picked.value(QStringLiteral("plane")).toObject().value(QStringLiteral("pick"));
       QStringList picks;
       for (const QJsonValue& pick : {picked.value(QStringLiteral("a")), picked.value(QStringLiteral("b")), planePick}) {
-        const std::optional<SelectionItem> item = pick.isObject() ? annotationPickItem(pick) : std::nullopt;
+        std::optional<SelectionItem> item = pick.isObject() ? annotationPickItem(pick) : std::nullopt;
         if (!item) {
           continue;
+        }
+        const QString description = item->logDescription();
+        // Without an occurrence it is the only one its component has, as the
+        // model measures it.
+        if (item->occurrence.isEmpty()) {
+          const DocumentSnapshot::Feature* feature = m_snapshot.feature(item->owner);
+          item->occurrence = m_snapshot.firstOccurrence(feature != nullptr ? feature->component
+                                                                           : m_snapshot.bodies.value(item->owner).component);
         }
         TopoDS_Shape shape;
         try {
@@ -441,10 +634,26 @@ void MainWindow::addAnnotationHighlights(std::vector<HighlightDisplay>& /*highli
         if (shape.IsNull()) {
           continue;
         }
-        // Not drawn (mitcad#902: a selection recolours only the
-        // annotation's own thin drawing, no filled faces); listed for the
-        // tests' log.
-        picks << item->logDescription();
+        if (outlined.contains(*item)) {
+          picks << description;
+          continue;
+        }
+        // What it is attached to (mitcad#6677): the element's outline, dashed
+        // where the solids hide it, or a mark at a point. No face is filled
+        // (mitcad#902), and nothing of it is selected or picked.
+        const bool lines = item->kind != SelectKind::Vertex && item->kind != SelectKind::Point &&
+                           item->kind != SelectKind::SketchPoint && item->kind != SelectKind::SketchCurve;
+        HighlightDisplay shown{*item, lines ? outlineOf(shape, meshLines) : shape, selectionColor()};
+        if (shown.shape.IsNull()) {
+          continue;
+        }
+        // Logged and counted only as shown (mitcad#6849).
+        outlined.insert(*item);
+        picks << description;
+        shown.inputLines = lines;
+        shown.throughSolid = lines;
+        shown.pickable = false;
+        highlights.push_back(std::move(shown));
       }
       if (!picks.isEmpty()) {
         logged << QStringLiteral("%1: %2").arg(name, picks.join(QStringLiteral("; ")));
@@ -511,6 +720,11 @@ QString MainWindow::annotationPickText() const {
   if (marksFeature(m_snapshot.measurements, m_annotationPick->name)) {
     return tr("Edit %1: pick a face, edge, construction plane or construction axis again. Esc cancels.").arg(m_annotationPick->name);
   }
+  // A note also on a shown sketch's curve or point (mitcad#5780).
+  if (m_annotationPick->field == QLatin1String("a") && isNote(m_snapshot.measurements, m_annotationPick->name)) {
+    return tr("Edit %1: pick a face, edge, vertex, datum or sketch geometry again. Esc cancels.")
+        .arg(m_annotationPick->name);
+  }
   return tr("Edit %1: pick a face, edge, vertex or datum again. Esc cancels.").arg(m_annotationPick->name);
 }
 
@@ -529,8 +743,13 @@ void MainWindow::applyAnnotationPickFilter() {
     m_viewer->setPickFilter(SelectKind::Face | SelectKind::Edge | SelectKind::Plane | SelectKind::Axis);
     return;
   }
-  m_viewer->setPickFilter(SelectKind::Face | SelectKind::Edge | SelectKind::Vertex | SelectKind::Plane |
-                          SelectKind::Axis | SelectKind::Point);
+  SelectFilter kinds = SelectKind::Face | SelectKind::Edge | SelectKind::Vertex | SelectKind::Plane | SelectKind::Axis |
+                       SelectKind::Point;
+  // A note's arrow also on a shown sketch's curve or point (mitcad#5780).
+  if (m_annotationPick->field == QLatin1String("a") && isNote(m_snapshot.measurements, m_annotationPick->name)) {
+    kinds |= SelectKind::SketchCurve | SelectKind::SketchPoint;
+  }
+  m_viewer->setPickFilter(kinds);
 }
 
 bool MainWindow::annotationPicked(const Selection& items) {
@@ -538,7 +757,10 @@ bool MainWindow::annotationPicked(const Selection& items) {
     return false;
   }
   const AnnotationPick waiting = *m_annotationPick;
-  const QJsonValue pick = items.isEmpty() ? QJsonValue() : measurementPick(items.first());
+  // A note's arrow may go onto a sketch's curve or point (mitcad#5780).
+  const bool note = waiting.field == QLatin1String("a") && isNote(m_snapshot.measurements, waiting.name);
+  const QJsonValue sketchPick = note && !items.isEmpty() ? sketchNotePick(items.first()) : QJsonValue();
+  const QJsonValue pick = items.isEmpty() ? QJsonValue() : sketchPick.isObject() ? sketchPick : measurementPick(items.first());
   if (!pick.isObject()) {
     showHint(annotationPickText());
     qDebug().noquote() << QStringLiteral("Annotation pick still waited for: %1 %2").arg(waiting.name, waiting.field);
@@ -605,12 +827,30 @@ void MainWindow::followAnnotationPick() {
   }
 }
 
-void MainWindow::dropAnnotationHighlight() {
-  if (m_viewer->highlightedAnnotations().isEmpty()) {
+void MainWindow::followAnnotationHighlight() {
+  const QStringList& active = m_viewer->highlightedAnnotations();
+  if (active.isEmpty()) {
     return;
   }
+  const auto* window = static_cast<AnnotationsWindow*>(m_annotationsWindow.data());
+  const bool rows = window != nullptr && window->isVisible();
+  QStringList kept;
+  for (const QString& name : active) {
+    const std::vector<MeasurementDisplay>& shown = m_viewer->measurements();
+    const bool drawn = std::any_of(shown.begin(), shown.end(),
+                                   [&name](const MeasurementDisplay& display) { return display.name == name; });
+    if (drawn || (rows && !annotationIn(m_snapshot.measurements, name).isEmpty())) {
+      kept << name;
+    }
+  }
+  // (The view's outlines follow with the refresh's updateIdleView.)
+  m_viewer->setHighlightedAnnotations(kept);
+}
+
+void MainWindow::dropAnnotationHighlight() {
   // The view's first, so that the window's rows deselected change nothing
-  // more (highlightAnnotations sees no change).
+  // more (highlightAnnotations sees no change). The rows also when the view
+  // highlights none of them (a colour just chosen from the view shows).
   m_viewer->setHighlightedAnnotations({});
   if (auto* window = static_cast<AnnotationsWindow*>(m_annotationsWindow.data())) {
     window->selectNames({});

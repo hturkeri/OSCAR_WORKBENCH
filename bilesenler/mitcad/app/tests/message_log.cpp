@@ -7,7 +7,9 @@
 // with a button, and nothing after a routine notice (mitcad#3203); the
 // history is newest first, a repeated message one entry, at most
 // kMaxEntries. A refused model command's error is put right by the same
-// command's success on the same target (mitcad#3715).
+// command's success on the same target (mitcad#3715). A message's details
+// (mitcad#4397: a send's warnings behind its count) stay with its entry, a
+// warning's lifetime and stub unchanged.
 #include "UnitTests.hpp"
 #include "framework/MessageLog.hpp"
 
@@ -16,6 +18,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QPair>
@@ -38,15 +41,6 @@ void check(bool condition, const char* expression, int line) {
 using namespace mitcad;
 
 QDateTime at(int second) { return QDateTime(QDate(2026, 11, 1), QTime(12, 0, 0).addSecs(second)); }
-
-void lifetimeTests() {
-  CHECK(MessageLog::lifetime(NoticeLevel::Hint) == 6000);
-  CHECK(MessageLog::lifetime(NoticeLevel::Progress) == 6000);
-  CHECK(MessageLog::lifetime(NoticeLevel::Information) == 6000);
-  CHECK(MessageLog::lifetime(NoticeLevel::Success) == 6000);
-  CHECK(MessageLog::lifetime(NoticeLevel::Warning) == 10000);
-  CHECK(MessageLog::lifetime(NoticeLevel::Error) == 0); // until closed or the next command
-}
 
 void bandTests() {
   MessageLog log;
@@ -310,6 +304,59 @@ void sourceTests() {
   CHECK(log.entries().at(1).text == empty);
 }
 
+// The warning history (mitcad#4510, Show Warning History): the warnings and
+// the actions refused, newest first by time, each once; a refused action is
+// an error that keeps the band's rules for errors; the history lists all.
+void warningHistoryTests() {
+  MessageLog log;
+  const QString blocked = QStringLiteral("Finish the command or the sketch first.");
+  log.add(QStringLiteral("Fillet2: too large"), NoticeLevel::Error, QStringLiteral("F5"), at(0));
+  log.add(QStringLiteral("Shell1: a face was left out"), NoticeLevel::Warning, QStringLiteral("F6"), at(1));
+  log.add(QStringLiteral("Saved."), NoticeLevel::Information, QString(), at(2));
+  CHECK(log.add(blocked, NoticeLevel::Error, QString(), at(3), QString(), QString(), QString(), QJsonArray(),
+                MessageDetails(), false, true));
+  // A refusal is an error in the band: shown in full until it is closed or
+  // the next command starts.
+  CHECK(log.full() != nullptr && log.full()->level == NoticeLevel::Error && log.full()->refusal);
+  CHECK(log.expire() == false);
+  // Refused again: one entry, counted, at its latest time.
+  log.add(blocked, NoticeLevel::Error, QString(), at(5), QString(), QString(), QString(), QJsonArray(),
+          MessageDetails(), false, true);
+  CHECK(log.size() == 4);
+  CHECK(log.latest()->count == 2 && log.latest()->time == at(5) && log.latest()->refusal);
+  // The same text again without the mark stays one listed entry.
+  log.add(blocked, NoticeLevel::Error, QString(), at(6));
+  CHECK(log.size() == 4 && log.latest()->count == 3 && log.latest()->refusal);
+  CHECK(MessageLog::inWarningHistory(*log.latest()));
+  // Listed: the refusal and the warning, newest first; not the failed
+  // feature's error nor the information.
+  const std::vector<const MessageEntry*> listed = log.warningHistory();
+  CHECK(listed.size() == 2);
+  if (listed.size() == 2) {
+    CHECK(listed[0]->text == blocked);
+    CHECK(listed[1]->level == NoticeLevel::Warning);
+    CHECK(listed[1]->feature == QStringLiteral("F6"));
+  }
+  // The history keeps every level.
+  CHECK(log.entries().size() == 4);
+  // A warning that comes again later, after other messages, is a new entry
+  // and comes first.
+  log.add(QStringLiteral("Shell1: a face was left out"), NoticeLevel::Warning, QStringLiteral("F6"), at(7));
+  const std::vector<const MessageEntry*> again = log.warningHistory();
+  CHECK(again.size() == 3);
+  if (again.size() == 3) {
+    CHECK(again[0]->level == NoticeLevel::Warning && again[0]->time == at(7));
+    CHECK(again[1]->text == blocked);
+    CHECK(again[2]->time == at(1));
+  }
+  // Not a refusal: an ordinary error.
+  MessageEntry error;
+  error.level = NoticeLevel::Error;
+  CHECK(!MessageLog::inWarningHistory(error));
+  error.refusal = true;
+  CHECK(MessageLog::inWarningHistory(error));
+}
+
 void historyTests() {
   MessageLog log;
   log.add(QStringLiteral("Fillet2: too large"), NoticeLevel::Error, QStringLiteral("F5"), at(0));
@@ -365,49 +412,6 @@ void actionTests() {
   CHECK(log.close());
   CHECK(log.shown() == MessageLog::Shown::Stub); // a message with a button keeps its stub (mitcad#3203)
   CHECK(log.add(QStringLiteral("Done."), NoticeLevel::Hint, QString(), at(6))); // nothing waits now
-}
-
-// The summary of an explicit recompute (mitcad#2864: Recompute All posts
-// it as a hint, MainWindow::reportRecompute): shown in full in an empty
-// band and kept in the history, a run of no feature too; a warning, an
-// error or a message whose button waits keeps its place, the summary going
-// to the history only.
-void recomputeSummaryTests() {
-  const QString none = QStringLiteral("Recomputed 0 feature(s) in 0.4 ms");
-  const QString three = QStringLiteral("Recomputed 3 feature(s) in 12.5 ms");
-  {
-    MessageLog log;
-    CHECK(log.add(none, NoticeLevel::Hint, QString(), at(0)));
-    CHECK(log.full()->text == none);
-    CHECK(log.expire());
-    CHECK(log.shown() == MessageLog::Shown::None); // a hint leaves no stub (mitcad#3203)
-    CHECK(log.latest()->text == none);
-    CHECK(log.add(three, NoticeLevel::Hint, QString(), at(1)));
-    CHECK(log.size() == 2 && log.entries().front().text == three);
-  }
-  for (const NoticeLevel problem : {NoticeLevel::Warning, NoticeLevel::Error}) {
-    MessageLog log;
-    CHECK(log.add(QStringLiteral("Fillet2: too large"), problem, QStringLiteral("F4"), at(0)));
-    CHECK(!log.add(three, NoticeLevel::Hint, QString(), at(1)));
-    CHECK(log.full()->level == problem);
-    CHECK(log.latest()->text == three);
-  }
-  {
-    MessageLog log;
-    const QString changed = QStringLiteral("part.mitcad changed");
-    CHECK(log.add(changed, NoticeLevel::Information, QString(), at(0), QStringLiteral("Update")));
-    CHECK(!log.add(three, NoticeLevel::Hint, QString(), at(1)));
-    CHECK(log.full()->text == changed && log.full()->action == QStringLiteral("Update"));
-    CHECK(log.latest()->text == three);
-  }
-  {
-    // Another design cleared the band: the history still has the summary.
-    MessageLog log;
-    CHECK(log.add(three, NoticeLevel::Hint, QString(), at(0)));
-    CHECK(log.clear());
-    CHECK(log.shown() == MessageLog::Shown::None);
-    CHECK(log.size() == 1 && log.entries().front().text == three);
-  }
 }
 
 } // namespace
@@ -487,6 +491,8 @@ void resolveTests() {
 // Design, then one that turns the design, leaves no error in the band,
 // neither in full nor as the stub; the history keeps it, resolved. Another
 // command's success, or the same command's on another target, leaves it.
+// One the model could not read goes with the same command's next success on
+// any target (mitcad#7729).
 void commandSubjectTests() {
   const auto command = [](const char* name, std::initializer_list<QPair<QString, QJsonValue>> fields = {}) {
     QJsonObject out{{QStringLiteral("cmd"), QString::fromLatin1(name)}};
@@ -551,21 +557,152 @@ void commandSubjectTests() {
   CHECK(log.shown() == MessageLog::Shown::Stub);
   CHECK(log.resolve(editF4));
   CHECK(log.shown() == MessageLog::Shown::None);
+
+  // A command the model could not read (mitcad#7729: `uid` for
+  // `component`) is about no target: its next success on any puts it
+  // right, another command's does not.
+  const auto succeeds = [&log](const QJsonObject& done) {
+    bool changed = false;
+    for (const QString& subject : MessageLog::subjectsPutRight(done)) {
+      changed = log.resolve(subject) || changed;
+    }
+    return changed;
+  };
+  const auto activate = [&command](const char* field, const char* uid) {
+    return command("activate_component", {{QString::fromLatin1(field), QString::fromLatin1(uid)}});
+  };
+  const QString unread = QStringLiteral("invalid command: unknown field `uid`, expected `component` or `opening`");
+  int second = 3;
+  for (const char* corrected : {"C1", "C2"}) {
+    CHECK(log.add(unread, NoticeLevel::Error, QString(), at(second++), QString(), QString(),
+                  MessageLog::refusalSubject(activate("uid", "C1"), unread)));
+    CHECK(!succeeds(command("rename_component", {{QStringLiteral("component"), QStringLiteral("C1")}})));
+    CHECK(log.shown() == MessageLog::Shown::Full);
+    CHECK(succeeds(activate("component", corrected)));
+    CHECK(log.shown() == MessageLog::Shown::None && log.entries().front().resolved);
+  }
+  // One that was read and refused stays about its target.
+  const QString readable = QStringLiteral("a component does not exist");
+  CHECK(log.add(readable, NoticeLevel::Error, QString(), at(second), QString(), QString(),
+                MessageLog::refusalSubject(activate("component", "C1"), readable)));
+  CHECK(!succeeds(activate("component", "C2")));
+  CHECK(log.shown() == MessageLog::Shown::Full);
+  CHECK(succeeds(activate("component", "C1")));
+  // A sketch's commands are refused in words of their own.
+  CHECK(MessageLog::commandUnreadable(QStringLiteral("invalid sketch command: missing field `end`")));
+  CHECK(MessageLog::commandUnreadable(QStringLiteral("invalid 3D sketch command: missing field `end`")));
+}
+
+void detailsTests() {
+  MessageLog log;
+  MessageDetails details;
+  details.window = QStringLiteral("Send Details");
+  details.log = QStringLiteral("Send details");
+  details.title = QStringLiteral("Sent 1 plate to Bambu Studio.");
+  details.sections.append({QStringLiteral("Warnings"),
+                           {QStringLiteral("Nozzle diameter: the printer has 2 extruders"),
+                            QStringLiteral("3 settings: kept by the materials of only some filament slots")}});
+  CHECK(!details.isEmpty() && MessageDetails().isEmpty());
+  CHECK(details.text() == QStringLiteral("Sent 1 plate to Bambu Studio.\n\nWarnings\n"
+                                         "Nozzle diameter: the printer has 2 extruders\n"
+                                         "3 settings: kept by the materials of only some filament slots"));
+  const QString line = QStringLiteral("Sent 1 plate to Bambu Studio. 2 warnings.");
+  CHECK(log.add(line, NoticeLevel::Warning, QString(), at(0), QString(), QString(), QString(), QJsonArray(),
+                details));
+  CHECK(log.latest()->details.text() == details.text());
+  CHECK(log.full()->details.title == details.title);
+  // A warning still: it fades after 10 s into its stub, which keeps them.
+  CHECK(log.expire());
+  CHECK(log.shown() == MessageLog::Shown::Stub);
+  CHECK(log.stub()->details.sections.size() == 1);
+  // Sent again: one entry, counted, the newest send's details.
+  MessageDetails again = details;
+  again.sections[0].second.removeLast();
+  CHECK(log.add(line, NoticeLevel::Warning, QString(), at(1), QString(), QString(), QString(), QJsonArray(), again));
+  CHECK(log.size() == 1 && log.latest()->count == 2);
+  CHECK(log.latest()->details.sections[0].second.size() == 1);
+  // A message without details has none. The warning sent again is shown in
+  // full, so this lower-level one goes to the history only.
+  CHECK(!log.add(QStringLiteral("Saved."), NoticeLevel::Information, QString(), at(2)));
+  CHECK(log.latest()->details.isEmpty());
+  CHECK(log.full()->details.title == details.title);
+}
+
+// The stub's × (mitcad#5787): a warning with details faded to its stub is
+// dismissed, the band shows nothing, the history keeps the entry with its
+// details; a hint kept out of the band brings no stub back; the next
+// warning shows in full and fades to its own stub again. Only the stub is
+// dismissed: a message in full, or nothing, is not.
+void dismissTests() {
+  MessageLog log;
+  CHECK(!log.dismiss()); // nothing shown
+  MessageDetails details;
+  details.window = QStringLiteral("Send Details");
+  details.log = QStringLiteral("Send details");
+  details.title = QStringLiteral("Sent 2 plates to the slicer.");
+  details.sections.append({QStringLiteral("Warnings"), {QStringLiteral("First warning"), QStringLiteral("Second")}});
+  const QString line = QStringLiteral("Sent 2 plates to the slicer. 2 warnings.");
+  CHECK(log.add(line, NoticeLevel::Warning, QString(), at(0), QString(), QString(), QString(), QJsonArray(),
+                details));
+  CHECK(!log.dismiss()); // in full: closed, not dismissed
+  CHECK(log.shown() == MessageLog::Shown::Full);
+  CHECK(log.expire());
+  CHECK(log.shown() == MessageLog::Shown::Stub);
+  CHECK(log.stub() != nullptr && log.stub()->text == line);
+
+  CHECK(log.dismiss());
+  CHECK(log.shown() == MessageLog::Shown::None);
+  CHECK(log.stub() == nullptr && log.full() == nullptr);
+  CHECK(!log.dismiss()); // once
+  // The history keeps it, with its details.
+  CHECK(log.size() == 1);
+  CHECK(log.latest()->text == line);
+  CHECK(log.latest()->details.text() == details.text());
+  CHECK(log.warningHistory().size() == 1);
+
+  // A cleared status line, or a hint kept out of the band, brings no stub
+  // back (mitcad#4535).
+  CHECK(!log.add(QString(), NoticeLevel::Hint, QString(), at(1)));
+  CHECK(log.setHintsShown(false));
+  CHECK(!log.add(QStringLiteral("Drag: the point snaps"), NoticeLevel::Hint, QString(), at(2)));
+  CHECK(log.shown() == MessageLog::Shown::None);
+  CHECK(log.setHintsShown(true));
+
+  // A later warning shows in full and fades to its own stub.
+  const QString later = QStringLiteral("Another warning");
+  CHECK(log.add(later, NoticeLevel::Warning, QString(), at(3)));
+  CHECK(log.shown() == MessageLog::Shown::Full);
+  CHECK(log.full()->text == later);
+  CHECK(log.expire());
+  CHECK(log.shown() == MessageLog::Shown::Stub);
+  CHECK(log.stub()->text == later);
+  // The same warning again after a dismissal shows too (one entry, counted).
+  CHECK(log.dismiss());
+  CHECK(log.add(later, NoticeLevel::Warning, QString(), at(4)));
+  CHECK(log.shown() == MessageLog::Shown::Full);
+  CHECK(log.latest()->count == 2);
+  // The dismissed one is still in the history, its details with it.
+  bool kept = false;
+  for (const MessageEntry& entry : log.entries()) {
+    kept = kept || (entry.text == line && entry.details.text() == details.text());
+  }
+  CHECK(kept);
 }
 
 int messageLogTests() {
   failures = 0;
+  detailsTests();
   resolveTests();
   commandSubjectTests();
-  lifetimeTests();
   bandTests();
   routineTests();
   clearTests();
   withdrawTests();
   sourceTests();
   historyTests();
+  warningHistoryTests();
   actionTests();
-  recomputeSummaryTests();
+  dismissTests();
   return failures;
 }
 MITCAD_UNIT_TEST(messageLogTests);

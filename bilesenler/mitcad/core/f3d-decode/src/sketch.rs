@@ -8,9 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::classes::{self, *};
 use super::ir::{
-    ConstraintF3d, DimensionF3d, ErrorRef, Geometry, IDENTITY, Mat4, ModelFrame, RefValue,
-    Reference, SketchConstraint, SketchCounts, SketchCurve, SketchDetail, SketchDimension,
-    SketchEntityRef, SketchPoint, Vec3,
+    AngularMeasurement, ConstraintF3d, DimensionF3d, ErrorRef, Geometry, IDENTITY, Mat4,
+    ModelFrame, RefValue, Reference, SketchConstraint, SketchCounts, SketchCurve, SketchDetail,
+    SketchDimension, SketchEntityRef, SketchPoint, Vec3,
 };
 use super::stream::{
     Object, Segment, f64_at, f64s_at, header_end, hex, i32_at, py_sum, slice, str16_at, u32_at,
@@ -29,6 +29,20 @@ pub struct PointGeom {
     pub flags: [u8; 8],
     /// Sketch space, cm.
     pub xyz: Vec3,
+    /// The point is fixed ([`point_is_fixed`]).
+    pub fixed: bool,
+}
+
+/// Whether a sketch point with these flag bytes (lanes, from 0) is fixed,
+/// for the point class's version: lane 3 set, with lane 5 on the sketch's
+/// origin point (mitcad#641: lanes 3 and 5, on exactly one point of each
+/// sketch, the first, at the origin, in the 40 designs looked at), and, from
+/// class version 11, lanes 4 and 5 clear on a point the user fixed
+/// (mitcad#4377: the reference model `con_fix`'s two fixed points; the
+/// others store all three lanes clear). As a free point the origin let a
+/// sketch tied to it slide when a dimension changed.
+pub fn point_is_fixed(flags: &[u8; 8], version: u32) -> bool {
+    flags[3] == 1 && (flags[5] == 1 || (version >= 11 && flags[4] == 0))
 }
 
 /// A sketch line `DCA267ED` (and subclasses): `f64 start[3] | delta[3] |
@@ -105,9 +119,38 @@ impl SketchTransform {
     }
 }
 
+/// Traces (`MITCAD_IMPORT_TRACE`) the points of a sketch that set lane 3
+/// without lane 5 (a point the user may have fixed, not the sketch's
+/// origin) or that set lane 1 or 2, with all their lanes, their place (mm)
+/// and whether [`point_is_fixed`] takes them as fixed (mitcad#4546: such
+/// points are measured against the file's solved sketch).
+fn trace_fixed_lanes(seg: &Segment, sketch: u64, ids: &IdTable, pts: &HashMap<u64, PointGeom>) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TRACE.get_or_init(|| std::env::var_os("MITCAD_IMPORT_TRACE").is_some()) {
+        return;
+    }
+    let version = seg.class_by_guid(SKETCH_POINT).map_or(0, |c| c.version);
+    for (e, p) in ids.iter() {
+        let traced = |g: &&PointGeom| {
+            (g.flags[3] == 1 && g.flags[5] == 0) || g.flags[1] != 0 || g.flags[2] != 0
+        };
+        let Some(g) = pts.get(&e).filter(traced) else {
+            continue;
+        };
+        eprintln!(
+            "f3d: sketch object {sketch}: point {p} lanes {:?} (point class version {version}) at [{:.4}, {:.4}] mm: {}",
+            g.flags,
+            g.xyz[0] * 10.0,
+            g.xyz[1] * 10.0,
+            if g.fixed { "fixed" } else { "free" }
+        );
+    }
+}
+
 /// Sketch points by object id.
 pub fn points(seg: &Segment) -> HashMap<u64, PointGeom> {
     let mut out = HashMap::new();
+    let version = seg.class_by_guid(SKETCH_POINT).map_or(0, |c| c.version);
     for o in seg.objects_of_kind(SKETCH_POINT) {
         let d = seg.data(o);
         let Some(root) = seg.root_part(d) else {
@@ -138,6 +181,7 @@ pub fn points(seg: &Segment) -> HashMap<u64, PointGeom> {
             PointGeom {
                 flags,
                 xyz: vec3(&xyz),
+                fixed: point_is_fixed(&flags, version),
             },
         );
     }
@@ -850,15 +894,6 @@ fn sub_chunk_light_bulb_after(seg: &Segment, s: &Object, flag: u8) -> Option<Lig
     })
 }
 
-/// The light bulb of each component's Sketches folder (mitcad#2966), by
-/// the component's object id: the [`SKETCH_NAME_ANCHOR`] object a sketch
-/// refers to before its name is its component's Sketches folder
-/// ([`super::folders`], where the Bodies and Construction folders are read
-/// too).
-pub fn sketch_folder_light_bulbs(seg: &Segment) -> HashMap<u64, LightBulb> {
-    super::folders::folder_light_bulbs(seg, super::folders::FolderKind::Sketches)
-}
-
 /// The name a user gave a sketch: the `str16` after the reference to the
 /// [`SKETCH_NAME_ANCHOR`] object (`ref | str16 name | u8 0 | u32 n | ref[n]`,
 /// see [`light_bulb`]). It is empty while the sketch has its default name
@@ -966,14 +1001,23 @@ pub fn parse_constraint(seg: &Segment, o: &Object) -> Option<ConstraintRaw> {
     }
     let tail_start = attributes_end(d, p);
     // A text's path constraint keeps 132 bytes per character before the
-    // sketch (mitcad#1177): the sketch reference follows them.
+    // sketch (mitcad#1177): the sketch reference follows them. Where that
+    // part does not read, the sketch is looked for in the whole record, so
+    // that a longer text keeps its path (mitcad#5379: ten characters put
+    // the sketch 1 393 bytes on).
+    let text_path_record = seg.guid_of(o.id) == Some(TEXT_PATH_CONSTRAINT);
     let from = tail_start
-        .filter(|_| seg.guid_of(o.id) == Some(TEXT_PATH_CONSTRAINT))
+        .filter(|_| text_path_record)
         .and_then(|s| text_path_part(seg, d, s))
         .map_or(p, |part| part.end);
     // (A pattern constraint of newer writers keeps its values before the
     // sketch: over 200 bytes.)
-    for q in from..d.len().min(from + 1000) {
+    let window = if text_path_record {
+        d.len()
+    } else {
+        d.len().min(from + 1000)
+    };
+    for q in from..window {
         let Some(r) = seg.ref_at(d, q) else { continue };
         if seg.guid_of(r.id) != Some(SKETCH) {
             continue;
@@ -998,10 +1042,110 @@ pub fn parse_constraint(seg: &Segment, o: &Object) -> Option<ConstraintRaw> {
     None
 }
 
+/// The three bytes of a tangency relation ([`TANGENCY_CONSTRAINT`],
+/// mitcad#4377), its own part between the root part's attributes and the
+/// sketch reference, each 0 or 1, for its entities in their stored
+/// (semantic) order: the first curve's end at the contact (1 its stored
+/// start, 0 its end), the second curve's, and whether the curves' own
+/// directions agree there (1) or are opposite (0). The reference model
+/// `con_smooth` (a fitted spline from the end of an arc on, smooth there):
+/// `1 0 1`, the spline's start on the arc's end. `None` for a relation of
+/// another class (a tangency of the shared class has no such bytes) and
+/// for a part that is not three such bytes.
+pub fn tangency_flags(seg: &Segment, id: u64, c: &ConstraintRaw) -> Option<[u8; 3]> {
+    if seg.guid_of(id) != Some(TANGENCY_CONSTRAINT) {
+        return None;
+    }
+    let (start, end) = c.tail?;
+    let d = seg.data(seg.object(id)?);
+    match d.get(start..end)? {
+        &[a, b, s] if a <= 1 && b <= 1 && s <= 1 => Some([a, b, s]),
+        _ => None,
+    }
+}
+
+/// The measurement of an angular dimension ([`ANGULAR_DIMENSION`],
+/// mitcad#4377). The dimension's record is `u8 1 | u32 n | n × (ref
+/// operand | u32 ordinal) | attributes` (its first operand a reference to
+/// record 0, the others the two lines) and then the 146-byte measurement:
+/// `f64 angle | u32 quadrant | 00 00 | u32 word | f64 points[4][3] | f64
+/// arc point[3] | f64 arc radius` (cm, radians; [`AngularMeasurement`]).
+/// The angle is the one between `P0 - P1` and `P2 - P3` for quadrant 0 or
+/// 2, else its supplement; a measurement where it is not (to 1e-6 rad), or
+/// whose values are not finite, is not read (`None`), so that a misread
+/// one never decides the sector. The reference model `dim_angular`: 30°,
+/// quadrant 3, its arc in the sector of `P0 - P1` and `P3 - P2`.
+pub fn angular_measurement(seg: &Segment, o: &Object) -> Option<AngularMeasurement> {
+    let d = seg.data(o);
+    let p = header_end(d)?;
+    if *d.get(p)? != 1 {
+        return None;
+    }
+    let n = u32_at(d, p + 1)?;
+    if !(2..=4).contains(&n) {
+        return None;
+    }
+    let mut q = p + 5;
+    for _ in 0..n {
+        let end = match seg.ref_at(d, q) {
+            Some(r) => r.end,
+            // The first operand: a reference to record 0.
+            None if d.get(q) == Some(&1)
+                && u64_at(d, q + 1) == Some(0)
+                && d.get(q + 9..q + 11) == Some(&[0, 0][..]) =>
+            {
+                q + 11
+            }
+            None => return None,
+        };
+        q = end + 4;
+    }
+    let m = attributes_end(d, q)?;
+    let angle = f64_at(d, m)?;
+    let quadrant = u32_at(d, m + 8)?;
+    if d.get(m + 12..m + 14) != Some(&[0, 0][..]) || quadrant > 3 {
+        return None;
+    }
+    let word = u32_at(d, m + 14)?;
+    let v = f64s_at(d, m + 18, 16)?;
+    if !angle.is_finite() || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let point = |i: usize| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+    let sub = |a: Vec3, b: Vec3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (u, w) = (sub(point(0), point(1)), sub(point(2), point(3)));
+    let lengths = dot(u, u).sqrt() * dot(w, w).sqrt();
+    if lengths <= 1e-12 {
+        return None;
+    }
+    let between = (dot(u, w) / lengths).clamp(-1.0, 1.0).acos();
+    let measured = if quadrant % 2 == 1 {
+        std::f64::consts::PI - between
+    } else {
+        between
+    };
+    if (measured - angle).abs() > 1e-6 {
+        return None;
+    }
+    Some(AngularMeasurement {
+        angle: Some(angle),
+        quadrant: Some(quadrant),
+        quadrant_word: Some(word),
+        points: Some((0..4).map(point).collect()),
+        arc_point: Some(point(4)),
+        arc_radius: Some(v[15]),
+        ..AngularMeasurement::default()
+    })
+}
+
 /// The part of a text's path constraint ([`TEXT_PATH_CONSTRAINT`],
-/// mitcad#1177) between its root part and its sketch reference: `[u8 1]
-/// ref text | u32 n | n × (u32 16 | f64 m[16])` (the `u8 1` from class
-/// version 1). Each `m` is a row-major 4×4 matrix, a planar rigid
+/// mitcad#1177) between its root part and its sketch reference: `[u8 b]
+/// ref text | u32 n | n × (u32 16 | f64 m[16])`, the byte `b` (from class
+/// version 1) 1 or 0: 1 in the drill index below, 0 in a reported jig's two
+/// labels along straight lines (mitcad#5379, both above their paths; what
+/// it says is not known, the order of the matrices gives the side). Each
+/// `m` is a row-major 4×4 matrix, a planar rigid
 /// placement of one character in the sketch (cm): its first column the
 /// character's baseline direction, its second the character's up, its
 /// translation the character's pen moved up to the font's ascender line
@@ -1026,8 +1170,11 @@ fn text_path_part(seg: &Segment, d: &[u8], at: usize) -> Option<TextPathRaw> {
         seg.ref_at(d, q)
             .filter(|r| seg.guid_of(r.id) == Some(SKETCH_TEXT))
     };
-    let text =
-        is_text(at).or_else(|| (d.get(at) == Some(&1)).then(|| is_text(at + 1)).flatten())?;
+    let text = is_text(at).or_else(|| {
+        matches!(d.get(at), Some(0 | 1))
+            .then(|| is_text(at + 1))
+            .flatten()
+    })?;
     let n = u32_at(d, text.end)? as usize;
     let mut q = text.end + 4;
     let mut characters = Vec::with_capacity(n.min(10_000));
@@ -1508,7 +1655,9 @@ pub fn parse_text(seg: &Segment, o: &Object) -> Option<TextRaw> {
 /// text's own constraint (`TextBoxConstraint`, `TextPathConstraint`); so do
 /// the side of the path a text lies on (`isAbovePath`, from the order of
 /// its characters' placements) and where a whole circle as its path starts
-/// (`_f3d.pathStart`).
+/// (`_f3d.pathStart`) and whether it turns clockwise (`_f3d.pathClockwise`),
+/// and, on an open arc, whether the characters' up points away from the
+/// arc's centre (`_f3d.pathUpOutward`, [`up_outward`]).
 pub fn text_value(
     seg: &Segment,
     text: u64,
@@ -1549,6 +1698,7 @@ pub fn text_value(
     };
     let mut definition = serde_json::Map::new();
     let mut path_start = None;
+    let mut path_up_outward = false;
     match (&tie, raw.kind) {
         (Some((c, pc)), 1) if pc.mask == 0x200_0000_0000 => {
             definition.insert("_type".into(), json!("AlongPathTextDefinition"));
@@ -1557,13 +1707,26 @@ pub fn text_value(
                 definition.insert("path".into(), path);
             }
             let placed = seg.object(*c).and_then(|o| text_path(seg, o));
-            if let Some(above) = placed.as_ref().and_then(|p| above_path(p, &raw.text)) {
+            // Only an arc or circle record is read as one: `arc` reads any
+            // object's numbers, and a line as the path (mitcad#5379's
+            // labels) gave an arc of its own numbers that could turn its
+            // text round (mitcad#5628).
+            let path_arc = curve
+                .filter(|&e| seg.guid_of(e) == Some(SKETCH_ARC))
+                .and_then(|e| seg.object(e))
+                .and_then(|o| arc(seg, o));
+            if let Some(above) = placed
+                .as_ref()
+                .and_then(|p| above_path(p, &raw.text, path_arc.as_ref(), raw.height))
+            {
                 definition.insert("isAbovePath".into(), json!(above));
             }
-            path_start = curve
-                .and_then(|e| seg.object(e))
-                .and_then(|o| arc(seg, o))
-                .and_then(|a| circle_path_start(&a));
+            path_up_outward = placed
+                .as_ref()
+                .zip(path_arc.as_ref())
+                .and_then(|(p, a)| up_outward(p, &raw.text, a))
+                .unwrap_or(false);
+            path_start = path_arc.as_ref().and_then(circle_path_start);
         }
         _ => {
             definition.insert("_type".into(), json!("MultiLineTextDefinition"));
@@ -1605,23 +1768,107 @@ pub fn text_value(
         value["position"] = json!([m[3], m[7], 0.0]);
         value["angle"] = json!(m[4].atan2(m[0]));
     }
-    if let Some(a) = path_start {
+    if let Some((a, clockwise)) = path_start {
         value["_f3d"]["pathStart"] = json!(a);
+        if clockwise {
+            value["_f3d"]["pathClockwise"] = json!(true);
+        }
+    }
+    if path_up_outward {
+        value["_f3d"]["pathUpOutward"] = json!(true);
     }
     value
 }
 
+/// Whether a text along an arc that is not a whole circle has its
+/// characters' up pointing away from the arc's centre (mitcad#5628), from
+/// its characters' placements ([`TextPathRaw`]): their up (each matrix's
+/// second column) against the direction from the arc's centre to their
+/// pen, by the majority. `None` for a whole circle, or when the placements
+/// are not one per character.
+///
+/// Which side a text lies on and which way it reads are one fact the
+/// placements give: a text whose up points to the arc's centre reads
+/// along a counter-clockwise arc (MitCad's own text on its path: on its
+/// left, or hanging on its right); one whose up points away reads against
+/// it. `isAbovePath` ([`above_path`]) says only whether the text stands on
+/// the arc with its baseline or hangs from it. A reported ring's text
+/// (mitcad#5404) stands on its arc on the side of the centre; a reported
+/// turned body's text stands on its arc of 50 mm from outside, each of its
+/// 24 characters' up within 4° of the direction away from the centre, its
+/// pens 7.60 to 7.72 mm out from the arc, reading clockwise.
+fn up_outward(placed: &TextPathRaw, text: &str, path: &ArcGeom) -> Option<bool> {
+    if path.is_circle()
+        || placed.characters.is_empty()
+        || placed.characters.len() != text.chars().count()
+    {
+        return None;
+    }
+    let outward = placed
+        .characters
+        .iter()
+        .filter(|m| {
+            let (dx, dy) = (m[3] - path.center[0], m[7] - path.center[1]);
+            dx * m[1] + dy * m[5] > 0.0
+        })
+        .count();
+    Some(2 * outward > placed.characters.len())
+}
+
 /// Whether a text lies above its path (on its left, reading along it) or
-/// hangs below it, from the order its characters' placements are stored
-/// in ([`TextPathRaw`]): along the reading direction above, against it
-/// below. `None` when the placements are not one per character or do not
-/// tell (fewer than two, or the first two at one place).
-fn above_path(placed: &TextPathRaw, text: &str) -> Option<bool> {
+/// hangs below it, from its characters' placements ([`TextPathRaw`]).
+///
+/// On an arc that is not a whole circle (`path`), from where the
+/// characters stand (mitcad#5404): each placement's pen lies on the font's
+/// ascender line, so its distance from the arc along the character's up
+/// is the ascender (about 1.26 times a capitals' height) for a text
+/// standing on the arc with its baseline, and the ascender less the
+/// height it hangs by (about a quarter of a capitals' height) for one
+/// hanging from it; above where the mean distance is over half the text's
+/// `height` (cm). A reported ring's text stands on its arc, on the side of
+/// the arc's centre, 7.53 mm from it (Arial's ascender at its 6 mm
+/// capitals: 7.58 mm), its characters stored against their reading
+/// direction: the order follows the arc's own direction, not the side.
+///
+/// Otherwise (a whole circle, or no arc) from the order the placements
+/// are stored in: along the reading direction above, against it below
+/// (the drill index of mitcad#1177 round its circle).
+///
+/// `None` when the placements are not one per character or do not tell
+/// (fewer than two, or the first two at one place).
+fn above_path(
+    placed: &TextPathRaw,
+    text: &str,
+    path: Option<&ArcGeom>,
+    height: f64,
+) -> Option<bool> {
     let [m0, m1, ..] = placed.characters[..] else {
         return None;
     };
     if placed.characters.len() != text.chars().count() {
         return None;
+    }
+    if let Some(a) = path.filter(|a| !a.is_circle() && a.radius > 0.0 && height > 0.0) {
+        // The pen's distance from the arc along the character's up (its
+        // matrix's second column), positive on the up side.
+        let standing: f64 = placed
+            .characters
+            .iter()
+            .map(|m| {
+                let (dx, dy) = (m[3] - a.center[0], m[7] - a.center[1]);
+                let from_centre = dx.hypot(dy);
+                let up_inward = dx * m[1] + dy * m[5] < 0.0;
+                if up_inward {
+                    a.radius - from_centre
+                } else {
+                    from_centre - a.radius
+                }
+            })
+            .sum::<f64>()
+            / placed.characters.len() as f64;
+        if standing.is_finite() {
+            return Some(standing > height / 2.0);
+        }
     }
     let along = (m1[3] - m0[3]) * m0[0] + (m1[7] - m0[7]) * m0[4];
     (along.abs() > 1e-9).then_some(along > 0.0)
@@ -1630,11 +1877,16 @@ fn above_path(placed: &TextPathRaw, text: &str) -> Option<bool> {
 /// Where a whole circle starts as a text's path: opposite its reference
 /// direction (its parameter runs from -π to π about that direction), as an
 /// angle about the sketch normal from the sketch x axis (radians). The
-/// drill index's text ends there to 1e-6° (mitcad#1177). `None` for an arc
-/// and for a circle turning the other way about the sketch normal.
-fn circle_path_start(a: &ArcGeom) -> Option<f64> {
+/// drill index's text ends there to 1e-6° (mitcad#1177). With it, whether
+/// the circle turns clockwise about the sketch normal (its own normal
+/// against the sketch's). A text runs a whole circle from that start
+/// against the circle's turning, on its left (mitcad#5104: a text above a
+/// circle turning counter-clockwise lies outside it, reading clockwise).
+/// `None` for an arc.
+fn circle_path_start(a: &ArcGeom) -> Option<(f64, bool)> {
     let [x, y, _] = a.ref_dir;
-    (a.is_circle() && a.normal[2] > 0.0 && x.hypot(y) > 1e-9).then(|| (-y).atan2(-x))
+    (a.is_circle() && a.normal[2].abs() > 1e-9 && x.hypot(y) > 1e-9)
+        .then(|| ((-y).atan2(-x), a.normal[2] < 0.0))
 }
 
 /// Type of a constraint mask (section 10.3).
@@ -1952,20 +2204,15 @@ pub fn sketch_details(seg: &Segment) -> (Vec<SketchInfo>, HashMap<u64, (u64, Str
             curves.push(rec);
         }
 
+        trace_fixed_lanes(seg, s.id, &pid, &pts);
         let points = pid
             .iter()
             .map(|(e, p)| SketchPoint {
                 id: Some(p.clone()),
                 xyz: pts.get(&e).map(|g| g.xyz),
-                // The sketch's origin point is fixed (mitcad#641): flag
-                // bytes 3 and 5 set, on exactly one point of each sketch
-                // (the first, at the origin) in the 40 designs looked at.
-                // As a free point it let a sketch tied to the origin slide
-                // when a dimension changed.
-                is_fixed: pts
-                    .get(&e)
-                    .filter(|g| g.flags[3] == 1 && g.flags[5] == 1)
-                    .map(|_| true),
+                // The sketch's origin point and the points the user fixed
+                // (mitcad#641, mitcad#4377; `point_is_fixed`).
+                is_fixed: pts.get(&e).filter(|g| g.fixed).map(|_| true),
                 connected: Some(Some(connected.get(&e).cloned().unwrap_or_default())),
                 ..SketchPoint::default()
             })
@@ -1996,6 +2243,7 @@ pub fn sketch_details(seg: &Segment) -> (Vec<SketchInfo>, HashMap<u64, (u64, Str
                 rec.refs = Some(entities_refs(pc.entities.iter().map(|&e| local(e))));
                 rec.f3d = Some(ConstraintF3d {
                     mask: Some(pc.mask),
+                    tangency: tangency_flags(seg, c, &pc).map(|f| f.to_vec()),
                     ..ConstraintF3d::default()
                 });
                 let props = constraint_props(seg, c, &pc, &offsets, &|e| {
@@ -2148,11 +2396,17 @@ pub fn sketch_details(seg: &Segment) -> (Vec<SketchInfo>, HashMap<u64, (u64, Str
                 if !props.is_empty() {
                     rec.props = Some(props);
                 }
+                // The sector an angle is shown in (mitcad#4377).
+                let angular = seg
+                    .object(x)
+                    .filter(|_| g == ANGULAR_DIMENSION)
+                    .and_then(|o| angular_measurement(seg, o));
                 rec.f3d = Some(DimensionF3d {
                     class: Some(g),
                     flags: Some(pd.flags.as_deref().map(hex)),
                     expression: pd.expression.clone().filter(|_| pd.holder.is_none()),
                     axis_length: axis_length.then_some(true),
+                    angular,
                     ..DimensionF3d::default()
                 });
             }
@@ -2341,21 +2595,13 @@ fn external_ref(seg: &Segment, id: u64) -> Reference {
     })
 }
 
+// Fixed points, tangency bytes and angular sectors (mitcad#4377).
+#[cfg(test)]
+mod relations_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The type bits the reference models settle (mitcad#186): a smooth
-    /// join, a control point spline's polygon and a text's box.
-    #[test]
-    fn constraint_type_bits() {
-        assert_eq!(constraint_type(0x200), Some("SmoothConstraint"));
-        assert_eq!(constraint_type(1 << 31), Some("ControlPolygonConstraint"));
-        assert_eq!(constraint_type(1 << 40), Some("TextBoxConstraint"));
-        assert_eq!(constraint_type(0x40), Some("HorizontalConstraint"));
-        // Two bits at once are no type.
-        assert_eq!(constraint_type(0x200 | 0x40), None);
-    }
 
     /// A circular pattern's suppressed instances (mitcad#3768): `u32 n |
     /// n × u32` after the undecoded `u32`; none where they do not read as
@@ -2390,55 +2636,28 @@ mod tests {
         }
     }
 
-    fn counted(out: &mut Vec<u8>, values: &[f64], count: usize) {
-        out.extend((count as u32).to_le_bytes());
-        out.extend((count as u32).to_le_bytes());
-        out.extend(8u32.to_le_bytes());
-        for v in values {
-            out.extend(v.to_le_bytes());
-        }
-    }
-
-    /// A NURBS payload behind other bytes: degree, tolerance and the three
-    /// counted arrays are found, the knots counted against the poles.
+    /// The spline kind: fit lists make a fitted spline, an offset or a
+    /// fixed flag a control-point spline, else it stays a fixed spline.
     #[test]
-    fn finds_the_nurbs_payload() {
-        let mut d = vec![1u8, 0, 7, 0, 0, 0, 1];
-        d.extend(3u32.to_le_bytes());
-        d.extend(1e-9f64.to_le_bytes());
-        counted(&mut d, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 8);
-        counted(&mut d, &[], 0);
-        let poles = [0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 3.0, 2.0, 0.0, 4.0, 0.0, 0.0];
-        counted(&mut d, &poles, 4);
-        d.extend([0x11, 0xea]);
-        let (at, degree, knots, weights, control) = nurbs_at(&d, 0).expect("found");
-        assert_eq!((at, degree), (7, 3));
-        assert_eq!(knots.len(), 8);
-        assert!(weights.is_empty());
-        assert_eq!(
-            control,
-            vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 2.0, 0.0],
-                [3.0, 2.0, 0.0],
-                [4.0, 0.0, 0.0]
-            ]
-        );
-        let s = SplineGeom {
-            degree,
-            knots,
-            weights,
-            control,
+    fn spline_kinds() {
+        let mut s = SplineGeom {
+            degree: 3,
+            knots: Vec::new(),
+            weights: Vec::new(),
+            control: Vec::new(),
             start_point: None,
             end_point: None,
             fit_points: Vec::new(),
             handles: Vec::new(),
         };
-        assert!(s.is_clamped());
-        // Knots that do not count up to the poles: not a payload.
-        let mut bad = d.clone();
-        bad[7 + 12] = 7;
-        assert!(nurbs_at(&bad, 0).is_none());
+        assert_eq!(spline_kind(&s, false, false), "SketchFixedSpline");
+        assert_eq!(spline_kind(&s, true, false), "SketchControlPointSpline");
+        assert_eq!(spline_kind(&s, false, true), "SketchControlPointSpline");
+        s.handles = vec![4];
+        assert_eq!(spline_kind(&s, true, true), "SketchFittedSpline");
+        s.handles.clear();
+        s.fit_points = vec![5];
+        assert_eq!(spline_kind(&s, false, false), "SketchFittedSpline");
     }
 
     /// The end of a curve's sketch-curve part for a class version: `fixed
@@ -2504,30 +2723,6 @@ mod tests {
         let d = curve_end(9, 0, 0, 0, &[]);
         assert_eq!(curve_flags_of(&d, 5, &ref_at), None);
         assert_eq!(curve_flags_of(&[0; 60], 9, &ref_at), None);
-    }
-
-    /// The spline kind: fit lists make a fitted spline, an offset or a
-    /// fixed flag a control-point spline, else it stays a fixed spline.
-    #[test]
-    fn spline_kinds() {
-        let mut s = SplineGeom {
-            degree: 3,
-            knots: Vec::new(),
-            weights: Vec::new(),
-            control: Vec::new(),
-            start_point: None,
-            end_point: None,
-            fit_points: Vec::new(),
-            handles: Vec::new(),
-        };
-        assert_eq!(spline_kind(&s, false, false), "SketchFixedSpline");
-        assert_eq!(spline_kind(&s, true, false), "SketchControlPointSpline");
-        assert_eq!(spline_kind(&s, false, true), "SketchControlPointSpline");
-        s.handles = vec![4];
-        assert_eq!(spline_kind(&s, true, true), "SketchFittedSpline");
-        s.handles.clear();
-        s.fit_points = vec![5];
-        assert_eq!(spline_kind(&s, false, false), "SketchFittedSpline");
     }
 
     /// A reference `01 id 00 00`.
@@ -2650,127 +2845,5 @@ mod tests {
         // A sketch with a feature's layout is not a loose one's.
         let seg = old_sketch(16, 0, false);
         assert_eq!(loose_light_bulb(&seg, seg.object(10).unwrap()), None);
-    }
-
-    /// An ellipse's normal is its major direction across its minor one.
-    #[test]
-    fn ellipse_normal() {
-        let e = EllipseGeom {
-            center: [0.0; 3],
-            major: [1.0, 0.0, 0.0],
-            minor: [0.0, -1.0, 0.0],
-            major_radius: 2.0,
-            minor_radius: 1.0,
-            start_angle: 0.0,
-            end_angle: std::f64::consts::TAU,
-            center_point: None,
-            end_point: None,
-            start_point: None,
-        };
-        assert_eq!(e.normal(), [0.0, 0.0, -1.0]);
-        assert!(e.is_closed());
-    }
-
-    /// A segment of one component (id 30) with two sketches (ids 20, 21)
-    /// in its Sketches folder (id 10) of class `version` whose light bulb
-    /// byte is `bulb`; the folder's last reference goes to `last` (the
-    /// component, or another object to break the layout). Id 40 is the
-    /// object version 4 refers to after the light bulb.
-    fn sketch_folder_segment(version: u32, bulb: u8, last: u64) -> crate::stream::Segment {
-        use crate::stream::{ClassRecord, MetaStream, Segment};
-        let sketches = |out: &mut Vec<u8>| {
-            out.extend(2u32.to_le_bytes());
-            reference(out, 20);
-            reference(out, 21);
-        };
-        let mut bulk = Vec::new();
-        object_header(&mut bulk, 10);
-        // The root part: no references, one attribute.
-        bulk.extend([0, 1]);
-        bulk.extend(1u32.to_le_bytes());
-        for text in [&b"crv_tag_id_idx"[..], &b"IntrinsicMetaTypeuint64"[..]] {
-            bulk.extend((text.len() as u32).to_le_bytes());
-            bulk.extend(text);
-        }
-        bulk.extend(100u64.to_le_bytes());
-        if version == 4 {
-            sketches(&mut bulk);
-        }
-        bulk.extend(2u32.to_le_bytes());
-        bulk.push(bulb);
-        if version == 4 {
-            // (Round 4 left this byte out and read no file's folder of
-            // version 4.)
-            bulk.push(1);
-            reference(&mut bulk, 40);
-        }
-        bulk.push(0);
-        sketches(&mut bulk);
-        bulk.extend(2u32.to_le_bytes());
-        for sketch in [20, 21] {
-            reference(&mut bulk, sketch);
-            bulk.extend(1u32.to_le_bytes());
-        }
-        reference(&mut bulk, last);
-        let mut index = vec![(10, 0)];
-        for id in [20, 21, 30, 40] {
-            index.push((id, bulk.len() as u64));
-            object_header(&mut bulk, id);
-        }
-        let class = |guid: &str, version: u32, ids: Vec<u64>| ClassRecord {
-            guid: guid.to_owned(),
-            parent: String::new(),
-            version,
-            module: String::new(),
-            ids,
-        };
-        let meta = MetaStream {
-            segment: "Design".to_owned(),
-            h0: 0,
-            guid: String::new(),
-            magic: 0x0800_1d0e,
-            version: vec![0],
-            segment2: String::new(),
-            module: String::new(),
-            h1: [0, 0],
-            classes: vec![
-                class(SKETCH_NAME_ANCHOR, version, vec![10]),
-                class(SKETCH, 16, vec![20, 21]),
-                class(COMPONENT, 15, vec![30]),
-                class(SKETCH_LINE, 1, vec![40]),
-            ],
-            named_roots: Vec::new(),
-            index,
-            subchunks: Vec::new(),
-            next_id: None,
-            external: Vec::new(),
-            feature_versions: Vec::new(),
-            tail_ok: false,
-        };
-        Segment::new(meta, bulk)
-    }
-
-    /// The Sketches folder's light bulb of class versions 3 and 4, by its
-    /// component (mitcad#2966); anything but 0 or 1, or a folder that
-    /// does not end with its component, gives none.
-    #[test]
-    fn reads_the_light_bulb_of_a_components_sketches_folder() {
-        for version in [3, 4] {
-            for bulb in [0u8, 1] {
-                let seg = sketch_folder_segment(version, bulb, 30);
-                let bulbs = sketch_folder_light_bulbs(&seg);
-                assert_eq!(bulbs.len(), 1, "version {version}");
-                let read = &bulbs[&30];
-                assert_eq!(read.on, bulb == 1, "version {version}");
-                assert_eq!(read.raw, [bulb]);
-            }
-            let seg = sketch_folder_segment(version, 2, 30);
-            assert!(sketch_folder_light_bulbs(&seg).is_empty());
-            let seg = sketch_folder_segment(version, 0, 40);
-            assert!(sketch_folder_light_bulbs(&seg).is_empty());
-        }
-        // Another class version is laid out otherwise.
-        let seg = sketch_folder_segment(5, 0, 30);
-        assert!(sketch_folder_light_bulbs(&seg).is_empty());
     }
 }

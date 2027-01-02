@@ -9,11 +9,14 @@
 //! Auto and the texts' height (mitcad#894); hole callouts written from
 //! their holes' features, a frame under one (mitcad#902); previews of
 //! `add_annotation` (mitcad#1097); rolled back with the features their
-//! picks are on, not broken (mitcad#1756).
+//! picks are on, not broken (mitcad#1756); how each is shown and its number,
+//! and the properties a note fills in (mitcad#8137).
 
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
+use mitcad_model::drawing::DecimalSeparator;
+use mitcad_model::ids::ComponentUid;
 use mitcad_model::testing::MockKernel;
 use mitcad_model_api::DocumentApi;
 
@@ -546,6 +549,31 @@ fn notes_point_at_their_picks() {
         json!({"cmd": "edit_annotation", "name": "Note1", "kind": "distance"}),
     );
     assert!(error.contains("a note stays a note"), "{error}");
+    // On a curve of the block's sketch (mitcad#5780): the arrow on the
+    // solved curve, at the place along it nearest the click; hidden in the
+    // model view with the sketch the extrusion uses, its own light bulb on.
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "c1"},
+               "at": [7, -3, 0], "text": "Sketch edge"}),
+    );
+    let on_sketch = annotation(&doc, "Note2");
+    assert!(on_sketch.get("error").is_none(), "{on_sketch}");
+    assert!(on_sketch.get("at").is_none(), "{on_sketch}");
+    assert!(on_sketch["a"]["along"].is_number(), "{on_sketch}");
+    assert_eq!(on_sketch["features"], json!(["F1"]));
+    assert_eq!(on_sketch["geometry_hidden"], true, "{on_sketch}");
+    assert_eq!(on_sketch["visible"], true, "{on_sketch}");
+    let tip = vector(&on_sketch["drawing"]["arrows"][0]["tip"]);
+    let on_edge = |c: f64| c.abs() < 1e-6 || (c - 20.0).abs() < 1e-6;
+    assert!(
+        tip[2].abs() < 1e-9 && (on_edge(tip[0]) || on_edge(tip[1])),
+        "{tip:?} is on the square's outline"
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "delete_annotation", "name": "Note2"}),
+    );
     // Its pick gone (rolled back): broken, its text still listed.
     command(&mut doc, json!({"cmd": "set_marker", "position": 1}));
     let broken = annotation(&doc, "Note1");
@@ -602,6 +630,113 @@ fn fit_codes_give_their_deviations() {
             .contains("500 mm")
     );
     assert!(offset.get("deviations").is_none());
+}
+
+#[test]
+fn how_an_annotation_is_shown_and_its_number_are_saved() {
+    let mut doc = block();
+    for new in [
+        json!({"cmd": "add_annotation", "a": top(), "b": bottom()}),
+        json!({"cmd": "add_annotation", "a": top(), "b": side()}),
+        json!({"cmd": "add_annotation", "a": top(), "text": "Deburr", "at": [3, 4, 20]}),
+        json!({"cmd": "add_annotation", "a": top(), "text": "Polish", "at": [8, 4, 20]}),
+    ] {
+        command(&mut doc, new);
+    }
+    // In full and numbered in order: a file says nothing of it.
+    let plain: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert!(plain.get("notebook").is_none(), "{plain}");
+    let labels = |doc: &Document<MockKernel>| -> Vec<Value> {
+        ["Offset1", "Angle1", "Note1", "Note2"]
+            .map(|name| measured(doc, name)["label"].clone())
+            .to_vec()
+    };
+    let in_full = labels(&doc);
+    for (name, shows) in [("Offset1", "name"), ("Angle1", "number")] {
+        command(
+            &mut doc,
+            json!({"cmd": "edit_annotation", "name": name, "shows": shows}),
+        );
+    }
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "visible": false}),
+    );
+    let shown = |doc: &Document<MockKernel>| -> Vec<Value> {
+        annotations(doc)
+            .iter()
+            .map(|a| json!([a["name"], a["number"], a["shows"], a["visible"]]))
+            .collect()
+    };
+    let expected = [
+        json!(["Offset1", 1, "name", true]),
+        json!(["Angle1", 2, "number", true]),
+        json!(["Note1", 3, "full", false]),
+        json!(["Note2", 4, "full", true]),
+    ];
+    assert_eq!(shown(&doc), expected);
+    // What a drawing and a STEP file get is the whole annotation.
+    assert_eq!(labels(&doc), in_full);
+
+    let saved = doc.to_json();
+    let mut loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    loaded.kernel().measures_selections.set(true);
+    loaded.recompute();
+    assert_eq!(shown(&loaded), expected);
+    assert_eq!(loaded.to_json(), saved);
+    // A deleted one's number is not given again, in the next session neither.
+    command(
+        &mut loaded,
+        json!({"cmd": "delete_annotation", "name": "Note2"}),
+    );
+    let mut later = Document::from_json(&loaded.to_json(), MockKernel::default()).unwrap();
+    later.kernel().measures_selections.set(true);
+    later.recompute();
+    command(
+        &mut later,
+        json!({"cmd": "add_annotation", "a": top(), "text": "Paint", "at": [3, 4, 20]}),
+    );
+    assert_eq!(annotation(&later, "Note2")["number"], 5);
+}
+
+#[test]
+fn a_note_on_the_model_fills_in_the_properties_of_its_component() {
+    let mut doc = block();
+    doc.kernel().measures.set(true);
+    doc.kernel().physical.set(true);
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "set_component_material", "component": "C0", "material": "steel"},
+            {"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Part Number",
+             "value": "P-7"},
+            {"cmd": "add_annotation", "a": top(), "at": [3, 4, 20],
+             "text": "{Mass}\n{Part Number}, {param:height} high {No such property}"},
+        ]),
+    );
+    let mass = |doc: &Document<MockKernel>| {
+        doc.component_property_for_title(ComponentUid::ROOT, "Mass", DecimalSeparator::Point)
+            .expect("a mass")
+    };
+    let light = mass(&doc);
+    let note = annotation(&doc, "Note1");
+    assert_eq!(
+        note["label"]["lines"],
+        json!([light, "P-7, 20 mm high {No such property}"]),
+        "{note}"
+    );
+    assert_eq!(
+        note["text"], "{Mass}\n{Part Number}, {param:height} high {No such property}",
+        "kept as written"
+    );
+    // It is the mass of now.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "height", "value": 25}),
+    );
+    let heavy = mass(&doc);
+    assert_ne!(light, heavy);
+    assert_eq!(annotation(&doc, "Note1")["label"]["lines"][0], json!(heavy));
 }
 
 #[test]
@@ -1916,4 +2051,404 @@ fn an_annotation_on_a_feature_after_the_marker_is_rolled_back_not_a_warning() {
         assert!(broken.get("rolled_back").is_none(), "{broken}");
         assert_eq!(broken["level"], "warning", "{broken}");
     }
+}
+
+#[test]
+fn an_annotation_on_a_body_made_before_the_marker_stays_measured() {
+    // mitcad#1756, the rest of it: the marker between two bodies' features
+    // rolls back the second one's annotation only.
+    let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": {"type": "extrude", "profiles": [{"sketch": "F1", "region": R}],
+               "extent": {"type": "distance", "distance": 30}, "operation": "new_body"}}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": top(), "b": bottom()}),
+    );
+    let later = json!({"body": "F3.b0", "face": format!("F3:end({R})")});
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "kind": "material", "a": later, "at": [5, 5, 30]}),
+    );
+    command(&mut doc, json!({"cmd": "set_marker", "position": 2}));
+    let earlier = annotation(&doc, "Offset1");
+    assert!(
+        earlier.get("error").is_none()
+            && earlier.get("rolled_back").is_none()
+            && earlier.get("level").is_none(),
+        "{earlier}"
+    );
+    let rolled = annotation(&doc, "Material1");
+    assert_eq!(rolled["rolled_back"], true, "{rolled}");
+    assert!(rolled.get("level").is_none(), "{rolled}");
+    command(&mut doc, json!({"cmd": "set_marker", "position": 3}));
+    for name in ["Offset1", "Material1"] {
+        let back = annotation(&doc, name);
+        assert!(
+            back.get("error").is_none()
+                && back.get("rolled_back").is_none()
+                && back.get("level").is_none(),
+            "{back}"
+        );
+    }
+}
+
+// Notes on a sketch's curve or point (mitcad#5780, GitHub mitcad/Mitcad#1811).
+
+/// Within a solver's micrometre of `expected`.
+fn close(actual: &Value, expected: [f64; 3]) {
+    for (i, e) in expected.into_iter().enumerate() {
+        let value = actual[i]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{actual} is no point"));
+        assert!((value - e).abs() < 1e-4, "{actual} instead of {expected:?}");
+    }
+}
+
+fn tip(doc: &Document<MockKernel>, name: &str) -> Value {
+    let note = annotation(doc, name);
+    assert!(note.get("error").is_none(), "{note}");
+    note["drawing"]["arrows"][0]["tip"].clone()
+}
+
+/// The curve a sketch command made (`c<n>` in its `made`).
+fn curve_made(answer: &Value) -> String {
+    let ids: Vec<&str> = match &answer["made"] {
+        Value::Array(made) => made.iter().filter_map(Value::as_str).collect(),
+        Value::String(made) => vec![made.as_str()],
+        _ => Vec::new(),
+    };
+    ids.into_iter()
+        .find(|id| id.starts_with('c'))
+        .unwrap_or_else(|| panic!("no curve made in {answer}"))
+        .to_owned()
+}
+
+/// The reported sketch, without a body: a horizontal construction line
+/// from a fixed point (-40, 30), `barLength - 2 * clearance` long (80 mm
+/// at first), and a quarter arc of radius 10 round the origin from +X to
+/// +Y. Sketch F1.
+fn construction_sketch() -> Document<MockKernel> {
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "add_parameter", "name": "barLength", "value": "100 mm"},
+            {"cmd": "add_parameter", "name": "clearance", "value": "10 mm"},
+            {"cmd": "add_feature", "def": {"type": "sketch", "plane": "xy", "entities": [
+                {"id": "p1", "type": "point", "at": [-40, 30], "fixed": true},
+                {"id": "p2", "type": "point", "at": [40, 30]},
+                {"id": "c3", "type": "line", "start": "p1", "end": "p2", "construction": true},
+                {"id": "p4", "type": "point", "at": [0, 0], "fixed": true},
+                {"id": "p5", "type": "point", "at": [10, 0]},
+                {"id": "p6", "type": "point", "at": [0, 10]},
+                {"id": "c7", "type": "arc", "center": "p4", "start": "p5", "end": "p6"}],
+              "constraints": [{"id": "k1", "type": "horizontal", "line": "c3"}]}},
+            {"cmd": "sketch.add_dimension", "sketch": "F1",
+             "dimension": {"type": "length", "line": "c3"}, "value": "barLength - 2 * clearance"},
+        ]),
+    );
+    doc
+}
+
+#[test]
+fn a_note_on_a_sketchs_construction_line_stays_on_it_as_the_parameters_change() {
+    let mut doc = construction_sketch();
+    let sketch = doc.feature("F1".parse().unwrap()).unwrap().def.clone();
+    // Clicked just off the line, three quarters of the way along it.
+    let added = command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "c3"},
+               "at": [20, 31, 0], "text": "Bar length less both clearances"}),
+    );
+    assert_eq!(added, json!({"name": "Note1", "kind": "note"}));
+    assert_eq!(annotations(&doc).len(), 1, "one row");
+    let note = annotation(&doc, "Note1");
+    assert_eq!(note["a"]["sketch"], "F1");
+    assert_eq!(note["a"]["curve"], "c3");
+    near(&note["a"]["along"], 0.75);
+    assert!(
+        note.get("at").is_none(),
+        "the click is kept as the place along: {note}"
+    );
+    assert_eq!(note["features"], json!(["F1"]));
+    assert!(note.get("geometry_hidden").is_none(), "{note}");
+    assert_eq!(note["label"]["text"], "Bar length less both clearances");
+    close(&tip(&doc, "Note1"), [20.0, 30.0, 0.0]);
+    // The note changes nothing in the sketch: no constraint, no
+    // dimension, no curve that would bound a profile.
+    assert_eq!(doc.feature("F1".parse().unwrap()).unwrap().def, sketch);
+    // The line shortened and lengthened by its parameters: the arrow stays
+    // on it, three quarters of the way from its fixed end.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "clearance", "value": 20}),
+    );
+    close(&tip(&doc, "Note1"), [5.0, 30.0, 0.0]);
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "barLength", "value": 140}),
+    );
+    close(&tip(&doc, "Note1"), [35.0, 30.0, 0.0]);
+    // Its text edited, its label moved, its light bulb: the pick stays.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "text": "Bar"}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "text_offset": [3, 4]}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "visible": false}),
+    );
+    let hidden = annotation(&doc, "Note1");
+    assert_eq!(hidden["visible"], false);
+    assert_eq!(hidden["label"]["text"], "Bar");
+    assert_eq!(hidden["text_offset"], json!([3.0, 4.0]), "{hidden}");
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "visible": true}),
+    );
+    near(&annotation(&doc, "Note1")["a"]["along"], 0.75);
+    // Picked again on the same line: a quarter of the way along it now.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1", "at": [-15, 29, 0]}),
+    );
+    near(&annotation(&doc, "Note1")["a"]["along"], 0.25);
+    close(&tip(&doc, "Note1"), [-15.0, 30.0, 0.0]);
+    // Picked again on the arc off its middle: where it was clicked.
+    let angle: f64 = 0.3;
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Note1",
+               "a": {"sketch": "F1", "curve": "c7"},
+               "at": [12.0 * angle.cos(), 12.0 * angle.sin(), 0.0]}),
+    );
+    close(
+        &tip(&doc, "Note1"),
+        [10.0 * angle.cos(), 10.0 * angle.sin(), 0.0],
+    );
+    // On a point: the point, without a place along.
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": {"sketch": "F1", "point": "p1"},
+               "at": [-41, 29, 0], "text": "Fixed end"}),
+    );
+    let point = annotation(&doc, "Note2");
+    assert!(point["a"].get("along").is_none(), "{point}");
+    close(&tip(&doc, "Note2"), [-40.0, 30.0, 0.0]);
+    // Undone and done again: one row each time.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(annotations(&doc).len(), 1);
+    command(&mut doc, json!({"cmd": "redo"}));
+    assert_eq!(annotations(&doc).len(), 2);
+    close(&tip(&doc, "Note2"), [-40.0, 30.0, 0.0]);
+    // Saved and opened again: the same notes, written the same.
+    let saved = doc.to_json();
+    assert!(saved.contains("\"sketch\": \"F1\""), "{saved}");
+    let mut loaded = Document::from_json(&saved, MockKernel::default()).unwrap();
+    command(&mut loaded, json!({"cmd": "recompute"}));
+    assert_eq!(annotations(&loaded), annotations(&doc));
+    assert_eq!(loaded.to_json(), saved);
+    // The sketch hidden: so are its notes in the model view, their light
+    // bulbs kept; shown again, they are back.
+    command(
+        &mut doc,
+        json!({"cmd": "set_feature_visible", "uid": "F1", "visible": false}),
+    );
+    for name in ["Note1", "Note2"] {
+        let note = annotation(&doc, name);
+        assert_eq!(note["geometry_hidden"], true, "{note}");
+        assert_eq!(note["visible"], true, "{note}");
+    }
+    command(
+        &mut doc,
+        json!({"cmd": "set_feature_visible", "uid": "F1", "visible": true}),
+    );
+    assert!(annotation(&doc, "Note1").get("geometry_hidden").is_none());
+    // The timeline rolled back before the sketch (another sketch's edit):
+    // rolled back, not a warning; at the end again, as before.
+    command(&mut doc, json!({"cmd": "set_marker", "position": 0}));
+    let rolled = annotation(&doc, "Note1");
+    assert_eq!(rolled["rolled_back"], true, "{rolled}");
+    assert!(rolled.get("level").is_none(), "{rolled}");
+    command(&mut doc, json!({"cmd": "set_marker", "position": 1}));
+    close(
+        &tip(&doc, "Note1"),
+        [10.0 * angle.cos(), 10.0 * angle.sin(), 0.0],
+    );
+}
+
+#[test]
+fn a_note_on_deleted_sketch_geometry_stays_broken_until_undone() {
+    let mut doc = construction_sketch();
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "c7"},
+               "at": [0, 12, 0], "text": "Clearance arc"}),
+    );
+    close(&tip(&doc, "Note1"), [0.0, 10.0, 0.0]);
+    // The arc deleted: broken, a warning, its pick marked gone.
+    command(
+        &mut doc,
+        json!({"cmd": "sketch.remove", "sketch": "F1", "items": ["c7"]}),
+    );
+    let broken = annotation(&doc, "Note1");
+    let error = broken["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{broken}"));
+    assert!(error.contains("was deleted"), "{error}");
+    assert_eq!(broken["level"], "warning", "{broken}");
+    assert_eq!(broken["a"]["gone"], true, "{broken}");
+    // A new arc, which may take the deleted one's id: the note does not
+    // point at it.
+    let arc = command(
+        &mut doc,
+        json!({"cmd": "sketch.arc", "sketch": "F1", "mode": "center", "center": [0, 0],
+               "start": [20, 0], "end": [0, 20]}),
+    );
+    let _ = curve_made(&arc);
+    let still = annotation(&doc, "Note1");
+    assert!(still["error"].is_string(), "{still}");
+    assert!(still.get("drawing").is_none(), "{still}");
+    // Both undone: the arc and the note back, as before.
+    command(&mut doc, json!({"cmd": "undo"}));
+    command(&mut doc, json!({"cmd": "undo"}));
+    let back = annotation(&doc, "Note1");
+    assert!(back["a"].get("gone").is_none(), "{back}");
+    close(&tip(&doc, "Note1"), [0.0, 10.0, 0.0]);
+}
+
+#[test]
+fn sketch_geometry_takes_only_a_notes_own_pick() {
+    let mut doc = construction_sketch();
+    let line = json!({"sketch": "F1", "curve": "c3"});
+    for (asked, said) in [
+        (
+            json!({"cmd": "add_annotation", "a": line, "b": {"datum": "xy"}}),
+            "only a note",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": line, "kind": "datum"}),
+            "only a note",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": {"datum": "xy"}, "b": line, "kind": "angle"}),
+            "only a note",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": {"sketch": "F1", "point": "p1", "along": 0.5},
+                   "text": "End"}),
+            "no place along",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "c3", "along": 2},
+                   "text": "Bar"}),
+            "from 0 to 1",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "p1"}, "text": "Bar"}),
+            "a sketch pick is",
+        ),
+        (
+            json!({"cmd": "add_annotation", "a": {"sketch": "F1", "curve": "c99"},
+                   "text": "Bar"}),
+            "no such curve",
+        ),
+    ] {
+        let error = refused(&mut doc, asked.clone());
+        assert!(error.contains(said), "{asked}: {error}");
+    }
+    assert!(annotations(&doc).is_empty());
+}
+
+#[test]
+fn a_note_on_a_placed_3d_sketchs_curve_follows_its_occurrence() {
+    let mut doc = nested();
+    // A 3D sketch in the Block, placed by O1/O2 (see the note on its face
+    // above: the Block's (x, y, z) is (100 - y - 7, 20 + x + 5, 41 + z)).
+    command(
+        &mut doc,
+        json!({"cmd": "activate_component", "component": "C2"}),
+    );
+    let created = command(&mut doc, json!({"cmd": "sketch3d.create"}));
+    let sketch = created["uid"].as_str().unwrap().to_owned();
+    let line = command(
+        &mut doc,
+        json!({"cmd": "sketch3d.add_line", "sketch": sketch, "start": [0, 0, 0],
+               "end": [10, 0, 0], "construction": true}),
+    );
+    let curve = curve_made(&line);
+    command(
+        &mut doc,
+        json!({"cmd": "activate_component", "component": "C0"}),
+    );
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation",
+               "a": {"sketch": sketch, "curve": curve, "occurrence": "O1/O2"},
+               "at": [2.5, 1, 0], "text": "Route"}),
+    );
+    let note = annotation(&doc, "Note1");
+    near(&note["a"]["along"], 0.25);
+    assert_eq!(note["features"], json!([sketch]));
+    close(&tip(&doc, "Note1"), [93.0, 27.5, 41.0]);
+    // The Block moved in its Assembly: the note goes with it.
+    command(
+        &mut doc,
+        json!({"cmd": "set_occurrence_transform", "occurrence": "O2",
+               "transform": {"translation": [5, 17, 11]}}),
+    );
+    close(&tip(&doc, "Note1"), [83.0, 27.5, 41.0]);
+}
+
+#[test]
+fn a_dragged_length_takes_its_line_and_text_in_one_step_and_keeps_them() {
+    // Dragging a length's text sends its line's and its text's place
+    // together (mitcad#6677); `line_reach` says how the line goes on.
+    let mut doc = block();
+    command(
+        &mut doc,
+        json!({"cmd": "add_annotation", "a": top(), "b": bottom()}),
+    );
+    let before = annotation(&doc, "Offset1")["drawing"].clone();
+    near_point(&before["text"]["at"], [-15.0, 0.0, 10.0]);
+    let reach = &before["line_reach"];
+    for side in [
+        &reach["sides"],
+        &reach["outlines"][0],
+        &reach["outlines"][1],
+    ] {
+        near(&side[0], -20.0);
+        near(&side[1], 0.0);
+    }
+    // To the other side of the block, 6 past it, and 14 along: past the
+    // length's lower end, the line running on under the text.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_annotation", "name": "Offset1", "line_offset": -6,
+               "text_offset": [14, 0]}),
+    );
+    let dragged = annotation(&doc, "Offset1")["drawing"].clone();
+    near_point(&dragged["extension_lines"][0][0], [20.0, 0.0, 20.0]);
+    near_point(&dragged["extension_lines"][0][1], [26.0, 0.0, 20.0]);
+    near_point(&dragged["arrows"][0]["tip"], [26.0, 0.0, 20.0]);
+    near_point(&dragged["arrows"][1]["tip"], [26.0, 0.0, 0.0]);
+    near_point(&dragged["dimension_lines"][1][1], [26.0, 0.0, -4.0]);
+    near_point(&dragged["text"]["at"], [26.0, 0.0, -4.0]);
+    // One step back and forth, the same when opened again.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(annotation(&doc, "Offset1")["drawing"], before);
+    command(&mut doc, json!({"cmd": "redo"}));
+    assert_eq!(annotation(&doc, "Offset1")["drawing"], dragged);
+    let kernel = MockKernel::default();
+    kernel.measures_selections.set(true);
+    let mut loaded = Document::from_json(&doc.to_json(), kernel).unwrap();
+    command(&mut loaded, json!({"cmd": "recompute"}));
+    assert_eq!(annotation(&loaded, "Offset1")["drawing"], dragged);
 }

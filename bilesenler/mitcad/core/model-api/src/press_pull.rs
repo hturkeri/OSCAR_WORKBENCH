@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The `face_run` query (mitcad#1850, see `commands.md`, "Press Pull
-//! continued"): how a planar face's walls continue past it, for Press
+//! The `face_run` query (mitcad#1850, see `reference/face-features.md`, "press_pull
+//! and face_run"): how a planar face's walls continue past it, for Press
 //! Pull's handle along the run and its choices, and whether the face is
 //! the moving end of a feature whose own edit Press Pull may open instead:
 //! also a cut-to-length BUILD part's free end, whose length Derived
@@ -40,6 +40,14 @@ pub(crate) fn moving_end_input(def: &FeatureDef, role: &str) -> Option<&'static 
         FeatureDef::Extrude(e) => match (&e.extent, role) {
             (Extent::Distance { .. }, "end") => Some("distance"),
             (Extent::Symmetric { .. }, "start" | "end") => Some("distance"),
+            // Up to an object both ways (mitcad#6958): neither end by a
+            // value of its own.
+            (
+                Extent::ToObject {
+                    both_sides: true, ..
+                },
+                "start",
+            ) => Some(""),
             (Extent::TwoSides { .. }, "start") => Some("distance"),
             (Extent::TwoSides { .. }, "end") => Some("distance2"),
             (

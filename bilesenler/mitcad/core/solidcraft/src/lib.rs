@@ -4,7 +4,7 @@
 //! (`document.json`) and its blobs (STEP text and meshes). No geometry.
 //!
 //! A design of any format is first upgraded to one format, [`PINNED`]
-//! (63, the format of SolidCraft's release 0.45.0), by SolidCraft's own
+//! (102, the format of SolidCraft's release 0.73.0), by SolidCraft's own
 //! upgrade steps (`third_party/solidcraft/format.rs`), so that the import
 //! maps a single version. A design a newer build saved (a format past it,
 //! or changes this reader does not know) is read as far as this reader
@@ -30,6 +30,14 @@ pub mod sketch;
 
 #[path = "../../../third_party/solidcraft/format.rs"]
 pub mod format;
+
+/// The upgrade steps of formats 64 to 102, SolidCraft's own
+/// (`third_party/solidcraft`, mitcad#7141).
+#[path = "../../../third_party/solidcraft/steps.rs"]
+mod steps;
+
+#[path = "../../../third_party/solidcraft/sheet_edge_names.rs"]
+mod sheet_edge_names;
 
 // SolidCraft's plastic rule library (mitcad#459).
 #[path = "../../../third_party/solidcraft/plastic.rs"]
@@ -66,11 +74,11 @@ pub struct SolidcraftFile {
     pub left_out: Vec<String>,
 }
 
-/// The top-level sections of a design SolidCraft 0.45.0 (format
+/// The top-level sections of a design SolidCraft 0.73.0 (format
 /// [`PINNED`]) writes (`crates/doc/src/document.rs`, `Document`), and the
 /// blobs its container adds: a newer design's other sections are named in
 /// [`SolidcraftFile::left_out`].
-pub const KNOWN_SECTIONS: [&str; 45] = [
+pub const KNOWN_SECTIONS: [&str; 80] = [
     "render",
     "format",
     "format_pending",
@@ -117,6 +125,42 @@ pub const KNOWN_SECTIONS: [&str; 45] = [
     "points_blob",
     "hdr_blob",
     "texture_blob",
+    // Formats 64 to 102.
+    "drawing_parts",
+    "linked_bodies_left_out",
+    "collision_shapes",
+    "home_view",
+    "saved_sections",
+    "plane_extents",
+    "edgeless_bodies",
+    "welds",
+    "view_frame",
+    "certify_geometry",
+    "plugin_screens",
+    "named_selections",
+    "gears",
+    "cable_routes",
+    "deleted_feature_names",
+    "annotations",
+    "kernel",
+    "triangle_edge_bodies",
+    "markup_images",
+    "bend_notes",
+    "weld_execution_class",
+    "plugin_data_omissions",
+    "file_materials",
+    "first_box_picks",
+    "user_parameter_groups",
+    "massless_bodies",
+    "weld_sequence",
+    "weld_symbol_look",
+    "weld_bodies",
+    "weld_standard",
+    "design_notes",
+    "pieces_named_before",
+    "joins_saved_as_one",
+    "hidden_sketch_copies",
+    "kept_faces",
 ];
 
 /// The largest file read (SolidCraft's own cap on an expanded part).
@@ -470,3 +514,6 @@ pub fn looks_like_design(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod step_tests;

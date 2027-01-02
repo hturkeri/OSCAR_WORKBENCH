@@ -8,7 +8,9 @@
 //! stored body to fall back to. A feature that MitCad has no counterpart
 //! for, or whose MitCad feature fails, is named in the report and holds its
 //! place on the timeline as a suppressed placeholder with a note; the
-//! timeline goes on after it.
+//! timeline goes on after it. With Preserve Parametric History a feature
+//! that fails stays active with its definition instead ([`preserve`],
+//! mitcad#7372).
 //!
 //! - Parameters ([`params`]): the file's user parameters, the sketch
 //!   dimensions' and the feature inputs' named parameters keep their names
@@ -28,6 +30,8 @@
 //! - Snap points of construction references (the centre or middle of an
 //!   edge, a face or a sketch curve, [`snaps`], mitcad#3967): the edge or
 //!   sketch point MitCad resolves to that point, else the point fixed.
+//! - The file's colours of bodies, faces and components as document
+//!   appearances ([`appearances`], mitcad#4191).
 
 mod assembly;
 mod features;
@@ -65,10 +69,64 @@ mod snaps;
 // Tests of the sketch offsets' outlines and corner roles (mitcad#3985).
 #[cfg(test)]
 mod sketch_offsets_tests;
+// The file's colours as document appearances (mitcad#4191).
+mod appearances;
+#[cfg(test)]
+mod appearances_tests;
+// Profiles by curves whose loop no longer bounds one exactly (mitcad#4447).
+mod curve_loops;
+// Features on other components' bodies built in their component, and the
+// captured positions' placements along the timeline (mitcad#5520).
+mod captures;
+mod hosts;
+#[cfg(test)]
+mod hosts_tests;
+// A sketch's links to faces, edges and vertices as linked projections
+// (mitcad#5634).
+mod sketch_links;
+#[cfg(test)]
+mod sketch_links_tests;
+// The profile selections of the formats after 63 (mitcad#7141).
+mod profile_picks;
+// The options and selections of the formats after 63 (mitcad#7141).
+/// Holes.
+mod hole_entry;
+mod holes;
+mod later_formats;
+#[cfg(test)]
+mod later_formats_tests;
+/// The feature kinds of the formats after 63.
+mod new_kinds;
+/// Paths of sweeps, pipes and rails, and a loft's pairing points.
+mod paths;
+/// Patterns and mirrors.
+mod patterns;
+/// Threads, and the thread of a tapped hole.
+mod threads;
+// Positions given by expressions, and distances from edges (mitcad#7141).
+mod positions;
+#[cfg(test)]
+mod positions_tests;
+// Occurrences moved by typed expressions (mitcad#7141).
+mod expressed_moves;
+/// Joint origins on edges, between walls and on sketch points (mitcad#7141).
+mod origins;
+/// Relations and exploded views (mitcad#7141).
+mod relations;
+// How the walls of edge flanges stand and meet (mitcad#7335).
+mod sheet_walls;
+// The corners the file closes without naming them (mitcad#7343).
+mod sheet_corners;
+// Numbers without a unit in designs of another unit (mitcad#7173).
+#[cfg(test)]
+mod design_units_tests;
+// Features that do not build, kept with their definitions (mitcad#7372).
+mod preserve;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use mitcad_import_base::notes::{KEPT_FAILED, sentence};
 use mitcad_model::{
     BodyUid, ComponentUid, Document, FeatureDef, FeatureUid, Kernel, OccurrenceUid, Transform,
     ValueInput,
@@ -77,8 +135,8 @@ use mitcad_solidcraft::{Design, Feature, SolidcraftFile};
 use serde_json::Value;
 
 pub use report::{
-    BodyReport, CheckReport, FeatureReport, JointReport, NewerReport, Outcome, ParameterReport,
-    SketchReport, SolidcraftReport,
+    AppearanceReport, BodyReport, CheckReport, FeatureReport, JointReport, NewerReport, Outcome,
+    ParameterReport, SketchReport, SolidcraftReport,
 };
 // A design's file: its extensions (`.sc`, `.solidcraft`, `.solvecraft`)
 // and the format key check of a `.sc` file, which other programs use too
@@ -95,6 +153,9 @@ pub struct SolidcraftOptions {
     pub set_parameters: Vec<(String, String)>,
     /// Values to check the import against ([`check`]).
     pub expected: Option<Value>,
+    /// Keep a feature that does not build active with its definition, to
+    /// be repaired, instead of a suppressed placeholder (mitcad#7372).
+    pub preserve_history: bool,
 }
 
 /// Imports the design at `path` into the document (normally a new one).
@@ -133,6 +194,7 @@ pub fn import_solidcraft_file<K: Kernel>(
             .newer
             .as_ref()
             .map(|n| NewerReport::new(n, file.left_out.clone())),
+        history_preserved: options.preserve_history,
         ..SolidcraftReport::default()
     };
     let design = file.design;
@@ -143,20 +205,34 @@ pub fn import_solidcraft_file<K: Kernel>(
         made: HashMap::new(),
         sketches: HashMap::new(),
         planes: HashMap::new(),
+        plane_heights: HashMap::new(),
         components: HashMap::new(),
         occurrences: HashMap::new(),
         bodies: BTreeMap::new(),
         body_counter: 0,
+        feature_bodies: HashMap::new(),
         params: params::Params::new(&design),
         notes: Vec::new(),
         sheet_rule_features: HashMap::new(),
         sheet_bases: HashMap::new(),
         sheet_unfolds: HashMap::new(),
         sheet_body_rules: HashMap::new(),
+        sheet_surfaces: HashMap::new(),
+        sheet_fronts: HashMap::new(),
+        sheet_thicknesses: HashMap::new(),
+        sheet_walls: HashMap::new(),
+        sheet_open_corners: Vec::new(),
         plastic_rules: HashMap::new(),
         member_body: None,
         member_lines: HashMap::new(),
         helpers: HashSet::new(),
+        cross_picks: std::cell::RefCell::new(BTreeMap::new()),
+        cross_linked: std::cell::Cell::new(false),
+        cross_datums: std::cell::RefCell::new(BTreeMap::new()),
+        cross_datum_linked: std::cell::Cell::new(false),
+        host: std::cell::Cell::new(None),
+        poses: captures::Poses::new(&design),
+        keep: preserve::State::new(options.preserve_history),
     };
     importer.run(options)?;
     let Importer {
@@ -202,10 +278,16 @@ pub(crate) struct Importer<'d, 'f, K: Kernel> {
     pub sketches: HashMap<u64, sketch::SketchMade>,
     /// The world frames of construction planes made, by the file's id.
     pub planes: HashMap<u64, planes::Frame>,
+    /// How far the construction planes made of offsets lie from their
+    /// component's origin, by MitCad's feature uid (mitcad#7141).
+    pub plane_heights: HashMap<String, positions::Linear>,
     pub components: HashMap<u64, ComponentUid>,
     pub occurrences: HashMap<u64, OccurrenceUid>,
     /// The file's body names and the MitCad bodies they are.
     pub bodies: BTreeMap<String, BodyUid>,
+    /// The bodies each feature of the file made or changed, by its id
+    /// (mitcad#7141: selections that name features, [`later_formats`]).
+    pub feature_bodies: HashMap<u64, Vec<BodyUid>>,
     /// SolidCraft's counter of `Body<n>` names.
     pub body_counter: usize,
     pub params: params::Params,
@@ -220,6 +302,20 @@ pub(crate) struct Importer<'d, 'f, K: Kernel> {
     /// The rule each sheet body was made under, as the file names it
     /// (none: the design's active one): a hem's gap is its rule's.
     pub sheet_body_rules: HashMap<BodyUid, Option<String>>,
+    /// How the base panel of a base flange's body lies (mitcad#7141).
+    pub sheet_surfaces: HashMap<BodyUid, sheet::BaseSurface>,
+    /// Whether the file's surface of a sheet, which its edges are walked
+    /// round on, is MitCad's front (mitcad#7335).
+    pub sheet_fronts: HashMap<BodyUid, bool>,
+    /// The thickness (mm) a conversion measured on the body, in place of
+    /// its rule's.
+    pub sheet_thicknesses: HashMap<BodyUid, f64>,
+    /// The walls made of the file's edge flanges, by its feature id
+    /// (mitcad#7335, [`sheet_walls`]).
+    pub sheet_walls: HashMap<u64, Vec<sheet_walls::EdgeWall>>,
+    /// The walls whose corner the file closes and no Corner Seam closes yet
+    /// (mitcad#7343, [`sheet_corners`]).
+    pub sheet_open_corners: Vec<[mitcad_model::sheet::PanelId; 2]>,
     /// Plastic rules made, by the file's rule name (mitcad#459).
     pub plastic_rules: HashMap<String, FeatureUid>,
     /// The name of the body the next feature makes: a frame member's, as
@@ -232,7 +328,39 @@ pub(crate) struct Importer<'d, 'f, K: Kernel> {
     /// placed on): a pattern or mirror of a feature copies its tool, not
     /// the plane it stands on (mitcad#3220).
     pub helpers: HashSet<FeatureUid>,
+    /// The picks of the feature being mapped that were taken from bodies
+    /// of other components, by body (mitcad#4893, [`refs`]): the features
+    /// it adds link those bodies.
+    pub cross_picks: std::cell::RefCell<BTreeMap<BodyUid, refs::CrossPick>>,
+    /// A feature added for the feature being mapped links such a body.
+    pub cross_linked: std::cell::Cell<bool>,
+    /// The construction planes, axes and points of other components the
+    /// feature being mapped uses (mitcad#5088, [`refs`]): MitCad's feature
+    /// uid (`F12`) and the occurrence link to the datum's component.
+    pub cross_datums: std::cell::RefCell<BTreeMap<String, Value>>,
+    /// A feature added for the feature being mapped links such a datum.
+    pub cross_datum_linked: std::cell::Cell<bool>,
+    /// The component the feature being mapped is built in when its targets
+    /// are bodies of another component ([`hosts`], mitcad#5520): the
+    /// features it adds go there, their profiles and picks linked.
+    pub host: std::cell::Cell<Option<ComponentUid>>,
+    /// Where the occurrences stand at the point of the timeline being
+    /// mapped, by the file's occurrence ids, and the joints' values there
+    /// ([`captures`], mitcad#5520).
+    pub poses: captures::Poses,
+    /// Preserve Parametric History ([`preserve`], mitcad#7372).
+    pub keep: preserve::State,
 }
+
+/// The Import Report's note on a feature that has a pick taken from
+/// another component's body (mitcad#4893).
+pub(crate) const CROSS_PICK_NOTE: &str = "a face, edge or vertex it picks is on a body of \
+     another component, linked there so it follows that body's changes and its placement";
+
+/// The Import Report's note on a feature that uses a construction plane,
+/// axis or point of another component (mitcad#5088).
+pub(crate) const CROSS_DATUM_NOTE: &str = "a construction plane, axis or point it uses is in \
+     another component, linked there so it follows that datum and its component's placement";
 
 /// The result of mapping one feature.
 pub(crate) struct Mapped {
@@ -284,6 +412,16 @@ pub(crate) type MapResult = Result<Mapped, NotMapped>;
 impl<K: Kernel> Importer<'_, '_, K> {
     fn run(&mut self, options: &SolidcraftOptions) -> Result<(), String> {
         self.make_components()?;
+        // Captured positions whose placements cannot be worked out
+        // (mitcad#5520): the occurrences stand where the file saved them.
+        if let Err(why) = &self.poses.replay {
+            self.report.notes.push(format!(
+                "the occurrences stand where the file saved them all along the timeline, not where its captured positions place them before the end: {why}"
+            ));
+        }
+        // Moves of occurrences typed as expressions (formats 56 and 57):
+        // each follows its parameters (mitcad#7141).
+        let unmoved = self.expressed_moves();
         let active = self.design.active_len();
         let features: Vec<Feature> = self.design.features.clone();
         let mut marker = None;
@@ -291,11 +429,15 @@ impl<K: Kernel> Importer<'_, '_, K> {
             if index == active {
                 marker = Some(self.doc.features().count());
             }
+            mitcad_import_base::whole_import::check()?;
             self.feature(f, index >= active);
         }
         self.params.make_rest(self.doc, &mut self.report);
         assembly::joints(self);
         self.visibility();
+        // The file's colours (mitcad#4191), on the bodies at the end of
+        // the history.
+        self.apply_appearances();
         // Point clouds (format 43): point cloud items of the design
         // (mitcad#2240).
         point_clouds::import_clouds(
@@ -303,24 +445,19 @@ impl<K: Kernel> Importer<'_, '_, K> {
             &self.design.point_clouds,
             &mut self.report.notes,
         );
-        // Placements typed as expressions (formats 56 and 57): placed where
-        // the file saved them.
-        let expressed = self
-            .design
-            .occurrences
-            .iter()
-            .filter(|o| !o.expressed_moves.is_empty())
-            .count();
-        if expressed > 0 {
-            // One and several as whole messages (mitcad#1999).
-            self.report.notes.push(if expressed == 1 {
-                "an occurrence placed where the file saved it: its moves typed as expressions are not kept"
-                    .to_owned()
-            } else {
-                format!(
-                    "{expressed} occurrences placed where the file saved them: their moves typed as expressions are not kept"
-                )
-            });
+        for (name, why) in unmoved {
+            self.report.notes.push(format!(
+                "{name} is placed where the file saved it, its moves typed as expressions not kept: {why}"
+            ));
+        }
+        // A number beside a parameter is in the design's unit in the file
+        // and gets it (mitcad#7173), unless what it stands beside could not
+        // be told.
+        if self.params.unclear {
+            self.report.notes.push(
+                "a number without a unit that is added to a parameter is read in millimeters, where the file reads it in the design's own unit"
+                    .to_owned(),
+            );
         }
         // Notes anchored in the model (format 52): MitCad keeps no such
         // text.
@@ -376,11 +513,72 @@ impl<K: Kernel> Importer<'_, '_, K> {
         Ok(())
     }
 
-    /// One feature of the file: mapped, or a placeholder.
+    /// One feature of the file: mapped, or a placeholder. A feature whose
+    /// targets are bodies of other components is built in their component
+    /// (one feature per component, [`hosts`], mitcad#5520).
     fn feature(&mut self, f: &Feature, rolled_back: bool) {
         let component = self.component_of(f.component);
+        // Bodies selected by the features that made them (mitcad#7141).
+        let selected = self.with_feature_bodies(f);
+        let f = selected.as_ref().unwrap_or(f);
+        let hosts = self.hosts(f, component);
+        if hosts.is_empty() {
+            self.feature_in(f, rolled_back, component, None);
+            return;
+        }
+        let mut made = Vec::new();
+        for (host, g) in hosts {
+            let elsewhere = (host != component).then_some(host);
+            self.feature_in(&g, rolled_back, component, elsewhere);
+            if let Some(m) = self.made.remove(&f.id) {
+                made.extend(m.features);
+            }
+        }
+        self.made.insert(f.id, Made { features: made });
+    }
+
+    /// [`Importer::feature`] of `f` in `component`, built in `host` when
+    /// that is given.
+    fn feature_in(
+        &mut self,
+        f: &Feature,
+        rolled_back: bool,
+        component: ComponentUid,
+        host: Option<ComponentUid>,
+    ) {
         let before = self.doc.features().count();
-        let result = features::map(self, f, component);
+        let (mut result, mut cross, mut cross_datum) = self.mapped(f, component, host);
+        // Mapped once more, what fails kept (Preserve Parametric History,
+        // mitcad#7372).
+        if self.keep.on
+            && let Err(NotMapped::Failed(why)) = &result
+        {
+            let why = why.clone();
+            self.take_back(before);
+            let (lost, counter) = (self.keep.lost(), self.body_counter);
+            self.keep.errors.borrow_mut().clear();
+            self.keep.keeping.set(true);
+            let (again, cross_again, datum_again) = self.mapped(f, component, host);
+            self.keep.keeping.set(false);
+            let errors = self.keep.errors.take();
+            match again {
+                Ok(mut mapped) => {
+                    if let Some(error) = errors.first() {
+                        mapped.outcome = Outcome::Kept;
+                        mapped.notes.insert(0, format!("{KEPT_FAILED}: {error}"));
+                    } else if self.keep.lost() != lost {
+                        mapped.outcome = Outcome::Partial;
+                        mapped.notes.insert(0, why);
+                    }
+                    result = Ok(mapped);
+                    (cross, cross_datum) = (cross_again, datum_again);
+                }
+                Err(_) => {
+                    self.take_back(before);
+                    self.body_counter = counter;
+                }
+            }
+        }
         let after: Vec<FeatureUid> = self.doc.features().skip(before).map(|e| e.uid).collect();
         let mut entry = FeatureReport {
             id: f.id,
@@ -396,6 +594,20 @@ impl<K: Kernel> Importer<'_, '_, K> {
             Ok(mapped) => {
                 entry.outcome = mapped.outcome;
                 entry.notes = mapped.notes;
+                if let Some(host) = host {
+                    entry
+                        .notes
+                        .insert(0, self.host_note(&f.kind, component, host));
+                    if entry.outcome != Outcome::Kept {
+                        entry.outcome = Outcome::Partial;
+                    }
+                }
+                if cross {
+                    entry.notes.push(CROSS_PICK_NOTE.to_owned());
+                }
+                if cross_datum {
+                    entry.notes.push(CROSS_DATUM_NOTE.to_owned());
+                }
                 if f.suppressed
                     && let Some(&last) = after.last()
                 {
@@ -409,6 +621,11 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 {
                     self.notes.push((last, entry.notes.join("; ")));
                 }
+                if entry.outcome == Outcome::Kept {
+                    let note = sentence(&entry.notes.join("; "));
+                    self.notes
+                        .extend(after.iter().map(|uid| (*uid, note.clone())));
+                }
                 self.made.insert(
                     f.id,
                     Made {
@@ -418,15 +635,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 entry.features = after.iter().map(ToString::to_string).collect();
             }
             Err(not) => {
-                // Whatever a failed mapping added is taken back.
-                let added = self.doc.features().count() - before;
-                for _ in 0..added {
-                    self.doc.undo();
-                }
-                // Its helpers went with it (a later feature may take
-                // their ids).
-                let doc = &*self.doc;
-                self.helpers.retain(|uid| doc.feature(*uid).is_some());
+                self.take_back(before);
                 let (outcome, note) = match not {
                     NotMapped::Unmapped(why) => {
                         self.count_unmapped(&f.kind_title());
@@ -466,6 +675,51 @@ impl<K: Kernel> Importer<'_, '_, K> {
         self.report.features.push(entry);
     }
 
+    /// [`features::map`] of `f` in `component`, built in `host` when that
+    /// is given, and whether it links picks on other components' bodies
+    /// (mitcad#4893) and other components' datums (mitcad#5088).
+    fn mapped(
+        &mut self,
+        f: &Feature,
+        component: ComponentUid,
+        host: Option<ComponentUid>,
+    ) -> (MapResult, bool, bool) {
+        self.host.set(host);
+        self.cross_picks.borrow_mut().clear();
+        self.cross_linked.set(false);
+        self.cross_datums.borrow_mut().clear();
+        self.cross_datum_linked.set(false);
+        let result = features::map(self, f, component);
+        self.host.set(None);
+        self.cross_picks.borrow_mut().clear();
+        self.cross_datums.borrow_mut().clear();
+        (
+            result,
+            self.cross_linked.replace(false),
+            self.cross_datum_linked.replace(false),
+        )
+    }
+
+    /// Takes back whatever a failed mapping added after the first `before`
+    /// features. (Hiding a helper is a step of its own, so the features
+    /// left are counted, not the steps.)
+    fn take_back(&mut self, before: usize) {
+        while self.doc.features().count() > before && self.doc.undo().is_some() {}
+        // Its helpers went with it (a later feature may take their ids).
+        let doc = &*self.doc;
+        self.helpers.retain(|uid| doc.feature(*uid).is_some());
+        self.plane_heights.retain(|uid, _| {
+            uid.parse::<FeatureUid>()
+                .is_ok_and(|uid| doc.feature(uid).is_some())
+        });
+        self.sheet_rule_features
+            .retain(|_, uid| doc.feature(*uid).is_some());
+        self.plastic_rules
+            .retain(|_, uid| doc.feature(*uid).is_some());
+        self.params.forget_undone(doc);
+        self.keep.forget_undone(|uid| doc.feature(uid).is_some());
+    }
+
     fn count_unmapped(&mut self, kind: &str) {
         match self.report.unmapped.iter_mut().find(|(k, _)| k == kind) {
             Some((_, n)) => *n += 1,
@@ -489,6 +743,25 @@ impl<K: Kernel> Importer<'_, '_, K> {
         name: Option<&str>,
         component: ComponentUid,
     ) -> Result<FeatureUid, String> {
+        // A value two of its slots or an earlier feature has is named.
+        let once = self.params.defined_once(self.doc, def);
+        let def = once.as_ref().unwrap_or(def);
+        // Bodies of other components its picks are on are linked
+        // (mitcad#4893).
+        let linked = self.with_cross_links(def);
+        let def = linked.as_ref().unwrap_or(def);
+        // Construction planes, axes and points of other components it
+        // uses, likewise (mitcad#5088).
+        let datum_linked = self.with_datum_links(def);
+        let def = datum_linked.as_ref().unwrap_or(def);
+        // Built in its targets' component, its profiles and objects linked
+        // from where they are (mitcad#5520).
+        let component = self.host.get().unwrap_or(component);
+        let host_linked = self
+            .host
+            .get()
+            .and_then(|host| self.with_host_links(def, host));
+        let def = host_linked.as_ref().unwrap_or(def);
         let typed: FeatureDef<ValueInput> =
             serde_json::from_value(def.clone()).map_err(|e| format!("definition: {e}"))?;
         let name = name.map(str::trim).filter(|n| !n.is_empty());
@@ -503,11 +776,29 @@ impl<K: Kernel> Importer<'_, '_, K> {
         };
         if let Some(error) = self.doc.status(added.uid).and_then(|s| s.error()) {
             let error = error.to_owned();
-            self.doc.undo();
-            return Err(error);
+            if !self.keep.keeping.get() {
+                self.doc.undo();
+                return Err(error);
+            }
+            self.keep_failed(def, added.uid, error);
         }
         self.params.adopt(self.doc, &added);
         self.track_bodies(&before, added.uid);
+        // A feature built in its targets' component links what lies
+        // outside it (mitcad#5520): its own bodies there need no link.
+        let still_linked = match &host_linked {
+            Some(d) => d
+                .get("object_links")
+                .and_then(Value::as_object)
+                .is_some_and(|l| !l.is_empty()),
+            None => linked.is_some(),
+        };
+        if still_linked {
+            self.cross_linked.set(true);
+        }
+        if datum_linked.is_some() {
+            self.cross_datum_linked.set(true);
+        }
         Ok(added.uid)
     }
 
@@ -537,6 +828,17 @@ impl<K: Kernel> Importer<'_, '_, K> {
         let Some(f) = self.current_file_feature(feature) else {
             return;
         };
+        let touched = self.feature_bodies.entry(f.id).or_default();
+        for uid in new.iter().copied().chain(
+            before
+                .iter()
+                .filter(|(u, v)| now.contains(u) && self.doc.body_version(*u) != *v)
+                .map(|(u, _)| *u),
+        ) {
+            if !touched.contains(&uid) {
+                touched.push(uid);
+            }
+        }
         // Pieces a cut or a split leaves of a body: the first keeps its
         // name, the others are `<name> (1)`, `<name> (2)`, … (SolidCraft's
         // `eval.rs`, Split).
@@ -602,6 +904,17 @@ impl<K: Kernel> Importer<'_, '_, K> {
     /// but the file's later references tell which piece is which.
     fn order_pieces(&mut self, f: &Feature, pieces: &mut [(String, BodyUid)]) {
         let names: Vec<String> = pieces.iter().map(|(n, _)| n.clone()).collect();
+        // The piece at the file's point keeps the name (format 75), the
+        // others follow in their order.
+        let kept = later_formats::point(f, "/keep_name_at").and_then(|p| self.piece_at(pieces, p));
+        if let Some(k) = kept {
+            let mut uids: Vec<BodyUid> = pieces.iter().map(|(_, u)| *u).collect();
+            uids[..=k].rotate_right(1);
+            for ((name, uid), now) in pieces.iter_mut().zip(uids) {
+                *uid = now;
+                self.bodies.insert(name.clone(), now);
+            }
+        }
         let picks = self.later_picks(f, &names);
         if picks.is_empty() || pieces.len() > 6 {
             return;
@@ -624,6 +937,10 @@ impl<K: Kernel> Importer<'_, '_, K> {
         let mut order: Vec<usize> = (0..n).collect();
         let mut best = (0usize, order.clone());
         loop {
+            // The piece told by its point stays first.
+            if kept.is_some() && order[0] != 0 {
+                break;
+            }
             let score = picks
                 .iter()
                 .filter(|(name, p)| {
@@ -645,6 +962,22 @@ impl<K: Kernel> Importer<'_, '_, K> {
             *uid = uids[best.1[k]];
             self.bodies.insert(name.clone(), *uid);
         }
+    }
+
+    /// The piece a point lies in, or on the faces of.
+    fn piece_at(&self, pieces: &[(String, BodyUid)], p: [f64; 3]) -> Option<usize> {
+        let kernel = self.doc.kernel();
+        let inside = pieces.iter().position(|(_, uid)| {
+            self.doc
+                .body_shape(*uid)
+                .and_then(|s| kernel.points_inside(s, &[p]).ok())
+                .is_some_and(|found| found == [true])
+        });
+        inside.or_else(|| {
+            pieces
+                .iter()
+                .position(|(_, uid)| self.face_of_body_at(*uid, p).is_some())
+        })
     }
 
     /// The points later features of the file pick on bodies they name.
@@ -766,6 +1099,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
         self.bodies
             .get(name)
             .copied()
+            .or_else(|| self.keep.awaited(name))
             .ok_or_else(|| format!("body `{name}` does not exist here"))
     }
 
@@ -806,11 +1140,13 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     .cloned()
                     .collect();
                 let first = occurrences.first();
-                let transform = first.map_or(Transform::IDENTITY, |o| transform(&o.transform));
+                // Where the file builds its first feature (mitcad#5520).
+                let placed =
+                    first.map_or(Transform::IDENTITY, |o| transform(&self.poses.placement(o)));
                 let in_parent = first.map_or(parent, |o| self.component_of(o.parent));
                 let (made, occurrence) = self
                     .doc
-                    .add_component(Some(&c.name), in_parent, transform)
+                    .add_component(Some(&c.name), in_parent, placed)
                     .map_err(|e| format!("component {}: {e}", c.name))?;
                 self.components.insert(c.id, made);
                 if let Some(o) = first {
@@ -818,7 +1154,10 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 }
                 for o in occurrences.iter().skip(1) {
                     let parent = self.component_of(o.parent);
-                    match self.doc.add_occurrence(made, parent, transform_of(o)) {
+                    match self
+                        .doc
+                        .add_occurrence(made, parent, transform(&self.poses.placement(o)))
+                    {
                         Ok(uid) => {
                             self.occurrences.insert(o.id, uid);
                         }
@@ -924,6 +1263,11 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 } else {
                     None
                 },
+                appearance: self
+                    .doc
+                    .body_appearance(instance.body)
+                    .and_then(|id| self.doc.appearance(id))
+                    .map(|a| a.name.clone()),
             });
         }
         self.report.bodies = out;
@@ -938,15 +1282,15 @@ pub(crate) fn transform(m: &mitcad_solidcraft::document::Mat) -> Transform {
     }
 }
 
-fn transform_of(o: &mitcad_solidcraft::Occurrence) -> Transform {
-    transform(&o.transform)
-}
-
 /// The report against expected values: SolidCraft's evaluation of the
 /// design as `solidcraft-cli eval` prints it (`body_count`, `total.volume_mm3`,
 /// `bodies[].volume_mm3`/`bbox`, `timeline`, `params`, `sketches`), or a
 /// hand-written subset of it; volumes within 0.1 % (`volume_tolerance`,
-/// relative), boxes within 0.01 mm (`bbox_tolerance`).
+/// relative), boxes within 0.01 mm (`bbox_tolerance`). The file's colours
+/// (mitcad#4191): `bodies[].appearance` (the name of the body's own
+/// appearance, null for none), `appearances[]` (one made of `color`, with
+/// its `name`, `opacity`, `bodies` and number of `faces` where given) and
+/// `appearance_count`.
 pub fn check(report: &SolidcraftReport, expected: &Value) -> CheckReport {
     // SolidCraft's evaluation measures every placed body (its builds before
     // components measured the root's only: `"scope": "root"`).
@@ -1044,6 +1388,77 @@ pub fn check(report: &SolidcraftReport, expected: &Value) -> CheckReport {
             failures.push(format!(
                 "{name}: box {:?} .. {:?}, expected {} .. {}",
                 ours.bbox_min, ours.bbox_max, bbox["min"], bbox["max"]
+            ));
+        }
+        // Its appearance's name (mitcad#4191); null: none of its own.
+        if let Some(look) = b.get("appearance")
+            && look.as_str() != ours.appearance.as_deref()
+        {
+            failures.push(format!(
+                "{name}: appearance {}, expected {look}",
+                ours.appearance.as_deref().unwrap_or("none")
+            ));
+        }
+    }
+    // The appearances the file's colours made (mitcad#4191): each by its
+    // colour, with its name, opacity and bodies where given.
+    for a in expected
+        .get("appearances")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        checks += 1;
+        let color: Option<Vec<u64>> = a
+            .get("color")
+            .and_then(Value::as_array)
+            .map(|c| c.iter().filter_map(Value::as_u64).collect());
+        let found = report.appearances.iter().find(|x| {
+            color
+                .as_ref()
+                .is_none_or(|c| c.as_slice() == &x.color.map(u64::from)[..])
+                && a.get("name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|n| n == x.name)
+        });
+        let Some(ours) = found else {
+            failures.push(format!("no appearance {a}"));
+            continue;
+        };
+        if let Some(o) = a.get("opacity").and_then(Value::as_f64)
+            && (ours.opacity - o).abs() > 0.005
+        {
+            failures.push(format!(
+                "appearance {}: opacity {}, expected {o}",
+                ours.name, ours.opacity
+            ));
+        }
+        for body in a
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !ours.bodies.iter().any(|b| b == body) {
+                failures.push(format!("appearance {}: not on body {body}", ours.name));
+            }
+        }
+        if let Some(n) = a.get("faces").and_then(Value::as_u64)
+            && ours.faces as u64 != n
+        {
+            failures.push(format!(
+                "appearance {}: on {} faces, expected {n}",
+                ours.name, ours.faces
+            ));
+        }
+    }
+    if let Some(n) = expected.get("appearance_count").and_then(Value::as_u64) {
+        checks += 1;
+        if report.appearances.len() as u64 != n {
+            failures.push(format!(
+                "{} appearances made, expected {n}",
+                report.appearances.len()
             ));
         }
     }

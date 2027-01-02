@@ -9,6 +9,8 @@
 // mitcad::analysis::Error for input they cannot analyse (for example a
 // curved face where a planar one is needed) or when OCCT fails.
 
+#include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -22,6 +24,17 @@ namespace mitcad::analysis {
 class Error : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
+};
+
+// Whether a long analysis is to stop: asked between its steps and inside
+// them, from the threads it works on too. Once it has said yes it must keep
+// saying so. An empty one stops nothing.
+using StopAsked = std::function<bool()>;
+
+// An analysis its StopAsked stopped.
+class Stopped : public std::runtime_error {
+public:
+  Stopped() : std::runtime_error("the analysis was stopped") {}
 };
 
 struct Vec3 {
@@ -44,7 +57,9 @@ struct Bounds {
 Bounds bounds(const TopoDS_Shape& shape);
 
 // The solids of a shape, each oriented so that its volume is positive
-// (imported or reversed shapes may be inside out).
+// (imported or reversed shapes may be inside out): the volume of
+// volume_properties below, as OCCT's fixed rule gets a thin solid's sign
+// wrong (mitcad#7449).
 TopoDS_Shape oriented_solids(const TopoDS_Shape& shape);
 
 // Volume and surface integrals of a shape (mass, centre, inertia), for
@@ -102,9 +117,45 @@ TopoDS_Shape oriented_solids(const TopoDS_Shape& shape);
 //
 // `only_closed`: closed shells only; `skip_shared`: a face shared by two
 // shells once.
+//
+// With MITCAD_IMPORT_TRACE set, a sum that takes over a second writes its
+// slowest faces to stderr: their surface's kind, the pieces across and
+// along, the boundary points and the surface points evaluated (mitcad#4882).
 GProp_GProps volume_properties(const TopoDS_Shape& shape, bool only_closed = false,
                                bool skip_shared = false);
-GProp_GProps surface_properties(const TopoDS_Shape& shape, bool skip_shared = false);
+// (surface_properties throws Stopped when `stop` asks, also inside a face.)
+GProp_GProps surface_properties(const TopoDS_Shape& shape, bool skip_shared = false, const StopAsked& stop = {});
+
+// Each face's area for sharing out points over a shape (mm²), on all cores:
+// a free-form face of many spans by few points in each, near
+// surface_properties' area but not to its precision, the others exactly as
+// it gives them (mitcad#6072).
+std::vector<double> sampling_areas(const std::vector<TopoDS_Face>& faces);
+
+// volume_properties(shape, only_closed) and surface_properties(shape) from
+// one pass over the faces (each point of a face evaluated once for both),
+// each the same to the last bit as the call alone (mitcad#4882: the
+// bodies query and the imports measure both).
+struct Measures {
+  GProp_GProps volume;
+  GProp_GProps surface;
+};
+Measures volume_and_surface_properties(const TopoDS_Shape& shape, bool only_closed = false);
+
+// A built body's measures before and after its solids are oriented:
+// volume_properties(raw), volume_properties(oriented) and
+// surface_properties(oriented), each the same to the last bit, from one
+// pass over the faces. `oriented` is `raw` with some of its solids reversed
+// (BRepLib::OrientClosedSolid): the same faces in the same order, some
+// reversed, whose volume integral is the other's negated. The imports
+// measured every stored body three times (mitcad#4882: a 225-face body
+// took over 30 s). Faces of `raw` not in `oriented` are integrated apart.
+struct BodyMeasures {
+  GProp_GProps raw_volume;
+  GProp_GProps volume;
+  GProp_GProps surface;
+};
+BodyMeasures body_measures(const TopoDS_Shape& raw, const TopoDS_Shape& oriented);
 
 // The volume integral of the faces (each by its orientation) about `at`,
 // as volume_properties integrates a shape's faces: the faces of a closed
@@ -112,5 +163,30 @@ GProp_GProps surface_properties(const TopoDS_Shape& shape, bool skip_shared = fa
 // contribute about `at` (mitcad#235: the volume a change makes, from the
 // faces it changed).
 GProp_GProps faces_volume(const std::vector<TopoDS_Face>& faces, const gp_Pnt& at);
+
+// The volume the shape's faces bound within their edges' own curves, about
+// the mean of its vertices: volume_properties(shape) and, along each edge,
+// the strip between the face's curve of it (its pcurve on the surface) and
+// the edge's curve, which lie apart by up to the edge's tolerance. Two faces
+// that share an edge each have a curve of their own there, so faces taken
+// along their pcurves alone leave a gap of the width between the two; with
+// the strips they close. For comparing two bodies more closely than such a
+// gap times its distance from the vertices' mean (a rounding's face put on
+// its torus, mitcad#7186); the geometry kernel's integration has the same
+// strips (OCCT port patch 2284, mitcad#2284), but takes one rule of at most
+// 61 points over a whole edge. An edge of a tolerance up to 1e-7 mm, one
+// without a curve, a degenerated one and one whose curves do not run
+// together (SameParameter) has none.
+double closed_volume(const TopoDS_Shape& shape);
+
+// How many faces the bodies' volume and surface integrals have integrated
+// since the program started: for tests that a body is integrated once
+// (mitcad#8051).
+std::size_t faces_integrated();
+
+// How many boundary curves of faces those integrals and volume_properties
+// have gone along since the program started: for tests that an operation
+// measures only what it changed (mitcad#8037).
+std::size_t curves_integrated();
 
 } // namespace mitcad::analysis

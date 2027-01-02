@@ -292,13 +292,32 @@ rust::Vec<F3dBody> f3d_bodies(rust::Str path, bool history, bool owners, ShapeLi
 }
 
 F3dBody build_brep_body(const f3d::BrepBodyData& data, ShapeList& shapes) {
+  return build_brep_body_walked(data, nullptr, shapes);
+}
+
+std::shared_ptr<BodyWalks> body_walks() {
+  auto walks = std::make_shared<BodyWalks>();
+  walks->faces = brep::walked_faces();
+  return walks;
+}
+
+F3dBody build_brep_body_walked(const f3d::BrepBodyData& data, const std::shared_ptr<BodyWalks>& walks,
+                               ShapeList& shapes) {
   F3dBody body;
   body.document = data.document;
   body.blob = data.blob;
   body.record = data.record;
   body.history = data.history;
   body.top_level = data.top_level;
-  const brep::BuildResult result = brep::build_body(to_body(data));
+  // The report's box is not kept here (mitcad#5286: OCCT's optimal box of
+  // every face, costly on exact offset faces): the model boxes the body
+  // itself when it needs to.
+  brep::BuildOptions options;
+  options.box = false;
+  if (walks) {
+    options.walked = walks->faces;
+  }
+  const brep::BuildResult result = brep::build_body(to_body(data), options);
   const brep::BuildReport& r = result.report;
   body.built = r.built && !result.shape.IsNull();
   body.solid = r.solid;
@@ -314,7 +333,22 @@ F3dBody build_brep_body(const f3d::BrepBodyData& data, ShapeList& shapes) {
     body.messages.push_back(rust::String(message));
   }
   body.raw_volume = r.raw_volume;
-  shapes.push(body.built ? std::make_shared<geometry::Shape>(result.shape) : nullptr);
+  for (const auto& [name, seconds] : r.steps) {
+    body.step_names.push_back(rust::String(name));
+    body.step_seconds.push_back(seconds);
+  }
+  body.build_steps = rust::String(r.build_steps);
+  std::shared_ptr<geometry::Shape> shape;
+  if (body.built) {
+    shape = std::make_shared<geometry::Shape>(result.shape);
+    // The build measured the solid body as geometry::mass_properties does:
+    // kept with it, so that the import's comparisons and the model do not
+    // integrate its faces again (mitcad#4882).
+    if (r.has_centre) {
+      shape->set_measured({r.volume, r.area, r.centre[0], r.centre[1], r.centre[2]});
+    }
+  }
+  shapes.push(shape);
   return body;
 }
 
@@ -328,6 +362,7 @@ bool shape_is_valid(const geometry::Shape& shape) {
   const std::size_t failed = geometry::failed_allocations_in_thread();
   const bool valid = BRepCheck_Analyzer(shape.occt(), true, true).IsValid();
   if (geometry::failed_allocations_in_thread() != failed) {
+    geometry::note_failed_allocation();
     throw std::bad_alloc();
   }
   return valid;
@@ -432,6 +467,7 @@ rust::Vec<rust::String> shape_validity_problems(const geometry::Shape& shape) {
   const BRepCheck_Analyzer analyzer(shape.occt(), true, true);
   const bool valid = analyzer.IsValid();
   if (geometry::failed_allocations_in_thread() != failed) {
+    geometry::note_failed_allocation();
     throw std::bad_alloc();
   }
   if (valid) {
@@ -511,6 +547,7 @@ std::shared_ptr<F3dBuilt> f3d_build_body_from(const f3d::BrepBodyData& data, con
   brep::BuildOptions options;
   options.measure = false;
   options.progress = [] { f3d_build_progress(); };
+  options.stopped = [] { return f3d_build_stopped(); };
   options.keep = keep;
   options.bases = bases.bases;
   const brep::BuildResult result = brep::build_body(to_body(data), options);
@@ -519,10 +556,16 @@ std::shared_ptr<F3dBuilt> f3d_build_body_from(const f3d::BrepBodyData& data, con
   }
   auto built = std::make_shared<F3dBuilt>();
   for (const std::string& message : result.report.messages) {
+    // (And the faces made on vertex blends stored without their surface,
+    // mitcad#3992.)
     if (message.rfind("healed as a whole", 0) == 0 || message.rfind("kept ", 0) == 0 ||
-        message.rfind("taken in ", 0) == 0) {
+        message.rfind("taken in ", 0) == 0 || message.find("vertex blend") != std::string::npos) {
       built->note += (built->note.empty() ? "" : ", ") + message;
     }
+  }
+  if (result.report.built && !result.report.solid) {
+    built->note += std::string(built->note.empty() ? "" : ", ") + "not a solid (" +
+                   std::to_string(result.report.faces_failed) + " faces not built)";
   }
   if (result.report.built && !result.shape.IsNull()) {
     built->shape = std::make_shared<geometry::Shape>(result.shape);

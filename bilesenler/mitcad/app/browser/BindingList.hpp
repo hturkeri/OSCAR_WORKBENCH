@@ -9,11 +9,12 @@
 #include <QVector>
 
 #include "../framework/Command.hpp"
+#include "DocumentSnapshot.hpp"
 
 namespace mitcad {
 
 // Bindings at a glance (mitcad#862): the design's bindings (the model's
-// mitcad#800, commands.md "Bindings: values from expressions") read from the
+// mitcad#800, reference/core.md "Bindings: values from expressions") read from the
 // `bodies`, `timeline` and `components` queries, and written in words for
 // the browser's fx card (BindingsCard) and the Configurations window's
 // Bindings tab (ConfigurationBindingsPage). The UI says "follows" and
@@ -62,6 +63,9 @@ struct BindingEntry {
   QStringList warnings;
 
   bool bound() const { return !expression.isEmpty(); }
+  // The item as the card and the tab show it: a mount frame's joint origin
+  // by the frame in words (mitcad#7050); the logs have `item`.
+  QString shownItem() const { return DocumentSnapshot::Feature::shownName(featureType, item); }
   BindingItem target() const;
   // The property as the card and the tab name it: Appearance, Material,
   // Shown, Face F2:side(c1[c4,c2]), Suppressed.

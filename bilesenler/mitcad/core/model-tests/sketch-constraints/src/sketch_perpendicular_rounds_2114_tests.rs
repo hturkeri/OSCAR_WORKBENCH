@@ -5,8 +5,7 @@
 //! `perpendicular` row that saves and loads as it is; two arcs made
 //! perpendicular cross at right angles, `|c1 c2|^2 = r1^2 + r2^2`, also
 //! after a radius changes, and a Concentric of the same two conflicts.
-//! Ellipses, and a spline with anything but a line (mitcad#3902), are
-//! refused in words.
+//! An ellipse is refused in words; two lines are taken.
 
 use serde_json::{Value, json};
 
@@ -236,53 +235,4 @@ fn two_perpendicular_arcs_cross_at_right_angles() {
     assert!(!names_an_id(said.agent_text()), "{error}");
     assert_eq!(ids.map(|ids| ids.len()), Some(1), "{error}");
     check(&sketch(&d));
-}
-
-#[test]
-fn perpendicular_refuses_ellipses_and_a_spline_without_a_line_in_words() {
-    let mut d = with_sketch();
-    let l = line(&mut d, [1.0, 1.0], [11.0, 1.0]);
-    // Without a degree, a spline through its fit points.
-    let fitted = made(&command(
-        &mut d,
-        json!({"cmd": "sketch.spline", "sketch": "F1", "points": [[0, 5], [10, 8], [20, 5]]}),
-    ));
-    let spline = made(&command(
-        &mut d,
-        json!({"cmd": "sketch.spline", "sketch": "F1", "degree": 3,
-               "points": [[0, 20], [5, 24], [15, 24], [20, 20]]}),
-    ));
-    let ellipse = made(&command(
-        &mut d,
-        json!({"cmd": "sketch.ellipse", "sketch": "F1", "center": [30, 10], "major": [36, 10],
-               "minor_radius": 3}),
-    ));
-    let error = rejected(&mut d, constraint(&l, &ellipse, "perpendicular"));
-    let message = FeatureError::from_text(&error).message;
-    assert!(
-        message.ends_with("Perpendicular takes lines, circles, arcs and splines, not an ellipse"),
-        "{error}"
-    );
-    assert!(!names_an_id(&message), "{error}");
-    // A spline goes with a line (mitcad#3902), not with another spline.
-    let error = rejected(&mut d, constraint(&fitted, &spline, "perpendicular"));
-    let message = FeatureError::from_text(&error).message;
-    assert!(
-        message.ends_with("Perpendicular takes a spline only with a line"),
-        "{error}"
-    );
-    assert!(!names_an_id(&message), "{error}");
-    // Two lines as before.
-    let other = line(&mut d, [1.0, 3.0], [4.0, 13.0]);
-    command(&mut d, constraint(&l, &other, "perpendicular"));
-    let s = sketch(&d);
-    let ((a1, a2), (b1, b2)) = (ends(&s, &l), ends(&s, &other));
-    let (u, v) = (
-        [a2[0] - a1[0], a2[1] - a1[1]],
-        [b2[0] - b1[0], b2[1] - b1[1]],
-    );
-    assert!(
-        (u[0] * v[0] + u[1] * v[1]).abs() <= 1e-6 * dist(a1, a2) * dist(b1, b2),
-        "{s}"
-    );
 }

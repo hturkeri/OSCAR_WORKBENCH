@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Derived part (mitcad#375, `commands.md`, "BUILD: profile assemblies"):
+//! Derived part (mitcad#375, `reference/build.md`, "BUILD: profile assemblies"):
 //! the first body of a component the BUILD tab placed, made from one of
 //! the design's library sources (`crate::build::LibrarySources`). The
 //! source's design is evaluated with the configuration row `config` and
 //! the `parameters` set, its visible bodies are copied in (`<F>.b<i>`, in
-//! the source's order, faces `<F>:part(<the source's face>)`), and a
+//! the source's order, faces `<F>:part(<the source's face>)`; the part of a
+//! linked component keeps each body's number while others come and go,
+//! `Assembly::part_numbers`, mitcad#6305), and a
 //! cut-to-length part's ends are cut: end A at z = 0 and end B at z = L,
 //! by `angle` from square about the section axis `tilt`. The length is the
 //! outer length, the long point (mitcad#443): each cut plane runs through
@@ -25,15 +27,25 @@
 //! constant the rules do not allow is moved (a warning); a value bound to
 //! the design's parameters that breaks a rule fails the part with the
 //! rule's name.
+//!
+//! A feature of the source that fails while other bodies of it remain is a
+//! warning of the part with its reason (mitcad#7658,
+//! `crate::source_failures`); a source that builds no body, or none of those
+//! of one part of a design of several (mitcad#7202), fails the part with the
+//! reason.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
 use super::extrude::Operation;
-use super::{BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput};
-use super::{FeatureDef, References};
+use super::wing_structure::record::WingMark;
+use super::{
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo,
+    FeatureOutput,
+};
+use super::{FeatureDef, References, is_false};
 use crate::build::{BuildMeta, LibrarySourceDef, SourceId};
 use crate::datum::Datum;
 use crate::document::DocState;
@@ -43,6 +55,7 @@ use crate::parameters::ParamId;
 use crate::part_options::PartValue;
 use crate::profile::SketchFrame;
 use crate::recompute::{Cache, FeatureResult, Read};
+use crate::source_failures::{FailedFeature, SourceFailures, failed_features};
 use crate::topo::FaceName;
 use crate::transform::{PrimitiveShape, PrimitiveSpec, Transform};
 
@@ -106,6 +119,32 @@ pub struct EndCut<P = ParamId> {
     pub angle: P,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tilt: Option<Tilt>,
+    /// The cut leans in any direction instead of the tilt's (mitcad#8196, an
+    /// end cut to a face): its turn about the part's z axis from +y
+    /// ([`super::end_trim::turned_lean`]).
+    #[serde(default = "no_value", skip_serializing_if = "Option::is_none")]
+    pub turn_angle: Option<P>,
+    /// Where the long point is across the section, along the way the cut
+    /// leans, as it was measured; the section's own outermost edge without
+    /// it.
+    #[serde(default = "no_value", skip_serializing_if = "Option::is_none")]
+    pub low: Option<P>,
+}
+
+fn no_value<P>() -> Option<P> {
+    None
+}
+
+impl<P> EndCut<P> {
+    /// A cut about one of the section's axes.
+    pub fn about(angle: P, tilt: Option<Tilt>) -> Self {
+        Self {
+            angle,
+            tilt,
+            turn_angle: None,
+            low: None,
+        }
+    }
 }
 
 /// The cuts of a cut-to-length part's ends; a missing end is square.
@@ -167,6 +206,11 @@ pub struct DerivedPartDef<P = ParamId> {
     /// manifest's `parts`); every body when empty.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<String>,
+    /// The source's cosmetic threads built modeled (mitcad#6716, Modeled
+    /// Threads, `crate::modeled_threads`). A design file has it at its top
+    /// level, so that a MitCad without the choice opens the design.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub modeled_threads: bool,
 }
 
 /// How far an end is cut back (mitcad#2243), mm; a missing end is not.
@@ -234,10 +278,21 @@ impl<P> DerivedPartDef<P> {
         }
         let mut end = |key: &str, cut: &Option<EndCut<P>>| -> Result<Option<EndCut<Q>>, E> {
             match cut {
-                Some(cut) => Ok(Some(EndCut {
-                    angle: f(&format!("ends.{key}.angle"), &cut.angle)?,
-                    tilt: cut.tilt,
-                })),
+                Some(cut) => {
+                    let angle = f(&format!("ends.{key}.angle"), &cut.angle)?;
+                    let mut more = |slot: &str, value: &Option<P>| -> Result<Option<Q>, E> {
+                        value
+                            .as_ref()
+                            .map(|v| f(&format!("ends.{key}.{slot}"), v))
+                            .transpose()
+                    };
+                    Ok(Some(EndCut {
+                        angle,
+                        tilt: cut.tilt,
+                        turn_angle: more("turn_angle", &cut.turn_angle)?,
+                        low: more("low", &cut.low)?,
+                    }))
+                }
                 None => Ok(None),
             }
         };
@@ -293,6 +348,7 @@ impl<P> DerivedPartDef<P> {
             cuts,
             cut_back,
             bodies: self.bodies.clone(),
+            modeled_threads: self.modeled_threads,
         })
     }
 }
@@ -317,9 +373,9 @@ impl FeatureInfo for DerivedPartDef {
     }
 
     fn check_values(&self, value: &dyn Fn(ParamId) -> f64) -> Result<(), String> {
-        for (key, cut) in [("a", &self.ends.a), ("b", &self.ends.b)] {
+        for (end, cut) in [("A", &self.ends.a), ("B", &self.ends.b)] {
             if let Some(cut) = cut {
-                check_angle(key, value(cut.angle))?;
+                check_angle(end, value(cut.angle))?;
             }
         }
         for cut in &self.cuts {
@@ -328,17 +384,14 @@ impl FeatureInfo for DerivedPartDef {
                 .iter()
                 .any(|s| value(*s).is_nan() || value(*s) <= 0.0)
             {
-                return Err(format!(
-                    "the {} cut's size must be greater than zero",
-                    cut.kind
-                ));
+                return Err(cut_size_not_positive(&cut.kind).to_owned());
             }
         }
-        for (key, back) in [("a", self.cut_back.a), ("b", self.cut_back.b)] {
+        for (end, back) in [("A", self.cut_back.a), ("B", self.cut_back.b)] {
             if let Some(id) = back
                 && (value(id).is_nan() || value(id) < 0.0)
             {
-                return Err(format!("end {key}'s cut back must be zero or more"));
+                return Err(format!("End {end}'s cut back must be zero or more"));
             }
         }
         Ok(())
@@ -347,13 +400,41 @@ impl FeatureInfo for DerivedPartDef {
     fn creates_bodies(&self) -> bool {
         true
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::none()
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: its source's bodies and names and its cuts'
+        // directions are read again.
+        false
+    }
+}
+
+/// A cut's size of zero or less, the cut named in words: a whole message
+/// for each kind, so that each translates as one (mitcad#7920). A kind of a
+/// newer file is "the cut": its identifier is no text for a person.
+fn cut_size_not_positive(kind: &str) -> &'static str {
+    match kind {
+        "housing" => "the housing cut's size must be greater than zero",
+        "notch" => "the notch cut's size must be greater than zero",
+        "half_lap" => "the half-lap cut's size must be greater than zero",
+        "rip" => "the rip cut's size must be greater than zero",
+        "birdsmouth" => "the birdsmouth cut's size must be greater than zero",
+        "dado" => "the dado cut's size must be greater than zero",
+        "rabbet" => "the rabbet cut's size must be greater than zero",
+        "groove" => "the groove cut's size must be greater than zero",
+        "tongue" => "the tongue cut's size must be greater than zero",
+        _ => "the cut's size must be greater than zero",
+    }
 }
 
 /// An end's angle: from 0 up to (not including) 90 degrees.
 fn check_angle(end: &str, angle: f64) -> Result<(), String> {
     if !(0.0..89.0_f64.to_radians()).contains(&angle) {
         return Err(format!(
-            "end {end}: the cut's angle is {} degrees; it is from 0 up to 89",
+            "End {end}: the cut's angle is {} degrees; it is from 0 up to 89",
             crate::build::round(angle.to_degrees())
         ));
     }
@@ -369,11 +450,28 @@ impl<'a, K: Kernel> EvalContext<'a, K> {
             .push(Read::Source(id, found.and_then(LibrarySourceDef::version)));
         found.ok_or_else(|| format!("library source {id} is not in the design"))
     }
+
+    /// The numbers of this derived part's bodies, the bodies `sources` of
+    /// its design (`Assembly::part_numbers`, mitcad#6305), read for the
+    /// cache.
+    fn part_numbers(&mut self, sources: &[String]) -> Vec<u32> {
+        let numbers = self
+            .env
+            .assembly
+            .part_numbers(self.component(), self.uid, sources);
+        self.reads.push(Read::PartNumbers(
+            self.uid,
+            sources.to_vec(),
+            numbers.clone(),
+        ));
+        numbers
+    }
 }
 
 /// A source's design evaluated: its visible bodies placed in its
 /// coordinates, their names, and its mount frames.
 #[doc(hidden)]
+#[derive(Clone)]
 pub struct Evaluated<S> {
     pub bodies: Vec<S>,
     /// Each body's id in the source, when it is a body of the source's
@@ -382,12 +480,82 @@ pub struct Evaluated<S> {
     /// Each body's name as the source names it (empty for a body it gives
     /// no name).
     pub names: Vec<String>,
+    /// Each body as a design that links the source records it
+    /// (`Instance::source_key`, mitcad#6301).
+    pub sources: Vec<String>,
+    /// What each body is to a wing's structure in the source (mitcad#7196,
+    /// `Document::is_reference_body`): None for most.
+    pub wings: Vec<Option<WingMark>>,
     pub mounts: BTreeMap<String, Transform>,
     /// The frames of the source's joints that hold, in its coordinates,
     /// by [`joint_frame_name`] (mitcad#2948): a part of a library design
     /// of several parts gives them as frames of its own, on which a joint
     /// between two of its parts joins them where they are inserted.
     pub joints: BTreeMap<String, Transform>,
+    /// The source's features that failed and leave something out of the
+    /// bodies (mitcad#7658): kept with them, so that every part evaluated
+    /// from the same source and values warns.
+    pub(crate) failed: Arc<Vec<FailedFeature>>,
+}
+
+/// A source's design in a part's row with the part's values, what it
+/// evaluates to, and how many of its threads stayed cosmetic where they were
+/// to be modeled (mitcad#6716).
+#[doc(hidden)]
+pub type SourceEvaluation<S> = (
+    Arc<crate::part_options::ConfiguredSource>,
+    Arc<Evaluated<S>>,
+    usize,
+);
+
+/// All that a source's design in a part depends on within one recompute,
+/// where a source id names one design.
+#[derive(PartialEq)]
+#[doc(hidden)]
+pub struct SourceKey {
+    source: SourceId,
+    config: Option<String>,
+    values: Vec<(String, PartValue)>,
+    pinned: BTreeSet<String>,
+    modeled_threads: bool,
+}
+
+/// The evaluations of sources one recompute keeps at the most: a frame's
+/// fasteners are of a few rows and its members of a few lengths.
+const KEPT_SOURCES: usize = 64;
+
+/// The library sources one recompute has evaluated, the newest last
+/// (mitcad#6088): a wall's 88 screws are one design in one row, evaluated
+/// once for all of them. Shapes are never modified, so the parts share
+/// them, each with face names of its own. Workers share it too
+/// (`recompute/ahead.rs`); two that ask for the same design at the same
+/// time may both evaluate it.
+#[doc(hidden)]
+pub struct SourceEvaluations<S>(Mutex<VecDeque<(SourceKey, SourceEvaluation<S>)>>);
+
+impl<S> Default for SourceEvaluations<S> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<S> SourceEvaluations<S> {
+    fn known(&self, key: &SourceKey) -> Option<SourceEvaluation<S>> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, (configured, evaluated, cosmetic))| {
+                (Arc::clone(configured), Arc::clone(evaluated), *cosmetic)
+            })
+    }
+
+    fn keep(&self, key: SourceKey, evaluation: SourceEvaluation<S>) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push_back((key, evaluation));
+        while kept.len() > KEPT_SOURCES {
+            kept.pop_front();
+        }
+    }
 }
 
 /// The name of the frame of a source's joint `joint` at its origin `a`
@@ -398,6 +566,23 @@ pub(crate) fn joint_frame_name(joint: FeatureUid, b: bool) -> String {
 }
 
 impl<S> Evaluated<S> {
+    /// The bodies have the numbers `numbers` (one per body, in order,
+    /// mitcad#6305): their names and what they are in the source are listed
+    /// by number, empty for a number no body has.
+    fn list_by_number(&mut self, numbers: &[u32]) {
+        for texts in [&mut self.names, &mut self.sources] {
+            let mut listed = Vec::new();
+            for (text, number) in std::mem::take(texts).into_iter().zip(numbers) {
+                let at = *number as usize;
+                if listed.len() <= at {
+                    listed.resize_with(at + 1, String::new);
+                }
+                listed[at] = text;
+            }
+            *texts = listed;
+        }
+    }
+
     /// Only the bodies of these names, in their order (mitcad#2909: one
     /// part of a library design of several parts); all when `names` is
     /// empty. Returns how many of the names no body has.
@@ -412,6 +597,10 @@ impl<S> Evaluated<S> {
         self.ids.retain(|_| *flags.next().unwrap_or(&false));
         let mut flags = keep.iter();
         self.names.retain(|_| *flags.next().unwrap_or(&false));
+        let mut flags = keep.iter();
+        self.sources.retain(|_| *flags.next().unwrap_or(&false));
+        let mut flags = keep.iter();
+        self.wings.retain(|_| *flags.next().unwrap_or(&false));
         names.iter().filter(|n| !self.names.contains(n)).count()
     }
 }
@@ -423,14 +612,10 @@ impl<S> Evaluated<S> {
 pub fn configured(
     source: &LibrarySourceDef,
     config: Option<&str>,
-    values: &[(String, f64)],
+    values: &[(String, PartValue)],
 ) -> Result<DocState, String> {
-    let values: Vec<(String, PartValue)> = values
-        .iter()
-        .map(|(name, value)| (name.clone(), PartValue::Number(*value)))
-        .collect();
     let pinned: BTreeSet<String> = values.iter().map(|(name, _)| name.clone()).collect();
-    Ok(crate::part_options::configure(source, config, &values, &pinned)?.state)
+    Ok(crate::part_options::configure(source, config, values, &pinned)?.state)
 }
 
 /// Evaluates a source's state with the kernel.
@@ -441,7 +626,33 @@ pub fn evaluate_source<K: Kernel>(
 ) -> Result<Evaluated<K::Shape>, String> {
     let result = crate::recompute::recompute(kernel, state, &mut Cache::default(), None)
         .map_err(|e| e.to_string())?;
-    let assembly = state.assembly.at_placements(&result.placements);
+    evaluated_as(kernel, state, &result)
+}
+
+/// [`evaluate_source`] with the source's threads modeled (mitcad#6716,
+/// `crate::modeled_threads`): the design as it was evaluated, what it makes,
+/// and how many of its threads stayed cosmetic.
+#[doc(hidden)]
+pub fn evaluate_source_modeled<K: Kernel>(
+    kernel: &K,
+    state: &DocState,
+) -> Result<(DocState, Evaluated<K::Shape>, usize), String> {
+    let mut cache = Cache::default();
+    let modeled = crate::modeled_threads::modeled(state, &mut |state| {
+        crate::recompute::recompute(kernel, state, &mut cache, None)
+    })
+    .map_err(|e| e.to_string())?;
+    let evaluated = evaluated_as(kernel, &modeled.state, &modeled.result)?;
+    Ok((modeled.state, evaluated, modeled.cosmetic))
+}
+
+/// What a source's state evaluated as `result` gives a part.
+fn evaluated_as<K: Kernel>(
+    kernel: &K,
+    state: &DocState,
+    result: &crate::recompute::Recomputed<K::Shape>,
+) -> Result<Evaluated<K::Shape>, String> {
+    let assembly = state.placed_assembly(&result.placements);
     let placement = |o: OccurrenceUid| {
         result
             .placements
@@ -449,19 +660,14 @@ pub fn evaluate_source<K: Kernel>(
             .copied()
             .unwrap_or(Transform::IDENTITY)
     };
-    let owned = |c: ComponentUid| {
-        result
-            .owners
-            .iter()
-            .filter(|(_, owner)| **owner == c)
-            .map(|(b, _)| *b)
-            .collect::<Vec<_>>()
-    };
+    let owned = |c: ComponentUid| result.bodies_of(c);
     let mut bodies = Vec::new();
     let mut ids = Vec::new();
     let mut names = Vec::new();
+    let mut sources = Vec::new();
+    let mut wings = Vec::new();
     // Named as the design names them (its stored names, else `Body<n>`).
-    let display = crate::document::display_names(state, &result);
+    let display = crate::document::display_names(state, result);
     for instance in assembly.instances(&placement, &owned) {
         let shown = state
             .body_attributes
@@ -477,6 +683,13 @@ pub fn evaluate_source<K: Kernel>(
             (instance.path.is_empty() && instance.transform.is_identity()).then_some(instance.body),
         );
         names.push(display.get(&instance.body).cloned().unwrap_or_default());
+        sources.push(instance.source_key());
+        wings.push(crate::document::wing_mark(
+            state,
+            result,
+            instance.body,
+            &instance.path,
+        ));
         bodies.push(if instance.transform.is_identity() {
             shape.value.clone()
         } else {
@@ -546,7 +759,7 @@ pub fn evaluate_source<K: Kernel>(
             let Ok(local) = crate::joints::resolved_origin_frame(
                 kernel,
                 state,
-                &result,
+                result,
                 entry.component,
                 origin,
             ) else {
@@ -564,8 +777,11 @@ pub fn evaluate_source<K: Kernel>(
         bodies,
         ids,
         names,
+        sources,
+        wings,
         mounts,
         joints,
+        failed: Arc::new(failed_features(state, result)),
     })
 }
 
@@ -588,13 +804,14 @@ pub(crate) fn mount_frame<S>(
     result
         .output
         .as_ref()
-        .and_then(|o| o.mounts.as_ref())
+        .and_then(|o| o.extras.mounts.as_ref())
         .and_then(|m| crate::build::frame_or_side_middle(m, name))
         .ok_or_else(|| format!("{label} has no frame {name}"))
 }
 
 /// The box of all the shapes, None when the kernel cannot tell.
-pub(crate) fn bounds_of<K: Kernel>(kernel: &K, shapes: &[K::Shape]) -> Option<BoundingBox> {
+#[doc(hidden)]
+pub fn bounds_of<K: Kernel>(kernel: &K, shapes: &[K::Shape]) -> Option<BoundingBox> {
     let mut all: Option<BoundingBox> = None;
     for shape in shapes {
         let b = kernel.bounding_box(shape).ok()??;
@@ -608,12 +825,8 @@ pub(crate) fn bounds_of<K: Kernel>(kernel: &K, shapes: &[K::Shape]) -> Option<Bo
 
 /// The faces of `shape` on the plane at height `z` facing `normal` (+z or
 /// −z): a square end's faces.
-pub(crate) fn end_faces<K: Kernel>(
-    kernel: &K,
-    shape: &K::Shape,
-    z: f64,
-    up: bool,
-) -> Vec<FaceName> {
+#[doc(hidden)]
+pub fn end_faces<K: Kernel>(kernel: &K, shape: &K::Shape, z: f64, up: bool) -> Vec<FaceName> {
     let Ok(faces) = kernel.faces(shape) else {
         return Vec::new();
     };
@@ -724,6 +937,12 @@ fn shared_mitre_tilt<K: Kernel>(
 impl<K: Kernel> Evaluate<K> for DerivedPartDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
         let source = ctx.source(self.source)?;
+        // A section of a sketch of the design (mitcad#5762): its sketch and
+        // region still there, read so that the part follows the sketch.
+        if let Some(section) = &source.section {
+            crate::build::sketch_section::check_section(ctx, section)
+                .map_err(|e| format!("{}: {e}", source.label()))?;
+        }
         let meta = match &source.build {
             Some(build) => BuildMeta::read(build)?,
             None => BuildMeta::default(),
@@ -749,16 +968,27 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
             values.push((name.clone(), value));
         }
         let mut angles = [0.0; 2];
-        for (i, (key, cut)) in [("a", &self.ends.a), ("b", &self.ends.b)]
+        // Ends cut to a face (mitcad#8196): which way they lean, and where
+        // their long points are.
+        let mut turns = [None; 2];
+        let mut lows = [None; 2];
+        for (i, (end, cut)) in [("A", &self.ends.a), ("B", &self.ends.b)]
             .into_iter()
             .enumerate()
         {
             if let Some(cut) = cut {
                 angles[i] = ctx.param(cut.angle)?;
-                check_angle(key, angles[i])?;
+                check_angle(end, angles[i])?;
+                turns[i] = cut.turn_angle.map(|id| ctx.param(id)).transpose()?;
+                lows[i] = cut.low.map(|id| ctx.param(id)).transpose()?;
             }
         }
         let angled = angles.map(|a| a > 1e-12);
+        for i in 0..2 {
+            if !angled[i] {
+                turns[i] = None;
+            }
+        }
         // An inward end cap's cut back (mitcad#2243).
         let mut backs = [0.0; 2];
         for (i, back) in [self.cut_back.a, self.cut_back.b].into_iter().enumerate() {
@@ -766,8 +996,8 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
                 backs[i] = ctx.param(id)?;
                 if backs[i].is_nan() || backs[i] < 0.0 {
                     return Err(format!(
-                        "end {}'s cut back must be zero or more",
-                        if i == 1 { "b" } else { "a" }
+                        "End {}'s cut back must be zero or more",
+                        if i == 1 { "B" } else { "A" }
                     ));
                 }
             }
@@ -788,18 +1018,38 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
             ));
         }
         let label = format!("{} ({})", source.label(), source.id);
-        let configured =
-            crate::part_options::configure(source, self.config.as_deref(), &values, &pinned)
-                .map_err(|e| format!("{label}: {e}"))?;
+        // The same design in the same row with the same values, evaluated
+        // for another part of this recompute already (mitcad#6088).
+        let evaluations = ctx.env.source_evaluations;
+        let key = SourceKey {
+            source: self.source,
+            config: self.config.clone(),
+            values,
+            pinned,
+            modeled_threads: self.modeled_threads,
+        };
+        let known = evaluations.known(&key);
+        let configured = match &known {
+            Some((configured, ..)) => Arc::clone(configured),
+            None => Arc::new(
+                crate::part_options::configure(
+                    source,
+                    key.config.as_deref(),
+                    &key.values,
+                    &key.pinned,
+                )
+                .map_err(|e| format!("{label}: {e}"))?,
+            ),
+        };
         // The source's rules (mitcad#801): a constant moved is a warning,
         // a bound value that breaks a rule fails the part.
-        if let Some(broken) = configured.broken {
+        if let Some(broken) = &configured.broken {
             return Err(format!("{label}: {}", broken.text));
         }
         for moved in &configured.moves {
             ctx.warn(format!("{label}: {}", moved.text));
         }
-        let state = configured.state;
+        let state = &configured.state;
         let length = match &length_name {
             Some(name) => {
                 let id = state.parameters.find(name).ok_or_else(|| {
@@ -822,28 +1072,96 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
             None => None,
         };
         let kernel = ctx.kernel;
-        let mut at_length = evaluate_source(kernel, &state).map_err(|e| format!("{label}: {e}"))?;
+        let (evaluated, cosmetic) = match known {
+            Some((_, evaluated, cosmetic)) => (evaluated, cosmetic),
+            None => {
+                let made = if self.modeled_threads {
+                    evaluate_source_modeled(kernel, state)
+                        .map(|(_, evaluated, cosmetic)| (evaluated, cosmetic))
+                } else {
+                    evaluate_source(kernel, state).map(|evaluated| (evaluated, 0))
+                };
+                let (evaluated, cosmetic) = made.map_err(|e| format!("{label}: {e}"))?;
+                let evaluated = Arc::new(evaluated);
+                evaluations.keep(
+                    key,
+                    (Arc::clone(&configured), Arc::clone(&evaluated), cosmetic),
+                );
+                (evaluated, cosmetic)
+            }
+        };
+        // Its threads that stay cosmetic (mitcad#6716).
+        if let Some(kept) = crate::modeled_threads::kept_text(cosmetic) {
+            ctx.warn(kept);
+        }
+        let mut at_length = Evaluated::clone(&evaluated);
         // One part of a library design of several parts (mitcad#2909).
         let missing = at_length.keep_named(&self.bodies);
+        // Its design has a body it could not build (mitcad#7202): the
+        // failure is said, not that the body is gone.
+        let unbuilt = |name: &String| {
+            if at_length.names.contains(name) {
+                return None;
+            }
+            evaluated.failed.iter().find(|f| f.loses_named(name))
+        };
         if !self.bodies.is_empty() && at_length.bodies.is_empty() {
-            return Err(format!(
-                "{label}: its design shows none of the bodies of this part in these options"
-            ));
+            return Err(match self.bodies.iter().find_map(unbuilt) {
+                Some(failed) => format!(
+                    "{label}: its design builds none of the bodies of this part ({})",
+                    failed.failure.reason()
+                ),
+                None => format!(
+                    "{label}: its design shows none of the bodies of this part in these options"
+                ),
+            });
         }
+        let missing = missing - self.bodies.iter().filter_map(unbuilt).count();
         if missing > 0 {
             ctx.warn(format!(
                 "{label}: {missing} of the bodies this part names are not in its design in \
                  these options"
             ));
         }
+        // What failed in its design (mitcad#7658): the rest of it is
+        // placed, with a warning for each feature that is missing.
+        let name = source.label();
+        let failures: Vec<_> = evaluated
+            .failed
+            .iter()
+            .filter(|failed| failed.concerns_named(&self.bodies))
+            .map(|failed| failed.failure.clone())
+            .collect();
+        for failure in &failures {
+            ctx.warn(failure.warning(&name));
+        }
+        let source_failures = (!failures.is_empty()).then(|| {
+            Arc::new(SourceFailures {
+                source: name,
+                failures,
+            })
+        });
         // A part's frames of its design's joints (mitcad#2948), which a
         // joint between it and another part of the design stands on.
         if !self.bodies.is_empty() {
             let joints = std::mem::take(&mut at_length.joints);
             at_length.mounts.extend(joints);
         }
+        // A body keeps its number while a value takes others away
+        // (mitcad#6305).
+        let numbers = ctx.part_numbers(&at_length.sources);
+        at_length.list_by_number(&numbers);
+        let wing_bodies = numbers
+            .iter()
+            .zip(&at_length.wings)
+            .filter_map(|(number, mark)| Some((*number, mark.clone()?)))
+            .collect();
         let tilts = [false, true].map(|end| {
             self.ends.end(end).map(|cut| {
+                // Of a cut that leans in any direction, the nearest one.
+                if let Some(turn) = turns[usize::from(end)] {
+                    return Tilt::towards(super::end_trim::turned_lean(turn)).unwrap_or_default();
+                }
                 shared_mitre_tilt(ctx, &at_length.mounts, cut.angle, end)
                     .unwrap_or_else(|| cut.tilt.unwrap_or_default())
             })
@@ -856,11 +1174,31 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
         } else {
             None
         };
+        // The length is to the long point the cut was measured with: a
+        // section that has grown past it since would be cut wrong.
+        for end in 0..2 {
+            if let (true, Some(low), Some(s)) = (angled[end], lows[end], &section) {
+                let lean = turns[end].map_or_else(
+                    || tilts[end].unwrap_or_default().lean(),
+                    super::end_trim::turned_lean,
+                );
+                let section = [s.min[0], s.max[0], s.min[1], s.max[1]];
+                if super::end_trim::lowest(&section, lean) < low - 1e-6 {
+                    return Err(crate::notice::said(
+                        "its section has changed since its end was trimmed: trim the end again",
+                        format!(
+                            "End {}: the section passes the cut's long point",
+                            ["A", "B"][end]
+                        ),
+                    ));
+                }
+            }
+        }
         let uid = ctx.uid;
         let prefix = format!("{uid}:part");
         let end_name = |b: bool| FaceName::new(uid, if b { "end_b" } else { "end_a" }, None);
         let mut changes = Vec::with_capacity(bodies.len());
-        for (i, body) in bodies.iter().enumerate() {
+        for (body, number) in bodies.iter().zip(numbers) {
             // Square ends take the end names; angled ones get them from
             // their cuts.
             let mut renames = Vec::new();
@@ -883,12 +1221,14 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
                         continue;
                     }
                     let (mut point, normal) = if angled[end] {
-                        end_plane(
+                        let tilt = tilts[end].unwrap_or_default();
+                        turned_end_plane(
                             section.as_ref(),
                             b,
                             length,
                             angles[end],
-                            tilts[end].unwrap_or_default(),
+                            turns[end].map_or_else(|| tilt.lean(), super::end_trim::turned_lean),
+                            lows[end],
                         )
                         .ok_or("the cut has no normal")?
                     } else {
@@ -916,12 +1256,19 @@ impl<K: Kernel> Evaluate<K> for DerivedPartDef {
                 ];
                 shape = cut_box(ctx, &shape, k, &cut.kind, origin, cut.x, cut.y, size)?;
             }
-            changes.push(BodyChange::Set(BodyUid::new(uid, i as u32), shape));
+            changes.push(BodyChange::Set(BodyUid::new(uid, number), shape));
         }
         Ok(FeatureOutput {
             changes,
-            mounts: at_length.mounts,
-            end_tilts: tilts,
+            extras: Extras {
+                source_bodies: at_length.sources,
+                end_tilts: tilts,
+                end_turns: turns,
+                source_names: at_length.names,
+                source_failures,
+                wing_bodies,
+                ..Extras::of_mounts(at_length.mounts)
+            },
             ..FeatureOutput::default()
         })
     }
@@ -941,13 +1288,29 @@ pub fn end_plane(
     angle: f64,
     tilt: Tilt,
 ) -> Option<([f64; 3], [f64; 3])> {
+    turned_end_plane(section, b, length, angle, tilt.lean(), None)
+}
+
+/// [`end_plane`] of a cut that leans in any direction `lean` across the
+/// axis (mitcad#8196), its long point `low` along it where that is known.
+#[doc(hidden)]
+pub fn turned_end_plane(
+    section: Option<&BoundingBox>,
+    b: bool,
+    length: f64,
+    angle: f64,
+    lean: [f64; 3],
+    low: Option<f64>,
+) -> Option<([f64; 3], [f64; 3])> {
     use crate::build::{add, scale, unit};
-    let lean = tilt.lean();
     let axis = [0.0, 0.0, if b { 1.0 } else { -1.0 }];
     let normal = unit(add(scale(axis, angle.cos()), scale(lean, angle.sin())))?;
     // The least of the section along the lean: its long side.
-    let k = if lean[0] != 0.0 { 0 } else { 1 };
-    let long = section.map_or(0.0, |s| (lean[k] * s.min[k]).min(lean[k] * s.max[k]));
+    let long = low.unwrap_or_else(|| {
+        section.map_or(0.0, |s| {
+            super::end_trim::lowest(&[s.min[0], s.max[0], s.min[1], s.max[1]], lean)
+        })
+    });
     let mut point = scale(lean, long);
     point[2] = if b { length } else { 0.0 };
     Some((point, normal))
@@ -963,15 +1326,15 @@ fn cut_end<K: Kernel>(
     (centre, normal): ([f64; 3], [f64; 3]),
 ) -> Result<K::Shape, String> {
     let uid = ctx.uid;
-    let key = if b { "b" } else { "a" };
+    let end = if b { "B" } else { "A" };
     let kernel = ctx.kernel;
-    let failed = |e: crate::kernel::KernelError| format!("end {key}: {e}");
+    let failed = |e: crate::kernel::KernelError| format!("End {end}: {e}");
     let tool = end_tool(kernel, uid, b, length, (centre, normal)).map_err(failed)?;
     let output = ctx
         .boolean(BooleanOp::Cut, &[body], &tool)
         .map_err(failed)?;
     if !output.touched.first().copied().unwrap_or(false) {
-        ctx.warn(format!("end {key}: the cut does not meet the component"));
+        ctx.warn(format!("End {end}: the cut does not meet the component"));
         return Ok(body.clone());
     }
     let mut pieces = output
@@ -981,10 +1344,10 @@ fn cut_end<K: Kernel>(
         .map(|p| p.shape);
     let first = pieces
         .next()
-        .ok_or_else(|| format!("end {key}: the cut leaves nothing of the component"))?;
+        .ok_or_else(|| format!("End {end}: the cut leaves nothing of the component"))?;
     if pieces.next().is_some() {
         ctx.warn(format!(
-            "end {key}: the cut parts the body; its first piece is kept"
+            "End {end}: the cut parts the body; its first piece is kept"
         ));
     }
     Ok(first)
@@ -1005,7 +1368,7 @@ fn cut_box<K: Kernel>(
 ) -> Result<K::Shape, String> {
     let uid = ctx.uid;
     let kernel = ctx.kernel;
-    let failed = |e: crate::kernel::KernelError| format!("the {kind} cut: {e}");
+    let failed = |e: crate::kernel::KernelError| cut_failed(kind, &e);
     let spec = PrimitiveSpec {
         feature: uid,
         frame: SketchFrame {
@@ -1027,7 +1390,7 @@ fn cut_box<K: Kernel>(
         .boolean(BooleanOp::Cut, &[body], &tool)
         .map_err(failed)?;
     if !output.touched.first().copied().unwrap_or(false) {
-        ctx.warn(format!("the {kind} cut does not meet the component"));
+        ctx.warn(cut_misses(kind));
         return Ok(body.clone());
     }
     output
@@ -1035,7 +1398,48 @@ fn cut_box<K: Kernel>(
         .into_iter()
         .find(|p| p.sources.contains(&0))
         .map(|p| p.shape)
-        .ok_or_else(|| format!("the {kind} cut leaves nothing of the component"))
+        .ok_or_else(|| cut_leaves_nothing(kind).to_owned())
+}
+
+// What a joinery cut says (mitcad#7900): the cut named in words, a whole
+// message for each kind, so that each translates as one (mitcad#7742). A
+// kind from a newer file is "the cut": its identifier is no text for a
+// person.
+
+/// The kernel could not make the cut.
+fn cut_failed(kind: &str, e: &crate::kernel::KernelError) -> String {
+    match kind {
+        "housing" => format!("the housing cut: {e}"),
+        "notch" => format!("the notch cut: {e}"),
+        "half_lap" => format!("the half-lap cut: {e}"),
+        "rip" => format!("the rip cut: {e}"),
+        "birdsmouth" => format!("the birdsmouth cut: {e}"),
+        _ => format!("the cut failed: {e}"),
+    }
+}
+
+/// The cut takes nothing away.
+fn cut_misses(kind: &str) -> &'static str {
+    match kind {
+        "housing" => "the housing cut does not meet the component",
+        "notch" => "the notch cut does not meet the component",
+        "half_lap" => "the half-lap cut does not meet the component",
+        "rip" => "the rip cut does not meet the component",
+        "birdsmouth" => "the birdsmouth cut does not meet the component",
+        _ => "the cut does not meet the component",
+    }
+}
+
+/// The cut takes everything away.
+fn cut_leaves_nothing(kind: &str) -> &'static str {
+    match kind {
+        "housing" => "the housing cut leaves nothing of the component",
+        "notch" => "the notch cut leaves nothing of the component",
+        "half_lap" => "the half-lap cut leaves nothing of the component",
+        "rip" => "the rip cut leaves nothing of the component",
+        "birdsmouth" => "the birdsmouth cut leaves nothing of the component",
+        _ => "the cut leaves nothing of the component",
+    }
 }
 
 /// The tool an end's cut takes away: a box beyond the plane `(point,

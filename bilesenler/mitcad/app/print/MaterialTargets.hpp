@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -54,6 +55,10 @@ struct MaterialTargets {
   // A Material edit goes to the source design: Edit in Place or Open
   // Linked Design, never an override set here.
   bool routesToSource() const { return sourceEdits && !sourceLink.isEmpty(); }
+  // The component those two actions take (mitcad#7209): the one every body
+  // is of, which a linked design may have as its own or link in turn from
+  // another file; for bodies of several, sourceLink.
+  QString sourceComponent() const;
   // A pick asks first: the bodies are made of different materials, or a
   // binding drives one of them.
   bool asksFirst() const { return mixed || bindings > 0; }
@@ -80,6 +85,15 @@ MaterialReplacement replacedBy(const MaterialTargets& targets, const QString& ma
 // the pick replaces, hidden bodies included.
 QString askAssignText(const MaterialTargets& targets);
 QString askAssignDetails(const MaterialTargets& targets, const QString& material, const QString& materialName);
+
+// The question for the bodies of several components chosen together (the
+// selection card's Component row, mitcad#4398), asked once for all of them.
+QString askAssignTextForComponents(const MaterialTargets& targets);
+// The bodies a pick changes, each named with its component's name from
+// `componentNames` (uid to name; the uid when not there): "Bodies: Body1
+// in Base, Body1 in Lid." The first `limit` named, then how many more.
+QString targetBodiesLine(const MaterialTargets& targets, const QHash<QString, QString>& componentNames,
+                         int limit = 10);
 
 // The materials a linked design's source gives the bodies, each once, in
 // the bodies' order ("No material" for a body it gives none).

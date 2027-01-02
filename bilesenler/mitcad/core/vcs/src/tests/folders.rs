@@ -10,6 +10,7 @@
 
 use serde_json::{Value, json};
 
+use super::project_files::refused;
 use super::remote::{AUTHOR, bare, connected, error_class, run, system_git, tip};
 use super::*;
 use crate::projects::{FOLDER_PLACEHOLDER, inspect_folder};
@@ -33,43 +34,6 @@ fn done(repo: &ProjectRepo, mut command: Value) -> Value {
     assert_eq!(answer["error"], Value::Null, "{answer}");
     assert!(answer["commit"].is_string(), "{answer}");
     answer
-}
-
-/// Runs a write that must be refused with `class`, changing nothing:
-/// HEAD and the folder's files stay.
-fn refused(repo: &ProjectRepo, mut command: Value, class: &str) -> Value {
-    command["author"] = json!(AUTHOR);
-    let head = repo.head_commit().unwrap();
-    let before = files_of(repo.root());
-    let answer = run(repo, command);
-    assert_eq!(error_class(&answer), class, "{answer}");
-    assert_eq!(answer["commit"], Value::Null, "{answer}");
-    assert!(answer["error"]["message"].is_string(), "{answer}");
-    assert_eq!(repo.head_commit().unwrap(), head, "{answer}");
-    assert_eq!(files_of(repo.root()), before, "{answer}");
-    answer
-}
-
-/// The files under a folder (relative, `/`), leaving out `.git`.
-fn files_of(root: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut folders = vec![(root.to_path_buf(), String::new())];
-    while let Some((folder, prefix)) = folders.pop() {
-        for entry in fs::read_dir(&folder).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name == ".git" {
-                continue;
-            }
-            let path = format!("{prefix}{name}");
-            if entry.file_type().unwrap().is_dir() {
-                folders.push((entry.path(), format!("{path}/")));
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 fn tree(repo: &ProjectRepo) -> Value {
@@ -119,14 +83,6 @@ fn clean(root: &Path) {
         git(root, &["status", "--porcelain"]).unwrap(),
         "",
         "{root:?}"
-    );
-}
-
-#[test]
-fn an_empty_design_is_a_new_documents_file() {
-    assert_eq!(
-        mitcad_model::file::empty_design(),
-        Document::new_design(MockKernel::default()).to_json()
     );
 }
 
@@ -214,6 +170,64 @@ fn a_new_design_takes_the_sketch_display_given() {
         assert!(repo.command(&command.to_string()).is_err(), "{command}");
     }
     for name in ["a", "b", "c"] {
+        assert!(
+            !repo.root().join(format!("{name}.mitcad")).exists(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_new_design_can_start_with_its_first_component_grounded() {
+    // mitcad#6033: the application's Ground first component.
+    let scratch = Scratch::new("folders-ground-first");
+    let repo = empty_project(&scratch);
+    let grounded = |name: &str| -> Vec<bool> {
+        let text = fs::read_to_string(repo.root().join(name)).unwrap();
+        Document::from_json(&text, MockKernel::default())
+            .unwrap()
+            .assembly()
+            .occurrences
+            .iter()
+            .map(|o| o.grounded)
+            .collect()
+    };
+    done(
+        &repo,
+        json!({"cmd": "new_design", "path": "grounded.mitcad", "units": "mm",
+               "ground_first": true}),
+    );
+    assert_eq!(grounded("grounded.mitcad"), [true]);
+    // With the preferences' sketch display too.
+    done(
+        &repo,
+        json!({"cmd": "new_design", "path": "display.mitcad", "ground_first": true,
+               "sketch_display": {"sketch_angle_decimals": 2}}),
+    );
+    assert_eq!(grounded("display.mitcad"), [true]);
+    // Off, or left out: as before.
+    done(
+        &repo,
+        json!({"cmd": "new_design", "path": "free.mitcad", "ground_first": false}),
+    );
+    assert_eq!(grounded("free.mitcad"), [false]);
+    // An Assembly design starts with the root alone: nothing to ground.
+    done(
+        &repo,
+        json!({"cmd": "new_design", "path": "assembly.mitcad", "preset": "assembly",
+               "ground_first": true}),
+    );
+    assert!(grounded("assembly.mitcad").is_empty());
+    // Not a flag, or with a design's own text: refused, nothing written.
+    for command in [
+        json!({"cmd": "new_design", "path": "d.mitcad", "author": AUTHOR,
+               "ground_first": "yes"}),
+        json!({"cmd": "new_design", "path": "e.mitcad", "author": AUTHOR,
+               "ground_first": true, "text": mitcad_model::file::empty_design()}),
+    ] {
+        assert!(repo.command(&command.to_string()).is_err(), "{command}");
+    }
+    for name in ["d", "e"] {
         assert!(
             !repo.root().join(format!("{name}.mitcad")).exists(),
             "{name}"
@@ -429,7 +443,10 @@ fn a_rename_keeps_the_display_state_and_the_design_opened_last() {
     let project = mitcad_model::Project::open(repo.root()).unwrap();
     let state = project.local_state_path(&part).unwrap();
     fs::create_dir_all(state.parent().unwrap()).unwrap();
-    fs::write(&state, "{\"format\": \"mitcad-local\", \"version\": 1}\n").unwrap();
+    // What is isolated (mitcad#7679: the rest of the display is the design's).
+    let isolated = json!({"format": "mitcad-local", "version": 1,
+                          "display": {"isolated": [{"body": "F2.b0"}]}});
+    fs::write(&state, isolated.to_string()).unwrap();
     run(
         &repo,
         json!({"cmd": "remember_design", "path": part.to_string_lossy()}),
@@ -449,6 +466,8 @@ fn a_rename_keeps_the_display_state_and_the_design_opened_last() {
     assert!(!part.exists());
     assert!(!state.exists());
     assert!(project.local_state_path(&renamed).unwrap().is_file());
+    let opened = Document::load_design(&renamed, MockKernel::default()).unwrap();
+    assert_eq!(opened.display().isolated.len(), 1);
     let inspected = inspect_folder(repo.root()).unwrap();
     assert_eq!(
         inspected.last_design.as_deref(),
@@ -489,6 +508,19 @@ fn a_deleted_design_or_folder_stays_in_the_history() {
     )
     .unwrap();
     let recorded = repo.resolve("HEAD").unwrap();
+
+    // A dry run says what would go and changes nothing (mitcad#6695).
+    let before = super::project_files::files_of(repo.root());
+    let planned = run(
+        &repo,
+        json!({"cmd": "delete", "path": "parts/a.mitcad", "dry_run": true, "author": AUTHOR}),
+    );
+    assert_eq!(planned["error"], Value::Null, "{planned}");
+    assert_eq!(planned["commit"], Value::Null, "{planned}");
+    assert_eq!(planned["dry_run"], true);
+    assert_eq!(planned["deleted_designs"], json!(["parts/a.mitcad"]));
+    assert_eq!(super::project_files::files_of(repo.root()), before);
+    assert_eq!(repo.resolve("HEAD").unwrap(), recorded);
 
     // The only design of a folder: the folder stays, kept by its
     // placeholder.
@@ -652,31 +684,6 @@ fn every_refusal_changes_nothing() {
 }
 
 #[test]
-fn nothing_changes_while_head_is_detached() {
-    if !has_git() {
-        return;
-    }
-    let scratch = Scratch::new("folders-detached");
-    let (repo, _, part) = project(&scratch);
-    repo.commit(std::slice::from_ref(&part), "First", &author())
-        .unwrap();
-    git(repo.root(), &["checkout", "-q", "--detach"]).unwrap();
-    refused(
-        &repo,
-        json!({"cmd": "create_folder", "path": "parts"}),
-        "unsupported",
-    );
-    refused(
-        &repo,
-        json!({"cmd": "move", "from": "part.mitcad", "to": "b.mitcad"}),
-        "unsupported",
-    );
-    assert!(part.is_file());
-    git(repo.root(), &["checkout", "-q", "main"]).unwrap();
-    done(&repo, json!({"cmd": "create_folder", "path": "parts"}));
-}
-
-#[test]
 fn a_cloud_projects_operations_are_pushed() {
     let Some(cli) = system_git() else { return };
     let scratch = Scratch::new("folders-cloud");
@@ -797,6 +804,12 @@ fn designs_locked_by_someone_else_are_not_moved_or_deleted() {
         json!({"cmd": "delete", "path": "part.mitcad", "session": SA}),
         "locked",
     );
+    refused(
+        &a,
+        json!({"cmd": "delete", "path": "part.mitcad", "session": SA, "force": true,
+               "dry_run": true}),
+        "locked",
+    );
     // B moves its own locked design.
     done(
         &b,
@@ -825,4 +838,64 @@ fn designs_locked_by_someone_else_are_not_moved_or_deleted() {
         &a,
         json!({"cmd": "move", "from": "part.mitcad", "to": "moved.mitcad", "session": SA}),
     );
+}
+
+#[test]
+fn a_new_design_can_start_with_a_default_material() {
+    // mitcad#6570: the application's Default material for new designs.
+    let scratch = Scratch::new("folders-start-material");
+    let repo = empty_project(&scratch);
+    let opened = |name: &str| {
+        let text = fs::read_to_string(repo.root().join(name)).unwrap();
+        Document::from_json(&text, MockKernel::default()).unwrap()
+    };
+    let root = mitcad_model::ids::ComponentUid::ROOT;
+    // Each preset, with the other preferences or without them.
+    for (name, preset, ground_first) in [
+        ("hybrid.mitcad", "hybrid", true),
+        ("assembly.mitcad", "assembly", false),
+        ("part.mitcad", "part", false),
+    ] {
+        done(
+            &repo,
+            json!({"cmd": "new_design", "path": name, "preset": preset, "units": "mm",
+                   "ground_first": ground_first, "material": "mitcad/pla"}),
+        );
+        let doc = opened(name);
+        assert_eq!(doc.component_material(root), Some("pla"), "{name}");
+        assert!(doc.custom_materials().is_empty(), "{name}");
+        assert!(
+            doc.assembly()
+                .occurrences
+                .iter()
+                .all(|o| o.grounded == ground_first)
+        );
+    }
+    // Steel, the built-in default, names nothing: the file as without it.
+    done(
+        &repo,
+        json!({"cmd": "new_design", "path": "steel.mitcad", "material": "mitcad/steel"}),
+    );
+    done(&repo, json!({"cmd": "new_design", "path": "plain.mitcad"}));
+    assert_eq!(
+        fs::read_to_string(repo.root().join("steel.mitcad")).unwrap(),
+        fs::read_to_string(repo.root().join("plain.mitcad")).unwrap()
+    );
+    // No such material, no key, or with a design's own text: refused,
+    // nothing written.
+    for command in [
+        json!({"cmd": "new_design", "path": "a.mitcad", "author": AUTHOR,
+               "material": "mitcad/no-such-material"}),
+        json!({"cmd": "new_design", "path": "b.mitcad", "author": AUTHOR, "material": 7}),
+        json!({"cmd": "new_design", "path": "c.mitcad", "author": AUTHOR,
+               "material": "mitcad/pla", "text": mitcad_model::file::empty_design()}),
+    ] {
+        assert!(repo.command(&command.to_string()).is_err(), "{command}");
+    }
+    for name in ["a", "b", "c"] {
+        assert!(
+            !repo.root().join(format!("{name}.mitcad")).exists(),
+            "{name}"
+        );
+    }
 }

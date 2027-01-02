@@ -7,8 +7,7 @@
 # the two pieces it was found as, where the occurrence shows the sketch,
 # x 70 to 130 (the rectangle's -30 to 30 moved by the component's 100),
 # not at the component's own origin; moving away clears them.
-# Run by tools/ui-notice-places-test.sh (Linux) and
-# tools/ui-windows-notice-places-test.ps1 (Windows).
+# Run by tools/ui-notice-places-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -19,7 +18,6 @@ mark
 hover-logged '^Timeline Plate at '
 wait-log '^Notice hover highlighted: timeline: region r[{][^ ]* of F1, region r[{][^ ]* of F1, region r[{][^ ]* of F1 [(]3 drawn[)]$' 10
 wait-log '^Notice hover bounds: x 70[.]0 to 130[.]0, y -20[.]0 to 20[.]0, ' 10
-screenshot '${MITCAD_TEST_SHOTS}/notice-places-region.png'
 mark
 timeline-leave
 wait-log '^Notice hover highlighted: none$' 10

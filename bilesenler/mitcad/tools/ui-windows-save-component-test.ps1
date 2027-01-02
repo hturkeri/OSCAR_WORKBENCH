@@ -6,8 +6,8 @@
 # tools/ui-save-component-test.sh does on Linux, on a design that mitcad-cli
 # makes: A:1 (a 10 mm cube at x = 100), Box:1 (a cube and a sketch with a
 # linked projection of A's top face) and part:1 (a design inserted linked).
-#   1. Box:1's browser row has Save Component as Design... right after
-#      Create Drawing...; A:1's has it too; the root's row and the linked
+#   1. Box:1's browser row has Save Component as Design... in Save As, right
+#      after Create Drawing... (W-864); A:1's has it too; the root's row and the linked
 #      part:1's do not.
 #   2. Box:1: the dialog lists the projection of A:1, frozen; Save... with
 #      the proposed name writes Box.mitcad in the design's folder, without
@@ -20,9 +20,10 @@
 #      written and Box:1 linked to it; its row then has no Save Component
 #      as Design... (a linked component).
 #   5. A:1 with Replace with a link, the file given outside the design's
-#      folder: the dialog says the link would not be followed; Save into
-#      the Project and Link (Enter) writes parts\A.mitcad beside the
-#      design and links it, nothing outside (mitcad#1739).
+#      folder: a question says the link would not be followed; Save into
+#      the Parts Folder and Link (Enter; the design is in no project,
+#      mitcad#6513) writes parts\A.mitcad beside the design and links it,
+#      nothing outside (mitcad#1739).
 #
 # Usage: powershell -ExecutionPolicy Bypass -File tools\ui-windows-save-component-test.ps1 [-App build\dev\mitcad.exe] [-Cli build\dev\tools\cli\mitcad-cli.exe] [-Out dir] [-QtBin dir]
 param(
@@ -88,22 +89,41 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $design)) { Ui-Fail "mitcad-cli: $($
 
 # Menu-Entries: the entries of the context menu logged last.
 function Menu-Entries { return @("$(Ui-LastMatch '^Context menu: (.*)$')" -split ' \| ') }
+# Save-Entries: the entries of that menu's Save As submenu, logged as "Context
+# menu Save As: A | B" just before the menu's own line; none without one.
+function Save-Entries {
+  $lines = @(Ui-LogLines)
+  for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+    if (-not $lines[$i].StartsWith('Context menu: ')) { continue }
+    for ($j = $i - 1; $j -ge 0 -and $lines[$j].StartsWith('Context menu '); $j--) {
+      if ($lines[$j].StartsWith('Context menu Save As: ')) { return @($lines[$j].Substring(22) -split ' \| ') }
+    }
+    return @()
+  }
+  return @()
+}
 function Expect-Has([string]$Entry) {
-  if (@(Menu-Entries) -notcontains $Entry) { Ui-Fail "'$Entry' is not in the context menu: $((Menu-Entries) -join ' | ')" }
+  $entries = @(Menu-Entries) + @(Save-Entries)
+  if ($entries -notcontains $Entry) { Ui-Fail "'$Entry' is not in the context menu: $($entries -join ' | ')" }
   Write-Host "ok   the context menu has $Entry"
 }
 function Expect-Lacks([string]$Entry) {
-  if (@(Menu-Entries) -contains $Entry) { Ui-Fail "'$Entry' is in the context menu: $((Menu-Entries) -join ' | ')" }
+  $entries = @(Menu-Entries) + @(Save-Entries)
+  if ($entries -contains $Entry) { Ui-Fail "'$Entry' is in the context menu: $($entries -join ' | ')" }
   Write-Host "ok   the context menu has no $Entry"
 }
-# Menu-Choose "entry": the entry chosen with the keys, as the menu opens
-# with nothing active.
-function Menu-Choose([string]$Entry) {
+# Save-Choose "entry": the entry of Save As chosen with the keys, as the menu
+# opens with nothing active and Right opens Save As with its first entry active.
+function Save-Choose([string]$Entry) {
   $entries = Menu-Entries
-  $index = [array]::IndexOf($entries, $Entry)
-  if ($index -lt 0) { Ui-Fail "'$Entry' is not in the context menu: $($entries -join ' | ')" }
+  $index = [array]::IndexOf($entries, 'Save As')
+  $inSave = [array]::IndexOf(@(Save-Entries), $Entry)
+  if ($index -lt 0 -or $inSave -lt 0) { Ui-Fail "'$Entry' is not in Save As of the context menu: $($entries -join ' | ')" }
+  $downs = $index + 1 - (Ui-MenuSkipped $index)
   Ui-Step 'choose it' {
-    for ($i = 0; $i -le $index; $i++) { Ui-Key 'Down' }
+    for ($i = 0; $i -lt $downs; $i++) { Ui-Key 'Down' }
+    Ui-Key 'Right'
+    for ($i = 0; $i -lt $inSave; $i++) { Ui-Key 'Down' }
     Ui-Key 'Return'
   }
 }
@@ -128,8 +148,8 @@ Row-Menu 'Browser Root/Box:1'
 Expect-Has $entry
 $entries = Menu-Entries
 $at = [array]::IndexOf($entries, $drawing)
-if ($at -lt 0 -or $entries[$at + 1] -ne $entry) { Ui-Fail "$entry does not follow $($drawing): $($entries -join ' | ')" }
-Write-Host "ok   it follows $drawing"
+if ($at -lt 0 -or $entries[$at + 1] -ne 'Save As') { Ui-Fail "Save As does not follow $($drawing): $($entries -join ' | ')" }
+Write-Host "ok   Save As follows $drawing"
 Close-Menu
 Row-Menu 'Browser Root/A:1'
 Expect-Has $entry
@@ -145,7 +165,7 @@ Close-Menu
 Write-Host '--- 2. Box:1 as a design: the projection of A:1 listed and frozen'
 Row-Menu 'Browser Root/Box:1'
 Ui-Mark
-Menu-Choose $entry
+Save-Choose $entry
 Ui-ExpectNew 'Save Component as Design dialog opened: Box; references: ' 'the dialog opened'
 Ui-ExpectNew 'its projection of A:1, frozen at its current geometry' 'the projection of A:1 is listed, frozen'
 Ui-FocusDialog '^Save Component as Design$'
@@ -170,7 +190,7 @@ Write-Host '--- 3. Not over the design''s own file by a name that differs only i
 $designBytes = (Get-FileHash $design).Hash
 Row-Menu 'Browser Root/Box:1'
 Ui-Mark
-Menu-Choose $entry
+Save-Choose $entry
 Ui-ExpectNew 'Save Component as Design dialog opened: Box; references: ' 'the dialog opened'
 Ui-FocusDialog '^Save Component as Design$'
 Ui-Mark
@@ -180,10 +200,7 @@ Ui-FocusDialog '^Save Design File$'
 # The file dialog's overwrite question has the dialog's title.
 $fileDialog = Ui-Windows '^Save Design File$'
 Ui-Step 'the design''s own file in capitals' {
-  Ui-Key 'ctrl+a'
-  Ui-Type (Join-Path $work 'BENCH.mitcad')
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath (Join-Path $work 'BENCH.mitcad')
 }
 Ui-FocusDialog '^Save Design File$' -Except $fileDialog
 Ui-Step 'replace it (Alt+Y)'             { Ui-Key 'alt+y' }
@@ -202,7 +219,7 @@ Ui-Step 'clear the selection (Esc)'      { Ui-Key 'Escape' }
 Write-Host '--- 4. Replace with a link to the new file'
 Row-Menu 'Browser Root/Box:1'
 Ui-Mark
-Menu-Choose $entry
+Save-Choose $entry
 Ui-ExpectNew 'Save Component as Design dialog opened: Box; references: ' 'the dialog opened'
 Ui-FocusDialog '^Save Component as Design$'
 # The dialog made the active window before its mnemonic: Qt takes a window
@@ -238,10 +255,7 @@ Ui-Step 'Replace with a link (Alt+R), Save... (Enter)' { Ui-Key 'Return' }
 Ui-ExpectNew 'Save Component as Design dialog: replace with a link: yes' 'replaced'
 Ui-Step 'another file' {
   Ui-FocusDialog '^Save Design File$'
-  Ui-Key 'ctrl+a'
-  Ui-Type (Join-Path $work 'Box2.mitcad')
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath (Join-Path $work 'Box2.mitcad')
   Ui-FocusMain
 }
 Ui-ExpectNew "Saved component Box as design $workLogged/Box2.mitcad: 1 reference(s), replaced: yes" 'written and replaced by a link' 60
@@ -257,7 +271,7 @@ Remove-Item -Recurse -Force $outside -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $outside | Out-Null
 Row-Menu 'Browser Root/A:1'
 Ui-Mark
-Menu-Choose $entry
+Save-Choose $entry
 Ui-ExpectNew 'Save Component as Design dialog opened: A; references: ' 'the dialog opened'
 Ui-FocusDialog '^Save Component as Design$'
 Check-Replace
@@ -266,14 +280,11 @@ Ui-Step 'Save... (Enter)'                { Ui-Key 'Return' }
 Ui-ExpectNew 'Save Component as Design dialog: replace with a link: yes' 'replaced'
 Ui-Step 'a file outside the design''s folder' {
   Ui-FocusDialog '^Save Design File$'
-  Ui-Key 'ctrl+a'
-  Ui-Type (Join-Path $outside 'A.mitcad')
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath (Join-Path $outside 'A.mitcad')
 }
-Ui-ExpectNew 'Save Component as Design outside the project: A.mitcad (folder); choices Save into the Project and Link | Save There and Link | Cancel' 'the dialog offers the parts folder, the file as asked and Cancel' 20
+Ui-ExpectNew 'Save Component as Design outside the project: A.mitcad (folder); choices Save into the Parts Folder and Link | Save There and Link | Cancel; icon question' 'a question that offers the parts folder, the file as asked and Cancel' 20
 Ui-ExpectNew "Save Component as Design outside the project text: A.mitcad is outside this design's folder, so a link to it is not followed: changes to the file will not come in. Save it into the parts folder beside this design and link that file, or save it where you chose and link it as it is." 'the dialog says in words why and what to do'
-Ui-Step 'Save into the Project and Link (Enter)' {
+Ui-Step 'Save into the Parts Folder and Link (Enter)' {
   Ui-FocusDialog '^Save Component as Design$'
   Ui-Key 'Return'
   Ui-FocusMain

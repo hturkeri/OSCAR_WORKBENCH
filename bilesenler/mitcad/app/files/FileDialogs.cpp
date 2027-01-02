@@ -7,6 +7,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -44,6 +46,7 @@
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/BusyMark.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/NoticeLevel.hpp"
 #include "../framework/Numbers.hpp"
@@ -52,8 +55,10 @@
 #include "../framework/Theme.hpp"
 #include "../print/PrintKeys.hpp"
 #include "IamImport.hpp"
+#include "ImportHistoryChoice.hpp"
 
 #include "../platform/MacDialogs.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -272,31 +277,55 @@ int exportStartType(const QString& remembered, bool sketch, bool sketches) {
   return start == dxf && !sketches ? 0 : start;
 }
 
-std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int selectedBodies, int visibleBodies,
-                                      const QVector<QPair<QString, QString>>& sketches,
-                                      const QString& sketch, bool occurrences, const QString& designUnit,
-                                      const ExportPlates& plates, const QVector<QPair<QString, QString>>& frames,
-                                      const QVector<QPair<QString, QString>>& others, const QString& startOther) {
+namespace {
+
+// Only the options of one format (askExportOptions, mitcad#7241): what the
+// dialog starts with, as the model's `export` takes it.
+struct OptionsOnly {
+  QString format;
+  QJsonObject options;
+};
+
+// Export's dialog; with `only` the options of that format alone: no file,
+// no bodies, no other type, and nothing remembered for the next export.
+std::optional<ExportChoice> exportDialog(QWidget* parent, const QString& stem, int selectedBodies, int visibleBodies,
+                                         const QVector<QPair<QString, QString>>& sketches, const QString& sketch,
+                                         bool occurrences, const QString& designUnit, const ExportPlates& plates,
+                                         const QVector<QPair<QString, QString>>& frames,
+                                         const QVector<QPair<QString, QString>>& others, const QString& startOther,
+                                         const QVector<QPair<QString, int>>& displayStates,
+                                         const ExportAnnotations& annotations, const OptionsOnly* only) {
   // The last export's choices (mitcad#1164).
   QSettings settings;
   settings.beginGroup(QLatin1String(kExportGroup));
-  const int start = exportStartType(settings.value(QStringLiteral("type")).toString(), !sketch.isEmpty(),
-                                    !sketches.isEmpty());
-  const int refined = std::max(0, static_cast<int>(kRefinements.indexOf(
-                                      settings.value(QStringLiteral("refinement"), QStringLiteral("medium")).toString())));
-  const bool stlText = settings.value(QStringLiteral("stlText"), false).toBool();
+  int start = exportStartType(settings.value(QStringLiteral("type")).toString(), !sketch.isEmpty(),
+                              !sketches.isEmpty());
+  QString refinedName = settings.value(QStringLiteral("refinement"), QStringLiteral("medium")).toString();
+  bool stlText = settings.value(QStringLiteral("stlText"), false).toBool();
+  if (only != nullptr) {
+    const QString schema = only->options.value(QStringLiteral("schema")).toString();
+    start = exportStartType(only->format == QStringLiteral("step")
+                                ? QStringLiteral("step-") + (schema.isEmpty() ? QStringLiteral("ap214") : schema)
+                                : only->format,
+                            false, false);
+    refinedName = only->options.value(QStringLiteral("refinement")).toString(QStringLiteral("medium"));
+    stlText = only->options.value(QStringLiteral("ascii")).toBool();
+  }
+  const int refined = std::max(0, static_cast<int>(kRefinements.indexOf(refinedName)));
   const bool dxfConstruction = settings.value(QStringLiteral("dxfConstruction"), false).toBool();
   const bool dxfPoints = settings.value(QStringLiteral("dxfPoints"), true).toBool();
   settings.endGroup();
   const QString path = stem + QLatin1Char('.') + QLatin1String(kTypes[start].suffix);
 
   QDialog dialog(parent);
-  dialog.setWindowTitle(QObject::tr("Export"));
+  dialog.setWindowTitle(only == nullptr ? QObject::tr("Export")
+                                        : QObject::tr("%1 Options").arg(only->format.toUpper()));
   auto* layout = new QVBoxLayout(&dialog);
   auto* form = new QFormLayout;
   layout->addLayout(form);
 
   auto* file = new QLineEdit(path);
+  file->setObjectName(QStringLiteral("exportPath"));
   auto* browse = new QPushButton(QObject::tr("Browse…"));
   mac::auxiliaryButton(browse);
   auto* fileRow = new QHBoxLayout;
@@ -305,6 +334,7 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   form->addRow(QObject::tr("File:"), fileRow);
 
   auto* type = new QComboBox;
+  type->setObjectName(QStringLiteral("exportType"));
   for (const ExportType& entry : kTypes) {
     type->addItem(QCoreApplication::translate("Export", entry.label));
   }
@@ -320,6 +350,17 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     return index >= kTypeCount ? type->itemData(index).toString() : QString();
   };
   form->addRow(QObject::tr("&Type:"), type);
+  if (only != nullptr) {
+    // The types of the one format: STEP's two schemas, first in the list,
+    // or no choice at all.
+    if (only->format == QStringLiteral("step")) {
+      while (type->count() > 2) {
+        type->removeItem(type->count() - 1);
+      }
+    } else {
+      form->setRowVisible(type, false);
+    }
+  }
   // What an IGES file holds (mitcad#3540): the bodies (the default), or a
   // sketch's curves as wire geometry, such as a whole-body Intersect's
   // section for wire EDM or laser engraving; offered with sketches only.
@@ -331,22 +372,26 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   source->setToolTip(QObject::tr("The bodies, or the curves of a sketch as wire geometry in sketch coordinates"));
   form->addRow(QObject::tr("Source:"), source);
   // The bodies written: every body, those the design shows (mitcad#3191:
-  // STL and 3MF without plates, so that hidden bodies do not print over the
-  // shown one) or the selected ones (the items' data: all, visible,
-  // selected). A choice made stays while the type offers it; else the type
-  // starts with the selection, else the visible bodies, else all of them.
+  // STL and 3MF without plates; STEP, mitcad#7494) or the selected ones (the
+  // items' data: all, visible, selected). A choice made stays while the type
+  // offers it; else the type starts with the selection, else with every
+  // body, or with the visible ones where the file is for printing (STL and
+  // 3MF, so that hidden bodies do not print over the shown one).
   auto* bodies = new QComboBox;
   bodies->setObjectName(QStringLiteral("exportBodies"));
   const auto picked = std::make_shared<QString>();
-  const auto visibleOffered = std::make_shared<int>(-1);
-  const auto fillBodies = [bodies, picked, visibleOffered, selectedBodies, visibleBodies](bool offerVisible) {
-    if (*visibleOffered == static_cast<int>(offerVisible)) {
+  // Whether the type offers Visible bodies, and whether it starts with it.
+  enum class VisibleRow { NotOffered, Offered, Start };
+  const auto visibleRow = std::make_shared<std::optional<VisibleRow>>();
+  const auto fillBodies = [bodies, picked, visibleRow, selectedBodies, visibleBodies](VisibleRow row) {
+    if (*visibleRow == row) {
       return;
     }
-    *visibleOffered = static_cast<int>(offerVisible);
-    QString wanted = selectedBodies > 0 ? QStringLiteral("selected")
-                     : offerVisible     ? QStringLiteral("visible")
-                                        : QStringLiteral("all");
+    *visibleRow = row;
+    const bool offerVisible = row != VisibleRow::NotOffered;
+    QString wanted = selectedBodies > 0         ? QStringLiteral("selected")
+                     : row == VisibleRow::Start ? QStringLiteral("visible")
+                                                : QStringLiteral("all");
     if (!picked->isEmpty() && (offerVisible || *picked != QLatin1String("visible"))) {
       wanted = *picked;
     }
@@ -361,10 +406,26 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     }
     bodies->setCurrentIndex(std::max(0, bodies->findData(wanted)));
   };
-  fillBodies(false);
+  fillBodies(VisibleRow::NotOffered);
   QObject::connect(bodies, &QComboBox::activated, &dialog,
                    [bodies, picked](int index) { *picked = bodies->itemData(index).toString(); });
   form->addRow(QObject::tr("Bodies:"), bodies);
+  // The Display State Visible bodies exports by (mitcad#5547): the bodies
+  // a state shows, without applying it (the model's `display_state`), each
+  // with how many it shows; first the design's display as it is. Offered
+  // with Visible bodies while the design has states.
+  auto* stateBox = new QComboBox;
+  stateBox->setObjectName(QStringLiteral("exportDisplayState"));
+  stateBox->addItem(QObject::tr("The design's display (%n body(ies))", nullptr, visibleBodies), QString());
+  for (const auto& [stateName, stateBodies] : displayStates) {
+    stateBox->addItem(QObject::tr("%1 (%n body(ies))", nullptr, stateBodies).arg(stateName), stateName);
+  }
+  stateBox->setToolTip(QObject::tr("The bodies a Display State shows, exported without applying it"));
+  form->addRow(QObject::tr("Display State:"), stateBox);
+  // A state chosen is a choice of Visible bodies too, which a type that
+  // starts with every body keeps (mitcad#7494).
+  QObject::connect(stateBox, &QComboBox::activated, &dialog,
+                   [picked](int) { *picked = QStringLiteral("visible"); });
   // Where the bodies go (mitcad#19): as the design shows them, or each in
   // its component's coordinates; or in a coordinate system's frame
   // (mitcad#1775).
@@ -464,11 +525,47 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   dropBox->setChecked(true);
   dropBox->setToolTip(QObject::tr("The lowest point of each piece onto the bed"));
   form->addRow(QString(), dropBox);
+  // The design's annotations in a STEP file (mitcad#7236): AP242 has a
+  // place for them, AP214 none. A choice made stays while the type changes.
+  auto* annotationsBox = new QCheckBox(QObject::tr("Include annotations"));
+  annotationsBox->setObjectName(QStringLiteral("exportAnnotations"));
+  form->addRow(QString(), annotationsBox);
+  auto* hiddenAnnotationsBox = new QCheckBox(QObject::tr("Include hidden annotations"));
+  hiddenAnnotationsBox->setObjectName(QStringLiteral("exportHiddenAnnotations"));
+  hiddenAnnotationsBox->setToolTip(QObject::tr("Also write the annotations the design hides"));
+  form->addRow(QString(), hiddenAnnotationsBox);
+  const bool annotated = annotations.shown + annotations.hidden > 0;
+  const auto wantAnnotations = std::make_shared<bool>(true);
+  QObject::connect(annotationsBox, &QCheckBox::clicked, &dialog,
+                   [wantAnnotations](bool checked) { *wantAnnotations = checked; });
+  if (only != nullptr) {
+    // One file of the format: no file per plate. Each row as the options
+    // have it; what the design has no longer (a plate, a coordinate
+    // system) starts as without it.
+    plateBox->removeItem(plateBox->findData(QStringLiteral("file_per_plate")));
+    const QJsonObject& options = only->options;
+    const auto choose = [](QComboBox* box, const QString& data) {
+      box->setCurrentIndex(std::max(0, box->findData(data)));
+    };
+    unit->setCurrentIndex(std::max(0, unit->findText(options.value(QStringLiteral("unit")).toString())));
+    const QJsonValue place = options.value(QStringLiteral("coordinates"));
+    choose(coordinates, place.isObject() ? QStringLiteral("frame:") +
+                                               place.toObject().value(QStringLiteral("frame")).toString()
+                                         : place.toString(QStringLiteral("design")));
+    choose(plateBox, options.contains(QStringLiteral("plate"))
+                         ? QStringLiteral("plate:") + options.value(QStringLiteral("plate")).toString()
+                         : options.value(QStringLiteral("plates")).toString());
+    choose(slicerBox, options.value(QStringLiteral("dialect")).toString());
+    onBed->setChecked(options.value(QStringLiteral("on_bed")).toBool());
+    centerBox->setChecked(options.value(QStringLiteral("center")).toBool(true));
+    dropBox->setChecked(options.value(QStringLiteral("drop")).toBool(true));
+  }
   auto* handOver = new QLabel(QObject::tr("The next window asks where the file goes."));
   handOver->setObjectName(QStringLiteral("exportHandOver"));
   handOver->setWordWrap(true);
   layout->addWidget(handOver);
   auto* message = new QLabel;
+  message->setObjectName(QStringLiteral("exportMessage"));
   setErrorStyleSheet(message);
   layout->addWidget(message);
   layout->addWidget(okCancel(dialog));
@@ -478,10 +575,11 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   // The rows of the model's types, hidden for another kind of file.
   const QList<QWidget*> modelRows{bodies,       coordinates, unit,     refinement, stlFormat,
                                   sketchBox,    dxfUnit,     construction, pointsBox, plateBox,
-                                  slicerBox,    onBed,       centerBox, dropBox,   source};
+                                  slicerBox,    onBed,       centerBox, dropBox,   source,
+                                  stateBox,     annotationsBox, hiddenAnnotationsBox};
   const auto showRows = [=] {
     const bool other = !otherOf(type->currentIndex()).isEmpty();
-    form->setRowVisible(fileRow, !other);
+    form->setRowVisible(fileRow, !other && only == nullptr);
     handOver->setVisible(other);
     if (other) {
       for (QWidget* row : modelRows) {
@@ -509,10 +607,19 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     const bool iges = format == QStringLiteral("iges");
     form->setRowVisible(source, iges && !sketches.isEmpty());
     const bool sketchIges = iges && !sketches.isEmpty() && source->currentData().toString() == QLatin1String("sketch");
-    form->setRowVisible(bodies, format != QStringLiteral("dxf") && !page && !platesChosen && !urdf && !sketchIges);
-    // Visible bodies for the files that print the bodies directly
-    // (mitcad#3191); the plates keep their own bodies.
-    fillBodies(format == QStringLiteral("stl") || (threeMf && !platesChosen));
+    // A save's file has the visible bodies (mitcad#7241): no choice.
+    form->setRowVisible(bodies, only == nullptr && format != QStringLiteral("dxf") && !page && !platesChosen &&
+                                    !urdf && !sketchIges);
+    // Visible bodies: the start of the files that print the bodies directly
+    // (mitcad#3191; the plates keep their own bodies), a choice beside All
+    // bodies for a STEP file (mitcad#7494).
+    const bool step = format == QStringLiteral("step");
+    const bool printed = format == QStringLiteral("stl") || (threeMf && !platesChosen);
+    fillBodies(printed ? VisibleRow::Start : step ? VisibleRow::Offered : VisibleRow::NotOffered);
+    // With Visible bodies, the Display State to export by (mitcad#5547).
+    form->setRowVisible(stateBox, !displayStates.isEmpty() && format != QStringLiteral("dxf") && !page &&
+                                      !platesChosen && !urdf && !sketchIges &&
+                                      bodies->currentData().toString() == QLatin1String("visible"));
     form->setRowVisible(coordinates, chooseCoordinates && format != QStringLiteral("dxf") && !page && !gltf && !bed &&
                                          !urdf && !sketchIges);
     form->setRowVisible(plateBox, threeMf && hasPlates);
@@ -530,6 +637,15 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     form->setRowVisible(dxfUnit, format == QStringLiteral("dxf"));
     form->setRowVisible(construction, format == QStringLiteral("dxf"));
     form->setRowVisible(pointsBox, format == QStringLiteral("dxf"));
+    const bool ap242 = step && QLatin1String(kTypes[type->currentIndex()].schema) == QLatin1String("ap242");
+    form->setRowVisible(annotationsBox, step && annotated);
+    annotationsBox->setEnabled(ap242);
+    annotationsBox->setChecked(ap242 && *wantAnnotations);
+    annotationsBox->setToolTip(
+        ap242 ? QObject::tr("Dimensions, tolerances, datums and notes as data and as pictures")
+              : QObject::tr("STEP AP214 has no place for annotations; choose STEP AP242"));
+    form->setRowVisible(hiddenAnnotationsBox, step && annotations.hidden > 0);
+    hiddenAnnotationsBox->setEnabled(annotationsBox->isChecked());
   };
   QObject::connect(type, &QComboBox::currentIndexChanged, &dialog, [=](int index) {
     QFileInfo info(file->text());
@@ -549,11 +665,13 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     }
   });
   QObject::connect(plateBox, &QComboBox::currentIndexChanged, &dialog, [=](int) { showRows(); });
+  QObject::connect(bodies, &QComboBox::currentIndexChanged, &dialog, [=](int) { showRows(); });
   QObject::connect(source, &QComboBox::currentIndexChanged, &dialog, [=](int) { showRows(); });
   QObject::connect(onBed, &QCheckBox::toggled, &dialog, [=](bool) { showRows(); });
+  QObject::connect(annotationsBox, &QCheckBox::toggled, hiddenAnnotationsBox, &QWidget::setEnabled);
   QObject::connect(slicerBox, &QComboBox::currentIndexChanged, &dialog, [=](int) {
     // Cura has one build plate: a file per plate instead of one file.
-    if (slicerBox->currentData().toString() == QStringLiteral("cura") &&
+    if (only == nullptr && slicerBox->currentData().toString() == QStringLiteral("cura") &&
         plateBox->currentData().toString() == QStringLiteral("one_file")) {
       plateBox->setCurrentIndex(plateBox->findData(QStringLiteral("file_per_plate")));
     }
@@ -570,8 +688,10 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     type->setCurrentIndex(type->findData(startOther));
   }
   showRows();
-  file->setFocus();
-  file->selectAll();
+  if (only == nullptr) {
+    file->setFocus();
+    file->selectAll();
+  }
   dialog.resize(480, dialog.sizeHint().height());
   // What Coordinates offers, for UI tests: "design | component" and the
   // coordinate systems by name (mitcad#1775).
@@ -585,7 +705,11 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   const QString coordinatesOffer =
       chooseCoordinates ? QStringLiteral(", coordinates design (%1)").arg(offered.join(QStringLiteral(" | ")))
                         : QString();
-  qDebug().noquote() << QStringLiteral(
+  if (only != nullptr) {
+    qDebug().noquote() << QStringLiteral("Export options opened: %1, refinement %2")
+                              .arg(exportTypeKey(start), kRefinements[refined]);
+  } else {
+    qDebug().noquote() << QStringLiteral(
                             "Export dialog opened: unit %1%2, type %3, refinement %4, file %5, dxf unit %6, "
                             "dxf construction %7, plates %8, slicer %9")
                             .arg(unitOffer(unit),
@@ -597,15 +721,29 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
                                  hasPlates ? QStringLiteral("%1 (%2)").arg(startPlates).arg(plates.plates.size())
                                            : QStringLiteral("none"),
                                  plates.dialect.isEmpty() ? QStringLiteral("none") : plates.dialect);
+  }
   // The Bodies row it starts with (mitcad#2298).
-  // Visible bodies (n) for STL and 3MF without plates (mitcad#3191).
+  // Visible bodies (n) for STL and 3MF without plates (mitcad#3191); All
+  // bodies for STEP, which offers the visible ones too (mitcad#7494).
   const QString startBodies = bodies->currentData().toString();
-  qDebug().noquote() << QStringLiteral("Export dialog bodies: %1")
-                            .arg(startBodies == QLatin1String("selected")
-                                     ? QStringLiteral("Selected bodies (%1)").arg(selectedBodies)
-                                 : startBodies == QLatin1String("visible")
-                                     ? QStringLiteral("Visible bodies (%1)").arg(visibleBodies)
-                                     : QStringLiteral("All bodies"));
+  if (only == nullptr) {
+    qDebug().noquote() << QStringLiteral("Export dialog bodies: %1")
+                              .arg(startBodies == QLatin1String("selected")
+                                       ? QStringLiteral("Selected bodies (%1)").arg(selectedBodies)
+                                   : startBodies == QLatin1String("visible")
+                                       ? QStringLiteral("Visible bodies (%1)").arg(visibleBodies)
+                                       : QStringLiteral("All bodies"));
+  }
+  // The Display States offered with Visible bodies (mitcad#5547), for UI
+  // tests: "Export dialog display states: The design's display (3) |
+  // Base Only (1)".
+  if (!displayStates.isEmpty()) {
+    QStringList offeredStates{QStringLiteral("The design's display (%1)").arg(visibleBodies)};
+    for (const auto& [stateName, stateBodies] : displayStates) {
+      offeredStates << QStringLiteral("%1 (%2)").arg(stateName).arg(stateBodies);
+    }
+    qDebug().noquote() << QStringLiteral("Export dialog display states: %1").arg(offeredStates.join(QStringLiteral(" | ")));
+  }
 
   // What an IGES file can hold (mitcad#3540), for UI tests.
   if (!sketches.isEmpty()) {
@@ -622,6 +760,13 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
                                    type->currentIndex() >= kTypeCount
                                        ? QStringLiteral(", starts at %1").arg(otherOf(type->currentIndex()))
                                        : QString());
+  }
+
+  // The annotations offered (mitcad#7236), for UI tests.
+  if (annotated) {
+    qDebug().noquote() << QStringLiteral("Export dialog annotations: %1 shown, %2 hidden")
+                              .arg(annotations.shown)
+                              .arg(annotations.hidden);
   }
 
   prepareModal(&dialog);
@@ -642,12 +787,20 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
     choice.refinement = kRefinements[refinement->currentIndex()];
     choice.ascii = stlFormat->currentIndex() == 1;
     choice.selectedOnly = bodies->currentData().toString() == QLatin1String("selected");
-    // Offered for STL and 3MF without plates only (mitcad#3191).
+    // Offered for STL, 3MF without plates (mitcad#3191) and STEP
+    // (mitcad#7494).
     choice.visibleOnly = bodies->currentData().toString() == QLatin1String("visible");
+    // By a Display State (mitcad#5547), while its row is offered.
+    if (choice.visibleOnly && form->isRowVisible(stateBox)) {
+      choice.displayState = stateBox->currentData().toString();
+    }
     choice.sketch = sketchBox->currentData().toString();
     choice.dxfUnit = dxfUnit->currentText();
     choice.dxfConstruction = construction->isChecked();
     choice.dxfPoints = pointsBox->isChecked();
+    choice.annotations = annotated && annotationsBox->isEnabled() && annotationsBox->isChecked();
+    choice.hiddenAnnotations =
+        choice.annotations && annotations.hidden > 0 && hiddenAnnotationsBox->isChecked();
     if (chooseCoordinates) {
       choice.coordinates = coordinates->currentData().toString();
       // In a coordinate system's frame (mitcad#1775).
@@ -664,6 +817,7 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
       choice.source = QStringLiteral("sketch");
       choice.selectedOnly = false;
       choice.visibleOnly = false;
+      choice.displayState.clear();
       choice.coordinates.clear();
       choice.frame.clear();
     }
@@ -671,6 +825,7 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
       // The whole design where it places the bodies (mitcad#2100).
       choice.selectedOnly = false;
       choice.visibleOnly = false;
+      choice.displayState.clear();
       choice.coordinates.clear();
     }
     if (choice.format == QStringLiteral("3mf")) {
@@ -689,13 +844,17 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
       if (!choice.plates.isEmpty()) {
         choice.selectedOnly = false;
         choice.visibleOnly = false;
+        choice.displayState.clear();
       }
       if (choice.onBed) {
         // On the bed the bodies are where the design shows them.
         choice.coordinates.clear();
       }
       if (choice.plates == QStringLiteral("one_file") && choice.dialect == QStringLiteral("cura")) {
-        message->setText(QObject::tr("UltiMaker Cura has one build plate: choose a file per plate."));
+        message->setText(only == nullptr
+                             ? QObject::tr("UltiMaker Cura has one build plate: choose a file per plate.")
+                             : QObject::tr("UltiMaker Cura has one build plate: choose one plate, or the bodies "
+                                           "without plates."));
         continue;
       }
     }
@@ -704,8 +863,23 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
           QObject::tr("A USDZ file keeps the design's coordinates: choose them, or another type of file."));
       continue;
     }
-    // Nothing shown (mitcad#3191): said, not the hidden bodies written.
-    if (choice.visibleOnly && visibleBodies <= 0) {
+    if (only != nullptr) {
+      return choice;
+    }
+    // Nothing shown (mitcad#3191): said, not the hidden bodies written; by
+    // a Display State, nothing it shows (mitcad#5547).
+    if (!choice.displayState.isEmpty()) {
+      int stateBodies = 0;
+      for (const auto& [stateName, count] : displayStates) {
+        if (stateName == choice.displayState) {
+          stateBodies = count;
+        }
+      }
+      if (stateBodies <= 0) {
+        message->setText(QObject::tr("The Display State shows no bodies to export. Choose another, or All bodies."));
+        continue;
+      }
+    } else if (choice.visibleOnly && visibleBodies <= 0) {
       message->setText(QObject::tr("There are no visible bodies to export. Show a body, or choose All bodies."));
       continue;
     }
@@ -769,14 +943,105 @@ std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int 
   return std::nullopt;
 }
 
+} // namespace
+
+std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int selectedBodies, int visibleBodies,
+                                      const QVector<QPair<QString, QString>>& sketches,
+                                      const QString& sketch, bool occurrences, const QString& designUnit,
+                                      const ExportPlates& plates, const QVector<QPair<QString, QString>>& frames,
+                                      const QVector<QPair<QString, QString>>& others, const QString& startOther,
+                                      const QVector<QPair<QString, int>>& displayStates,
+                                      const ExportAnnotations& annotations) {
+  return exportDialog(parent, stem, selectedBodies, visibleBodies, sketches, sketch, occurrences, designUnit, plates,
+                      frames, others, startOther, displayStates, annotations, nullptr);
+}
+
+QJsonObject exportOptions(const ExportChoice& choice) {
+  QJsonObject options;
+  if (choice.format == QStringLiteral("step")) {
+    options.insert(QStringLiteral("schema"), choice.schema);
+    options.insert(QStringLiteral("unit"), choice.unit);
+  } else {
+    options.insert(QStringLiteral("refinement"), choice.refinement);
+  }
+  if (choice.format == QStringLiteral("stl")) {
+    options.insert(QStringLiteral("ascii"), choice.ascii);
+  }
+  if (choice.format == QStringLiteral("3mf")) {
+    // The design's print plates (mitcad#1679), as Send to Slicer writes
+    // them (mitcad#1050): on the bed, each plate's pieces on their faces.
+    if (choice.plates == QStringLiteral("plate")) {
+      options.insert(QStringLiteral("plate"), choice.plate);
+    } else if (!choice.plates.isEmpty()) {
+      options.insert(QStringLiteral("plates"), choice.plates);
+    } else if (choice.onBed) {
+      options.insert(QStringLiteral("on_bed"), true);
+    }
+    if (!choice.dialect.isEmpty()) {
+      options.insert(QStringLiteral("dialect"), choice.dialect);
+    }
+    // Center on plate with the bed or a slicer (mitcad#1596), Drop to bed
+    // with the bed only (mitcad#1109).
+    if (choice.onBed || !choice.dialect.isEmpty()) {
+      options.insert(QStringLiteral("center"), choice.center);
+    }
+    if (choice.onBed) {
+      options.insert(QStringLiteral("drop"), choice.drop);
+    }
+  }
+  if (choice.coordinates == QStringLiteral("frame")) {
+    // In a coordinate system's frame (mitcad#1775).
+    options.insert(QStringLiteral("coordinates"), QJsonObject{{QStringLiteral("frame"), choice.frame}});
+  } else if (!choice.coordinates.isEmpty()) {
+    // Where the design shows the bodies, or in their components'
+    // coordinates (mitcad#19).
+    options.insert(QStringLiteral("coordinates"), choice.coordinates);
+  }
+  return options;
+}
+
+QJsonObject exportStartOptions(const QString& format) {
+  QSettings settings;
+  settings.beginGroup(QLatin1String(kExportGroup));
+  if (format == QStringLiteral("step")) {
+    const bool ap242 = settings.value(QStringLiteral("type")).toString() == QStringLiteral("step-ap242");
+    return {{QStringLiteral("schema"), ap242 ? QStringLiteral("ap242") : QStringLiteral("ap214")},
+            {QStringLiteral("unit"), QStringLiteral("mm")}};
+  }
+  const QString remembered = settings.value(QStringLiteral("refinement")).toString();
+  QJsonObject options{{QStringLiteral("refinement"),
+                       kRefinements.contains(remembered) ? remembered : QStringLiteral("medium")}};
+  if (format == QStringLiteral("stl")) {
+    options.insert(QStringLiteral("ascii"), settings.value(QStringLiteral("stlText"), false).toBool());
+  }
+  return options;
+}
+
+std::optional<QJsonObject> askExportOptions(QWidget* parent, const QString& format, const QJsonObject& options,
+                                            bool occurrences, const ExportPlates& plates,
+                                            const QVector<QPair<QString, QString>>& frames) {
+  const OptionsOnly only{format, options};
+  const std::optional<ExportChoice> choice =
+      exportDialog(parent, QString(), 0, 0, {}, QString(), occurrences, QStringLiteral("mm"), plates, frames, {},
+                   QString(), {}, {}, &only);
+  if (!choice) {
+    return std::nullopt;
+  }
+  const QJsonObject chosen = exportOptions(*choice);
+  qDebug().noquote() << QStringLiteral("Export options: %1 %2")
+                            .arg(format, QString::fromUtf8(QJsonDocument(chosen).toJson(QJsonDocument::Compact)));
+  return chosen;
+}
+
 std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
                                       const QVector<QPair<QString, QString>>& planes, const QJsonObject& info) {
   QDialog dialog(parent);
   dialog.setWindowTitle(QObject::tr("Insert DXF"));
   auto* layout = new QVBoxLayout(&dialog);
   const QString name = QFileInfo(file).fileName();
-  layout->addWidget(new QLabel(planes.isEmpty() ? QObject::tr("%1 goes into the edited sketch.").arg(name)
-                                                : QObject::tr("%1 goes into a new sketch.").arg(name)));
+  auto* destination = new QLabel(planes.isEmpty() ? QObject::tr("%1 goes into the edited sketch.").arg(name)
+                                                  : QObject::tr("%1 goes into a new sketch.").arg(name));
+  layout->addWidget(destination);
   auto* form = new QFormLayout;
   layout->addLayout(form);
   auto* plane = new QComboBox;
@@ -848,6 +1113,19 @@ std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
   }
   layers->setMaximumHeight(120);
   form->addRow(QObject::tr("Layers:"), layers);
+  // One sketch per layer (mitcad#5748): only for new sketches, off at
+  // first; the edited sketch takes the drawing as one.
+  auto* perLayer = new QCheckBox(QObject::tr("One sketch per layer"));
+  perLayer->setToolTip(QObject::tr("Each checked layer goes into a new sketch of its own, named as the layer"));
+  form->addRow(QString(), perLayer);
+  const bool offerPerLayer = !planes.isEmpty() && layers->count() > 0;
+  form->setRowVisible(perLayer, offerPerLayer);
+  QObject::connect(perLayer, &QCheckBox::toggled, &dialog, [destination, name](bool each) {
+    destination->setText(each ? QObject::tr("%1 goes into a new sketch for each checked layer.").arg(name)
+                              : QObject::tr("%1 goes into a new sketch.").arg(name));
+    qDebug().noquote() << QStringLiteral("Insert DXF one sketch per layer %1: %2")
+                              .arg(each ? QStringLiteral("on") : QStringLiteral("off"), destination->text());
+  });
   auto* size = new QLabel;
   form->addRow(QObject::tr("Size:"), size);
   auto* message = new QLabel;
@@ -883,15 +1161,23 @@ std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
                     : QObject::tr("nothing"));
   };
   QObject::connect(layers, &QListWidget::itemChanged, &dialog, [updateSize] { updateSize(); });
-  QObject::connect(unit, &QComboBox::currentIndexChanged, &dialog, [updateSize] { updateSize(); });
+  // The unit chosen, for the UI tests (mitcad#5889: a reported drawing
+  // read in inches).
+  QObject::connect(unit, &QComboBox::currentIndexChanged, &dialog, [updateSize, unit] {
+    qDebug().noquote() << QStringLiteral("Insert DXF unit chosen: %1").arg(unit->currentText());
+    updateSize();
+  });
   updateSize();
   plane->setFocus();
   qDebug().noquote() << QStringLiteral("Insert DXF dialog opened: unit %1").arg(unitOffer(unit));
   qDebug().noquote() << QStringLiteral("Insert DXF drawing: unit %1, layers %2")
                             .arg(ownUnit.isString() ? ownUnit.toString() : QStringLiteral("none"),
                                  offered.join(QStringLiteral(" | ")));
+  if (offerPerLayer) {
+    qDebug().noquote() << QStringLiteral("Insert DXF offers one sketch per layer");
+  }
   // Where the inputs are, in the main window's coordinates (UI tests).
-  TestSync::singleShot(200, &dialog, [anchorButtons, x, y, layers, buttons, parent] {
+  TestSync::singleShot(200, &dialog, [anchorButtons, x, y, unit, layers, perLayer, buttons, parent] {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     const QPoint origin = parent != nullptr ? parent->window()->mapToGlobal(QPoint(0, 0)) : QPoint();
     const auto at = [&origin](const QWidget* widget, const QPoint& point) {
@@ -906,11 +1192,22 @@ std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
                                         std::pair<const char*, QWidget*>{"y", y}}) {
       qDebug().noquote() << QStringLiteral("Insert DXF %1 at %2").arg(QLatin1String(label), at(widget, widget->rect().center()));
     }
+    // The unit of a drawing without one (mitcad#5889), while it can be
+    // chosen.
+    if (unit->isEnabled()) {
+      qDebug().noquote() << QStringLiteral("Insert DXF unit at %1").arg(at(unit, unit->rect().center()));
+    }
     for (int i = 0; i < layers->count(); ++i) {
       const QRect rect = layers->visualItemRect(layers->item(i));
       qDebug().noquote() << QStringLiteral("Insert DXF layer %1 at %2")
                                 .arg(layers->item(i)->data(Qt::UserRole).toString(),
                                      at(layers->viewport(), rect.center()));
+    }
+    if (perLayer->isVisible()) {
+      // On its box and text (mitcad#5748), not the empty rest of a row
+      // the form stretched it across.
+      const QPoint label(std::min(perLayer->sizeHint().width(), perLayer->width()) / 2, perLayer->height() / 2);
+      qDebug().noquote() << QStringLiteral("Insert DXF one sketch per layer at %1").arg(at(perLayer, label));
     }
     if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
       qDebug().noquote() << QStringLiteral("Insert DXF OK at %1").arg(at(ok, ok->rect().center()));
@@ -934,7 +1231,10 @@ std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
       message->setText(QObject::tr("Check a layer to insert."));
       continue;
     }
-    if (all) {
+    // A sketch per layer names every checked layer, also when all are
+    // (mitcad#5748).
+    choice.perLayer = offerPerLayer && perLayer->isChecked();
+    if (all && !choice.perLayer) {
       choice.layers.clear();
     }
     // The chosen point of the drawing goes to (X, Y).
@@ -948,115 +1248,15 @@ std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
     }
     choice.x = x->value() - from.x();
     choice.y = y->value() - from.y();
-    qDebug().noquote() << QStringLiteral("Insert DXF: %1 at (%2, %3), layers %4")
+    qDebug().noquote() << QStringLiteral("Insert DXF: %1 at (%2, %3), layers %4%5")
                               .arg(anchor->text().toLower())
                               .arg(x->value())
                               .arg(y->value())
-                              .arg(all ? QStringLiteral("all") : choice.layers.join(QStringLiteral(", ")));
+                              .arg(all ? QStringLiteral("all") : choice.layers.join(QStringLiteral(", ")),
+                                   choice.perLayer ? QStringLiteral(", one sketch per layer") : QString());
     return choice;
   }
   return std::nullopt;
-}
-
-std::optional<DxfChoice> askSvgInsert(QWidget* parent, const QString& file,
-                                      const QVector<QPair<QString, QString>>& planes, const QJsonObject& info) {
-  QDialog dialog(parent);
-  dialog.setWindowTitle(QObject::tr("Insert SVG"));
-  auto* layout = new QVBoxLayout(&dialog);
-  const QString name = QFileInfo(file).fileName();
-  layout->addWidget(new QLabel(planes.isEmpty() ? QObject::tr("%1 goes into the edited sketch.").arg(name)
-                                                : QObject::tr("%1 goes into a new sketch.").arg(name)));
-  auto* form = new QFormLayout;
-  layout->addLayout(form);
-  auto* plane = new QComboBox;
-  for (const auto& [value, label] : planes) {
-    plane->addItem(label, value);
-  }
-  form->addRow(QObject::tr("Plane:"), plane);
-  form->setRowVisible(plane, !planes.isEmpty());
-  auto* scale = new DecimalSpinBox;
-  scale->setRange(1e-6, 1e6);
-  scale->setDecimals(4);
-  scale->setValue(1.0);
-  scale->setToolTip(QObject::tr("Millimeters in the sketch per millimeter of the drawing"));
-  form->addRow(QObject::tr("Scale:"), scale);
-  const auto coordinate = [] {
-    auto* box = new DecimalSpinBox;
-    box->setRange(-1e6, 1e6);
-    box->setDecimals(3);
-    box->setSuffix(QStringLiteral(" mm"));
-    return box;
-  };
-  auto* x = coordinate();
-  auto* y = coordinate();
-  x->setToolTip(QObject::tr("Where the drawing's lower left corner goes in the sketch"));
-  form->addRow(QObject::tr("Lower left at X:"), x);
-  form->addRow(QObject::tr("Lower left at Y:"), y);
-  auto* bands = new QCheckBox(QObject::tr("Stroked paths as bands of their stroke width"));
-  bands->setToolTip(QObject::tr("A stroked path becomes the outline of its stroke, a region to extrude; "
-                                "otherwise its middle line"));
-  bands->setEnabled(info.value(QStringLiteral("stroked")).toInt() > 0);
-  form->addRow(QString(), bands);
-  const QJsonArray drawn = info.value(QStringLiteral("size")).toArray();
-  auto* size = new QLabel;
-  form->addRow(QObject::tr("Size:"), size);
-  const auto updateSize = [size, scale, drawn] {
-    size->setText(QObject::tr("%1 × %2 mm")
-                      .arg(drawn.at(0).toDouble() * scale->value(), 0, 'g', 6)
-                      .arg(drawn.at(1).toDouble() * scale->value(), 0, 'g', 6));
-  };
-  QObject::connect(scale, &QDoubleSpinBox::valueChanged, &dialog, [updateSize] { updateSize(); });
-  updateSize();
-  form->addRow(QObject::tr("Contents:"),
-               new QLabel(QObject::tr("%1 filled shapes, %2 stroked, %3 texts")
-                              .arg(info.value(QStringLiteral("filled")).toInt())
-                              .arg(info.value(QStringLiteral("stroked")).toInt())
-                              .arg(info.value(QStringLiteral("texts")).toInt())));
-  auto* buttons = okCancel(dialog);
-  layout->addWidget(buttons);
-  scale->setFocus();
-  scale->selectAll();
-  // The log keeps its own form of the size, whatever the label says.
-  qDebug().noquote() << QStringLiteral("Insert SVG dialog opened: %1 x %2 mm, %3 filled, %4 stroked, %5 texts")
-                            .arg(drawn.at(0).toDouble() * scale->value(), 0, 'g', 6)
-                            .arg(drawn.at(1).toDouble() * scale->value(), 0, 'g', 6)
-                            .arg(info.value(QStringLiteral("filled")).toInt())
-                            .arg(info.value(QStringLiteral("stroked")).toInt())
-                            .arg(info.value(QStringLiteral("texts")).toInt());
-  // Where the inputs are, in the main window's coordinates (UI tests).
-  TestSync::singleShot(200, &dialog, [scale, x, y, bands, buttons, parent] {
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-    const QPoint origin = parent != nullptr ? parent->window()->mapToGlobal(QPoint(0, 0)) : QPoint();
-    const auto at = [&origin](const QWidget* widget) {
-      const QPoint global = widget->mapToGlobal(widget->rect().center()) - origin;
-      return QStringLiteral("%1,%2").arg(global.x()).arg(global.y());
-    };
-    for (const auto& [label, widget] :
-         {std::pair<const char*, QWidget*>{"scale", scale}, std::pair<const char*, QWidget*>{"x", x},
-          std::pair<const char*, QWidget*>{"y", y}, std::pair<const char*, QWidget*>{"bands", bands}}) {
-      qDebug().noquote() << QStringLiteral("Insert SVG %1 at %2").arg(QLatin1String(label), at(widget));
-    }
-    if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
-      qDebug().noquote() << QStringLiteral("Insert SVG OK at %1").arg(at(ok));
-    }
-  });
-
-  prepareModal(&dialog);
-  if (execDialog(&dialog) != QDialog::Accepted) {
-    return std::nullopt;
-  }
-  DxfChoice choice;
-  choice.plane = plane->currentData().toString();
-  choice.scale = scale->value();
-  choice.x = x->value();
-  choice.y = y->value();
-  choice.strokeOutline = bands->isChecked();
-  qDebug().noquote() << QStringLiteral("Insert SVG: scale %1, lower left at (%2, %3), bands %4")
-                            .arg(choice.scale)
-                            .arg(choice.x)
-                            .arg(choice.y)
-                            .arg(choice.strokeOutline ? QStringLiteral("on") : QStringLiteral("off"));
-  return choice;
 }
 
 std::optional<PointsChoice> askPointsInsert(QWidget* parent, const QString& file,
@@ -1235,9 +1435,21 @@ std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& fi
   if (unit != nullptr) {
     form->addRow(QObject::tr("Unit of %1:").arg(QFileInfo(file).fileName()), unit);
   }
+  QSettings settings;
+  // Move to origin (mitcad#5435): the mesh moved so that its middle is at
+  // the origin and its bottom on the XY plane, by a Move in the timeline;
+  // the choice is remembered.
+  auto* toOrigin = new QCheckBox(QObject::tr("&Move to origin"));
+  toOrigin->setObjectName(QStringLiteral("insertMeshToOrigin"));
+  toOrigin->setToolTip(QObject::tr("Moves the mesh so its middle is at the origin and its bottom on the XY plane"));
+  toOrigin->setChecked(settings.value(QStringLiteral("insertMesh/moveToOrigin"), false).toBool());
+  form->addRow(QString(), toOrigin);
+  QObject::connect(toOrigin, &QCheckBox::toggled, &dialog, [](bool on) {
+    qDebug().noquote() << QStringLiteral("Insert Mesh move to origin %1")
+                              .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+  });
   // Convert Mesh's Faceted Solid on the inserted bodies (mitcad#1082), with
   // its panel's tolerances; the choice is remembered.
-  QSettings settings;
   auto* convert = new QCheckBox(QObject::tr("&Convert to solid"));
   convert->setObjectName(QStringLiteral("insertMeshConvert"));
   convert->setToolTip(QObject::tr("A new solid of flat faces by Convert Mesh; the mesh body is kept, hidden"));
@@ -1276,9 +1488,11 @@ std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& fi
                             .arg(unit != nullptr ? unitOffer(unit) : QStringLiteral("of the file"));
   qDebug().noquote() << QStringLiteral("Insert Mesh convert to solid %1")
                             .arg(convert->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
-  // Where the check box and OK are, in the main window's coordinates (UI
+  qDebug().noquote() << QStringLiteral("Insert Mesh move to origin %1")
+                            .arg(toOrigin->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
+  // Where the check boxes and OK are, in the main window's coordinates (UI
   // tests).
-  TestSync::singleShot(200, &dialog, [convert, buttons, parent] {
+  TestSync::singleShot(200, &dialog, [convert, toOrigin, buttons, parent] {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     const QPoint origin = parent != nullptr ? parent->window()->mapToGlobal(QPoint(0, 0)) : QPoint();
     const auto at = [&origin](const QWidget* widget) {
@@ -1286,6 +1500,7 @@ std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& fi
       return QStringLiteral("%1,%2").arg(global.x()).arg(global.y());
     };
     qDebug().noquote() << QStringLiteral("Insert Mesh convert at %1").arg(at(convert));
+    qDebug().noquote() << QStringLiteral("Insert Mesh move to origin at %1").arg(at(toOrigin));
     if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
       qDebug().noquote() << QStringLiteral("Insert Mesh OK at %1").arg(at(ok));
     }
@@ -1299,7 +1514,9 @@ std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& fi
   choice.convert = convert->isChecked();
   choice.tolerance = tolerance->value();
   choice.angleDegrees = angle->value();
+  choice.toOrigin = toOrigin->isChecked();
   settings.setValue(QStringLiteral("insertMesh/convertToSolid"), choice.convert);
+  settings.setValue(QStringLiteral("insertMesh/moveToOrigin"), choice.toOrigin);
   qDebug().noquote() << QStringLiteral("Insert Mesh: unit %1, convert to solid %2")
                             .arg(unit != nullptr ? unit->currentText() : QStringLiteral("of the file"),
                                  choice.convert
@@ -1311,18 +1528,45 @@ std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& fi
 }
 
 std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, const QStringList& rows,
-                                          const QString& defaultRow, bool presets) {
-  // Linked (the whole design, as before, or chosen parts of it,
-  // mitcad#2130) or a copy; Enter takes the whole design linked, in its
-  // default row when it has rows (mitcad#2695).
+                                          const QString& defaultRow, bool presets, bool rowOnly, bool rowOfCopy,
+                                          bool inProject) {
+  // Linked or a copy, of the whole design (as before) or of chosen parts of
+  // it (linked: mitcad#2130; a copy: mitcad#4094, the parts with their
+  // features); Enter takes the whole design linked, in its default row when
+  // it has rows (mitcad#2695). Only the row when the rest is decided
+  // (mitcad#4254).
+  rowOnly = rowOnly && !rows.isEmpty();
   QDialog dialog(parent);
   dialog.setObjectName(QStringLiteral("insertLinkDialog"));
   dialog.setWindowTitle(QObject::tr("Insert Component"));
   auto* layout = new QVBoxLayout(&dialog);
-  auto* text = new QLabel(QObject::tr("Insert %1 linked, so that it follows the file, or as a copy that can be "
-                                      "edited here?")
-                              .arg(QFileInfo(file).fileName()),
-                          &dialog);
+  QString question;
+  if (!rowOnly) {
+    question = QObject::tr("Insert %1 linked, so that it follows the file, or as a copy that can be edited here?")
+               .arg(QFileInfo(file).fileName());
+  } else if (!rowOfCopy) {
+    // A design of the project among several linked at once (mitcad#5090).
+    question = presets ? QObject::tr("%1 is linked in one of its presets.").arg(QFileInfo(file).fileName())
+                       : QObject::tr("%1 is linked in one of its configuration rows.").arg(QFileInfo(file).fileName());
+  } else if (!inProject) {
+    // No project here: the copy is in the parts folder beside the design
+    // (mitcad#6513).
+    question = presets ? QObject::tr("The copy of %1 in the parts folder is linked in one of its presets. Changes to "
+                                     "the copy come in with Update Link.")
+                             .arg(QFileInfo(file).fileName())
+                       : QObject::tr("The copy of %1 in the parts folder is linked in one of its configuration rows. "
+                                     "Changes to the copy come in with Update Link.")
+                             .arg(QFileInfo(file).fileName());
+  } else if (presets) {
+    question = QObject::tr("The copy of %1 in the project is linked in one of its presets. Changes to the copy come in "
+                       "with Update Link.")
+               .arg(QFileInfo(file).fileName());
+  } else {
+    question = QObject::tr("The copy of %1 in the project is linked in one of its configuration rows. Changes to the "
+                       "copy come in with Update Link.")
+               .arg(QFileInfo(file).fileName());
+  }
+  auto* text = new QLabel(question, &dialog);
   text->setWordWrap(true);
   layout->addWidget(text);
   auto* linked = new QRadioButton(QObject::tr("&Linked"), &dialog);
@@ -1333,7 +1577,7 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, 
   // geometry (mitcad#3537).
   whole->setToolTip(
       QObject::tr("The visible bodies of the design, or the sketches and construction geometry of one without bodies"));
-  parts->setToolTip(QObject::tr("Only the occurrences and bodies you tick"));
+  parts->setToolTip(QObject::tr("Only the occurrences and bodies you tick, linked or copied with their features"));
   copy->setToolTip(QObject::tr("The design and its history become a component of this design"));
   auto* how = new QButtonGroup(&dialog);
   how->addButton(linked);
@@ -1344,12 +1588,17 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, 
   linked->setChecked(true);
   whole->setChecked(true);
   layout->addWidget(linked);
+  layout->addWidget(copy);
+  // What comes in, linked or copied (mitcad#4094).
+  auto* what = new QLabel(QObject::tr("What comes in:"), &dialog);
+  layout->addWidget(what);
   auto* choices = new QVBoxLayout;
-  choices->setContentsMargins(panel::kTreeIndentation + 8, 0, 0, 0);
+  const int indent = rowOnly ? 0 : panel::kTreeIndentation + 8;
+  choices->setContentsMargins(indent, 0, 0, 0);
   choices->addWidget(whole);
   // The design's configuration row (mitcad#2695), under Whole design: a
-  // design linked with chosen parts takes no row, a copy brings the whole
-  // table.
+  // design linked with chosen parts takes no row, and a copy is the design
+  // as its file has it, without its table (mitcad#7119).
   QComboBox* row = nullptr;
   if (!rows.isEmpty()) {
     row = new QComboBox(&dialog);
@@ -1361,16 +1610,24 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, 
     row->setToolTip(presets ? QObject::tr("The preset the design is linked in")
                             : QObject::tr("The configuration row the design is linked in"));
     auto* rowForm = new QFormLayout;
-    rowForm->setContentsMargins(panel::kTreeIndentation + 8, 0, 0, 0);
+    rowForm->setContentsMargins(rowOnly ? 0 : panel::kTreeIndentation + 8, 0, 0, 0);
     rowForm->addRow(presets ? QObject::tr("&Preset:") : QObject::tr("Configuration &row:"), row);
     choices->addLayout(rowForm);
   }
   choices->addWidget(parts);
   layout->addLayout(choices);
-  layout->addWidget(copy);
-  const auto follow = [linked, whole, parts, row] {
-    whole->setEnabled(linked->isChecked());
-    parts->setEnabled(linked->isChecked());
+  // Linked whole decided (mitcad#4254): the row alone, Linked > Whole
+  // design kept checked under it.
+  if (rowOnly) {
+    for (QWidget* decided : {static_cast<QWidget*>(linked), static_cast<QWidget*>(copy),
+                             static_cast<QWidget*>(what), static_cast<QWidget*>(whole),
+                             static_cast<QWidget*>(parts)}) {
+      decided->hide();
+    }
+  }
+  // The row only for the whole design linked: a copy is the design as its
+  // file has it, and chosen parts offer the rows under their list.
+  const auto follow = [linked, whole, row] {
     if (row != nullptr) {
       row->setEnabled(linked->isChecked() && whole->isChecked());
     }
@@ -1384,7 +1641,12 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, 
   if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
     ok->setDefault(true);
   }
-  qDebug().noquote() << QStringLiteral("Insert Component asked: %1").arg(QFileInfo(file).fileName());
+  qDebug().noquote() << (rowOnly ? QStringLiteral("Insert Component row asked: %1")
+                                 : QStringLiteral("Insert Component asked: %1"))
+                            .arg(logname::file(QFileInfo(file).fileName()));
+  if (rowOnly) {
+    qDebug().noquote() << QStringLiteral("Insert Component row text: %1").arg(question);
+  }
   if (row != nullptr) {
     qDebug().noquote() << QStringLiteral("Insert Component rows: %1 (%2 first)")
                               .arg(rows.join(QStringLiteral(", ")), row->currentText());
@@ -1398,20 +1660,97 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file, 
     return std::nullopt;
   }
   InsertLinkChoice chosen;
-  chosen.how = copy->isChecked()    ? InsertLink::Copy
-               : parts->isChecked() ? InsertLink::ChooseParts
-                                    : InsertLink::Whole;
+  if (copy->isChecked()) {
+    chosen.how = parts->isChecked() ? InsertLink::CopyChooseParts : InsertLink::Copy;
+  } else {
+    chosen.how = parts->isChecked() ? InsertLink::ChooseParts : InsertLink::Whole;
+  }
   if (row != nullptr && chosen.how == InsertLink::Whole) {
     chosen.row = row->currentText();
   }
-  qDebug().noquote() << QStringLiteral("Insert Component: %1")
-                            .arg(chosen.how == InsertLink::Copy          ? QStringLiteral("copy")
-                                 : chosen.how == InsertLink::ChooseParts ? QStringLiteral("linked, chosen parts")
-                                                                         : QStringLiteral("linked, whole design"));
+  QString said = QStringLiteral("linked, whole design");
+  switch (chosen.how) {
+  case InsertLink::Copy:
+    said = QStringLiteral("copy");
+    break;
+  case InsertLink::CopyChooseParts:
+    said = QStringLiteral("copy, chosen parts");
+    break;
+  case InsertLink::ChooseParts:
+    said = QStringLiteral("linked, chosen parts");
+    break;
+  case InsertLink::Whole:
+    break;
+  }
+  qDebug().noquote() << QStringLiteral("Insert Component: %1").arg(said);
   if (!chosen.row.isEmpty()) {
     qDebug().noquote() << QStringLiteral("Insert Component row: %1").arg(chosen.row);
   }
   return chosen;
+}
+
+std::optional<bool> askLinkedSeveral(QWidget* parent, const QStringList& files) {
+  // Asked once for all of them (mitcad#5090); the designs whole.
+  QStringList names;
+  for (const QString& file : files) {
+    names << QFileInfo(file).fileName();
+  }
+  const auto count = static_cast<int>(files.size());
+  QDialog dialog(parent);
+  dialog.setObjectName(QStringLiteral("insertLinkDialog"));
+  dialog.setWindowTitle(QObject::tr("Insert Component"));
+  auto* layout = new QVBoxLayout(&dialog);
+  // One of them (the others outside the project) in askLinked's words.
+  auto* text = new QLabel(
+      count == 1
+          ? QObject::tr("Insert %1 linked, so that it follows the file, or as a copy that can be edited here?")
+                .arg(names.value(0))
+          : QObject::tr("Insert these %n designs linked, so that they follow their files, or as copies that can be "
+                        "edited here?",
+                        nullptr, count),
+      &dialog);
+  text->setWordWrap(true);
+  layout->addWidget(text);
+  if (count > 1) {
+    auto* list = new QLabel(names.join(QStringLiteral(", ")), &dialog);
+    list->setWordWrap(true);
+    list->setTextFormat(Qt::PlainText);
+    layout->addWidget(list);
+  }
+  auto* linked = new QRadioButton(QObject::tr("&Linked"), &dialog);
+  auto* copy = new QRadioButton(QObject::tr("&Copy"), &dialog);
+  linked->setToolTip(QObject::tr("Each design comes in whole and follows its file"));
+  copy->setToolTip(QObject::tr("Each design and its history become a component of this design"));
+  auto* how = new QButtonGroup(&dialog);
+  how->addButton(linked);
+  how->addButton(copy);
+  linked->setChecked(true);
+  layout->addWidget(linked);
+  layout->addWidget(copy);
+  // Chosen parts are one design's (askLinked).
+  auto* note = new QLabel(QObject::tr("To bring only chosen parts of a design, insert that design on its own."),
+                          &dialog);
+  note->setWordWrap(true);
+  layout->addWidget(note);
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  layout->addWidget(buttons);
+  if (QPushButton* ok = buttons->button(QDialogButtonBox::Ok)) {
+    ok->setDefault(true);
+  }
+  qDebug().noquote() << QStringLiteral("Insert Component asked: %1 designs: %2")
+                            .arg(count)
+                            .arg(logname::file(names).join(QStringLiteral(", ")));
+  prepareModal(&dialog);
+  if (execDialog(&dialog) != QDialog::Accepted) {
+    qDebug().noquote() << QStringLiteral("Insert Component: canceled");
+    return std::nullopt;
+  }
+  const bool isLinked = linked->isChecked();
+  qDebug().noquote() << QStringLiteral("Insert Component: %1")
+                            .arg(isLinked ? QStringLiteral("linked, whole design") : QStringLiteral("copy"));
+  return isLinked;
 }
 
 namespace {
@@ -1563,6 +1902,9 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
   const QString defaultRow = tree.value(QStringLiteral("default_row")).toString();
   QComboBox* row = nullptr;
   QLabel* rowNote = nullptr;
+  // The busy mark beside the chooser while the rows are read off the UI
+  // thread (mitcad#4336, docs/ui-conventions.md "Busy without moving").
+  BusyMark* rowBusy = nullptr;
   if (rowsFor && !tableRows.isEmpty()) {
     row = new QComboBox(&dialog);
     row->setObjectName(QStringLiteral("linkPartsRow"));
@@ -1571,8 +1913,17 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
                         : QObject::tr("The row the parts are linked in; it lists those that change a ticked part"));
     row->addItem(defaultRow.isEmpty() ? tableRows.first().toString() : defaultRow);
     row->setEnabled(false);
+    auto* rowField = new QWidget(&dialog);
+    auto* rowFieldBox = new QHBoxLayout(rowField);
+    rowFieldBox->setContentsMargins(0, 0, 0, 0);
+    rowFieldBox->addWidget(row, 1);
+    rowBusy = new BusyMark(rowField);
+    rowBusy->setObjectName(QStringLiteral("linkPartsRowBusy"));
+    rowFieldBox->addWidget(rowBusy, 0, Qt::AlignVCenter);
+    auto* rowLabel = new QLabel(presets ? QObject::tr("&Preset:") : QObject::tr("Configuration &row:"), &dialog);
+    rowLabel->setBuddy(row);
     auto* rowForm = new QFormLayout;
-    rowForm->addRow(presets ? QObject::tr("&Preset:") : QObject::tr("Configuration &row:"), row);
+    rowForm->addRow(rowLabel, rowField);
     layout->addLayout(rowForm);
     rowNote = new QLabel(&dialog);
     rowNote->setObjectName(QStringLiteral("linkPartsRowNote"));
@@ -1612,9 +1963,19 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
   };
   // The rows the model offers for the ticked parts, as last asked.
   QJsonArray offered;
+  // The rows' reads off the UI thread (mitcad#4336), one at a time.
+  struct RowsReading {
+    bool running = false; // a read runs
+    bool stopped = false; // the dialog closed: nothing more is read
+    bool current = true;  // `offered` answers the ticks as they are
+    QJsonObject wanted;   // the ticks an answer is wanted for
+    QJsonObject asked;    // the ticks of the read running
+    int cancels = 0;      // reads stopped by a cancel one after another
+  } reading;
   // Under the row: what it does to the ticked parts, in words. A row that
-  // takes a ticked part out of the design leaves OK off.
-  const auto settleOk = [ok, anything, row, rowNote, presets, &offered] {
+  // takes a ticked part out of the design leaves OK off, and so does an
+  // answer still to come for the ticks as they are.
+  const auto settleOk = [ok, anything, row, rowNote, presets, &offered, &reading] {
     bool removes = false;
     if (row != nullptr && rowNote != nullptr) {
       QString note;
@@ -1654,21 +2015,13 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
       rowNote->setVisible(!note.isEmpty());
     }
     if (ok != nullptr) {
-      ok->setEnabled(anything() && !removes);
+      ok->setEnabled(anything() && !removes && reading.current);
     }
   };
-  // The rows offered asked again for the ticked parts: the one chosen
-  // stays while it is offered, else the default row is chosen.
-  const auto refreshRows = [row, rowsFor, tickedParts, anything, defaultRow, &offered, settleOk] {
-    if (row == nullptr) {
-      settleOk();
-      return;
-    }
+  // The rows offered for the ticked parts shown: the one chosen stays while
+  // it is offered, else the default row is chosen.
+  const auto showRows = [row, defaultRow, &offered, settleOk] {
     const QString keep = row->currentText();
-    offered = QJsonArray();
-    if (anything()) {
-      offered = rowsFor(tickedParts()).value(QStringLiteral("rows")).toArray();
-    }
     QStringList names;
     QString fallback = defaultRow;
     for (const QJsonValue& value : offered) {
@@ -1696,14 +2049,96 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
                               .arg(names.join(QStringLiteral(", ")), row->currentText());
     settleOk();
   };
+  // The busy mark while a read runs or the answer for the ticks as they
+  // are is still to come.
+  const QString busyText =
+      presets ? QObject::tr("Reading the presets…") : QObject::tr("Reading the configuration rows…");
+  const auto showBusy = [rowBusy, busyText, &reading] {
+    if (rowBusy != nullptr) {
+      rowBusy->setBusy(reading.running || !reading.current ? busyText : QString());
+    }
+  };
+  // The answer for the ticks as they are has come (or none can come): shown.
+  const auto answered = [&reading, &offered, showRows, showBusy](const QJsonArray& rows) {
+    offered = rows;
+    reading.current = true;
+    showBusy();
+    showRows();
+  };
+  // Reads the rows for `parts` off the UI thread; its answer is taken when
+  // the ticks are still those, else the rows are read for the ticks as they
+  // are now. A read a cancel stopped (one that gave way to other work of the
+  // model) is asked again, the rows the model read before it kept; a read
+  // that cannot start waits for the model.
+  std::function<void(const QJsonObject&)> startRead;
+  const auto readDone = [&reading, &startRead, answered, showBusy](const QJsonObject& answer, bool cancelled) {
+    reading.running = false;
+    if (reading.stopped) {
+      return;
+    }
+    if (cancelled && !reading.current && ++reading.cancels <= 3) {
+      startRead(reading.wanted);
+      return;
+    }
+    if (!cancelled) {
+      reading.cancels = 0;
+    }
+    if (!reading.current && reading.asked != reading.wanted && !cancelled) {
+      startRead(reading.wanted);
+      return;
+    }
+    if (!reading.current) {
+      answered(answer.value(QStringLiteral("rows")).toArray());
+      return;
+    }
+    showBusy();
+  };
+  startRead = [&dialog, &rowsFor, &reading, &startRead, readDone, showBusy](const QJsonObject& parts) {
+    reading.asked = parts;
+    reading.running = rowsFor.read(parts, &dialog, readDone);
+    if (!reading.running) {
+      qDebug().noquote() << QStringLiteral("Choose Parts rows: waiting for the design to finish computing");
+      QTimer::singleShot(250, &dialog, [&reading, &startRead] {
+        if (!reading.stopped && !reading.running) {
+          startRead(reading.current ? reading.asked : reading.wanted);
+        }
+      });
+    }
+    showBusy();
+  };
+  // The ticks changed: the rows read for them, once the read running ends.
+  const auto askRows = [row, tickedParts, anything, &reading, &startRead, answered, showBusy, settleOk] {
+    if (row == nullptr) {
+      settleOk();
+      return;
+    }
+    if (!anything()) {
+      // Nothing ticked: no rows offered, none to read (as before).
+      reading.wanted = QJsonObject();
+      answered(QJsonArray());
+      return;
+    }
+    reading.wanted = tickedParts();
+    reading.current = false;
+    reading.cancels = 0;
+    showBusy();
+    settleOk();
+    if (reading.running) {
+      qDebug().noquote() << QStringLiteral("Choose Parts rows: waiting for the read running");
+      return;
+    }
+    startRead(reading.wanted);
+  };
   if (row != nullptr) {
     QObject::connect(row, &QComboBox::currentTextChanged, &dialog, [settleOk](const QString& text) {
       qDebug().noquote() << QStringLiteral("Choose Parts row chosen: %1").arg(text);
       settleOk();
     });
+    showRows();
+  } else {
+    settleOk();
   }
-  refreshRows();
-  QObject::connect(view, &QTreeWidget::itemChanged, &dialog, [&settling, view, refreshRows](QTreeWidgetItem* item) {
+  QObject::connect(view, &QTreeWidget::itemChanged, &dialog, [&settling, view, askRows](QTreeWidgetItem* item) {
     if (settling) {
       return;
     }
@@ -1718,7 +2153,7 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
     qDebug().noquote() << QStringLiteral("Choose Parts: %1 %2")
                               .arg(whole == Qt::Checked ? QStringLiteral("ticked") : QStringLiteral("unticked"),
                                    item->text(0));
-    refreshRows();
+    askRows();
     view->viewport()->update();
   });
   if (view->topLevelItemCount() > 0) {
@@ -1726,15 +2161,47 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
   }
   view->setFocus();
   dialog.resize(dialog.sizeHint().expandedTo(QSize(360, 320)));
-  qDebug().noquote() << QStringLiteral("Choose Parts opened: %1, %2 rows").arg(file).arg([view] {
+  qDebug().noquote() << QStringLiteral("Choose Parts opened: %1, %2 rows").arg(logname::file(file)).arg([view] {
     int rows = 0;
     for (QTreeWidgetItemIterator it(view); *it != nullptr; ++it) {
       ++rows;
     }
     return rows;
   }());
+  // The rows read once, for all the parts listed, while the list is looked
+  // at (mitcad#4336): the model keeps what it read, and the rows for the
+  // ticks are then a comparison of it.
+  if (row != nullptr) {
+    QJsonArray allOccurrences;
+    QJsonArray allBodies;
+    for (QTreeWidgetItemIterator it(view); *it != nullptr; ++it) {
+      const int kind = (*it)->data(0, kPartKindRole).toInt();
+      if (kind == kOccurrencePart) {
+        allOccurrences.append((*it)->data(0, kPartRole).toString());
+      } else if (kind == kBodyPart) {
+        allBodies.append((*it)->data(0, kPartRole).toString());
+      }
+    }
+    if (!allOccurrences.isEmpty() || !allBodies.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("Choose Parts: reading the rows of %1").arg(logname::file(file));
+      startRead(QJsonObject{{QStringLiteral("occurrences"), allOccurrences}, {QStringLiteral("bodies"), allBodies}});
+    }
+    if (anything()) {
+      askRows();
+    }
+  }
+  // Closed: nothing more is read, and a read running is asked to stop.
+  QObject::connect(&dialog, &QDialog::finished, &dialog, [&reading, &rowsFor](int) {
+    reading.stopped = true;
+    if (reading.running && rowsFor.cancel) {
+      qDebug().noquote() << QStringLiteral("Choose Parts: the rows' read stopped");
+      rowsFor.cancel();
+    }
+  });
   prepareModal(&dialog);
-  if (execDialog(&dialog) != QDialog::Accepted) {
+  const int result = execDialog(&dialog);
+  reading.stopped = true;
+  if (result != QDialog::Accepted) {
     qDebug().noquote() << QStringLiteral("Choose Parts: canceled");
     return std::nullopt;
   }
@@ -1765,6 +2232,37 @@ std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& t
   return choice;
 }
 
+QPushButton* addCopyAndLinkButton(QMessageBox& box, bool inProject, bool one) {
+  QPushButton* button = box.addButton(inProject ? QObject::tr("Copy into the Project and &Link")
+                                                : QObject::tr("Copy into the Parts Folder and &Link"),
+                                      QMessageBox::AcceptRole);
+  if (inProject) {
+    button->setToolTip(one ? QObject::tr("The copy in the project is linked and followed when the design opens")
+                           : QObject::tr("The copies in the project are linked and followed when the design opens"));
+  } else {
+    button->setToolTip(one ? QObject::tr("The copy in the parts folder is linked and followed when the design opens")
+                           : QObject::tr("The copies in the parts folder are linked and followed when the design "
+                                         "opens"));
+  }
+  return button;
+}
+
+QString messageIconName(const QMessageBox& box) {
+  switch (box.icon()) {
+  case QMessageBox::Question:
+    return QStringLiteral("question");
+  case QMessageBox::Warning:
+    return QStringLiteral("warning");
+  case QMessageBox::Information:
+    return QStringLiteral("information");
+  case QMessageBox::Critical:
+    return QStringLiteral("critical");
+  case QMessageBox::NoIcon:
+    break;
+  }
+  return QStringLiteral("none");
+}
+
 std::optional<OutsideLinkChoice> askOutsideLink(QWidget* parent, const QString& file, bool inProject) {
   const QString name = QFileInfo(file).fileName();
   const QString text =
@@ -1779,21 +2277,23 @@ std::optional<OutsideLinkChoice> askOutsideLink(QWidget* parent, const QString& 
                               "that can be edited here.")
                 : QObject::tr("Copy it into the parts folder beside this design and link the copy, or insert it "
                               "as a copy that can be edited here.");
-  QMessageBox box(QMessageBox::Warning, QObject::tr("Insert Component"), text, QMessageBox::Cancel, parent);
+  // A question, not a warning: no answer loses anything (docs/ui/feedback.md,
+  // "Waiting and confirmation").
+  QMessageBox box(QMessageBox::Question, QObject::tr("Insert Component"), text, QMessageBox::Cancel, parent);
   box.setObjectName(QStringLiteral("insertOutsideLink"));
   box.setInformativeText(more);
-  QPushButton* copyIn = box.addButton(QObject::tr("Copy into the Project and &Link"), QMessageBox::AcceptRole);
-  copyIn->setToolTip(QObject::tr("The copy in the project is linked and followed when the design opens"));
+  QPushButton* copyIn = addCopyAndLinkButton(box, inProject, true);
   QPushButton* copy = box.addButton(QObject::tr("Insert as a &Copy"), QMessageBox::AcceptRole);
   copy->setToolTip(QObject::tr("The design and its history become a component of this design"));
   box.setDefaultButton(copyIn);
   // The copy linked whole (unticked, the default) or only chosen parts of
   // it (mitcad#2137), as Linked > Whole design or Choose parts… does for a
-  // file in the project (`askLinked`, mitcad#2130). Insert as a Copy takes
-  // the whole design either way.
+  // file in the project (`askLinked`, mitcad#2130); Insert as a Copy
+  // likewise copies the whole design or only the chosen parts with their
+  // features (mitcad#4094).
   auto* parts = new QCheckBox(QObject::tr("Choose &parts…"), &box);
   parts->setObjectName(QStringLiteral("insertOutsideLinkParts"));
-  parts->setToolTip(QObject::tr("Link only the occurrences and bodies you tick of the copy"));
+  parts->setToolTip(QObject::tr("Only the occurrences and bodies you tick, linked or copied with their features"));
   parts->setChecked(false);
   box.setCheckBox(parts);
   QObject::connect(parts, &QCheckBox::toggled, &box, [](bool on) {
@@ -1804,10 +2304,13 @@ std::optional<OutsideLinkChoice> askOutsideLink(QWidget* parent, const QString& 
   QString copyLabel = copy->text();
   copyInLabel.remove(QLatin1Char('&'));
   copyLabel.remove(QLatin1Char('&'));
-  qDebug().noquote() << QStringLiteral("Insert Component outside the project: %1 (%2); choices %3 | %4 | Cancel")
-                            .arg(name, inProject ? QStringLiteral("project") : QStringLiteral("folder"), copyInLabel,
-                                 copyLabel);
-  qDebug().noquote() << QStringLiteral("Insert Component outside the project text: %1 %2").arg(text, more);
+  qDebug().noquote() << QStringLiteral("Insert Component outside the project: %1 (%2); choices %3 | %4 | Cancel; "
+                                       "icon %5")
+                            .arg(logname::file(name), inProject ? QStringLiteral("project") : QStringLiteral("folder"),
+                                 copyInLabel,
+                                 copyLabel, messageIconName(box));
+  qDebug().noquote() << QStringLiteral("Insert Component outside the project text: %1 %2")
+                            .arg(logname::text(text), logname::text(more));
   prepareModal(&box);
   execDialog(&box);
   std::optional<OutsideLinkChoice> chosen;
@@ -1821,8 +2324,82 @@ std::optional<OutsideLinkChoice> askOutsideLink(QWidget* parent, const QString& 
       how = QStringLiteral("copy into the project and link");
     }
   } else if (box.clickedButton() == copy) {
+    if (parts->isChecked()) {
+      chosen = OutsideLinkChoice::CopyChooseParts;
+      how = QStringLiteral("insert as a copy, chosen parts");
+    } else {
+      chosen = OutsideLinkChoice::Copy;
+      how = QStringLiteral("insert as a copy");
+    }
+  }
+  qDebug().noquote() << QStringLiteral("Insert Component outside the project: %1").arg(how);
+  return chosen;
+}
+
+std::optional<OutsideLinkChoice> askOutsideLinks(QWidget* parent, const QStringList& files, bool inProject) {
+  // Asked once for all of them, without Choose parts… (mitcad#5090); one
+  // of them (the others in the project) in askOutsideLink's words.
+  QStringList names;
+  for (const QString& file : files) {
+    names << QFileInfo(file).fileName();
+  }
+  const auto count = static_cast<int>(files.size());
+  const bool one = count == 1;
+  QString text;
+  QString more;
+  if (one) {
+    text = inProject ? QObject::tr("%1 is outside this design's project, so a link to it is not followed: changes to "
+                                   "the file will not come in.")
+                           .arg(names.first())
+                     : QObject::tr("%1 is outside this design's folder, so a link to it is not followed: changes to "
+                                   "the file will not come in.")
+                           .arg(names.first());
+    more = inProject ? QObject::tr("Copy it into the project's parts folder and link the copy, or insert it as a copy "
+                                   "that can be edited here.")
+                     : QObject::tr("Copy it into the parts folder beside this design and link the copy, or insert it "
+                                   "as a copy that can be edited here.");
+  } else {
+    text = inProject ? QObject::tr("%n designs are outside this design's project, so links to them are not "
+                                   "followed: changes to their files will not come in.",
+                                   nullptr, count)
+                     : QObject::tr("%n designs are outside this design's folder, so links to them are not "
+                                   "followed: changes to their files will not come in.",
+                                   nullptr, count);
+    more = inProject ? QObject::tr("Copy them into the project's parts folder and link the copies, or insert them as "
+                                   "copies that can be edited here.")
+                     : QObject::tr("Copy them into the parts folder beside this design and link the copies, or "
+                                   "insert them as copies that can be edited here.");
+    more = QStringLiteral("%1\n\n%2").arg(names.join(QStringLiteral(", ")), more);
+  }
+  QMessageBox box(QMessageBox::Question, QObject::tr("Insert Component"), text, QMessageBox::Cancel, parent);
+  box.setObjectName(QStringLiteral("insertOutsideLink"));
+  box.setInformativeText(more);
+  QPushButton* copyIn = addCopyAndLinkButton(box, inProject, one);
+  QPushButton* copy =
+      box.addButton(one ? QObject::tr("Insert as a &Copy") : QObject::tr("Insert as &Copies"), QMessageBox::AcceptRole);
+  copy->setToolTip(one ? QObject::tr("The design and its history become a component of this design")
+                       : QObject::tr("Each design and its history become a component of this design"));
+  box.setDefaultButton(copyIn);
+  QString copyInLabel = copyIn->text();
+  QString copyLabel = copy->text();
+  copyInLabel.remove(QLatin1Char('&'));
+  copyLabel.remove(QLatin1Char('&'));
+  qDebug().noquote() << QStringLiteral("Insert Component outside the project: %1 designs: %2 (%3); choices %4 | %5 | "
+                                       "Cancel; icon %6")
+                            .arg(count)
+                            .arg(logname::file(names).join(QStringLiteral(", ")),
+                                 inProject ? QStringLiteral("project") : QStringLiteral("folder"), copyInLabel,
+                                 copyLabel, messageIconName(box));
+  prepareModal(&box);
+  execDialog(&box);
+  std::optional<OutsideLinkChoice> chosen;
+  QString how = QStringLiteral("cancelled");
+  if (box.clickedButton() == copyIn) {
+    chosen = OutsideLinkChoice::CopyIntoProject;
+    how = QStringLiteral("copy into the project and link");
+  } else if (box.clickedButton() == copy) {
     chosen = OutsideLinkChoice::Copy;
-    how = QStringLiteral("insert as a copy");
+    how = QStringLiteral("insert as copies");
   }
   qDebug().noquote() << QStringLiteral("Insert Component outside the project: %1").arg(how);
   return chosen;
@@ -1851,7 +2428,8 @@ std::optional<QString> askStepStructure(QWidget* parent, const QString& file, bo
     repeated->setChecked(false);
     box.setCheckBox(repeated);
   }
-  qDebug().noquote() << QStringLiteral("Import STEP Assembly dialog opened: %1").arg(QFileInfo(file).fileName());
+  qDebug().noquote() << QStringLiteral("Import STEP Assembly dialog opened: %1")
+                            .arg(logname::file(QFileInfo(file).fileName()));
   prepareModal(&box);
   execDialog(&box);
   std::optional<QString> chosen;
@@ -1882,7 +2460,7 @@ std::optional<bool> askImportPlace(QWidget* parent, const QString& file) {
   QPushButton* active = box.addButton(QObject::tr("Into the &Active Component"), QMessageBox::AcceptRole);
   active->setToolTip(QObject::tr("The file's bodies or components go straight into the active component"));
   box.setDefaultButton(component);
-  qDebug().noquote() << QStringLiteral("Import place dialog opened: %1").arg(info.fileName());
+  qDebug().noquote() << QStringLiteral("Import place dialog opened: %1").arg(logname::file(info.fileName()));
   prepareModal(&box);
   execDialog(&box);
   std::optional<bool> chosen;
@@ -1911,7 +2489,11 @@ std::optional<DesignImportPlace> askDesignImportPlace(QWidget* parent, const QSt
   QMessageBox box(QMessageBox::Question, QObject::tr("Where to Import"), text, QMessageBox::Cancel, parent);
   box.setObjectName(QStringLiteral("importDesignPlace"));
   QPushButton* into = box.addButton(QObject::tr("Into &This Design"), QMessageBox::AcceptRole);
-  into->setToolTip(QObject::tr("A component of the active component, with the file's history and material"));
+  // (.par, .psm and .asm files come in without a history, mitcad#6766.)
+  const bool history =
+      std::any_of(files.cbegin(), files.cend(), [](const QString& file) { return fileKind(file) != FileKind::Par; });
+  into->setToolTip(history ? QObject::tr("A component of the active component, with the file's history and material")
+                           : QObject::tr("A component of the active component, with the file's bodies or components"));
   QPushButton* separate = box.addButton(QObject::tr("A &New Design"), QMessageBox::AcceptRole);
   separate->setToolTip(QObject::tr("Opens in a tab of its own; this design stays as it is"));
   box.setDefaultButton(into);
@@ -1928,7 +2510,7 @@ std::optional<DesignImportPlace> askDesignImportPlace(QWidget* parent, const QSt
     box.setCheckBox(linked);
   }
   qDebug().noquote() << QStringLiteral("Where to Import dialog opened: %1%2")
-                            .arg(names.join(QStringLiteral(", ")),
+                            .arg(logname::file(names).join(QStringLiteral(", ")),
                                  linked == nullptr ? QString()
                                  : linked->isChecked() ? QStringLiteral("; linked on")
                                                        : QStringLiteral("; linked off"));
@@ -1951,7 +2533,7 @@ std::optional<DesignImportPlace> askDesignImportPlace(QWidget* parent, const QSt
   return chosen;
 }
 
-std::optional<bool> askIamImport(QWidget* parent, const QString& file) {
+std::optional<IamImportChoice> askIamImport(QWidget* parent, const QString& file, bool preserveHistory) {
   QDialog dialog(parent);
   dialog.setObjectName(QStringLiteral("importAssembly"));
   dialog.setWindowTitle(QObject::tr("Import Assembly"));
@@ -1965,13 +2547,21 @@ std::optional<bool> askIamImport(QWidget* parent, const QString& file) {
   QSettings settings;
   history->setChecked(iamPartsHistory(settings));
   layout->addWidget(history);
+  // What becomes of their features that do not rebuild (mitcad#7372).
+  auto* preserveRows = new QVBoxLayout;
+  preserveRows->setContentsMargins(panel::kTreeIndentation + 8, 0, 0, 0);
+  layout->addLayout(preserveRows);
+  const ImportHistoryChoice preserve = addImportHistoryChoice(&dialog, preserveRows);
+  preserve.history->setChecked(preserveHistory);
+  preserve.rows->setEnabled(history->isChecked());
+  QObject::connect(history, &QCheckBox::toggled, preserve.rows, &QWidget::setEnabled);
   // (In the dialog before Import is made its default: a button not yet in
   // a dialog keeps the flag without telling the dialog, which then makes
   // its first button, Cancel, the default too, and Enter cancelled.)
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
   QPushButton* importButton = buttons->button(QDialogButtonBox::Ok);
   importButton->setText(QObject::tr("&Import"));
-  importButton->setToolTip(QObject::tr("Import the assembly with this choice, which is remembered"));
+  importButton->setToolTip(QObject::tr("Import the assembly with these choices"));
   buttons->button(QDialogButtonBox::Cancel)->setAutoDefault(false);
   importButton->setDefault(true);
   QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1983,7 +2573,7 @@ std::optional<bool> askIamImport(QWidget* parent, const QString& file) {
   layout->addWidget(buttons);
   history->setFocus();
   qDebug().noquote() << QStringLiteral("Import Assembly dialog opened: %1, parts with their design history %2")
-                            .arg(QFileInfo(file).fileName(),
+                            .arg(logname::file(QFileInfo(file).fileName()),
                                  history->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
   prepareModal(&dialog);
   if (execDialog(&dialog) != QDialog::Accepted) {
@@ -1993,8 +2583,14 @@ std::optional<bool> askIamImport(QWidget* parent, const QString& file) {
   const bool chosen = history->isChecked();
   rememberIamPartsHistory(settings, chosen);
   qDebug().noquote() << QStringLiteral("Import Assembly: %1, parts with their design history %2")
-                            .arg(QFileInfo(file).fileName(), chosen ? QStringLiteral("on") : QStringLiteral("off"));
-  return chosen;
+                            .arg(logname::file(QFileInfo(file).fileName()),
+                                 chosen ? QStringLiteral("on") : QStringLiteral("off"));
+  if (chosen) {
+    qDebug().noquote() << QStringLiteral("Import Assembly: %1: %2")
+                              .arg(logname::file(QFileInfo(file).fileName()),
+                                   importHistoryChoiceName(preserve.preservesHistory()));
+  }
+  return IamImportChoice{chosen, chosen && preserve.preservesHistory()};
 }
 
 namespace {
@@ -2045,6 +2641,134 @@ bool isThreeDmImport(const QJsonObject& result) {
          QLatin1String("3dm");
 }
 
+// A .sldprt part's or a .sldasm assembly's import result (import_sldprt,
+// mitcad#2929).
+bool isSldprtImport(const QJsonObject& result) {
+  const QString format = result.value(QStringLiteral("report")).toObject().value(QStringLiteral("format")).toString();
+  return format == QLatin1String("sldprt") || format == QLatin1String("sldasm");
+}
+
+// An XT file's import result (import_xt, mitcad#5979).
+bool isXtImport(const QJsonObject& result) {
+  return result.value(QStringLiteral("report")).toObject().value(QStringLiteral("format")).toString() ==
+         QLatin1String("xt");
+}
+
+// A .par or .psm component's or an .asm assembly's import result
+// (import_par, mitcad#6766).
+bool isParImport(const QJsonObject& result) {
+  const QString format = result.value(QStringLiteral("report")).toObject().value(QStringLiteral("format")).toString();
+  return format == QLatin1String("par") || format == QLatin1String("psm") || format == QLatin1String("asm");
+}
+
+// The form an XT file was read in, in words.
+QString xtForm(const QJsonObject& report) {
+  return report.value(QStringLiteral("form")).toString() == QLatin1String("text") ? QObject::tr("text form")
+                                                                                   : QObject::tr("neutral binary");
+}
+
+// A .sldprt part's bodies by how they came in, or a .sldasm assembly's
+// part files; an XT file's bodies and a .par, .psm or .asm file's likewise.
+QString sldprtCounts(const QJsonObject& report) {
+  if (report.value(QStringLiteral("format")).toString() == QLatin1String("asm")) {
+    const QJsonObject parts = report.value(QStringLiteral("parts")).toObject();
+    return QObject::tr("%1 component files: %2 imported, %3 missing, %4 failed")
+        .arg(parts.value(QStringLiteral("files")).toInt())
+        .arg(parts.value(QStringLiteral("imported")).toInt())
+        .arg(parts.value(QStringLiteral("missing")).toInt())
+        .arg(parts.value(QStringLiteral("failed")).toInt());
+  }
+  if (report.value(QStringLiteral("format")).toString() == QLatin1String("sldasm")) {
+    const QJsonObject parts = report.value(QStringLiteral("parts")).toObject();
+    return QObject::tr("%1 part files: %2 imported, %3 missing, %4 failed")
+        .arg(parts.value(QStringLiteral("files")).toInt())
+        .arg(parts.value(QStringLiteral("imported")).toInt())
+        .arg(parts.value(QStringLiteral("missing")).toInt())
+        .arg(parts.value(QStringLiteral("failed")).toInt());
+  }
+  int valid = 0;
+  int notValid = 0;
+  int notBuilt = 0;
+  for (const QJsonValue& value : report.value(QStringLiteral("bodies")).toArray()) {
+    const QJsonObject b = value.toObject();
+    if (!b.value(QStringLiteral("built")).toBool()) {
+      ++notBuilt;
+    } else if (b.value(QStringLiteral("valid")).toBool()) {
+      ++valid;
+    } else {
+      ++notValid;
+    }
+  }
+  return QObject::tr("%1 valid, %2 not valid, %3 not built").arg(valid).arg(notValid).arg(notBuilt);
+}
+
+// What became of a .sldprt part's feature history (`report.history`,
+// mitcad#4551), as HTML: kept, or why not; the features read by kind
+// (translated of read), and the ones not translated with their notes, at
+// most 10, as the text report's history lines list them.
+QString sldprtHistory(const QJsonObject& report) {
+  const QJsonValue value = report.value(QStringLiteral("history"));
+  if (!value.isObject()) {
+    return QObject::tr("The bodies only: the part's feature history was not read.");
+  }
+  const QJsonObject history = value.toObject();
+  const QString reason = mitcad::modelMessage(history.value(QStringLiteral("reason")).toString()).toHtmlEscaped();
+  if (!history.value(QStringLiteral("read")).toBool()) {
+    return QObject::tr("The bodies only: the part's feature history was not read: %1.").arg(reason);
+  }
+  QStringList kinds;
+  const QJsonObject counts = history.value(QStringLiteral("counts")).toObject();
+  for (auto it = counts.begin(); it != counts.end(); ++it) {
+    const QJsonObject count = it.value().toObject();
+    kinds << QObject::tr("%1 %2 of %3")
+                 .arg(mitcad::modelMessage(it.key()))
+                 .arg(count.value(QStringLiteral("translated")).toInt())
+                 .arg(count.value(QStringLiteral("read")).toInt());
+  }
+  const QString read = kinds.isEmpty() ? QObject::tr("none") : kinds.join(QStringLiteral(", ")).toHtmlEscaped();
+  // Preserve parametric history (mitcad#7372): how far it builds.
+  if (history.value(QStringLiteral("history_preserved")).toBool()) {
+    const QString message =
+        history.value(QStringLiteral("replay")).toObject().value(QStringLiteral("replay_message")).toString();
+    return QObject::tr("%1<br>Features read (translated of read): %2.")
+        .arg(mitcad::modelMessage(message).toHtmlEscaped(), read);
+  }
+  if (history.value(QStringLiteral("replayed")).toBool()) {
+    return QObject::tr("The part's feature history came in, its replay giving the stored bodies.<br>Features "
+                       "read (translated of read): %1.")
+        .arg(read);
+  }
+  QString text = QObject::tr("The bodies only: the part's feature history is not used: %1.<br>Features read "
+                             "(translated of read): %2.")
+                     .arg(reason, read);
+  QStringList missing;
+  int notTranslated = 0;
+  for (const QJsonValue& entry : history.value(QStringLiteral("features")).toArray()) {
+    const QJsonObject feature = entry.toObject();
+    if (feature.value(QStringLiteral("translated")).toBool()) {
+      continue;
+    }
+    if (++notTranslated > 10) {
+      continue;
+    }
+    QStringList notes;
+    for (const QJsonValue& note : feature.value(QStringLiteral("notes")).toArray()) {
+      notes << mitcad::modelMessage(note.toString());
+    }
+    missing << QStringLiteral("%1: %2").arg(feature.value(QStringLiteral("name")).toString(),
+                                            notes.join(QStringLiteral("; ")))
+                   .toHtmlEscaped();
+  }
+  if (!missing.isEmpty()) {
+    text += QObject::tr("<br>Not translated:") + QStringLiteral("<br>&nbsp;&nbsp;") +
+            missing.join(QStringLiteral("<br>&nbsp;&nbsp;"));
+  }
+  if (notTranslated > missing.size()) {
+    text += QObject::tr("<br>&nbsp;&nbsp;and %1 more not translated").arg(notTranslated - missing.size());
+  }
+  return text;
+}
+
 // A drawing's entities taken, by type (a .3dm model's objects likewise).
 QString dwgCounts(const QJsonObject& report) {
   const QJsonObject taken = report.value(QStringLiteral("taken")).toObject();
@@ -2068,6 +2792,14 @@ bool isSolidcraftImport(const QJsonObject& result) {
   return result.value(QStringLiteral("format")).toString() == QLatin1String("solidcraft");
 }
 
+// The features kept to be repaired (Preserve parametric history,
+// mitcad#7372), among the counts of an import that has some.
+void addKeptCount(QStringList* parts, const QJsonObject& counts, const char* outcome) {
+  if (const int kept = counts.value(QLatin1String(outcome)).toInt(); kept > 0) {
+    *parts << QStringLiteral("%1 %2").arg(kept).arg(QLatin1String(outcome));
+  }
+}
+
 // A SolidCraft design's features by how they came in.
 QString solidcraftCounts(const QJsonObject& result) {
   const QJsonObject counts = result.value(QStringLiteral("counts")).toObject();
@@ -2075,6 +2807,7 @@ QString solidcraftCounts(const QJsonObject& result) {
   for (const char* outcome : {"parametric", "partial", "unmapped", "failed", "skipped"}) {
     parts << QStringLiteral("%1 %2").arg(counts.value(QLatin1String(outcome)).toInt()).arg(QLatin1String(outcome));
   }
+  addKeptCount(&parts, counts, "kept");
   return parts.join(QStringLiteral(", "));
 }
 
@@ -2144,6 +2877,7 @@ QString iptFeatureCounts(const QJsonObject& report) {
   for (const char* outcome : {"parametric", "partial", "fallback", "skipped"}) {
     parts << QStringLiteral("%1 %2").arg(counts.value(QLatin1String(outcome)).toInt()).arg(QLatin1String(outcome));
   }
+  addKeptCount(&parts, counts, "failed");
   return parts.join(QStringLiteral(", "));
 }
 
@@ -2162,6 +2896,9 @@ QString importCounts(const QJsonObject& result) {
   if (isDwgImport(result) || isThreeDmImport(result)) {
     return dwgCounts(result.value(QStringLiteral("report")).toObject());
   }
+  if (isSldprtImport(result) || isXtImport(result) || isParImport(result)) {
+    return sldprtCounts(result.value(QStringLiteral("report")).toObject());
+  }
   if (isIamImport(result)) {
     return iamCounts(result.value(QStringLiteral("report")).toObject());
   }
@@ -2176,6 +2913,7 @@ QString importCounts(const QJsonObject& result) {
   for (const char* outcome : isFreeCadImport(result) ? fcstd : f3d) {
     parts << QStringLiteral("%1 %2").arg(counts.value(QLatin1String(outcome)).toInt()).arg(QLatin1String(outcome));
   }
+  addKeptCount(&parts, counts, "failed");
   return parts.join(QStringLiteral(", "));
 }
 
@@ -2186,7 +2924,8 @@ namespace {
 QJsonObject importedDesign(const QJsonObject& result) {
   const QJsonObject report = result.value(QStringLiteral("report")).toObject();
   if (isFreeCadImport(result) || isIptImport(result) || isIamImport(result) || isIfcImport(result) ||
-      isRvtImport(result) || isSolidcraftImport(result) || isDwgImport(result) || isThreeDmImport(result)) {
+      isRvtImport(result) || isSolidcraftImport(result) || isDwgImport(result) || isThreeDmImport(result) ||
+      isSldprtImport(result) || isXtImport(result) || isParImport(result)) {
     return report;
   }
   const QJsonArray designs = report.value(QStringLiteral("designs")).toArray();
@@ -2223,13 +2962,27 @@ QString freeCadBodies(const QJsonObject& report, int bodies) {
   }
   int replayed = 0;
   int fallback = 0;
+  int failed = 0;
   for (const QJsonValue& value : features) {
     const QString outcome = value.toObject().value(QStringLiteral("outcome")).toString();
     if (outcome == QLatin1String("parametric") || outcome == QLatin1String("partial")) {
       ++replayed;
     } else if (outcome == QLatin1String("fallback")) {
       ++fallback;
+    } else if (outcome == QLatin1String("failed")) {
+      ++failed;
     }
+  }
+  // Preserve parametric history (mitcad#7372): no stored shape in place of
+  // a feature.
+  if (report.value(QStringLiteral("history_preserved")).toBool()) {
+    return QObject::tr("%1 bodies; of the history's %2 features, %3 were replayed as MitCad features, %4 do not build "
+                       "yet and wait in the timeline to be repaired and %5 were skipped.")
+        .arg(bodies)
+        .arg(features.size())
+        .arg(replayed)
+        .arg(failed)
+        .arg(features.size() - replayed - failed);
   }
   return QObject::tr("%1 bodies; of the history's %2 features, %3 were replayed as MitCad features (checked "
                      "against the shapes FreeCAD stored), %4 came in as their stored shapes (fallback) and %5 "
@@ -2316,6 +3069,10 @@ QString freeCadParameters(const QJsonObject& report, QStringList* kept) {
 }
 
 } // namespace
+
+bool importPreservedHistory(const QJsonObject& result) {
+  return importedDesign(result).value(QStringLiteral("history_preserved")).toBool();
+}
 
 QString importStop(const QJsonObject& result) {
   const QJsonValue stopped = importedDesign(result).value(QStringLiteral("stopped"));
@@ -2519,6 +3276,55 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
                 .arg(importCounts(result).toHtmlEscaped(),
                      dwgLeftOut.isEmpty() ? QObject::tr("nothing") : dwgLeftOut.join(QStringLiteral(", ")).toHtmlEscaped(),
                      field("drawing_units", QStringLiteral("-")))
+      : isSldprtImport(result) && design.value(QStringLiteral("format")).toString() == QLatin1String("sldasm")
+          ? QObject::tr("<b>%1</b> (assembly, %2)<br>%3; %4 sub-assemblies, %5 occurrences placed.<br>Checked "
+                        "against the file: %6 of %7 parts' bodies lie within the boxes it stores for them.<br>The "
+                        "parts' bodies only: their feature history is not imported.")
+                .arg(file.toHtmlEscaped(), field("container", QString()), importCounts(result).toHtmlEscaped())
+                .arg(design.value(QStringLiteral("assemblies")).toInt())
+                .arg(design.value(QStringLiteral("occurrences")).toObject().value(QStringLiteral("placed")).toInt())
+                .arg(design.value(QStringLiteral("boxes")).toObject().value(QStringLiteral("agree")).toInt())
+                .arg(design.value(QStringLiteral("boxes")).toObject().value(QStringLiteral("compared")).toInt())
+      // A part: with its feature history kept, or its bodies as one base
+      // feature and why the history is not (mitcad#4551).
+      : isSldprtImport(result)
+          ? (design.value(QStringLiteral("history")).toObject().value(QStringLiteral("replayed")).toBool()
+                 ? QObject::tr("<b>%1</b> (part, %2, configuration %3)<br>%4 bodies stored in the file: %5.<br>%6")
+                 : QObject::tr("<b>%1</b> (part, %2, configuration %3)<br>%4 bodies stored in the file, one base "
+                               "feature: %5.<br>%6"))
+                .arg(file.toHtmlEscaped(), field("container", QString()), field("configuration", QString()))
+                .arg(bodies)
+                .arg(importCounts(result).toHtmlEscaped(), sldprtHistory(design))
+      // An XT file (mitcad#5979): an assembly's components and
+      // occurrences, or its bodies as one base feature.
+      : isXtImport(result) && design.value(QStringLiteral("assembly")).toBool()
+          ? QObject::tr("<b>%1</b> (XT assembly, %2)<br>%3 components, %4 occurrences placed.<br>Bodies: %5.")
+                .arg(file.toHtmlEscaped(), xtForm(design))
+                .arg(design.value(QStringLiteral("components")).toArray().size())
+                .arg(design.value(QStringLiteral("occurrences")).toArray().size())
+                .arg(importCounts(result).toHtmlEscaped())
+      : isXtImport(result)
+          ? QObject::tr("<b>%1</b> (XT file, %2)<br>%3 bodies stored in the file, one base feature: %4.")
+                .arg(file.toHtmlEscaped(), xtForm(design))
+                .arg(bodies)
+                .arg(importCounts(result).toHtmlEscaped())
+      // A .par or .psm component's bodies, or an .asm assembly's components
+      // (mitcad#6766).
+      : isParImport(result) && design.value(QStringLiteral("format")).toString() == QLatin1String("asm")
+          ? QObject::tr("<b>%1</b> (assembly)<br>%2; %3 sub-assemblies, %4 occurrences placed, %5 suppressed ones "
+                        "left out.<br>Checked against the file: %6 of %7 components' bodies lie within the boxes it "
+                        "stores for them.")
+                .arg(file.toHtmlEscaped(), importCounts(result).toHtmlEscaped())
+                .arg(design.value(QStringLiteral("assemblies")).toInt())
+                .arg(design.value(QStringLiteral("occurrences")).toObject().value(QStringLiteral("placed")).toInt())
+                .arg(design.value(QStringLiteral("occurrences")).toObject().value(QStringLiteral("suppressed")).toInt())
+                .arg(design.value(QStringLiteral("boxes")).toObject().value(QStringLiteral("agree")).toInt())
+                .arg(design.value(QStringLiteral("boxes")).toObject().value(QStringLiteral("compared")).toInt())
+      : isParImport(result)
+          ? QObject::tr("<b>%1</b> (component)<br>%2 bodies stored in the file, one base feature: %3.")
+                .arg(file.toHtmlEscaped())
+                .arg(bodies)
+                .arg(importCounts(result).toHtmlEscaped())
       : isIfcImport(result)
           ? QObject::tr("<b>%1</b> (%2, view %3, from %4)<br>%5 products: %6.<br>%7 bodies, %8 features, %9 type "
                         "shapes as components; %10 storey planes, %11 grid axes.<br>Checked against the file: %12 of "
@@ -2553,6 +3359,19 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
                        .arg(rvtElements.value(QStringLiteral("read_in_part")).toInt())
                        .arg(rvtImport.value(QStringLiteral("by_elevation")).toInt())
                        .arg(leftOut.join(QStringLiteral(", ")).toHtmlEscaped()))
+      // An assembly whose file does not keep where it displayed its
+      // placements: nothing to compare them with (mitcad#7093).
+      : isIamImport(result) && display.value(QStringLiteral("compared")).toInt() == 0
+          ? QObject::tr("<b>%1</b> (assembly)<br>%2; %3 sub-assemblies.<br>Files found: %4.<br>Checked against "
+                        "the file: the placements could not be compared, as the file does not keep where it "
+                        "displayed them; %5 of %6 components' bodies lie within their range boxes.<br>Units: %7. "
+                        "Saved by release %8.")
+                .arg(file.toHtmlEscaped(), importCounts(result).toHtmlEscaped())
+                .arg(design.value(QStringLiteral("assemblies")).toInt())
+                .arg(found.join(QStringLiteral(", ")).toHtmlEscaped())
+                .arg(boxes.value(QStringLiteral("agree")).toInt())
+                .arg(boxes.value(QStringLiteral("compared")).toInt())
+                .arg(field("units", QStringLiteral("mm")), field("release", QObject::tr("unknown")))
       : isIamImport(result)
           ? QObject::tr("<b>%1</b> (assembly)<br>%2; %3 sub-assemblies.<br>Files found: %4.<br>Checked against "
                         "the file: %5 of %6 placements agree with the displayed ones, %7 of %8 parts' bodies lie "
@@ -2637,8 +3456,11 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
   const QString stop = importStop(result);
   const QJsonObject stopped = design.value(QStringLiteral("stopped")).toObject();
   if (stopped.contains(QStringLiteral("item"))) {
-    summary += QObject::tr("<br><b>The import was stopped</b> at %1 (timeline item %2): it and the features "
-                           "after it came in as the file's bodies.")
+    summary += (importPreservedHistory(result)
+                    ? QObject::tr("<br><b>The import was stopped</b> at %1 (timeline item %2): it and the features "
+                                  "after it kept their places in the timeline, without a result.")
+                    : QObject::tr("<br><b>The import was stopped</b> at %1 (timeline item %2): it and the features "
+                                  "after it came in as the file's bodies."))
                    .arg(stopped.value(QStringLiteral("name")).toString().toHtmlEscaped())
                    .arg(stopped.value(QStringLiteral("item")).toInteger());
   } else if (!stop.isEmpty()) {
@@ -2659,7 +3481,8 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     verdictLabel->setObjectName(QStringLiteral("importReportVerdict"));
     verdictLabel->setWordWrap(true);
     layout->addWidget(verdictLabel);
-    qDebug().noquote() << QStringLiteral("Import report verdict: %1: %2: %3").arg(file, verdictStatus, verdictMessage);
+    qDebug().noquote() << QStringLiteral("Import report verdict: %1: %2: %3")
+                              .arg(logname::file(file), verdictStatus, logname::text(verdictMessage));
   }
   auto* label = new QLabel(summary);
   label->setWordWrap(true);
@@ -2710,7 +3533,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     added->setData(kStatus, kRankRole, reportRowRank(rowStatus));
     added->setData(kIndex, kOrderRole, rowOrder++);
     qDebug().noquote() << QStringLiteral("Import report row: %1: %2 %3: %4")
-                              .arg(file, texts.value(0), texts.value(1),
+                              .arg(logname::file(file), texts.value(0), texts.value(1),
                                    rowStatus.isEmpty() ? QStringLiteral("none") : rowStatus);
     return added;
   };
@@ -2834,7 +3657,8 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     row->setToolTip(kCameIn, outcome.isEmpty() ? status : outcome);
     row->setToolTip(kNote, note);
     if (!outcome.isEmpty()) {
-      qDebug().noquote() << QStringLiteral("Import report part: %1: %2").arg(QFileInfo(path).fileName(), outcome);
+      qDebug().noquote() << QStringLiteral("Import report part: %1: %2")
+                                .arg(logname::file(QFileInfo(path).fileName()), outcome);
     }
   }
   for (const QJsonValue& value : (iptHistory ? replay : design).value(QStringLiteral("items")).toArray()) {
@@ -2901,7 +3725,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
       shown += visible ? 1 : 0;
     }
     qDebug().noquote() << QStringLiteral("Import report filter: %1: %2 of %3 rows shown")
-                              .arg(file)
+                              .arg(logname::file(file))
                               .arg(shown)
                               .arg(items->topLevelItemCount());
   });
@@ -2970,7 +3794,8 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     text->setObjectName(QStringLiteral("importReportWarnings"));
     text->setWordWrap(true);
     layout->addWidget(text);
-    qDebug().noquote() << QStringLiteral("Import report warnings: %1: %2").arg(file).arg(warnings.size());
+    qDebug().noquote() << QStringLiteral("Import report warnings: %1: %2").arg(logname::file(file))
+                              .arg(warnings.size());
   }
   // Items tried again on the file's stored bodies before them (mitcad#283):
   // the imported bodies each retry kept and replaced, and the user's answer.
@@ -3004,7 +3829,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     QStringList escaped;
     for (const QString& line : retries) {
       escaped << line.toHtmlEscaped();
-      qDebug().noquote() << QStringLiteral("Import report retry: %1: %2").arg(file, line);
+      qDebug().noquote() << QStringLiteral("Import report retry: %1: %2").arg(logname::file(file), line);
     }
     auto* text = new QLabel(QObject::tr("<b>Retries on the file's stored bodies</b><br>%1")
                                 .arg(escaped.join(QStringLiteral("<br>"))));
@@ -3040,7 +3865,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     QStringList escaped;
     for (const QString& line : deviations) {
       escaped << line.toHtmlEscaped();
-      qDebug().noquote() << QStringLiteral("Import report deviation: %1: %2").arg(file, line);
+      qDebug().noquote() << QStringLiteral("Import report deviation: %1: %2").arg(logname::file(file), line);
     }
     auto* text = new QLabel(QObject::tr("<b>Results that deviate from the file's</b><br>%1")
                                 .arg(escaped.join(QStringLiteral("<br>"))));
@@ -3066,7 +3891,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
     const bool scrolls = scroll->verticalScrollBar()->maximum() > 0;
     const bool within = dialog.frameGeometry().height() <= available.height();
     qDebug().noquote() << QStringLiteral("Import report size: %1: height %2 of %3 available, %4, %5")
-                              .arg(file)
+                              .arg(logname::file(file))
                               .arg(dialog.frameGeometry().height())
                               .arg(available.height())
                               .arg(within ? QStringLiteral("within the screen") : QStringLiteral("past the screen"),
@@ -3074,18 +3899,20 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
   });
   if (isIfcImport(result)) {
     qDebug().noquote() << QStringLiteral("Import report: %1: %2 products (%3), %4 bodies")
-                              .arg(file)
+                              .arg(logname::file(file))
                               .arg(design.value(QStringLiteral("products")).toArray().size())
                               .arg(importCounts(result))
                               .arg(design.value(QStringLiteral("bodies")).toInt());
   } else if (isIamImport(result) || isRvtImport(result) || isSolidcraftImport(result) || isDwgImport(result) ||
-             isThreeDmImport(result)) {
-    qDebug().noquote() << QStringLiteral("Import report: %1: %2").arg(file, importCounts(result));
+             isThreeDmImport(result) || isSldprtImport(result) || isXtImport(result) || isParImport(result)) {
+    qDebug().noquote() << QStringLiteral("Import report: %1: %2").arg(logname::file(file), importCounts(result));
   } else if (isIptImport(result)) {
     qDebug().noquote()
-        << QStringLiteral("Import report: %1: %2 bodies (%3)").arg(file).arg(bodies).arg(importCounts(result));
+        << QStringLiteral("Import report: %1: %2 bodies (%3)").arg(logname::file(file)).arg(bodies)
+               .arg(importCounts(result));
     if (iptHistory) {
-      qDebug().noquote() << QStringLiteral("Import report features: %1: %2").arg(file, iptFeatureCounts(design));
+      qDebug().noquote() << QStringLiteral("Import report features: %1: %2")
+                                .arg(logname::file(file), iptFeatureCounts(design));
     }
   } else {
     // A package's top design: its linked documents' solids (mitcad#2966).
@@ -3095,7 +3922,7 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
                                      .arg(linkedMatching)
                                      .arg(linkedStored);
     qDebug().noquote() << QStringLiteral("Import report: %1: %2 items (%3), %4 bodies, %5%6")
-                              .arg(file)
+                              .arg(logname::file(file))
                               .arg(result.value(QStringLiteral("items")).toInt())
                               .arg(importCounts(result))
                               .arg(bodies)
@@ -3105,9 +3932,9 @@ void showImportReport(QWidget* parent, const QString& file, const QJsonObject& r
                             .arg(QTextDocumentFragment::fromHtml(summary).toPlainText().simplified());
   if (!replayMessage.isEmpty() && !isIamImport(result)) {
     qDebug().noquote() << QStringLiteral("Import report replay: %1: %2: %3")
-                              .arg(file,
+                              .arg(logname::file(file),
                                    (iptHistory ? replay : design).value(QStringLiteral("replay_result")).toString(),
-                                   replayMessage);
+                                   logname::text(replayMessage));
   }
   for (const QString& line : kept) {
     qDebug().noquote() << QStringLiteral("Import report kept: %1").arg(line);

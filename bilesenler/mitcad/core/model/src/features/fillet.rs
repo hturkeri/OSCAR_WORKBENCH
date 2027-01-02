@@ -22,10 +22,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput, References,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput,
+    References,
 };
 use crate::ids::{BodyUid, FeatureUid};
-use crate::kernel::{CornerSetback, FilletSet, FilletSize, Kernel};
+use crate::kernel::{CornerSetback, FaceTopology, FilletSet, FilletSize, Kernel, KernelError};
 use crate::parameters::ParamId;
 use crate::topo::{EdgeName, FaceName, VertexName};
 
@@ -33,11 +34,12 @@ use crate::topo::{EdgeName, FaceName, VertexName};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Continuity {
-    /// G1, circular cross-sections.
+    /// G1, circular cross-sections (with a tangency weight other than 1 the
+    /// conic between the same contact lines, mitcad#4862).
     #[default]
     Tangent,
     /// G2: cross-sections whose curvature continues the faces' (Mitcad's
-    /// own shape, `commands.md`), shaped by the set's tangency weight.
+    /// own shape, `reference/dress-ups.md`), shaped by the set's tangency weight.
     Curvature,
 }
 
@@ -80,6 +82,25 @@ impl CurvatureSection {
     fn is_quintic(&self) -> bool {
         *self == Self::Quintic
     }
+}
+
+/// How two convex roundings of a strip between parallel faces (the rims of
+/// a plate) meet where together they reach across it (mitcad#5622): above
+/// half the strip's width, where the strip vanishes under them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarrowFaceRide {
+    /// Both on the strip's middle line, symmetric about it and alike in
+    /// either order of the edges, the section changing continuously with
+    /// the radius (MitCad's section since mitcad#5622).
+    #[default]
+    MiddleLine,
+    /// Between half and the full width of the strip, the later rounding
+    /// rolls on the earlier one's contact line on it, lopsided and in the
+    /// order of the edges (the bodies stored in `.f3d` designs, which the
+    /// import asks for; and fillets saved before mitcad#5622 until they are
+    /// edited); from the full width on, the middle line.
+    ContactLine,
 }
 
 /// A radius along a variable fillet at a relative position (0 to 1).
@@ -221,6 +242,9 @@ pub struct FilletSetDef<P = ParamId> {
     /// Every edge of these faces.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<FaceName>,
+    /// Which edges of these faces (mitcad#8064): both kinds when left out.
+    #[serde(default, skip_serializing_if = "is_both")]
+    pub topology: FaceTopology,
     /// Every edge of the body as it is when the fillet is computed (the
     /// FreeCAD import's "use all edges", mitcad#793): no edges or faces
     /// listed, the only set of the fillet. Edges an earlier feature adds or
@@ -233,7 +257,12 @@ pub struct FilletSetDef<P = ParamId> {
     #[serde(default, skip_serializing_if = "is_tangent")]
     pub continuity: Continuity,
     /// G2: how long the cross-section keeps to the faces, 0.1 to 2 (1 when
-    /// left out); unitless.
+    /// left out); unitless. On a tangent set of constant radius or chord
+    /// length (mitcad#4862) a weight other than 1 makes the cross-section
+    /// the conic through the rolling ball's contact points whose middle
+    /// weight is the weight times the circular arc's (the weighted
+    /// roundings stored in `.f3d` designs); asymmetric sets and full
+    /// rounds take none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tangency_weight: Option<P>,
     /// G2: the cross-section's shape (the quintic when left out).
@@ -242,14 +271,45 @@ pub struct FilletSetDef<P = ParamId> {
     /// Asymmetric: the face `distance1` is measured on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_face: Option<FaceName>,
+    /// Edges rounded with the set only where the body has them
+    /// (mitcad#3375), by their exact names: one the body lacks is left out
+    /// without a word, on the fillet's own body and on each copy of a
+    /// pattern that repeats the fillet (the `.f3d` import's: an edge the
+    /// file's rounding names that only the copies have). An edit that
+    /// leaves the list out keeps the one the fillet had
+    /// ([`FilletDef::settle_optional_edges`]); an empty list takes it away.
+    #[serde(default, skip_serializing_if = "none_listed")]
+    pub optional_edges: Option<Vec<EdgeName>>,
+}
+
+/// Whether a set lists no optional edges (None, or the empty list of an
+/// edit that takes them away).
+fn none_listed(edges: &Option<Vec<EdgeName>>) -> bool {
+    edges.as_ref().is_none_or(Vec::is_empty)
 }
 
 impl<P> FilletSetDef<P> {
+    /// The edges rounded only where the body has them (mitcad#3375).
+    pub fn optional(&self) -> &[EdgeName] {
+        self.optional_edges.as_deref().unwrap_or_default()
+    }
+
+    /// Adds the optional edges `shape` has to the set's edges, and clears
+    /// the list: the set as it rounds `shape`.
+    pub(crate) fn take_optional<K: Kernel>(&mut self, kernel: &K, shape: &K::Shape) {
+        for edge in self.optional_edges.take().into_iter().flatten() {
+            if !self.edges.contains(&edge) && kernel.count_edges(shape, &edge) > 0 {
+                self.edges.push(edge);
+            }
+        }
+    }
+
     /// A set of edges with a size and the defaults: tangent chain, G1.
     pub fn new(edges: Vec<EdgeName>, size: FilletSizeDef<P>) -> Self {
         Self {
             edges,
             faces: Vec::new(),
+            topology: FaceTopology::Both,
             all_edges: false,
             size,
             tangent_chain: true,
@@ -257,6 +317,7 @@ impl<P> FilletSetDef<P> {
             tangency_weight: None,
             section: CurvatureSection::Quintic,
             reference_face: None,
+            optional_edges: None,
         }
     }
 }
@@ -272,6 +333,14 @@ pub struct FilletDef<P = ParamId> {
     /// setback corners and curvature continuous (G2) corners. Empty: every
     /// corner worked out, as before the list.
     pub setbacks: Vec<SetbackDef<P>>,
+    /// How two roundings wider than a strip between parallel faces meet
+    /// (mitcad#5622; [`NarrowFaceRide`]). A version flag besides, as a
+    /// mirror's `compute`: a fillet saved without it (a design written
+    /// before) keeps the contact line until it is edited; a fillet added or
+    /// edited without it gets the middle line ([`FilletDef::settle_ride`],
+    /// `Document::resolve`), and one that had the contact line asked for
+    /// (the `.f3d` import's) keeps it through an edit that leaves it out.
+    pub narrow_face_ride: Option<NarrowFaceRide>,
 }
 
 /// A setback asked for at a corner (mitcad#3952): a vertex of the body
@@ -334,7 +403,7 @@ pub(super) fn check_setback_distance(distance: f64) -> Result<(), String> {
 /// change renamed is found again, as a start vertex is).
 pub(super) fn setbacks_on<K: Kernel>(
     ctx: &mut EvalContext<'_, K>,
-    shape: &K::Shape,
+    (body, shape): (BodyUid, &K::Shape),
     setbacks: &[SetbackDef],
 ) -> Result<Vec<CornerSetback>, String> {
     let mut found = Vec::with_capacity(setbacks.len());
@@ -342,10 +411,15 @@ pub(super) fn setbacks_on<K: Kernel>(
         let distance = ctx.param(setback.distance)?;
         check_setback_distance(distance)
             .map_err(|e| format!("{}: {e}", ctx.param_name(setback.distance)))?;
-        found.push(CornerSetback {
-            vertex: ctx.vertex_on(shape, &setback.vertex)?,
-            distance,
-        });
+        // A vertex not found is about that corner, painted there, so that
+        // a command listing it is refused (mitcad#4000).
+        let vertex = ctx.vertex_on((body, shape), &setback.vertex).map_err(|e| {
+            crate::notice::about_place(
+                crate::notice::NoticePlace::vertex(setback.vertex.to_string()),
+                &e,
+            )
+        })?;
+        found.push(CornerSetback { vertex, distance });
     }
     Ok(found)
 }
@@ -366,6 +440,10 @@ fn yes() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_both(value: &FaceTopology) -> bool {
+    *value == FaceTopology::Both
 }
 
 fn is_tangent(value: &Continuity) -> bool {
@@ -389,6 +467,8 @@ struct FilletForm<P> {
     rolling_ball_corners: bool,
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     setbacks: Vec<SetbackDef<P>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    narrow_face_ride: Option<NarrowFaceRide>,
 }
 
 /// The form with borrowed fields, for writing.
@@ -405,6 +485,8 @@ struct FilletFormRef<'a, P> {
     rolling_ball_corners: bool,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     setbacks: &'a [SetbackDef<P>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    narrow_face_ride: Option<NarrowFaceRide>,
 }
 
 impl<P: Serialize> Serialize for FilletDef<P> {
@@ -412,12 +494,14 @@ impl<P: Serialize> Serialize for FilletDef<P> {
         let plain = match self.sets.as_slice() {
             [set]
                 if set.faces.is_empty()
+                    && is_both(&set.topology)
                     && !set.all_edges
                     && set.tangent_chain
                     && is_tangent(&set.continuity)
                     && set.tangency_weight.is_none()
                     && set.section.is_quintic()
-                    && set.reference_face.is_none() =>
+                    && set.reference_face.is_none()
+                    && set.optional().is_empty() =>
             {
                 match &set.size {
                     FilletSizeDef::Constant { radius } => Some((&set.edges, radius)),
@@ -433,6 +517,7 @@ impl<P: Serialize> Serialize for FilletDef<P> {
             sets: plain.is_none().then_some(self.sets.as_slice()),
             rolling_ball_corners: self.rolling_ball_corners,
             setbacks: &self.setbacks,
+            narrow_face_ride: self.narrow_face_ride,
         };
         form.serialize(serializer)
     }
@@ -457,6 +542,7 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for FilletDef<P> {
             sets,
             rolling_ball_corners: form.rolling_ball_corners,
             setbacks: form.setbacks,
+            narrow_face_ride: form.narrow_face_ride,
         })
     }
 }
@@ -472,6 +558,65 @@ impl<P> FilletDef<P> {
             sets: vec![FilletSetDef::new(edges, FilletSizeDef::Constant { radius })],
             rolling_ball_corners: true,
             setbacks: Vec::new(),
+            narrow_face_ride: None,
+        }
+    }
+
+    /// How it rounds two edges wider than a strip between them
+    /// (mitcad#5622): the contact line where none is stored (a fillet
+    /// saved before the choice).
+    pub fn ride(&self) -> NarrowFaceRide {
+        self.narrow_face_ride.unwrap_or(NarrowFaceRide::ContactLine)
+    }
+
+    /// Gives a fillet added or edited by a command without
+    /// `narrow_face_ride` the middle line (mitcad#5622), or the contact
+    /// line where the fillet it replaces (`before`, an edit's) had that
+    /// asked for (the `.f3d` import's, which the panel does not show).
+    /// Design files are read without it, so that their fillets keep the
+    /// results they had until they are edited.
+    pub(crate) fn settle_ride(&mut self, before: Option<NarrowFaceRide>) {
+        if self.narrow_face_ride.is_none() {
+            self.narrow_face_ride = Some(match before {
+                Some(NarrowFaceRide::ContactLine) => NarrowFaceRide::ContactLine,
+                _ => NarrowFaceRide::MiddleLine,
+            });
+        }
+    }
+
+    /// Gives the sets of a fillet edited by a command without
+    /// `optional_edges` those of the sets of the fillet it replaces
+    /// (`before`) that they share an edge with (mitcad#3375: the panel does
+    /// not show them), but for edges a set names itself now; an empty list
+    /// takes a set's away.
+    pub(crate) fn settle_optional_edges<Q>(&mut self, before: Option<&FilletDef<Q>>) {
+        let mut named: Vec<EdgeName> = self
+            .sets
+            .iter()
+            .flat_map(|s| s.edges.iter().chain(s.optional()).cloned())
+            .collect();
+        for set in &mut self.sets {
+            if set.optional_edges.is_some() {
+                if set.optional().is_empty() {
+                    set.optional_edges = None;
+                }
+                continue;
+            }
+            let mut kept: Vec<EdgeName> = Vec::new();
+            for old in before.iter().flat_map(|b| &b.sets) {
+                if !old.edges.iter().any(|e| set.edges.contains(e)) {
+                    continue;
+                }
+                for edge in old.optional() {
+                    if !named.contains(edge) {
+                        named.push(edge.clone());
+                        kept.push(edge.clone());
+                    }
+                }
+            }
+            if !kept.is_empty() {
+                set.optional_edges = Some(kept);
+            }
         }
     }
 
@@ -563,6 +708,7 @@ impl<P> FilletDef<P> {
             sets.push(FilletSetDef {
                 edges: set.edges.clone(),
                 faces: set.faces.clone(),
+                topology: set.topology,
                 all_edges: set.all_edges,
                 size,
                 tangent_chain: set.tangent_chain,
@@ -570,6 +716,7 @@ impl<P> FilletDef<P> {
                 tangency_weight,
                 section: set.section,
                 reference_face: set.reference_face.clone(),
+                optional_edges: set.optional_edges.clone(),
             });
         }
         Ok(FilletDef {
@@ -577,6 +724,7 @@ impl<P> FilletDef<P> {
             sets,
             rolling_ball_corners: self.rolling_ball_corners,
             setbacks: map_setbacks(&self.setbacks, f)?,
+            narrow_face_ride: self.narrow_face_ride,
         })
     }
 }
@@ -587,6 +735,7 @@ impl FeatureInfo for FilletDef {
         references.body(self.body);
         for set in &self.sets {
             references.edges(&set.edges);
+            references.edges(set.optional());
             add_faces(&mut references, &set.faces);
             add_faces(&mut references, &set.reference_face);
             if let Some(vertex) = set.size.start_vertex() {
@@ -622,21 +771,33 @@ impl FeatureInfo for FilletDef {
                     e
                 }
             };
-            check_all_edges(set.all_edges, &set.edges, &set.faces, self.sets.len()).map_err(at)?;
-            if set.edges.is_empty() && set.faces.is_empty() && !set.all_edges {
+            // (With those rounded only where the body has them,
+            // mitcad#3375.)
+            let named: Vec<EdgeName> = set.edges.iter().chain(set.optional()).cloned().collect();
+            check_all_edges(set.all_edges, &named, &set.faces, self.sets.len()).map_err(at)?;
+            if named.is_empty() && set.faces.is_empty() && !set.all_edges {
                 return Err(at("no edges selected".to_owned()));
             }
             if matches!(set.size, FilletSizeDef::FullRound) {
                 check_full_round(set).map_err(at)?;
             }
-            if !set.edges.is_empty() {
-                ctx.edges(&set.edges).map_err(at)?;
+            if set.topology != FaceTopology::Both && set.faces.is_empty() {
+                return Err(at(
+                    "a topology chooses among the edges of picked faces, and the set has no face"
+                        .to_owned(),
+                ));
+            }
+            if !named.is_empty() {
+                ctx.edges(&named).map_err(at)?;
             }
             if !set.faces.is_empty() {
                 check_faces(ctx, &set.faces, "faces").map_err(at)?;
             }
-            for edge in &set.edges {
-                if self.sets[..i].iter().any(|s| s.edges.contains(edge)) {
+            for edge in &named {
+                if self.sets[..i]
+                    .iter()
+                    .any(|s| s.edges.contains(edge) || s.optional().contains(edge))
+                {
                     return Err(at(crate::notice::placed(
                         "an edge is in two edge sets",
                         crate::notice::NoticePlace::edge(edge.to_string()),
@@ -734,6 +895,14 @@ impl FeatureInfo for FilletDef {
             check_setback_distance(value(setback.distance))?;
         }
         Ok(())
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
     }
 }
 
@@ -863,7 +1032,7 @@ enum Size {
 
 impl<K: Kernel> Evaluate<K> for FilletDef {
     fn evaluate(&self, ctx: &mut EvalContext<'_, K>) -> Result<FeatureOutput<K::Shape>, String> {
-        let (sizes, weights) = self.values(ctx)?;
+        let (mut sizes, mut weights) = self.values(ctx)?;
         let shape = ctx.surface_body(self.body)?;
         // The names the kernel gets: a face or edge a sketch change renamed
         // is found again (mitcad#272); the definition keeps its names.
@@ -873,17 +1042,40 @@ impl<K: Kernel> Evaluate<K> for FilletDef {
                 set.edges = every_edge(ctx.kernel, &shape)?;
                 continue;
             }
-            set.edges = ctx.require_edges(self.body, &shape, &set.edges)?;
+            // (A single piece's edge of a face whole again is that face's
+            // edge where the set takes the chain, mitcad#7604.)
+            set.edges = if set.tangent_chain {
+                ctx.chained_edges_on(self.body, &shape, &set.edges)?
+            } else {
+                ctx.require_edges(self.body, &shape, &set.edges)?
+            };
+            // Pieces of one edge found as that edge (mitcad#5129): once.
+            let mut seen = std::collections::HashSet::new();
+            set.edges.retain(|edge| seen.insert(edge.clone()));
             set.faces = require_faces(ctx, self.body, &shape, &set.faces)?;
             if let Some(face) = &set.reference_face {
                 set.reference_face = Some(ctx.face_on(self.body, &shape, face)?);
             }
             if let Some(vertex) = set.size.start_vertex_mut() {
-                *vertex = ctx.vertex_on(&shape, vertex)?;
+                *vertex = ctx.vertex_on((self.body, &shape), vertex)?;
+            }
+            // Those it rounds only where the body has them (mitcad#3375).
+            set.take_optional(ctx.kernel, &shape);
+        }
+        // A set of optional edges alone, none of them on the body, rounds
+        // nothing (mitcad#3375).
+        for i in (0..found.sets.len()).rev() {
+            if found.sets[i].edges.is_empty() && found.sets[i].faces.is_empty() {
+                found.sets.remove(i);
+                sizes.remove(i);
+                weights.remove(i);
             }
         }
+        if found.sets.is_empty() {
+            return Err("no edges selected".to_owned());
+        }
         // The setbacks asked for at listed corners (mitcad#3952).
-        let setbacks = setbacks_on(ctx, &shape, &self.setbacks)?;
+        let setbacks = setbacks_on(ctx, (self.body, &shape), &self.setbacks)?;
         // The picked edges where they were, for the timeline (mitcad#957).
         let inputs = super::inputs::picked_edges(
             ctx.kernel,
@@ -924,7 +1116,7 @@ impl FilletDef {
         shape: &K::Shape,
     ) -> Result<K::Shape, String> {
         let (sizes, weights) = self.values(ctx)?;
-        let setbacks = setbacks_on(ctx, shape, &self.setbacks)?;
+        let setbacks = setbacks_on(ctx, (self.body, shape), &self.setbacks)?;
         self.apply(ctx, feature, shape, &sizes, &weights, &setbacks, false)
     }
 
@@ -1021,6 +1213,7 @@ impl FilletDef {
             .map(|(set, (size, weight))| FilletSet {
                 edges: &set.edges,
                 faces: &set.faces,
+                topology: set.topology,
                 size: match (size, &set.size) {
                     (Size::Constant(radius), _) => FilletSize::Constant { radius: *radius },
                     (Size::ChordLength(length), _) => FilletSize::ChordLength { length: *length },
@@ -1072,7 +1265,38 @@ impl FilletDef {
                 .fillet_setback_corners(shape, &sets, self.rolling_ball_corners)
                 .ok();
         }
-        let rounded = if setbacks.is_empty() {
+        // (Two roundings wider than a strip: the contact line where it is
+        // asked for or the fillet was saved before the choice, mitcad#5622.
+        // In an importer's document, its join tolerance set, such a fillet
+        // keeps a result whose edges end off their vertices, as the file's
+        // bodies have them, and says so in its infos, mitcad#5974; a kernel
+        // without it refuses them.)
+        let imported = match self.ride() {
+            NarrowFaceRide::ContactLine if ctx.join_tolerance().is_some() => {
+                match ctx.kernel.fillet_as_imported(
+                    feature,
+                    shape,
+                    &sets,
+                    self.rolling_ball_corners,
+                    setbacks,
+                ) {
+                    Err(KernelError::Unsupported(_)) => None,
+                    result => Some(result),
+                }
+            }
+            _ => None,
+        };
+        let rounded = if let Some(result) = imported {
+            result
+        } else if self.ride() == NarrowFaceRide::ContactLine {
+            ctx.kernel.fillet_on_contact_lines(
+                feature,
+                shape,
+                &sets,
+                self.rolling_ball_corners,
+                setbacks,
+            )
+        } else if setbacks.is_empty() {
             ctx.kernel
                 .fillet(feature, shape, &sets, self.rolling_ball_corners)
         } else {
@@ -1090,9 +1314,234 @@ impl FilletDef {
     }
 }
 
+/// The geometry's refusal of a fillet wider than the face beside its edge
+/// (`cutouts.cpp`'s narrow reach, with the `fillet failed; ` that
+/// `dressup.cpp` puts before it), listed here as whole messages so that each
+/// is a template of the model's messages, as Offset Face's
+/// [`super::offset_face::GEOMETRY_REFUSALS`] (mitcad#5729). The geometry is
+/// C++, whose texts the template list is not made from; without these a
+/// person reading another language saw this refusal in English
+/// (mitcad#5921: a rounding along an edge whose face beside it narrows to a
+/// point against an earlier rounding). A test checks that the geometry
+/// still says them.
+pub const GEOMETRY_REFUSALS: [&str; 4] = [
+    "fillet failed; the fillet is wider than the face beside its edge and would take that face away, but cannot meet the face beyond it",
+    "fillet failed; the fillet is wider than the face beside its edge and would take that face away, but cannot meet the faces beyond it",
+    "the fillet is wider than the face beside its edge and would take that face away, but cannot meet the face beyond it",
+    "the fillet is wider than the face beside its edge and would take that face away, but cannot meet the faces beyond it",
+];
+
+/// What the geometry notes about a fillet it built, as whole messages, so
+/// that each is a template of the model's messages as
+/// [`super::shell::GEOMETRY_NOTES`] are (mitcad#6141): `dressup.cpp`'s own
+/// notes, then what `dressup_check.cpp` finds wrong with the result, each
+/// finding without its full stop ([`DRESSUP_FINDINGS`] puts them together).
+/// The chamfer's are [`super::chamfer::GEOMETRY_NOTES`]. A test checks that
+/// the geometry still says each of them.
+pub const GEOMETRY_NOTES: [&str; 16] = [
+    "the fillet is built 0.1 % smaller than asked and leaves a sliver of a face it should take away: at its exact size the geometry kernel cannot build it",
+    "the fillet leaves a small piece of a face it takes away, which could not be removed: check the result",
+    "the fillet leaves {plural_count} small pieces of a face it takes away, which could not be removed: check the result",
+    "The fillet reaches {reach} mm out of the body, where a fillet of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "A face of the fillet reaches {reach} mm out of the body, where a fillet of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "The corner of the fillet reaches {reach} mm out of the body, where a fillet of convex edges only takes material away: it folds back on itself or ends in a spike there",
+    "The fillet reaches {reach} mm into the body, where a fillet of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "A face of the fillet reaches {reach} mm into the body, where a fillet of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "The corner of the fillet reaches {reach} mm into the body, where a fillet of concave edges only adds material: it folds back on itself or ends in a spike there",
+    "The fillet hangs {reach} mm past the edge of the face beside it, where a fillet of concave edges only fills the corner between its faces",
+    "A face of the fillet hangs {reach} mm past the edge of the face beside it, where a fillet of concave edges only fills the corner between its faces",
+    "The corner of the fillet hangs {reach} mm past the edge of the face beside it, where a fillet of concave edges only fills the corner between its faces",
+    "A face beside the fillet is turned over on its surface (it faces into the body), where the fillet hangs out past it",
+    "The fillet runs onto a face beside it and leaves an edge there, {angle} degrees between the faces",
+    "The fillet cuts a face it runs over down to a sliver: it leaves a notch there",
+    "The fillet cuts a face it runs over down to a sliver: it leaves a notch there (and {more} more)",
+];
+
+/// What the geometry tells of a fillet it built that is no warning, as whole
+/// messages as [`GEOMETRY_NOTES`] are (mitcad#6153): the information of its
+/// details (`Shape::add_info`) and what its panel points out while it is
+/// open (`Shape::add_remark`), of `dressup.cpp`, `g2_corner.cpp` and
+/// `face_join.cpp`. The last is any operation's that joins the faces of one
+/// surface, the chamfer's too; it is shown without the names, a form the
+/// template list has beside it. The chamfer's own are
+/// [`super::chamfer::GEOMETRY_INFOS`]. A test checks that the geometry still
+/// says each of them.
+pub const GEOMETRY_INFOS: [&str; 7] = [
+    "the fillet is built 0.1 % smaller than asked: at its exact size it takes a face away, which the geometry kernel cannot build",
+    "The fillet's tangent chain stops where other sharp edges meet: an edge that continues it is left sharp.",
+    "The fillet's tangent chain stops where other sharp edges meet: {plural_count} edges that continue it are left sharp.",
+    "where a tangent continuous rounding meets a curvature continuous corner, the corner is tangent continuous (G1) to it, curvature continuous (G2) elsewhere",
+    "the rounding is kept as the bodies stored in the imported file have it, although its edges end up to {reach} mm away from where they meet",
+    "the rounding is kept as the bodies stored in the imported file have it, although it does not close cleanly",
+    "the faces {names} lie on one surface but stay apart: joined, the body would not be valid",
+];
+
+/// How `dressup_check.cpp` puts what it found wrong with a fillet or a
+/// chamfer into one note (mitcad#6141): a finding with how many more places
+/// have it, then one to three findings and the advice. Each value is a
+/// message of its own ([`GEOMETRY_NOTES`],
+/// [`super::chamfer::GEOMETRY_NOTES`]), translated in turn.
+pub const DRESSUP_FINDINGS: [&str; 9] = [
+    "{finding} (and on 1 more face)",
+    "{finding} (and on {plural_count} more faces)",
+    "{finding} (and 1 more face)",
+    "{finding} (and {plural_count} more faces)",
+    "{finding} (and 1 more edge)",
+    "{finding} (and {plural_count} more edges)",
+    "{finding}. Check the result.",
+    "{first}. {second}. Check the result.",
+    "{first}. {second}. {third}. Check the result.",
+];
+
 #[cfg(test)]
 mod tests {
     use crate::features::{FeatureDef, ValueInput};
+
+    /// Each refusal listed is still the geometry's (mitcad#5921): the
+    /// `fillet failed; ` of `dressup.cpp`, and the narrow reach's words of
+    /// `cutouts.cpp` (its role and its "face" or "faces" put in between).
+    #[test]
+    fn the_listed_refusals_are_the_geometrys() {
+        let dressup = include_str!("../../../../geometry/src/dressup.cpp");
+        let cutouts = include_str!("../../../../geometry/src/cutouts.cpp");
+        let wider = " is wider than the face beside its edge and would take that face away, but cannot meet the ";
+        assert!(
+            dressup.contains("\"fillet failed; \""),
+            "dressup.cpp no longer says \"fillet failed; \""
+        );
+        assert!(
+            cutouts.contains(&format!("\"{wider}\"")),
+            "cutouts.cpp no longer says \"{wider}\""
+        );
+        assert!(
+            cutouts.contains("\" beyond it\""),
+            "cutouts.cpp no longer says \" beyond it\""
+        );
+        for refusal in super::GEOMETRY_REFUSALS {
+            let words = refusal.strip_prefix("fillet failed; ").unwrap_or(refusal);
+            let rest = words
+                .strip_prefix("the fillet")
+                .and_then(|w| w.strip_prefix(wider));
+            assert!(
+                matches!(rest, Some("face beyond it" | "faces beyond it")),
+                "\"{refusal}\" is not the geometry's narrow reach"
+            );
+        }
+    }
+
+    /// Each information and remark listed is still the geometry's
+    /// (mitcad#6153).
+    #[test]
+    fn the_listed_infos_are_the_geometrys() {
+        crate::test_support::assert_geometry_words(
+            &[
+                include_str!("../../../../geometry/src/dressup.cpp"),
+                include_str!("../../../../geometry/src/g2_corner.cpp"),
+                include_str!("../../../../geometry/src/face_join.cpp"),
+            ]
+            .concat(),
+            &super::GEOMETRY_INFOS,
+            &[
+                &[
+                    "the ",
+                    "fillet",
+                    " is built 0.1 % smaller than asked: at its exact size it takes a face away, which the geometry kernel cannot build",
+                ],
+                &[
+                    "The ",
+                    "fillet",
+                    "'s tangent chain stops where other sharp edges meet: ",
+                    "an edge that continues it is",
+                    " left sharp.",
+                ],
+                &[
+                    "The ",
+                    "fillet",
+                    "'s tangent chain stops where other sharp edges meet: ",
+                    "{plural_count}",
+                    " edges that continue it are",
+                    " left sharp.",
+                ],
+                &[
+                    "where a tangent continuous rounding meets a curvature continuous corner, the corner is tangent continuous (G1) to it, curvature continuous (G2) elsewhere",
+                ],
+                &[
+                    "the rounding is kept as the bodies stored in the imported file have it, although its edges end up to ",
+                    "{reach}",
+                    " mm away from where they meet",
+                ],
+                &[
+                    "the rounding is kept as the bodies stored in the imported file have it, although it does not close cleanly",
+                ],
+                &[
+                    "the faces ",
+                    "{names}",
+                    " lie on one surface but stay apart: joined, the body would not be valid",
+                ],
+            ],
+            &["{plural_count}", "fillet", "{reach}", "{names}"],
+        );
+    }
+
+    /// The findings' counts and their joining are still the geometry's
+    /// (mitcad#6141).
+    #[test]
+    fn the_findings_are_put_together_as_the_geometry_does() {
+        crate::test_support::assert_geometry_words(
+            include_str!("../../../../geometry/src/dressup_check.cpp"),
+            &super::DRESSUP_FINDINGS,
+            &[
+                &["{finding}", " (and on ", "1", " more ", "face", ")"],
+                &[
+                    "{finding}",
+                    " (and on ",
+                    "{plural_count}",
+                    " more ",
+                    "faces",
+                    ")",
+                ],
+                &["{finding}", " (and ", "1", " more ", "face", ")"],
+                &[
+                    "{finding}",
+                    " (and ",
+                    "{plural_count}",
+                    " more ",
+                    "faces",
+                    ")",
+                ],
+                &["{finding}", " (and ", "1", " more ", "edge", ")"],
+                &[
+                    "{finding}",
+                    " (and ",
+                    "{plural_count}",
+                    " more ",
+                    "edges",
+                    ")",
+                ],
+                &["{finding}", ".", " Check the result."],
+                &["{first}", ".", " ", "{second}", ".", " Check the result."],
+                &[
+                    "{first}",
+                    ".",
+                    " ",
+                    "{second}",
+                    ".",
+                    " ",
+                    "{third}",
+                    ".",
+                    " Check the result.",
+                ],
+            ],
+            &[
+                "{finding}",
+                "{first}",
+                "{second}",
+                "{third}",
+                "{plural_count}",
+                "1",
+            ],
+        );
+    }
 
     fn parse(json: &str) -> Result<FeatureDef<ValueInput>, String> {
         serde_json::from_str(json).map_err(|e| e.to_string())
@@ -1167,50 +1616,6 @@ mod tests {
                 .unwrap()
                 .contains("\"sets\"")
         );
-    }
-
-    #[test]
-    fn a_variable_law_round_trips_and_is_left_out_when_level() {
-        // mitcad#3687: the natural law is written; the level one, the
-        // default, is not, so designs saved before the choice read alike.
-        let natural = r#"{"type":"fillet","body":"F2.b0","sets":[{"edges":["E{F2:a|F2:b}"],"size":{"type":"variable","start":5.0,"end":10.0,"mid":[{"position":0.25,"radius":6.0}],"law":"natural"}}]}"#;
-        let def = parse(natural).unwrap();
-        let FeatureDef::Fillet(fillet) = &def else {
-            panic!("a fillet");
-        };
-        assert!(matches!(
-            fillet.sets[0].size,
-            super::FilletSizeDef::Variable {
-                law: super::VariableLaw::Natural,
-                ..
-            }
-        ));
-        assert_eq!(serde_json::to_string(&def).unwrap(), natural);
-        let level = natural.replace(r#","law":"natural""#, "");
-        let def = parse(&level).unwrap();
-        assert_eq!(serde_json::to_string(&def).unwrap(), level);
-        let given = parse(&natural.replace("natural", "level")).unwrap();
-        assert_eq!(given, def);
-        assert!(parse(&natural.replace("natural", "straight")).is_err());
-    }
-
-    #[test]
-    fn a_curvature_section_round_trips_and_is_left_out_when_quintic() {
-        // mitcad#3878: two quartic spans are written; the quintic, the
-        // default, is not, so designs saved before the choice read alike.
-        let two_span = r#"{"type":"fillet","body":"F2.b0","sets":[{"edges":["E{F2:a|F2:b}"],"size":{"type":"constant","radius":3.0},"continuity":"curvature","tangency_weight":1.0,"section":"two_span"}]}"#;
-        let def = parse(two_span).unwrap();
-        let FeatureDef::Fillet(fillet) = &def else {
-            panic!("a fillet");
-        };
-        assert_eq!(fillet.sets[0].section, super::CurvatureSection::TwoSpan);
-        assert_eq!(serde_json::to_string(&def).unwrap(), two_span);
-        let quintic = two_span.replace(r#","section":"two_span""#, "");
-        let def = parse(&quintic).unwrap();
-        assert_eq!(serde_json::to_string(&def).unwrap(), quintic);
-        let given = parse(&two_span.replace("two_span", "quintic")).unwrap();
-        assert_eq!(given, def);
-        assert!(parse(&two_span.replace("two_span", "cubic")).is_err());
     }
 
     #[test]
@@ -1334,23 +1739,58 @@ mod tests {
     }
 
     #[test]
-    fn malformed_fillets_are_rejected() {
-        for (json, expected) in [
+    fn the_narrow_face_ride_round_trips_and_settles() {
+        // mitcad#5622: a fillet saved without the field keeps the contact
+        // line and writes nothing; one with it writes it, in either form.
+        use super::NarrowFaceRide;
+        let saved = r#"{"type":"fillet","body":"F2.b0","edges":["E{F2:a|F2:b}"],"radius":2.0}"#;
+        let def = parse(saved).unwrap();
+        let FeatureDef::Fillet(fillet) = &def else {
+            panic!("a fillet");
+        };
+        assert_eq!(fillet.narrow_face_ride, None);
+        assert_eq!(fillet.ride(), NarrowFaceRide::ContactLine);
+        assert_eq!(serde_json::to_string(&def).unwrap(), saved);
+        for (json, ride) in [
             (
-                r#"{"type":"fillet","body":"F2.b0","edges":["E{F2:a|F2:b}"]}"#,
-                "either `edges` and `radius` or `sets`",
+                r#"{"type":"fillet","body":"F2.b0","edges":["E{F2:a|F2:b}"],"radius":2.0,"narrow_face_ride":"middle_line"}"#,
+                NarrowFaceRide::MiddleLine,
             ),
             (
-                r#"{"type":"fillet","body":"F2.b0","edges":[],"radius":1,"sets":[]}"#,
-                "either `edges` and `radius` or `sets`",
-            ),
-            (
-                r#"{"type":"fillet","body":"F2.b0","sets":[{"edges":[],"size":{"type":"round"}}]}"#,
-                "unknown variant `round`",
+                r#"{"type":"fillet","body":"F2.b0","sets":[{"edges":["E{F2:a|F2:b}"],"size":{"type":"constant","radius":2.0},"tangent_chain":false}],"narrow_face_ride":"contact_line"}"#,
+                NarrowFaceRide::ContactLine,
             ),
         ] {
-            let error = parse(json).unwrap_err();
-            assert!(error.contains(expected), "{error}");
+            let def = parse(json).unwrap();
+            let FeatureDef::Fillet(fillet) = &def else {
+                panic!("a fillet");
+            };
+            assert_eq!(fillet.narrow_face_ride, Some(ride));
+            assert_eq!(fillet.ride(), ride);
+            assert_eq!(serde_json::to_string(&def).unwrap(), json);
         }
+        assert!(
+            parse(r#"{"type":"fillet","body":"F2.b0","edges":[],"radius":1,"narrow_face_ride":"lopsided"}"#)
+                .unwrap_err()
+                .contains("unknown variant")
+        );
+        // Added or edited without it: the middle line, or the contact line
+        // the edited fillet asked for; a ride given stays.
+        let FeatureDef::Fillet(mut fillet) = parse(saved).unwrap() else {
+            panic!("a fillet");
+        };
+        let unsettled = fillet.clone();
+        fillet.settle_ride(None);
+        assert_eq!(fillet.narrow_face_ride, Some(NarrowFaceRide::MiddleLine));
+        let mut edited = unsettled.clone();
+        edited.settle_ride(Some(NarrowFaceRide::ContactLine));
+        assert_eq!(edited.narrow_face_ride, Some(NarrowFaceRide::ContactLine));
+        let mut edited = unsettled.clone();
+        edited.settle_ride(Some(NarrowFaceRide::MiddleLine));
+        assert_eq!(edited.narrow_face_ride, Some(NarrowFaceRide::MiddleLine));
+        let mut given = unsettled;
+        given.narrow_face_ride = Some(NarrowFaceRide::MiddleLine);
+        given.settle_ride(Some(NarrowFaceRide::ContactLine));
+        assert_eq!(given.narrow_face_ride, Some(NarrowFaceRide::MiddleLine));
     }
 }

@@ -37,6 +37,7 @@
 #include <QString>
 #include <QtLogging>
 
+#include "framework/Diagnostics.hpp"
 #include "view/Navigation.hpp"
 #include "view/NavigationPreferences.hpp"
 #include "view/ViewCube.hpp"
@@ -183,12 +184,12 @@ void OcctViewer::placeCubeNavigate() {
   const auto place = [this, &middle](QWidget* control, int down) {
     const QPoint at = middle + QPoint(cubeScaled(kControlLeft), cubeScaled(down));
     control->move(at - QPoint(control->width() / 2, control->height() / 2));
-    control->setVisible(!m_nativeControls);
+    control->setVisible(!m_nativeControls && m_cubeShown); // hidden with the cube (mitcad#5428)
     control->raise();
   };
   place(m_cubePan, kPanDown);
   place(m_cubeZoom, kZoomDown);
-  if (m_cubeMove) {
+  if (m_cubeMove || !uiPlacesLogged()) {
     return; // logged where the corner is dropped
   }
   // For UI tests: "Orientation cube navigation controls 100 %: 22x22 icon

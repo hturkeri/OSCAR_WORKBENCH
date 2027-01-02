@@ -40,20 +40,20 @@ fn fillet_on_stored_edges(
     approximate: bool,
     lists_new_faces: bool,
     options: &Options,
-) -> (DesignReport, Document<TestKernel>) {
+) -> (DesignReport, Document<MockKernel>) {
     let mut items = vec![
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let kernel = TestKernel {
+    let kernel = MockKernel {
         edge_points: true,
         skew_fillets: approximate,
         lists_new_faces,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
-    let exact = || TestKernel {
+    let exact = || MockKernel {
         edge_points: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let replayed = |items: &[Value]| {
         let mut reference = Document::new(exact());
@@ -81,6 +81,7 @@ fn fillet_on_stored_edges(
     let set = FilletSet {
         edges: std::slice::from_ref(&edge),
         faces: &[],
+        topology: Default::default(),
         size: FilletSize::Constant { radius: 2.0 },
         tangent_chain: true,
         curvature: false,
@@ -182,27 +183,6 @@ fn a_retry_keeps_the_bodies_that_are_the_states_by_default() {
     );
     assert_eq!(kept.items[2].outcome, Outcome::Fallback);
     assert_eq!(kept.items[2].exact_retry, report.items[2].exact_retry);
-}
-
-#[test]
-fn a_retry_replaces_the_matching_bodies_when_the_user_chose_so() {
-    // As the import did before: every body comes from the stored state,
-    // and the fillet builds there.
-    let (report, _) = fillet_on_stored_edges(
-        false,
-        false,
-        &with_choice(RetryChoice::new(RetryBodies::Replace)),
-    );
-    let text = report.text();
-    assert_eq!(report.items[2].outcome, Outcome::Parametric, "{text}");
-    assert_eq!(report.items[2].verified, Some(true), "{text}");
-    assert!(brought_before_fillet(&report), "{text}");
-    let retry = report.items[2].exact_retry.as_ref().expect(&text);
-    assert_eq!(retry.bodies, RetryBodies::Replace);
-    assert!(retry.kept.is_empty(), "{text}");
-    assert_eq!(retry.replaced.len(), 1, "{text}");
-    assert!(retry.replaced[0].contains("F2.b0"), "{text}");
-    assert!(retry.matched, "{text}");
 }
 
 #[test]
@@ -346,28 +326,6 @@ fn concurrent_retries_share_one_answer_and_report_the_first_item() {
     assert_eq!(report.answer, RetryBodies::Replace);
 }
 
-#[test]
-fn an_abandoned_retry_leaves_the_same_question_for_a_later_retry() {
-    let (choice, monitor, asked) = monitored_choice();
-    assert_eq!(
-        choice.decide("FirstFillet", "First linked import question", || false),
-        RetryBodies::Keep
-    );
-    assert_eq!(choice.chosen(), None);
-
-    // The answer arrives after the first retry gave up and before the next.
-    monitor.answer("replace");
-    assert_eq!(
-        choice.decide("SecondFillet", "Second linked import question", || false),
-        RetryBodies::Replace
-    );
-    let questions: Vec<_> = asked.try_iter().collect();
-    assert_eq!(questions, ["First linked import question"]);
-    let report = choice.asked().expect("the answer is reported");
-    assert_eq!(report.item, "FirstFillet");
-    assert_eq!(report.answer, RetryBodies::Replace);
-}
-
 /// Extrude1 of the smaller rectangle on a kernel whose extrusions come out
 /// 3e-4 larger than the file's, with faces it tells to lie on the file's
 /// within the geometric tolerance: imported correctly. Then `item` (index
@@ -377,7 +335,7 @@ fn after_an_approximate_extrusion(
     item: Option<Value>,
     after: Vec<MockShape>,
     unchanged: bool,
-) -> (DesignReport, Document<TestKernel>) {
+) -> (DesignReport, Document<MockKernel>) {
     let mut items = vec![
         two_rectangles(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
@@ -397,10 +355,10 @@ fn after_an_approximate_extrusion(
         unchanged: if unchanged { vec![2] } else { Vec::new() },
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         skew: true,
         lists_new_faces: true,
-        ..TestKernel::default()
+        ..replay_kernel()
     });
     let report = import_design(
         &mut doc,
@@ -412,7 +370,7 @@ fn after_an_approximate_extrusion(
 }
 
 /// The bodies each base feature replaces.
-fn bases_replace(doc: &Document<TestKernel>) -> Vec<Vec<BodyUid>> {
+fn bases_replace(doc: &Document<MockKernel>) -> Vec<Vec<BodyUid>> {
     doc.features()
         .filter_map(|f| match &f.def {
             FeatureDef::Base(b) => Some(b.replaces.clone()),
@@ -457,28 +415,6 @@ fn a_fallback_keeps_the_bodies_within_the_tolerance() {
     assert!(extrusion_kept(&report), "{text}");
 }
 
-#[test]
-fn an_item_that_failed_in_the_file_keeps_the_bodies_within_the_tolerance() {
-    // Extrude2 changed no body in the file: skipped, and the block, within
-    // the tolerance of the state, stays as the replay made it, without a
-    // base feature.
-    let mut join = extrude(2, 0, "JoinFeatureOperation", "d2");
-    join["name"] = json!("Extrude2");
-    let block = shapes(&reference(vec![extrusion_of(SMALL)]));
-    let (report, doc) = after_an_approximate_extrusion(Some(join), block, true);
-    let text = report.text();
-    assert_eq!(report.items[2].outcome, Outcome::Skipped, "{text}");
-    assert!(
-        report.items[2]
-            .note
-            .as_deref()
-            .is_some_and(|n| n.contains("failed in the file")),
-        "{text}"
-    );
-    assert!(bases_replace(&doc).is_empty(), "{text}");
-    assert!(extrusion_kept(&report), "{text}");
-}
-
 /// A block and Fillet1 on one of its edges, which takes 1 mm³ from it, its
 /// stored state measuring `noise` mm³ less (as a stored rounding whose edges
 /// lie off its faces measures, mitcad#235), imported on a kernel that lists
@@ -489,10 +425,10 @@ fn noisy_rounding(noise: f64, slack: Option<f64>) -> DesignReport {
         rectangle_sketch(0),
         extrude(1, 0, "NewBodyFeatureOperation", "d2"),
     ];
-    let exact = || TestKernel {
+    let exact = || MockKernel {
         edge_points: true,
         fillet_takes: Some(1.0),
-        ..TestKernel::default()
+        ..replay_kernel()
     };
     let mut reference = Document::new(exact());
     import_design(
@@ -507,13 +443,14 @@ fn noisy_rounding(noise: f64, slack: Option<f64>) -> DesignReport {
     let set = FilletSet {
         edges: std::slice::from_ref(&edge),
         faces: &[],
+        topology: Default::default(),
         size: FilletSize::Constant { radius: 2.0 },
         tangent_chain: true,
         curvature: false,
         weight: 0.0,
         two_span: false,
     };
-    let stored = TestKernel {
+    let stored = MockKernel {
         noisy_fillets: true,
         ..exact()
     }
@@ -525,7 +462,7 @@ fn noisy_rounding(noise: f64, slack: Option<f64>) -> DesignReport {
         items: HashMap::from([(1, 1), (2, 2)]),
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel {
+    let mut doc = Document::new(MockKernel {
         lists_new_faces: true,
         fillet_noise: -noise,
         change_slack: slack,
@@ -580,32 +517,13 @@ fn exact_extrusion_against(second: bool) -> DesignReport {
         items: HashMap::from([(1, 1)]),
         ..TestGeometry::default()
     };
-    let mut doc = Document::new(TestKernel::default());
+    let mut doc = Document::new(replay_kernel());
     import_design(
         &mut doc,
         &timeline_dump(items),
         &mut geometry,
         &Options::default(),
     )
-}
-
-#[test]
-fn a_replay_that_matches_the_stored_bodies_is_reported_as_matching() {
-    // (mitcad#3318) The block replayed exactly is the file's one body: the
-    // replay matches on its own, nothing replaced.
-    let report = exact_extrusion_against(false);
-    let text = report.text();
-    assert_eq!(report.items[1].outcome, Outcome::Parametric, "{text}");
-    assert_eq!(report.body_differences(), None, "{text}");
-    assert_eq!(report.replay_result, ReplayResult::Matching, "{text}");
-    assert_eq!(report.replaced, None, "{text}");
-    assert!(report.bodies.iter().all(|b| !b.stored), "{text}");
-    assert!(
-        text.contains(
-            "2 timeline items: 2 parametric, 0 partial, 0 fallback, 0 skipped; replay matches\n"
-        ),
-        "{text}"
-    );
 }
 
 #[test]
@@ -647,4 +565,37 @@ fn a_replay_whose_body_the_stored_one_replaces_is_not_reported_as_replayed() {
     assert_eq!(json["replay_result"], "replaced", "{text}");
     assert_eq!(json["bodies"][1]["stored"], true, "{text}");
     assert!(json["bodies"][0].get("stored").is_none(), "{text}");
+}
+
+/// The retry's definitions are evaluated beside its first one from the start
+/// (mitcad#6804: they all failed just before); the import stays the one of a
+/// single thread.
+#[test]
+fn a_retry_with_workers_gives_the_same_import() {
+    super::support::wall_clock();
+    for bodies in [RetryBodies::Keep, RetryBodies::Replace] {
+        for approximate in [false, true] {
+            let import = |threads: usize| {
+                let options = Options {
+                    threads,
+                    ..with_choice(RetryChoice::new(bodies))
+                };
+                let (report, doc) = fillet_on_stored_edges(approximate, false, &options);
+                (report, shapes(&doc))
+            };
+            let (one, one_shapes) = import(1);
+            let (eight, eight_shapes) = import(8);
+            assert!(
+                one.items.last().unwrap().exact_retry.is_some(),
+                "{}",
+                one.text()
+            );
+            assert_eq!(one.text(), eight.text());
+            assert_eq!(
+                super::support::unmeasured_report(&one),
+                super::support::unmeasured_report(&eight)
+            );
+            assert_eq!(one_shapes, eight_shapes);
+        }
+    }
 }

@@ -60,6 +60,7 @@ VersionWatermark::VersionWatermark(OcctViewer* viewer) : QWidget(viewer), m_view
   connect(m_viewer, &OcctViewer::coveredChanged, this, &VersionWatermark::requestPlace);
   connect(m_viewer, &OcctViewer::overlayInsetsChanged, this, &VersionWatermark::requestPlace);
   connect(m_viewer, &OcctViewer::badgeWidthChanged, this, &VersionWatermark::requestPlace);
+  connect(m_viewer, &OcctViewer::badgeAreaChanged, this, &VersionWatermark::requestPlace);
   // A frame was drawn: the background may have changed between light and
   // dark (Preferences' view background). A navigation changes no
   // background: looked at where it ended, not at each of its frames
@@ -98,7 +99,7 @@ void VersionWatermark::setArea(QWidget* area) {
   m_area = area;
   // The child of the view that holds the area (a drawing's workspace): it
   // raises itself over the view's other children, the watermark then goes
-  // above it again.
+  // above it again (eventFilter).
   QWidget* holder = area;
   while (holder != nullptr && holder->parentWidget() != m_viewer) {
     holder = holder->parentWidget();
@@ -137,9 +138,12 @@ bool VersionWatermark::eventFilter(QObject* watched, QEvent* event) {
       requestPlace();
     }
     break;
+  // The drawing raised itself: above it at once, within that raise, so that
+  // no frame shows the sheet without the watermark (mitcad#6380). Hidden,
+  // it is raised where it shows again (place).
   case QEvent::ZOrderChange:
-    if (watched == m_areaHolder) {
-      requestPlace();
+    if (watched == m_areaHolder && !isHidden()) {
+      raise();
     }
     break;
   default:
@@ -190,11 +194,16 @@ void VersionWatermark::place() {
   }
   // What it keeps clear of: the cards, the navigation bar and the message
   // band, the rows' cards at the top, the orientation cube, and the
-  // sketch's badge at the bottom left.
+  // sketch's badge at the bottom left (Floating) or its block wherever it
+  // is drawn (mitcad#5568: Docked, at the lower right, where the watermark
+  // showed through it): the watermark yields, above it.
   std::vector<QRect> obstacles = m_viewer->coveredRects();
   obstacles.push_back(m_viewer->overlayCubeArea());
   if (m_viewer->badgeWidth() > 0) {
     obstacles.emplace_back(0, 0, m_viewer->badgeWidth(), m_viewer->height());
+  }
+  if (!m_viewer->badgeArea().isEmpty()) {
+    obstacles.push_back(m_viewer->badgeArea());
   }
   QRect box(QPoint(free.right() + 1 - kEdge - size.width(), free.bottom() + 1 - kEdge - size.height()), size);
   bool fits = false;

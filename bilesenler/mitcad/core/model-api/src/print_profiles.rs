@@ -2,8 +2,9 @@
 //! Commands and queries of print profiles and print settings (mitcad#640,
 //! `document/print_settings.rs`): the design's printer and process
 //! profiles, what a body, occurrence or component prints with, and the
-//! design printer's build volume. See `commands.md`, "Print profiles".
+//! design printer's build volume. See `reference/printing.md`, "Print profiles".
 
+use mitcad_model_commands::prelude::*;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -22,7 +23,8 @@ use mitcad_model::print_keys::Dialect;
 use mitcad_model::print_library::{ItemKind, LibraryKind};
 use mitcad_model::print_profile::{ProfileChange, ProfileKind};
 use mitcad_model::properties::PropertyOwner;
-use mitcad_model::{Document, ModelError, PresetChoice, PrintTarget, SameName};
+use mitcad_model::{Document, ModelError, PrintTarget};
+use mitcad_model_commands::{PresetChoice, SameName};
 
 /// Supplies all files consumed by a print import, including inherited presets.
 /// External clients can provide a confined reader instead of installed discovery.
@@ -202,6 +204,9 @@ pub(crate) struct PresetArg {
     /// values).
     #[serde(default)]
     same_name: Option<String>,
+    /// The `update` review from `slicer_presets`, for `update_print_settings`.
+    #[serde(default)]
+    review: Option<Value>,
 }
 
 /// A slicer data folder given to `slicer_presets` in place of the
@@ -229,6 +234,9 @@ pub(crate) struct SlicerPresetsQuery {
     /// installed (tests, another computer's folders).
     #[serde(default)]
     folders: Option<Vec<SlicerFolderArg>>,
+    /// Resolve filament settings and compare them with My library.
+    #[serde(default)]
+    review_updates: bool,
 }
 
 /// A Bambu-family slicer by its dialect id.
@@ -259,7 +267,8 @@ pub(crate) struct PrintLibraryQuery {
     project: Option<String>,
 }
 
-/// The `library_items` query (mitcad#655).
+/// The `library_items` query (mitcad#655). A design's copy of a library
+/// item lists the settings that differ from it (`changes`, mitcad#7111).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LibraryItemsQuery {
@@ -505,15 +514,17 @@ impl<K: Kernel> PrintProfilesCrateOps<K> for Document<K> {
                         let same = match preset.same_name.as_deref() {
                             None | Some("copy") => SameName::Copy,
                             Some("override") => SameName::Override,
+                            Some("update_print_settings") => SameName::UpdatePrintSettings,
                             Some(other) => {
                                 return Err(ApiError(format!(
-                                    "“{other}” is no choice for a preset of a name the target has: copy or override"
+                                    "“{other}” is no choice for a preset of a name the target has: copy, override or update_print_settings"
                                 )));
                             }
                         };
                         Ok(PresetChoice {
                             path: PathBuf::from(preset.path),
                             same,
+                            review: preset.review,
                         })
                     })
                     .collect::<Result<Vec<_>, ApiError>>()?;
@@ -622,6 +633,11 @@ impl<K: Kernel> PrintProfilesOps<K> for Document<K> {
                 .collect::<Result<Vec<_>, ApiError>>()?,
             None => installed::slicer_folders(&PresetEnv::current()),
         };
-        Ok(self.slicer_presets_json(&folders, into, query.project.as_deref().map(Path::new)))
+        Ok(self.slicer_presets_json(
+            &folders,
+            into,
+            query.project.as_deref().map(Path::new),
+            query.review_updates,
+        ))
     }
 }

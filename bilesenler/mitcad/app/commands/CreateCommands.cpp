@@ -27,15 +27,23 @@ void registerCreateCommands(CommandRegistry& registry, const CommandContext& con
   // the primitives,
   registry.add(boxCommand(context));
   registry.add(cylinderCommand(context));
+  registry.add(tubeCommand(context)); // mitcad#5761
   registry.add(coneCommand(context)); // mitcad#2239
   registry.add(sphereCommand(context));
   registry.add(torusCommand(context));
   registry.add(coilCommand(context));
   registry.add(helixCommand(context));
   registry.add(pipeCommand(context));
+  registry.add(wingCommand(context)); // mitcad#6185
+  registry.add(wingStructureCommand(context)); // mitcad#7196
+  registry.add(propellerCommand(context)); // mitcad#7254
+  registry.add(fanCommand(context)); // mitcad#8138
   // the curve tools' Intersection Curve (mitcad#1405), Helix Curve
   // (mitcad#1777) and Isoparametric Curve (mitcad#2522),
   registry.add(intersectionCurveCommand(context));
+  // Projected Curve (mitcad#4962): an intersection_curve of sketch curves
+  // and faces, edited in its own panel (editsMade).
+  registry.add(projectedCurveCommand(context));
   registry.add(helixCurveCommand(context));
   registry.add(isoparametricCurveCommand(context));
   // the Pattern submenu and Mirror, Envelope (mitcad#1276); the Machine
@@ -74,6 +82,17 @@ void registerCreateCommands(CommandRegistry& registry, const CommandContext& con
   // Print Regions (mitcad#3837): its place is the layout's (3D Print's
   // Prepare group, after Split for Print Bed).
   registry.add(printRegionsCommand(context));
+  // Curve Through Points (mitcad#4130): its place is the layout's (the
+  // Curves submenu, after Composite Curve).
+  registry.add(curveThroughPointsCommand(context));
+  // Support Regions (mitcad#4406): its place is the layout's (3D Print's
+  // Prepare group, after Print Regions).
+  registry.add(supportRegionsCommand(context));
+  // Infill Zones (mitcad#6068): only to edit one, not offered.
+  registry.add(infillZonesCommand());
+  // Silhouette Curve (mitcad#7003): its place is the layout's (the Surface
+  // tab's Curves group, after Intersection Curve).
+  registry.add(silhouetteCurveCommand(context));
 }
 
 } // namespace mitcad

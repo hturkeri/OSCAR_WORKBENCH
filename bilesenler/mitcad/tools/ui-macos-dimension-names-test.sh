@@ -5,6 +5,9 @@
 # Parameter labels follow menu-driven camera changes and pixel-scroll events
 # without giving the distance field's keyboard focus to the viewport (#1179).
 # Synthetic scroll coverage is separate from physical-trackpad acceptance.
+# A second rectangle lies under the height's label: in the Qt run, a new
+# Extrude's Profiles button hides the labels and a click there picks that
+# profile (mitcad#4699).
 # Usage: bash tools/ui-macos-dimension-names-test.sh <app> <cli> <out> qt|native
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,7 +19,8 @@ fi
 case "$4" in qt|native) frontend=$4 ;; *) echo "expected qt or native" >&2; exit 2 ;; esac
 cli=$2
 ui_init "$1" "$3"
-UI_TIMEOUT=150
+# A frame takes up to a second where OpenGL is Apple's software renderer.
+UI_TIMEOUT=300
 export MITCAD_TEST_WORK=$UI_OUT/files
 mkdir -p "$MITCAD_TEST_WORK"
 cat > "$MITCAD_TEST_WORK/setup.json" <<'JSON'
@@ -26,6 +30,7 @@ cat > "$MITCAD_TEST_WORK/setup.json" <<'JSON'
   {"cmd":"sketch.set_dimension_text","sketch":"F1","dimension":"k5","text":[20,-10]},
   {"cmd":"sketch.set_dimension_text","sketch":"F1","dimension":"k6","text":[50,12]},
   {"cmd":"sketch.add_dimension","sketch":"F1","dimension":{"type":"length","line":"c4"},"driven":true,"text":[-10,12]},
+  {"cmd":"sketch.add_rectangle","sketch":"F1","corner":[44,0],"width":24,"height":25},
   {"cmd":"add_feature","def":{"type":"extrude","profiles":[{"sketch":"F1","region":"r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}"}],"extent":{"type":"distance","distance":10},"operation":"new_body"}},
   {"cmd":"set_feature_visible","uid":"F1","visible":true}
 ]
@@ -39,8 +44,8 @@ JSON
 if [ "$frontend" = native ]; then
   # This process's INI only: cover Shift orbit/Option zoom independently of
   # the fresh Qt default (Option orbit/Shift zoom), preserving user settings.
-  mkdir -p "$MITCAD_SETTINGS_DIR/nocodo.fi"
-  printf '[view]\nnavigationScheme=trackpad-shift\n' > "$MITCAD_SETTINGS_DIR/nocodo.fi/Mitcad.ini"
+  mkdir -p "$MITCAD_SETTINGS_DIR/mitcad.org"
+  printf '[view]\nnavigationScheme=trackpad-shift\n' > "$MITCAD_SETTINGS_DIR/mitcad.org/Mitcad.ini"
   scenario=$here/ui-scripts/macos-native-dimension-names.mitcad-ui
   cat > "$MITCAD_TEST_WORK/entry.mitcad-ui" <<'NATIVE'
 expect-setting view/navigationScheme trackpad-shift
@@ -71,9 +76,7 @@ for problem in 'TestDriver: FAIL' 'OCCT view event failed'; do
   ui_expect_no_log "$problem" "$frontend: no $problem"
 done
 if [ "$UI_FAILURES" -gt 0 ]; then exit 1; fi
-# Check ordinary paint logs before each actual WindowServer capture. The
-# later -reference-composite images manually paint the overlays, so they
-# provide geometry context only and never stand in for those paint logs.
+# Check ordinary paint logs before each actual WindowServer capture.
 python3 - "$UI_LOG_FILE" "$frontend" <<'PYTHON'
 import re, sys
 from pathlib import Path

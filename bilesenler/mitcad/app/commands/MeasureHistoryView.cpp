@@ -9,7 +9,6 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QEvent>
-#include <QFont>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QListWidget>
@@ -20,13 +19,19 @@
 #include <QRect>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSizePolicy>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtLogging>
 
+#include "../framework/Diagnostics.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/GlassCard.hpp"
+#include "../framework/LengthUnits.hpp"
+#include "../framework/MeasureReadout.hpp"
 #include "../framework/TestSync.hpp"
+#include "../framework/Theme.hpp"
+#include "../framework/WindowStyle.hpp"
 #include "../platform/NativeDialogs.hpp"
 #include "../view/MeasureReadoutOverlay.hpp"
 #include "MeasureHistory.hpp"
@@ -87,7 +92,14 @@ MeasureHistoryView::MeasureHistoryView(const MeasureHistory& history, QWidget* p
   setObjectName(QStringLiteral("measureHistory"));
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(6);
+  // A space of the 4 px grid between its rows (docs/ui-conventions.md,
+  // Spacing; mitcad#5666).
+  layout->setSpacing(8);
+  // As high as its rows, the History folded or unfolded (mitcad#5666): the
+  // panel's spare height goes below its content, never between these rows.
+  // Without this the unfolded list made the section expanding, and its
+  // layout spread the spare height between its fixed-height rows.
+  setSizePolicy(sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
 
   // Measure measures (mitcad#1049): what kept a measurement as an
   // annotation (Keep as Dimension, Annotate ▾) is the Make tab's Annotate
@@ -111,18 +123,34 @@ MeasureHistoryView::MeasureHistoryView(const MeasureHistory& history, QWidget* p
     }
   });
 
+  // Also show in inches|millimeters (mitcad#4288): under Show Δx Δy Δz in
+  // the View; off until turned on, kept across runs and starts. Its text
+  // follows the design's unit (setLengthUnit).
+  m_otherUnit = new QCheckBox(this);
+  m_otherUnit->setObjectName(QStringLiteral("measureShowOtherUnit"));
+  m_otherUnit->setFocusPolicy(Qt::NoFocus);
+  m_otherUnit->setChecked(measureOtherUnitSetting());
+  setLengthUnit(QStringLiteral("mm"));
+  layout->addWidget(m_otherUnit);
+  connect(m_otherUnit, &QCheckBox::toggled, this, [this](bool on) {
+    setMeasureOtherUnitSetting(on);
+    qDebug().noquote() << QStringLiteral("Measure Also show in other unit %1")
+                              .arg(on ? QStringLiteral("on") : QStringLiteral("off"));
+    if (m_actions.otherUnitShown) {
+      m_actions.otherUnitShown(on);
+    }
+  });
+
   // The history, folded: its header unfolds it, ⋯ has Copy All and Clear.
   auto* header = new QHBoxLayout;
   header->setSpacing(4);
   m_toggle = new QToolButton(this);
   m_toggle->setObjectName(QStringLiteral("measureHistoryToggle"));
-  m_toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   m_toggle->setArrowType(Qt::RightArrow);
   m_toggle->setCheckable(true);
-  m_toggle->setAutoRaise(true);
-  QFont bold = m_toggle->font();
-  bold.setBold(true);
-  m_toggle->setFont(bold);
+  // A flat section heading with its folding arrow, no box while unfolded
+  // (mitcad#5665).
+  setSectionHeadingStyle(m_toggle);
   m_more = new QToolButton(this);
   m_more->setObjectName(QStringLiteral("measureHistoryMenu"));
   m_more->setText(QStringLiteral("⋯"));
@@ -144,10 +172,16 @@ MeasureHistoryView::MeasureHistoryView(const MeasureHistory& history, QWidget* p
   m_list->setTextElideMode(Qt::ElideRight);
   m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  // Its height is fitHeight's, not a share of the panel's spare height
+  // (mitcad#5666: a list is vertically expanding by default).
+  m_list->setSizePolicy(m_list->sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
   m_list->setContextMenuPolicy(Qt::CustomContextMenu);
   // The keyboard stays with the panel's fields and the view.
   m_list->setFocusPolicy(Qt::NoFocus);
   m_list->setVisible(false);
+  // The selected and the hovered row as the other lists' rounded, inset
+  // bands (mitcad#5668), not the style's square one flush with the frame.
+  stylePanelListRows(m_list);
   layout->addWidget(m_list);
 
   connect(m_toggle, &QToolButton::clicked, this, [this](bool open) {
@@ -212,6 +246,13 @@ void MeasureHistoryView::refresh() {
   fitHeight();
   m_list->setVisible(m_open && m_list->count() > 0);
   TestSync::singleShot(0, this, [this] { logPlaces(); });
+}
+
+void MeasureHistoryView::setLengthUnit(const QString& unit) {
+  const bool inches = otherLengthUnit(unit) == QLatin1String("in");
+  m_otherUnit->setText(inches ? tr("Also show in inches") : tr("Also show in millimeters"));
+  m_otherUnit->setToolTip(inches ? tr("Every length, area and volume also in inches, in the panel and in the view")
+                                 : tr("Every length, area and volume also in millimeters, in the panel and in the view"));
 }
 
 void MeasureHistoryView::setOpen(bool open) {
@@ -303,6 +344,9 @@ QStringList MeasureHistoryView::places() const {
   lines << QStringLiteral("Measure show components at %1 (%2)")
                .arg(at(m_components, m_components->rect().center()),
                     m_components->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
+  lines << QStringLiteral("Measure show other unit at %1 (%2)")
+               .arg(at(m_otherUnit, m_otherUnit->rect().center()),
+                    m_otherUnit->isChecked() ? QStringLiteral("on") : QStringLiteral("off"));
   lines << QStringLiteral("Measure history at %1 (%2)")
                .arg(at(m_toggle, m_toggle->rect().center()), m_open ? QStringLiteral("open") : QStringLiteral("folded"));
   lines << QStringLiteral("Measure history menu at %1%2").arg(at(m_more, m_more->rect().center()), disabled(m_more));
@@ -324,7 +368,10 @@ QStringList MeasureHistoryView::places() const {
   // Each control's text whole at the panel's width (mitcad#1010).
   QStringList clipped;
   const std::pair<const char*, const QWidget*> controls[] = {
-      {"History", m_toggle}, {"History menu", m_more}, {"Show components", m_components}};
+      {"History", m_toggle},
+      {"History menu", m_more},
+      {"Show components", m_components},
+      {"Show other unit", m_otherUnit}};
   for (const auto& [name, control] : controls) {
     const int needed = control->sizeHint().width();
     if (control->width() < needed) {
@@ -343,6 +390,9 @@ void MeasureHistoryView::logPlaces() {
   m_list->doItemsLayout();
   fitHeight();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+  if (!uiPlacesLogged()) {
+    return;
+  }
   const QStringList lines = places();
   if (lines.isEmpty() || lines == m_logged) {
     return;

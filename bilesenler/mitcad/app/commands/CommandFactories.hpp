@@ -32,6 +32,9 @@ CommandDef pipeCommand(const CommandContext& context);
 CommandDef helixCommand(const CommandContext& context);
 // Intersection Curve: a 3D curve from two sketches, a path (mitcad#1405).
 CommandDef intersectionCurveCommand(const CommandContext& context);
+// Projected Curve: a sketch's curves projected onto faces, a path
+// (mitcad#4962).
+CommandDef projectedCurveCommand(const CommandContext& context);
 // Helix Curve: a helical 3D curve about an axis, a path (mitcad#1777).
 CommandDef helixCurveCommand(const CommandContext& context);
 // Helix's sizes, shared by Surface Helix (mitcad#1797): the Type (a size
@@ -220,6 +223,9 @@ CommandDef splitForBedCommand(const CommandContext& context);
 // Machine Elements, a spline cut into a shaft or a bore by its standard,
 // or a bore's spline mating a shaft's.
 CommandDef shaftSplineCommand(const CommandContext& context);
+// ShaftGrooveCommands.cpp (mitcad#6397): Shaft Groove after it, a retaining
+// ring's groove or a keyway cut to the size of the shaft or the bore.
+CommandDef shaftGrooveCommand(const CommandContext& context);
 // MidsurfaceCommands.cpp (mitcad#2643): Midsurface in the Surface tab's
 // Create group, the mid-surface of a thin-walled solid as a surface body.
 CommandDef midsurfaceCommand(const CommandContext& context);
@@ -229,6 +235,20 @@ CommandDef weldCommand(const CommandContext& context);
 // KerfCutsCommands.cpp (mitcad/Mitcad#964): Kerf Cuts in the Solid tab's
 // Modify group, kerfs cut into a board so that it bends to a radius.
 CommandDef kerfCutsCommand(const CommandContext& context);
+// BendBoardCommands.cpp: Bend Board in the Solid tab's Modify group, right
+// after Kerf Cuts, bends a board the Kerf Cuts cut around each kerf.
+CommandDef bendBoardCommand(const CommandContext& context);
+// BoardSwitchCommands.cpp: Flatten Board and Bend Again in the Solid tab's
+// Modify group, right after Bend Board, actions that switch the bent board
+// `selection` is on (or the only one there is) to its other shape.
+CommandDef flattenBoardCommand(const CommandContext& context, DocumentHost& host,
+                               std::function<Selection()> selection);
+CommandDef bendAgainCommand(const CommandContext& context, DocumentHost& host,
+                            std::function<Selection()> selection);
+// LivingHingeCommand.cpp (mitcad#7214): Living Hinge in the Solid tab's
+// Modify group, right after Bend Again, staggered slits cut through a flat
+// plate inside sketch profiles.
+CommandDef livingHingeCommand(const CommandContext& context);
 
 // CaseworkCommand.cpp (mitcad#2604): Casework in the Build tab's Profile
 // group, a cabinet, a box or a drawer of wooden panels joined by Wood
@@ -273,9 +293,81 @@ CommandDef compositeCurveCommand(const CommandContext& context);
 // for multicolour printing or split into closed pieces.
 CommandDef printRegionsCommand(const CommandContext& context);
 
+// SupportRegionsCommands.cpp (mitcad#4406): Support Regions on 3D Print's
+// Prepare group after Print Regions, faces and projected sketch profiles
+// of a body marked as support enforcers or blockers for the slicer.
+CommandDef supportRegionsCommand(const CommandContext& context);
+
 // MoveCommands.cpp (mitcad#3834): Clone Body in the Solid tab's Modify
 // group beside Move/Copy, a copy of a body where it is made into a new
 // component of its own (the model's clone_body).
 CommandDef cloneBodyCommand(const CommandContext& context);
+
+// CurveThroughPointsCommand.cpp (mitcad#4130): Curve Through Points in the
+// Solid tab's Create group, Curves submenu, a spline or a straight path
+// with corner radii through points picked in order, without a sketch.
+CommandDef curveThroughPointsCommand(const CommandContext& context);
+
+// KnurlCommands.cpp (mitcad#4614): Knurl in the Solid tab's Modify group
+// after Shell, a knurled band of DIN 82 / ISO 13444 on cylindrical faces.
+CommandDef knurlCommand(const CommandContext& context);
+
+// WrapBodyCommands.cpp (mitcad#5024): Wrap Body in the Solid tab's Modify
+// menu after Scale, bodies bent round an axis parallel to a neutral face.
+CommandDef wrapBodyCommand(const CommandContext& context);
+
+// PrimitiveCommands.cpp (mitcad#5761): Tube in the Solid tab's Create group
+// after Cylinder, a cylinder with a round bore.
+CommandDef tubeCommand(const CommandContext& context);
+
+// FlattenCommands.cpp (mitcad#6260): Flatten in the Surface tab's Modify
+// group after Unstitch, faces of a body laid flat as one surface body.
+CommandDef flattenCommand(const CommandContext& context);
+
+// InfillZonesCommands.cpp (mitcad#6068): the panel of an Infill Zones
+// feature, opened from its Browser row and the timeline; made by Use in
+// Print Settings of a print strength study.
+CommandDef infillZonesCommand();
+
+// WingCommand.cpp (mitcad#6185): Wing in the Solid tab's Create group after
+// Pipe, a solid wing panel from a root and a tip airfoil.
+CommandDef wingCommand(const CommandContext& context);
+
+// RebuildSurfaceCommand.cpp (mitcad#6976): Rebuild Surface in the Surface
+// tab's Modify group after Fair Surface, B-spline faces fitted again with
+// fewer control points.
+CommandDef rebuildSurfaceCommand(const CommandContext& context);
+
+// SilhouetteCurveCommand.cpp (mitcad#7003): Silhouette Curve in the Surface
+// tab's Curves group after Intersection Curve, the curves where faces turn
+// away from a direction or have a draft angle along it.
+CommandDef silhouetteCurveCommand(const CommandContext& context);
+// Wing Structure (mitcad#7196; WingStructureCommand.cpp): the Solid tab's
+// Create group after Wing, the ribs and spars that fit inside a wing.
+CommandDef wingStructureCommand(const CommandContext& context);
+
+// ManufacturingCheckCommand.cpp (mitcad#7292): Manufacturing Check in the
+// Inspect group after Interference, whether each component can be made by
+// its Manufacturing Method.
+CommandDef manufacturingCheckCommand(const CommandContext& context);
+
+// PropellerCommand.cpp (mitcad#7254): Propeller in the Solid tab's Create
+// group after Wing Structure, a hub and equal blades from sections along the
+// radius.
+CommandDef propellerCommand(const CommandContext& context);
+
+// FanCommand.cpp (mitcad#8138): Fan in the Solid tab's Create group after
+// Propeller, an axial fan in its frame, a ducted fan or a blower.
+CommandDef fanCommand(const CommandContext& context);
+
+// FaceDimensionCommands.cpp (mitcad#7919): Linear Dimension and Radial
+// Dimension in the Solid tab's Modify group, Synchronous Modeling: the
+// distance between two flat faces of a body and a bore's or a boss's radius
+// set to a value.
+CommandDef linearDimensionCommand(const CommandContext& context);
+CommandDef radialDimensionCommand(const CommandContext& context);
+// Fillet Radius beside them (mitcad#8202): the radius of a body's roundings,
+// whose axis moves with it.
+CommandDef filletRadiusCommand(const CommandContext& context);
 
 } // namespace mitcad::cmd

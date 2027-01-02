@@ -22,6 +22,11 @@
 //! runs import three designs at once), moved a data limit's reading by
 //! hundreds of MiB within 0.02 s, and a design's extrusion at 40 % of the
 //! limit was cut short.
+//!
+//! Growth is memory the process holds ([`MemoryGrowth`], mitcad#7110): the
+//! stacks of the threads that evaluate an item's definitions ahead count
+//! whole against a data limit when they are reserved, and when their start
+//! fell across three measurements they looked like growth kept up.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -74,7 +79,7 @@ impl<M: FnMut() -> MemoryReading> ImportMemoryGuard<M> {
     pub fn new(mut measure: M) -> Self {
         let first = measure();
         let mut growth = MemoryGrowth::default();
-        growth.measured(Instant::now(), first.share);
+        growth.measured(Instant::now(), &first);
         Self {
             measure,
             next_tight: MEMORY_TIGHT,
@@ -95,7 +100,7 @@ impl<M: FnMut() -> MemoryReading> ImportMemoryGuard<M> {
         let share = reading.share;
         let text = &reading.text;
         // The growth kept up over the last two measurements.
-        let grows = self.growth.measured(now, share);
+        let grows = self.growth.measured(now, reading);
         let rate = grows.min(self.grew);
         self.grew = grows;
         progress.set_memory(text);
@@ -162,15 +167,54 @@ impl<M: FnMut() -> MemoryReading> ImportMemoryGuard<M> {
     }
 }
 
+/// `MemAvailable` of a Linux `/proc/meminfo` text in bytes: the memory the
+/// system can still give without swapping (mitcad#5892,
+/// `mitcad-ffi`'s `MemoryUse::within_physical_memory`).
+pub fn available_from_meminfo(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib: u64 = line
+        .trim_start_matches("MemAvailable:")
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(kib.saturating_mul(1024))
+}
+
+/// Whether an import may start beside others of the same process that
+/// still run (mitcad#5892): the documents a design refers to imported side
+/// by side, or a try run again while the one the watchdog gave up has not
+/// ended. At [`MEMORY_TIGHT`] of the tightest limit and above, it waits for
+/// them: each import brings its own file's bodies and replay, so two at
+/// once can take a process past a limit that one alone keeps within.
+/// Nothing else runs: an import always may.
+pub fn room_for_another_import(share: f64, others_running: usize) -> bool {
+    others_running == 0 || share < MEMORY_TIGHT
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    /// Another import starts beside running ones only below the tight
+    /// share; alone, it always starts (its own guard then gives its items
+    /// up as memory runs low).
+    #[test]
+    fn another_import_waits_while_memory_is_tight() {
+        assert!(room_for_another_import(0.95, 0));
+        assert!(room_for_another_import(MEMORY_TIGHT - 0.01, 2));
+        assert!(!room_for_another_import(MEMORY_TIGHT, 1));
+        assert!(!room_for_another_import(0.9, 1));
+    }
+
     fn reading(share: f64, failed_allocations: u64) -> MemoryReading {
         MemoryReading {
             share,
+            held: share,
+            left: None,
+            left_now: None,
             text: format!("{share:.1} GiB of 1.0 GiB (the import's memory limit)"),
             failed_allocations,
         }
@@ -224,6 +268,41 @@ mod tests {
         guard.judge(&progress, &reading(0.86, 0), at(1200));
         assert!(progress.is_memory_low());
         assert_eq!(progress.memory_lows(), 2);
+    }
+
+    /// Seven definitions started ahead on workers of their own reserve
+    /// their stacks across several measurements (mitcad#7110: 1.3 to
+    /// 2.1 GiB of a data limit of 4 GiB, with less than 1 GiB held): the
+    /// item is not cut short, however the start falls on the measurements.
+    /// The same readings with the memory held are growth, and the low share
+    /// is low whatever is held.
+    #[test]
+    fn stacks_reserved_by_workers_are_not_growth() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let steps = [0.33, 0.43, 0.53, 0.63];
+        let run = |held: fn(f64) -> f64| {
+            let progress = Progress::new();
+            let mut guard = guard(0.33);
+            for (ms, share) in (20..).step_by(20).zip(steps) {
+                let reading = MemoryReading {
+                    held: held(share),
+                    ..reading(share, 0)
+                };
+                guard.judge(&progress, &reading, at(ms));
+            }
+            (progress, guard)
+        };
+        let (progress, mut guard) = run(|_| 0.24);
+        assert_eq!(progress.memory_lows(), 0, "reserved stacks were growth");
+        let low = MemoryReading {
+            held: 0.24,
+            ..reading(0.86, 0)
+        };
+        guard.judge(&progress, &low, at(1000));
+        assert!(progress.is_memory_low(), "the low share was let through");
+        let (progress, _) = run(|share| share);
+        assert!(progress.is_memory_low(), "held growth was let through");
     }
 
     /// The import's memory growing fast, a tenth of the limit at each
@@ -292,4 +371,81 @@ mod tests {
         assert!(progress.is_memory_low());
         assert_eq!(progress.memory_lows(), 2);
     }
+}
+
+// The import's highest memory and the phase it was in (mitcad#5976).
+
+/// The highest resident memory an import's guard measured and the phase
+/// its trace had named last when it measured it (mitcad#5976): a run under
+/// a memory limit says at its end which phase held the most (`mitcad-ffi`
+/// traces it), between the trace's phase lines too, as the guard measures
+/// every [`MEMORY_POLL`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PeakMemory {
+    /// The phase the trace named last ("Package.f3z: try 1 starts").
+    phase: String,
+    /// The highest resident memory measured, in bytes (0: none yet).
+    pub resident: u64,
+    /// That measurement as the trace says it ("9.5 GiB of 20.0 GiB (…)").
+    pub text: String,
+    /// Its share of the tightest limit.
+    pub share: f64,
+    /// The phase it was measured in.
+    pub during: String,
+    /// The trace's clock when it was measured, in seconds.
+    pub at: f64,
+}
+
+impl PeakMemory {
+    /// None measured yet.
+    pub const fn new() -> Self {
+        Self {
+            phase: String::new(),
+            resident: 0,
+            text: String::new(),
+            share: 0.0,
+            during: String::new(),
+            at: 0.0,
+        }
+    }
+
+    /// The phase the next measurements are in (`design: phase`).
+    pub fn enter(&mut self, phase: String) {
+        self.phase = phase;
+    }
+
+    /// A measurement: kept when it is the highest so far, with the phase
+    /// it was in.
+    pub fn note(&mut self, resident: u64, text: &str, share: f64, at: f64) {
+        if resident > self.resident {
+            self.resident = resident;
+            self.text = text.to_owned();
+            self.share = share;
+            self.during = self.phase.clone();
+            self.at = at;
+        }
+    }
+}
+
+/// A size in MiB, or in GiB from 1 GiB on, as the traces write memory.
+pub fn memory_size(bytes: u64) -> String {
+    let mib = bytes as f64 / f64::from(1u32 << 20);
+    if mib < 1024.0 {
+        format!("{mib:.0} MiB")
+    } else {
+        format!("{:.1} GiB", mib / 1024.0)
+    }
+}
+
+/// The process's peak resident memory in bytes (`VmHWM` of
+/// `/proc/self/status`, Linux); None where the text has none.
+pub fn peak_resident_from_status(status: &str) -> Option<u64> {
+    let line = status.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let kib: u64 = line
+        .trim_start_matches("VmHWM:")
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(kib.saturating_mul(1024))
 }

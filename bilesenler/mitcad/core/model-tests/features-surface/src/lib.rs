@@ -61,3 +61,29 @@ mod deform_body_tests;
 mod face_blend_tests;
 // Fit Surface's settings for free-form regions of a scan.
 mod mesh_fit_freeform_tests;
+// Boundary Surface's Network through the curves of Blend Curves and other
+// curve features (mitcad#3909).
+mod boundary_network_feature_curves_3909_tests;
+// Boundary Surface's Network meeting faces along its outer curves with G1
+// or G2 (mitcad#4571).
+mod boundary_network_continuity_4571_tests;
+// Boundary Surface's Fill a Loop through the curves of Blend Curves and
+// other curve features, as boundary curves and guides (mitcad#4714).
+mod boundary_loop_feature_curves_4714_tests;
+// Surface Extrude, Surface Revolve and Surface Loft of a curve feature's
+// curve (mitcad#5021).
+mod curve_feature_sheets_5021_tests;
+// Trim and Split Face by a curve feature's curve on the surface
+// (mitcad#5358).
+mod curve_feature_cut_5358_tests;
+// Flatten: faces laid flat as one net (mitcad#6260).
+mod flatten_6260_tests;
+// Tapers on surface extrusions of curves (mitcad#6980).
+mod curve_tapers_6980_tests;
+// Boundary Surface leaving a plane at right angles along curves in it
+// (mitcad#6981).
+mod boundary_normal_plane_6981_tests;
+// Rebuild Surface: faces with fewer control points (mitcad#6976).
+mod rebuild_surface_6976_tests;
+// Living Hinge: staggered slits cut through a flat plate (mitcad#7214).
+mod living_hinge_tests;

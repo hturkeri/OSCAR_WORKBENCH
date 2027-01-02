@@ -25,7 +25,7 @@ installation whose worker is missing (or `MITCAD_RENDER_WORKER` naming no
 file) simply has no rendered view (the log says `No render worker
 (mitcad-render) next to the application`).
 
-Any other entry of View > Visual Style (the seven ordinary styles, from
+Any other entry of View > Visual Style (the eight ordinary styles, from
 View › Visual Style or the navigation bar, in either layout) ends the
 rendered view with that one choice (mitcad#3777), also the style that was
 chosen under it: the worker stops, its frame leaves the view (a frame
@@ -291,7 +291,8 @@ with an embedded XPC service and leased IOSurfaces instead; see
   render's batch mode is another way to run it, with its own events
   ([Final render](#final-render)). Commands: `device` (the first
   command, which the application sends once it has read `hello`: the
-  render device, `{"id": "auto" | "cpu" | <a device's id>}`; the renderer
+  render device, `{"id": "auto" | "cpu" | <a device's id>}`, and
+  `skip_gpu_types`, those whose driver did not answer before; the renderer
   starts then, on `auto` when the first command is another one;
   [Devices](#devices)), `memory`
   (the new frame memory's id; on Windows also its name), `scene` (a scene
@@ -300,10 +301,14 @@ with an embedded XPC service and leased IOSurfaces instead; see
   and `ground` sections and `lights` as the model has them, the image's
   path made absolute, and `background.mode`: `environment` when the
   camera sees it, else `view`), `view` (`sequence`, `projection`, `eye`, `target`, `up`,
-  `half_height` in mm at the target, `size` in device pixels), `samples`
+  `half_height` in mm at the target, `size` in device pixels, and
+  `bounds`, a box with `min` and `max`, only for a design with bodies
+  absurdly far from the rest, mitcad#7847; what is far from the design's
+  origin is sent about its own middle, in all of these commands alike,
+  [Far from the origin](#far-from-the-origin)), `samples`
   (`count`, and `previews`: sample counts of full-resolution previews,
   [Previews](#previews)), `stop`. Events: `ready` (renderer, `device`
-  and the `devices` found), `device` (the CPU took over: the device now
+  and the `devices` and `gpu_types` found), `device` (the CPU took over: the device now
   and the `message` why),
   `scene` (what a scene update changed), `frame` (memory id, slot, view
   sequence, size, samples, `denoised`; whether it has the ground's
@@ -320,7 +325,9 @@ with an embedded XPC service and leased IOSurfaces instead; see
   command (`paused: true`), retaining the scene, samples and last image. The
   same command with `paused: false` resumes the worker when the document becomes
   visible; pending camera, environment and body changes are then synchronized.
-  The viewport suppresses frame requests and drawing while hidden. This also
+  The viewport suppresses frame requests and drawing while hidden. A change
+  of the bodies while hidden drops the last image, so that a picture of the
+  hidden view (`ui_screenshot`, mitcad#6143) draws the changed bodies. This also
   applies to macOS system window tabs through actual NSWindow occlusion changes.
 - **Shared memory** (`app/render/FrameMemory.cpp`): it cannot outlive
   both processes. On Linux it is a `memfd` (`memfd_create`, no name in
@@ -348,7 +355,9 @@ with an embedded XPC service and leased IOSurfaces instead; see
   allocates the destination vectors and copies each present half-float plane
   while holding the slot's reading marker. `RenderMode::displayFrame` then
   composites, applies exposure/view transform and encodes sRGB into an RGB32
-  `QImage`. `OcctViewer::setRenderedImage` keeps that image and wraps its
+  `QImage`, blocks of rows at once on the window's thread and its helpers
+  (`sharedLoop`, mitcad#7610; one thread took 135 ms for a 1280 x 800 frame in
+  a debug build). `OcctViewer::setRenderedImage` keeps that image and wraps its
   pixels for OCCT; requesting writable `bits()` can detach Qt's shared image
   storage. A new texture is uploaded lazily when OCCT draws the quad. At
   2560 x 1600, each half-float plane is 32,768,000 bytes and the RGB32 image
@@ -437,7 +446,12 @@ with an embedded XPC service and leased IOSurfaces instead; see
   camera stands on the view's axis behind the bounds of the bodies and the
   ground instead (`orthographicEye` in `RenderCamera.hpp`, mitcad#215),
   placed again when they change; the image does not depend on the
-  distance, and the lights that follow the camera keep the view's eye. A
+  distance, and the lights that follow the camera keep the view's eye.
+  With the view's `bounds` (the bodies the camera looks at, where others
+  are absurdly far away, mitcad#7847 and mitcad#7852,
+  `app/command-notes/fit-far-parts.md`) only the bodies that reach into
+  that box count, for the camera and for the ground
+  ([Far from the origin](#far-from-the-origin)). A
   perspective camera clips only what is nearer to the eye than a ten
   thousandth of its distance to the target, nearer than the 3D view's own
   near plane. The framing matches the shaded view
@@ -451,7 +465,9 @@ with an embedded XPC service and leased IOSurfaces instead; see
   input without a release (a wheel step, the Trackpad scheme's scrolling
   and its momentum, a pinch or a rotation of the fingers on macOS, a
   window resized in steps) navigates until the camera has kept still for
-  250 ms (`ViewNavigation::kQuietMilliseconds`); an animated camera move
+  250 ms (`ViewNavigation::kQuietMilliseconds`), counted from the end of the
+  frame that shows the step, however long that frame takes (mitcad#8048);
+  an animated camera move
   (the orientation cube, a named view, Home) navigates until it
   has finished. Meanwhile the view shows the bodies shaded and steady,
   the worker goes on with the view it has, and its frames are not shown;
@@ -499,7 +515,9 @@ with an embedded XPC service and leased IOSurfaces instead; see
   navigation, see above).
 - **Failure**: if the worker ends without being asked, the view shows a
   message, the mode turns off and the application keeps working; View >
-  Rendered starts a new worker. Leaving the mode stops the worker. If the
+  Rendered starts a new worker. Leaving the mode stops the worker; what it
+  says from then on is read and dropped, such as the `ready` of a worker
+  stopped while it started (the window closed meanwhile, mitcad#7903). If the
   application dies, the worker reads the end of its stdin and ends.
 
 ## Scene updates
@@ -582,6 +600,23 @@ A scene update (mitcad#49) sends what changed, not the whole scene:
   scene 4 applied in 2.1 ms: received F7.b0; added -; changed F7.b0;
   moved -; removed -; kept 1; meshes 3; instanced 0`).
 
+### Far from the origin
+
+The renderer takes single precision places, whose steps are 2 m at
+26 000 km. So what is rendered more than 1 km from the design's origin is
+sent to the worker about its own middle (mitcad#7853, `render::Origin`):
+that of the bodies the camera looks at where others are absurdly far away
+(the view's `bounds`), else of all bodies (`render::originOf`). The
+application and `mitcad-cli` take it off the bodies' placements, the view's
+eye, target and bounds, the ground's height and the lights that do not
+follow the camera, in double precision; the worker is told nothing of it.
+Nearer the origin everything is sent where the design has it. A shape
+modeled that far from its own origin is meshed about its middle
+(`render::meshOf`). When the rendered view comes to look at another group,
+its bodies go to the worker again with their new placements, without their
+meshes (`RenderMode::moveOrigin`, "Render scene about a group far away").
+More in `app/command-notes/fit-far-parts.md`.
+
 ## Overlays in depth
 
 Sketches, datums, highlights and other overlays are hidden by the bodies
@@ -621,8 +656,10 @@ no per-object colour mask, and an object blended with an alpha of 0
 it on Mesa. The image's texture is new for each frame (OCCT does not
 upload a new revision of an aspect's texture again) and repeats (with
 clamping OCCT sampled only its corner). A see-through body (opacity
-below 1) hides what is behind it like an opaque one, as in the shaded
-view, which draws appearances opaque.
+below 1) hides what is behind it like an opaque one: while the mode is on,
+the shaded view draws the clear appearances opaque, which it else draws
+see-through (mitcad#8199, `app/command-notes/clear-appearances.md`), as a
+see-through body writes no depth.
 
 ## Previews
 
@@ -652,6 +689,17 @@ denoised frames). Frames say whether they are denoised
 the last frame is out, and the application logs a view's first denoised
 frame (`Render view 3: first denoised frame (145 x 117, 1 samples) after
 60 ms`).
+
+The frames that refine a view are not all shown (mitcad#7903). Each is shown
+by a frame of the whole scene ([Overlays in depth](#overlays-in-depth)), and
+where that took long, with a large assembly or a software renderer, the view
+was drawn for most of the time of a render: up to nine times at about 0.1 s
+each in renders of 1.5 s, which on the CPU also took the processor from the
+render. A view's first two frames are shown as they come, and so is its last
+one; the others at least four times as far apart as showing one takes, at most
+5 s, the newest one each time (`render/FramePace.hpp`,
+`RenderMode::frameArrived`; app.unit `framePaceTests`). Where a frame takes a
+few milliseconds, nearly all are shown, as before.
 
 Cycles' own interactive denoising denoises every update once it started,
 which made a CPU render two to four times slower (1920 x 1080, 64
@@ -684,15 +732,16 @@ first denoised frame after a camera change came after 45–60 ms.
 
 ## Materials
 
-A body's appearance (`core/model-base/src/appearance.rs`, commands.md
+A body's appearance (`core/model-base/src/appearance.rs`, reference/app-and-agents.md
 "Appearances") is a physically based parameter set with an optional
 texture for its base colour, which can bring a normal, a roughness, a
-metalness and an occlusion map (mitcad#313, commands.md "Texture map
+metalness and an occlusion map (mitcad#313, reference/app-and-agents.md "Texture map
 sets"); single faces can have appearances of their own, which override
 the body's (mitcad#53). The rendered view, Render Image and `mitcad-cli
 render` use all of it (mitcad#314), the shaded view the base colours of
-the body and of its faces and their textures' base colour images
-(mitcad#2186, "Textures in the shaded view" below).
+the body and of its faces, their textures' base colour images
+(mitcad#2186, "Textures in the shaded view" below) and their opacity and
+transmission (mitcad#8199, `app/command-notes/clear-appearances.md`).
 
 - **Application:** `MainWindow::modelBodies` gives each shown body its
   appearance from the `appearances` query (`BodyDisplay::appearance`); a
@@ -794,7 +843,7 @@ the body and of its faces and their textures' base colour images
   tangents from the UV map); on a mesh without texture coordinates
   `geometryOf` gives it a box-projected shader instead.
 - **Along the grain** (mitcad#2186, `MaterialData::textureGrain`,
-  commands.md "Built-in wood and panel textures"): each face from a plane
+  reference/app-and-agents.md "Built-in wood and panel textures"): each face from a plane
   of its own, the image's width along the face's longest side, so the
   built-in woods' grain runs along each panel. The directions come from
   the face's triangles (`app/render/GrainProjection.hpp`, the model's rule
@@ -811,13 +860,24 @@ the body and of its faces and their textures' base colour images
   the rotation and made perpendicular to the normal as box's axes are.
   The grain coordinates carry the body's grain offset (mitcad#2605,
   `grainOffset` of its id, which is its `grainKey`: uid, `@` and the
-  occurrence's path; commands.md "Built-in wood and panel textures"), so
+  occurrence's path; reference/app-and-agents.md "Built-in wood and panel textures"), so
   separate bodies of one wood show different parts of its images and
   every map of the set reads the same part. Such a mesh is the body's
   own: `BodyData::lookKey` names the body when its material or a face
   group's lies along the grain, so occurrences of one mesh in a grain
   look are not instanced; other looks share their Cycles meshes as
   before.
+- **Around an axis** (mitcad#8222, `MaterialData::textureRings`,
+  reference/app-and-agents.md "Built-in metal finishes"): the turned
+  metals' marks round the body's grain direction, else its Z. The rule is
+  `app/render/RingProjection.hpp`, the model's `appearance::ring_faces`
+  followed exactly. Circles cannot be read in a straight line across an
+  end face's large triangles, so `ringMeshOf` splits the triangles of such
+  faces where they need it, in the worker (`geometryOf`), the shaded view
+  (`TexturedBody::ringTriangles`) and the web export. The coordinates and
+  directions go into the same three attributes as the grain's and through
+  the same nodes. There is no offset, so occurrences still share a mesh;
+  `lookKey` adds the body's direction.
 - **Textures in the shaded view** (mitcad#2186,
   `app/view/TexturedBody.hpp`): a body whose appearance or a face's has a
   texture with a found base colour image (not by the mesh's own texture
@@ -849,7 +909,7 @@ the body and of its faces and their textures' base colour images
   `roughnessFactor` and `metallicFactor`, `MaterialData::roughnessFactor`
   and `metalnessFactor`) is multiplied by it in a Math node; the glTF
   export writes the factor as glTF's.
-- **Tint** (mitcad#3712): a texture's `tint` (commands.md "Texture map
+- **Tint** (mitcad#3712): a texture's `tint` (reference/app-and-agents.md "Texture map
   sets"; `AppearanceTexture::tint`, sRGB, made linear in
   `MaterialData::textureTint`, sent to the worker as the texture's
   `tint` when it is not white) multiplies the base colour image's colour:
@@ -864,12 +924,27 @@ the body and of its faces and their textures' base colour images
   the image is not drawn. `mitcad-render --maps-test` checks that a white
   image tinted brown renders as the brown colour, that a tint darkens the
   image, and that the base colour does not tint it.
-  `tools/ui-texture-tint-test.sh` (mitcad#3759) checks it through the UI:
-  a copy of Wood - Cherry made with New in Edit Appearances, its Tint
-  typed as a walnut brown and given to one of two equal Cherry boxes,
-  shows in the shaded and the rendered view clearly darker than the
-  untinted Cherry and still a warm brown; `tools/ui-texture-tint-look.sh
-  <dir>` keeps the pictures of both views.
+- **Displacement** (mitcad#4093): a texture's `displacement` map
+  (reference/app-and-agents.md "Texture map sets";
+  `AppearanceMap::amount`, `MaterialData::displacementMap` and
+  `displacementAmount`, sent to the worker as the texture's
+  `displacement` and `displacement_amount`) is a grey height read as
+  data with the set's projection: white stands the amount (mm) above
+  black. Cycles shades it with a Bump node in object space (Distance the
+  amount, Strength 1; Cycles evaluates the height at neighbouring points
+  itself), whose normal goes to the Principled BSDF, over the normal
+  map's when there is one; amount 0 adds no node. The mesh is not moved
+  or subdivided (no true displacement), so outlines and shadows cast by
+  the shape stay as they are. The shaded view, the swatches and the
+  exports leave it out. A set without a base colour image
+  (`AppearanceTexture::hasBase`) renders its maps over the base colour
+  and is not reported missing. The height image of a texture source's set
+  that has a normal map too is not drawn (`AppearanceMap::drawn`,
+  mitcad#6169): the normal map is the same relief, and the library's looks
+  render as before their sets had the image; Print Appearance uses it. `mitcad-render --maps-test` checks that a
+  height of one grey and amount 0 change nothing, that ridges 2.5 mm high
+  do (also without a base colour image), and that the map and its amount
+  reach the worker.
 - **Maps in Cycles** (mitcad#314): every map uses the base colour's
   projection (the same Mapping nodes; per box plane an Image Texture
   node, mixed as the base colour). The roughness, metalness and
@@ -897,23 +972,6 @@ the body and of its faces and their textures' base colour images
   specular, glass transmissive); chrome, polished gold and steel, red,
   white, blue and clear plastic, clear and frosted glass, walnut and maple
   and a white emitter were added.
-- `tools/ui-render-materials-test.sh` renders a box in red plastic and a
-  sphere in chrome: where the shaded view shows each body, the plastic's
-  pixels stay near its base colour (median sRGB about (201, 72, 70) for
-  (200, 32, 30) in the default studio: the reflection of its surroundings
-  lightens it) and the chrome's are a neutral grey (about 165, the light
-  grey studio it reflects). A copy of the plastic made, assigned and edited in Edit
-  Appearances while rendering sends a new scene for a new colour and for
-  a new roughness alone (without meshes; the worker changes only that
-  body; assigning a copy that looks the same sends none), and renders in
-  its colour. Then (mitcad#538) an appearance with an embedded texture
-  set (an orange checker for the base colour, a normal, a roughness and
-  an occlusion map, which `mitcad-render --write-test-images <folder>`
-  writes for the test) is assigned to the box while the view renders, the
-  assignment undone and redone, its texture removed in Edit Appearances
-  and the removal undone: after each change the box's pixels are the
-  texture's orange, the copy's teal or the appearance's own white, never
-  black.
 - `tools/ui-render-lights-test.sh` (mitcad#54): a red plastic block in
   the dark studio: Add on the Lights page puts a point light at the
   camera and the block is brighter; Aim at Face with a click on the block
@@ -997,7 +1055,14 @@ the body and of its faces and their textures' base colour images
   the bodies as `plywood_birch` with every image found and renders the
   cabinet with the same difference against the panel. Its pictures stay
   in `build/ui-wood-textures-pictures`.
-- `tools/ui-wood-grain-reported-test.sh` (mitcad#2624, GitHub
+- `tools/ui-wood-beech-test.sh` (mitcad#7578): three boards seen from
+  above, one of the material Wood - Beech, one of steel in its look with
+  the grain along its short edge, one in the beech's plain colour. In the
+  shaded and the rendered view the stripes run along x on the first and
+  along y on the second, and the third has none
+  (`tools/ui-wood-beech.py`). Its pictures stay in
+  `build/ui-wood-beech-pictures`.
+- `app.ui-windows-wood-grain-reported` (mitcad#2624, GitHub
   mitcad/Mitcad#663; the reported design from `MITCAD_MITCAD_REPORTED`,
   skipped without it): two Pine plates joined along their long sides.
   Each is drawn with a grain offset of its own. Seen from below
@@ -1020,13 +1085,16 @@ the body and of its faces and their textures' base colour images
   values for the same keys, far apart for two boards side by side, shift
   every coordinate of a mesh by the same amount without changing its
   directions, and give a body along the grain a look key of its own.
+- `app.unit` `ringProjectionTests` (`app/tests/ring_projection.cpp`,
+  mitcad#8222): marks round the given direction or Z on a cylinder's side,
+  circles on its end, a mesh's split faces, and the look keys.
 
 Decisions and limits:
 
 - Face appearances name their faces by topological name, as features
   do, and follow them through recomputes; a sketch change that renames a
   face (a side face whose segment ends on another curve) is followed by
-  the same feature, role and curve (commands.md "Appearances of faces").
+  the same feature, role and curve (reference/app-and-agents.md "Appearances of faces").
   The shaded view and the scene find faces by the names the model lists,
   so a body cut by a section analysis keeps its faces' colours where the
   cut shape keeps their names.
@@ -1088,7 +1156,7 @@ Decisions and limits:
 
 The light, the background, the ground and the film are the document's
 render settings (mitcad#47, `core/model-base/src/render_settings.rs`,
-commands.md "Render settings"), saved with the design; View > Render
+reference/app-and-agents.md "Render settings"), saved with the design; View > Render
 Environment edits them as undo steps ([app/COMMANDS.md](../app/COMMANDS.md)).
 The worker gets the environment, the ground and whether the camera sees
 the environment (`environment` command, `CyclesRenderer::setEnvironment`);
@@ -1151,7 +1219,7 @@ application, which applies them when it shows a frame.
   least a few hundred float steps at their distance from the origin): a
   surface in the catcher's own plane, such as a sheet drawn on the XY
   plane, would meet the catcher in the rays that leave it and render
-  black from above (mitcad#1738, `cli.render_3dm_plane_surfaces`);
+  black from above (mitcad#1738);
   diffuse with the preset's albedo (what bodies see of it in reflections
   and bounced light), and with `reflections` a polished floor (35 % of a
   sharp GGX reflection). Refracted rays pass it (glass shows what is
@@ -1159,8 +1227,8 @@ application, which applies them when it shows a frame.
 - **Film** (`render::displayImage`, `RenderImage.cpp`): the exposure scales
   the light by 2^EV; the view transform maps it per pixel, on its colour
   without the premultiplied alpha, so shadows over the background stay as
-  they are: `standard` clips at 1; `filmic` is the filmic curve of John
-  Hable's GDC 2010 talk per channel (white at 20, an exposure bias of 3.2
+  they are: `standard` clips at 1; `filmic` is John Hable's filmic curve
+  (2010), a toe and a shoulder, per channel (white at 20, an exposure bias of 3.2
   that keeps mid grey 0.18 at 0.175; light above 6.25 is white);
   `neutral` is the Khronos PBR Neutral tone mapper (colours up to 0.76
   keep their values apart from a small offset in the darks; brighter ones
@@ -1188,7 +1256,7 @@ Decisions and limits:
 ## Lights
 
 Lights of the user's own besides the environment's (mitcad#54): the
-render settings' `lights` (commands.md "Render lights"), saved with the
+render settings' `lights` (reference/app-and-agents.md "Render lights"), saved with the
 design, added, changed and deleted as undo steps on the Lights page of
 View > Render Environment ([app/COMMANDS.md](../app/COMMANDS.md)).
 
@@ -1287,7 +1355,7 @@ Decisions and limits:
 
 Render Image (`file.render_image`, the Solid tab's Render group (`RENDER`) and View >
 Visual Style) and `mitcad-cli render` render the visible bodies to an
-image file at the size and quality of the render settings' `output` section (commands.md
+image file at the size and quality of the render settings' `output` section (reference/app-and-agents.md
 "Render output"): the same scene, environment, ground and film as the
 rendered view, in the render worker's batch mode, not the interactive
 one.
@@ -1323,7 +1391,10 @@ one.
   once the file is written, `error`, and with `--control` `cancelled`
   when stdin says `stop` or ends (the worker ends at once, exit status 4;
   so it never outlives the application or the command line tool). Exit
-  status 0 when the file is written.
+  status 0 when the file is written. The job file is read and closed
+  before the render starts (mitcad#4556): a handle kept open stops
+  Windows from replacing the file, and Export Turntable writes every
+  frame's job into the same file.
 - **Image file** (`RenderOutput.cpp`, worker only): PNG and JPEG through
   Qt (`render::outputImage`), with the exposure and view transform as the
   view shows them: an opaque 8-bit image is `displayImage`'s, so the file
@@ -1366,16 +1437,34 @@ one.
   `Render image saved <path> (render N of W x H pixels, finished
   <date time>)` names the render that was written. `render::FinalRender` starts
   the process, checks its `hello`, and ends it if it does not stop within
-  two seconds of a cancel.
+  two seconds of a cancel. It says `finished` at the worker's `done` (the
+  image is written) and `exited` once the process is gone (mitcad#4556),
+  with a problem when it then ended with another status than 0 or
+  crashed; `cancel` also ends a worker that is done and still ending. At
+  `done` it closes the worker's stdin: the worker's stdin reader, disarmed
+  before `done`, still blocks in stdin's stream, and on Linux the
+  process's teardown waits for that stream, so the worker ends only once
+  its stdin ends.
+  Render Image gives each render a folder of its own, so it goes on at
+  `finished`; a caller that writes the next job into the same files
+  waits for `exited`.
 - **Command line** (`tools/cli/render.cpp`): `mitcad-cli render
-  <file> -o <image> [--view <name>] [--size WxH] [--samples N]
+  <file> -o <image> [--view <name>] [--shot <name>]
+  [--display-state <name>] [--size WxH] [--samples N]
   [--time-limit S] [--format png|png16|jpeg|exr] [--quality Q]
   [--transparent] [--no-denoise] [--worker <path>]`. The options change
   the opened document's output section (the model checks them; the file
   is not saved), the format follows the image's extension unless given.
   `--view` is a named view, or a standard view (front, back, left, right,
   top, bottom, iso) fitted orthographically to the bodies' bounding
-  sphere; by default the design's Home view, else iso. Without a view
+  sphere; by default the design's Home view, else iso. The sphere is
+  around the bodies' box as the model measures it, the box of their
+  trimmed faces (`geometry::bounding_box`), not OCCT's plain box, which
+  boxes a face without a mesh by its surface's control points: a
+  supplier's castor 70 mm across, whose spline faces had control points
+  half a metre away, came out as a speck (mitcad#4275). Bodies placed so
+  far away that Fit leaves them out are left out of the box too
+  (mitcad#7852). Without a view
   the aspect is width x height. The view's background is the 3D view's
   default light gradient. The worker is `--worker`, else
   `MITCAD_RENDER_WORKER`, else `mitcad-render` next to `mitcad-cli` (in
@@ -1383,6 +1472,38 @@ one.
   prints the progress on stderr and `Rendered <path>: W x H pixels, N
   samples in S s (format, n bodies)` on stdout; exit status 1 when the
   render fails, 2 on wrong arguments.
+- **Display States** (mitcad#5538): `--shot <name>` renders through a
+  render shot's camera (its name or id; not with `--view`) and shows the
+  bodies of the shot's Display State, when it has one;
+  `--display-state <name>` shows the bodies a Display State shows
+  (`""`: the design's own, also for a shot that has a state). Either way
+  the state is not applied: the scene is made of the `instances` query
+  with `display_state` (core/model-api/src/reference/app-and-agents.md,
+  "Display States in renders and exports"), the
+  document's display stays as it is. A state given on the command line
+  that the design does not have ends the run (exit status 1); a shot's
+  state that was deleted renders what the design shows, with a warning
+  on stderr.
+- **A shot's Display State in the application** (mitcad#5547): the
+  Render workspace's Frame stage chooses it under the chosen shot's
+  Camera (None and the design's states; `edit_render_shot` with
+  `display_state`, one undo step). Render, Render Image through the shot
+  and Render All Shots then write the scene from the model, as
+  `mitcad-cli render` does: `render::documentScene`
+  (`app/render/DocumentScene.cpp`, moved there from the command line
+  tool, which now calls it) over the `instances` query with
+  `display_state`, through `render::readDisplayStateScene`
+  (`app/render/ShownScene.cpp`), with the view's decals on the bodies the
+  state shows; a shot without a state, and The View, keep the scene of
+  the bodies the view draws (`readShownScene`). Render All Shots writes
+  one scene per Display State its rows name, each once (and once more for
+  rows that look at another group of bodies absurdly far away, mitcad#7853). The design's
+  display and undo history stay as they are. A shot whose state was
+  deleted is marked with the warning's triangle in Frame's and Output's
+  lists and the Shots row, its Display State reads "<name> (deleted)",
+  and its render shows what the design shows, said under the image.
+  Logged: "Render image scene: display state <name>, <n> bodies", "Render
+  shots' display states: Front: Review | Side: none".
 
 Decisions and limits:
 
@@ -1404,15 +1525,51 @@ Decisions and limits:
   sampling 33 samples were enough for most pixels).
 - Export Turntable's Rendered frames (mitcad#2523, app/COMMANDS.md
   "Export Turntable") are final renders too: the shown bodies written
-  once as the scene (`render::writeShownScene`, which Render Image also
+  once as the scene (`render::readShownScene`, which Render Image also
   uses), then one batch job a frame through the turned camera, PNG of the
-  frame's size and opaque, the render settings' samples and film.
+  frame's size and opaque, the render settings' samples and film. The
+  frames share the job file (and an animation's scene file), so each
+  next frame starts once the last frame's worker has exited cleanly
+  (`FinalRender::exited`, mitcad#4556).
+- **The live view rests during an output render** (mitcad#5741, GitHub
+  mitcad/Mitcad#1804): while Render Image renders, the Render workspace's
+  Output stage renders (Render, and Render All Shots between its rows too,
+  while the workspace is open), or Export Turntable renders its frames,
+  the rendered view's interactive worker is stopped
+  (`RenderMode::rest`, one holder per caller: the dialog, the workspace's
+  output panel, the turntable's job; a holder destroyed lets go). The
+  output render then has the render device, its memory and the
+  processor to itself: a paused interactive session (Cycles'
+  `set_pause`, which Pause uses) would keep its render buffers at the
+  view's size and its device memory, and a camera, size or scene change
+  would reset it and render again. The report measured the output
+  render's time growing with the view's size (on a 4 GB GPU a 3840 x 2160
+  image took fifteen times as long beside a large view as beside a small
+  one) and saw the live view start again when the output render began.
+  During the rest the view
+  keeps the last frame (until the camera moves), and camera, size, scene
+  and environment changes reach no worker. When the last holder lets go,
+  a new worker starts (with Pause on, at Resume) and gets the
+  environment, the scene and the view of then, each once; a view of the
+  same camera and size keeps the last frame until the new worker's first
+  one. The log says `Rendered view rests during an output render: worker
+  stopped (pid N)` (or `no worker running`, or `the rendered view is
+  off`) and `Rendered view rests no longer: worker started` (or `its
+  worker starts at Resume`). Pause itself is unchanged: it pauses the
+  worker it has. `mitcad-cli render` has no live view.
+  `tools/ui-render-rest-test.sh` checks it with Render Image (a view and a
+  scene change during the render reach no worker, the latest of each goes
+  to the new worker), `tools/ui-render-workspace-test.sh` with Render All
+  Shots and `tools/ui-turntable-rendered-view-test.sh` with the turntable's
+  rendered frames.
 
 ## Devices
 
-The renderer renders on the CPU or on one GPU (mitcad#50): Cycles' CUDA
-device (NVIDIA, Maxwell and newer), and, in builds with their SDKs, HIP
-(AMD), Metal (Apple) and oneAPI (Intel); never OptiX in MitCad's own
+The renderer renders on the CPU or on one GPU (mitcad#50): on Linux and
+Windows Cycles' CUDA (NVIDIA, Maxwell and newer), HIP (AMD, RDNA and
+newer) and oneAPI (Intel Arc) devices, all three in the releases
+([AMD and Intel GPUs](#amd-and-intel-gpus)), on macOS Metal (Apple);
+never OptiX in MitCad's own
 builds (see below; a user may build an OptiX worker for their own
 machine: [Building an OptiX worker yourself](#building-an-optix-worker-yourself)). Which
 ones a build has is up to its dependency builder ([Building](#building));
@@ -1426,14 +1583,97 @@ device renders on the CPU, as before.
   on it. Cycles loads the GPU drivers at run time (`libcuda.so.1` through
   cuew, HIP through hipew), so a GPU build starts on a machine without a
   GPU or its driver and lists the CPU only. `mitcad-render
-  --list-devices` prints them as JSON; `ready` lists them too.
+  --list-devices` prints them as JSON; `ready` lists them too (for a
+  render on the CPU, the CPU only).
+- **The build's GPU types** (mitcad#5527, `cyclesGpuTypes` and
+  `cyclesGpuType`, `CyclesRenderer.cpp`): `--list-devices` also prints `gpu_types`, the GPU
+  types this build of Cycles was compiled with (its `WITH_*` device
+  definitions: the prefix's `MITCAD_CYCLES_DEVICES` without the CPU) in
+  the automatic choice's order, `[{"type":"CUDA","missing":"driver"}]`.
+  A type without a listed device says why in `missing`, from Cycles'
+  own checks (`device_cuda_init` and its kin, which `available_devices`
+  runs too): `driver` (the type's driver library did not load: CUDA's
+  and OptiX's `libcuda.so.1` through cuew, HIP's runtime through
+  hipew, which must also be new enough), `kernels` (the same check failed
+  and the kernels' folder, `<kernel folder>/lib`, is not there), `device`
+  (the driver loaded but no device of the type was found; Metal and oneAPI
+  always) or `unsupported` (mitcad#7165: the HIP driver has GPUs, but the
+  build has a kernel for none of them; `gpus` names them). A type
+  with a device has no `missing`; a build of the CPU only gives `[]`.
+  Preferences' Automatic item names the device the automatic choice
+  takes among the listed ones (`RenderDeviceList::automaticDevice`, the
+  order `automaticGpuIndex` of `RenderDevices.hpp`, which `chooseDevice`
+  uses too: "Automatic (CPU: …)"). With no GPU listed, a note under
+  the list and its tooltip give the reason in words
+  (`RenderDeviceList::noGpuNote`: "No GPU for rendering: this MitCad
+  renders on NVIDIA CUDA GPUs, but their driver was not found.
+  Rendering uses the CPU."; "… renders on the CPU only." for a build
+  without GPU types; the worker's error when it did not list its
+  devices). Where the 3D view draws on a GPU that none of the build's
+  types is for (mitcad#6956: `OcctViewer::glRenderer`, OpenGL's renderer
+  name, its maker told by `gpuMaker`), the note names that GPU in place
+  of a missing driver: "The Rendered view and Render Image use the CPU:
+  this MitCad renders on NVIDIA CUDA GPUs only, and this computer's GPU
+  (Radeon RX Vega M GH Graphics) is not one. The 3D view still draws on
+  it." A GPU of a type's maker that the build has no kernels for
+  (mitcad#7165) is named too: the worker's `unsupported` ones, and, where
+  the worker finds no driver or no device, the 3D view's GPU when its name
+  is an older one's (`isOlderGpu`: AMD before RDNA, whose drivers have no
+  HIP for it; Intel's HD, UHD and Iris graphics): "The Rendered view and
+  Render Image use the CPU: this MitCad renders on AMD HIP GPUs, but has no
+  programs for this computer's GPU (Radeon RX Vega M GH Graphics). The 3D
+  view still draws on it." A name that older and newer GPUs share ("AMD
+  Radeon(TM) Graphics"), a software renderer and an unknown name keep the
+  driver's or the device's reason. Help › Send Feedback's diagnostics line `Rendered view:`
+  gives the setting with the device it takes, the build's GPU types and
+  the reasons (`render device setting auto (CPU: …), build GPU types
+  CUDA (none found: driver not loaded), the shipped render worker`; with
+  such a GPU, its name instead of the driver); a
+  crash report gives only what the run listed. The Render workspace's
+  **GPU where available** names the device in use once the worker is
+  ready (`RenderClient::deviceChoiceText`, updated by `ready` and a
+  `device` event).
+- **A driver that crashes or hangs while it lists its devices**
+  (mitcad#8167, `app/render/DeviceProbe.cpp`; Linux and Windows): Cycles
+  initialises a GPU type's runtime to find its devices, and code of the
+  installed driver runs then, which can end the process (a report: the
+  Level Zero loader of an Intel driver beside an NVIDIA GPU). So the worker
+  never lists GPUs itself. `listDevices` starts one child of its own
+  executable per GPU type of the build, all at once
+  (`mitcad-render --probe-gpu-type ONEAPI`), and reads the type's devices
+  and its `missing` from a line of JSON. A child that crashes, or has not
+  answered after 15 s, costs only its own type, which is skipped: `missing`
+  is then `crashed`, `timeout` or `probe` (the child did not start). The
+  child installs no crash handler and leaves no core dump, so that MitCad
+  does not offer a report for it, and it ends itself after 20 s when its
+  worker is gone.
+  The worker then initialises only the runtime of the device it renders on
+  (`cyclesDevices` and `findCyclesDevice` pass Cycles the mask of that
+  type), and for the choice `cpu`, also after `restartsOnCpu`, none:
+  `devicesFor` starts no child then, and `ready` lists the CPU only. Open
+  Image Denoise looks for devices through the same runtimes, so its modules
+  of the other types are switched off in the worker and the children with
+  its variables `OIDN_DEVICE_CUDA`, `OIDN_DEVICE_HIP` and
+  `OIDN_DEVICE_SYCL` (`keepDenoisers`).
+  `--list-devices` and `ready` give the skipped types in `gpu_types`.
+  Preferences' note says "Intel oneAPI GPUs were skipped: their driver
+  stopped while MitCad looked for devices.", also beside a listed GPU
+  (`RenderDeviceList::skippedReason`); `mitcad-cli render --list-devices`
+  warns with the same words; Send Feedback's `Rendered view:` line has
+  `ONEAPI (skipped: its driver stopped while MitCad looked for devices)`,
+  and a crash report what the last worker of the run skipped. Every start
+  of a worker looks again, so an updated driver is found at once; only a
+  type that did not answer is not waited for again in the same run of the
+  application (`skip_gpu_types` in the `device` command and in a final
+  render's job, `unansweredGpuTypes`). On macOS Metal is listed in the
+  worker, as before.
 - **The choice** (`chooseDevice`, `RenderDevices.cpp`): `auto` (the
   default) is the first GPU of CUDA, HIP, Metal and oneAPI, else
   the CPU; `cpu` the CPU; else a device's id, or a type (`cuda`). A
   choice that names no device here renders on the CPU and says so
   ("There is no render device "…"; rendering on the CPU").
 - **Where it is chosen**: a setting of the machine, not of the design (a
-  design moves between machines; a GPU does not): Preferences > Display >
+  design moves between machines; a GPU does not): Preferences > Graphics >
   Render device (the user's settings, `render/device`), with Automatic,
   the CPU and each GPU the worker lists (`mitcad-render --list-devices`,
   asked once per run of the application); a device chosen earlier that
@@ -1442,9 +1682,12 @@ device renders on the CPU, as before.
   takes the same setting into its job (`"device"`); `mitcad-cli render`
   takes `--device auto|cpu|cuda|<id>` (default `auto`; it does not read
   the application's settings) and `--list-devices`. The devices are the
-  worker's: Preferences > Display > Render worker (mitcad#1332) picks
+  worker's: Preferences > Graphics > Render worker (mitcad#1332) picks
   which worker that is ([Building an OptiX worker
-  yourself](#building-an-optix-worker-yourself)).
+  yourself](#building-an-optix-worker-yourself)). A note under the two
+  (`renderUseNote`, mitcad#6956) says that they are for the Rendered view
+  and Render Image only; Render worker's tooltip names what never uses it
+  (the shaded 3D view, Section Analysis, sketches). Logged as `Preferences: render settings note "…"`.
 - **Fallback** (`makeDeviceRenderer`, `RenderDevices.cpp`): a renderer on
   the chosen device that hands over to the CPU when the device cannot
   start (its driver or kernels are missing, it is not there) or fails
@@ -1506,14 +1749,17 @@ device renders on the CPU, as before.
   the run. `MITCAD_RENDER_TEST_THREAD_EXCEPTION=bad_alloc` throws on the
   Automatic choice's session thread (the ctest
   `app.render_worker_thread_exception` and the UI test
-  `render-cpu-restart`).
+  `render-cpu-restart`). The UI test `render-automatic-fillet` renders the
+  reported scene (a filleted extrusion) with Automatic and with the CPU,
+  and fails with the thread failure line when the worker stops.
 - **Kernels**: Cycles' GPU kernels are files it loads at run time
   (`kernel_sm_61.cubin.zst`, `kernel_compute_75.ptx.zst`, …, from
-  `<folder>/lib`): `cycles/lib` next to `mitcad-render` in a build folder
+  `<folder>/lib`; HIP's `kernel_gfx1030.fatbin.zst`, …; oneAPI's are a
+  library, [below](#amd-and-intel-gpus)): `cycles/lib` next to `mitcad-render` in a build folder
   (`app/CMakeLists.txt` copies them), `usr/lib/mitcad/cycles/lib` in the
   AppImage, `bin\cycles\lib` in the Windows installer. The Linux and
-  Windows releases ship CUDA (mitcad#202, [Release
-  builds](#release-builds)). A GPU runs the cubin of its major version with the highest
+  Windows releases ship CUDA's and HIP's (mitcad#202, mitcad#7165, [Release
+  builds](#release-builds)). An NVIDIA GPU runs the cubin of its major version with the highest
   minor not above its own, else the driver compiles the newest PTX not
   above it (compute 7.5 for Ampere, Hopper and later). Without a kernels
   folder Cycles lists no CUDA device (unless a CUDA toolkit is installed:
@@ -1597,10 +1843,72 @@ Decisions and limits:
 - Pascal, Maxwell and Volta need CUDA 12: CUDA 13 compiles for sm_75
   and newer only. `versions.sh` pins CUDA 12.9.1.
 
+### AMD and Intel GPUs
+
+The Linux and Windows releases have Cycles' HIP and oneAPI devices beside
+CUDA (mitcad#7165). **Untested on real hardware**: the development and
+build machines have NVIDIA GPUs only. What is checked there is that the
+packages have the kernels and libraries, that the worker lists both types
+and that the CPU renders where no such GPU is. A render on an AMD and on an
+Intel GPU, on Linux and on Windows, is still to be done by somebody who has
+one; the first thing to send is `mitcad-render --list-devices` and the
+`Rendered view:` line of Help › Send Feedback.
+
+| | GPUs | Driver |
+|---|---|---|
+| NVIDIA, CUDA | Maxwell and newer (sm_50 to sm_120, newer ones through PTX) | NVIDIA's driver (`libcuda.so.1`, `nvcuda.dll`) |
+| AMD, HIP | RDNA (gfx1010 to 1012, Radeon RX 5000), RDNA 2 (gfx1030, 1031, 1032, 1034, 1035, 1036: RX 6000, integrated 600M), RDNA 3 (gfx1100 to 1103: RX 7000, 700M), RDNA 3.5 (gfx1150 to 1152: integrated 800M), RDNA 4 (gfx1200, 1201: RX 9000) | Windows: Adrenalin 24.9.1 or newer. Linux: ROCm's HIP runtime 6.3 or newer (`libamdhip64.so.7` or `.so.6`); Mesa's OpenGL and Vulkan drivers alone do not have it |
+| Intel, oneAPI | Arc, and integrated graphics of its class (Cycles takes GPUs with more than 96 execution units or another thread count than 7) | Windows: 32.0.101.8306 or newer. Linux: the compute runtime (Level Zero) 26.09 or newer |
+
+- **Which AMD generations.** Cycles 5.2.0's own list of kernels also has
+  Vega's (gfx900, 902, 90c), but its device list takes gfx10 and newer only
+  (`hipSupportsDevice`), so `HIP_ARCHITECTURES` (`versions.sh`) leaves them
+  out, and has gfx1152, 1200 and 1201, which the list lacks and upstream's
+  releases ship. A GPU runs only the kernel of its own architecture. Without
+  one (Vega, Polaris and older; gfx1033 of handhelds) the worker leaves the
+  GPU out (`hasHipKernel`) and the CPU renders.
+- **What HIP adds to the packages.** The 18 kernels are 0.8 to 0.9 MB each
+  compressed with zstd (5 to 6 MB uncompressed): **15.7 MB on Linux and
+  15.8 MB on Windows**, counted in the first render prefixes with all three
+  devices (mitcad#7644). The driver's runtime is never shipped.
+- **oneAPI: SPIR-V, compiled by the driver.** The kernels are one library
+  (`cycles_kernel_oneapi_jit`), which the GPU's driver compiles at the first
+  render; SYCL keeps the result in the user's cache, so only the first
+  render of a driver version waits for it (how long is not measured). Kernels compiled
+  ahead for each GPU (`WITH_CYCLES_ONEAPI_BINARIES`) need Intel's offline
+  compiler `ocloc`, which has no open source package for Windows, and
+  upstream's library with them is about 40 MB.
+- **What oneAPI adds to the packages.** **38.5 MB on Linux and 13.3 MB on
+  Windows** in the same prefixes, before the package's own compression: the
+  kernels' library is 6.7 MB on Linux and 6.4 MB on Windows, the SYCL
+  runtime with its Level Zero adapters 31.9 MB (`libur_loader` 20 MB of it)
+  and 6.9 MB. On Windows the adapters contain the Unified Memory Framework,
+  which is a library of its own on Linux (`libumf`). `mitcad-render` links
+  the runtime and the kernels' library; the runtime opens the adapters by
+  name from its own folder, and they the driver's Level Zero loader
+  (`libze_loader.so.1`, `ze_loader.dll`), which is never shipped. In a Linux
+  build folder the adapters do not find `libumf.so.1` beside them: an Intel
+  GPU there needs `LD_LIBRARY_PATH=<prefix>/install/cycles/oneapi`; in the
+  AppImage linuxdeploy sets their run path.
+- **The HIP kernels' format.** AMD's ROCm 7 compiler writes code object
+  version 6 by default, which AMD's runtime reads from ROCm 6.3 on. The
+  oldest Windows driver in the table has HIP 6.2, so the scripts compile the
+  kernels as version 5 (`HIP_CODE_OBJECT_VERSION` in `versions.sh`,
+  mitcad#7644), which every driver in the table reads.
+- **HIP 7's runtime.** Cycles 5.2.0 opens only HIP 6's library.
+  `third_party/cycles/hip-runtime-7.patch` lets it open
+  `libamdhip64.so.7` and `amdhip64_7.dll` first; the functions it uses are
+  the same in both.
+- **Without hardware ray tracing and GPU denoising.** HIP-RT is off, and
+  vcpkg's Embree has no SYCL part, so both devices trace rays in their
+  ordinary kernels. Open Image Denoise has no HIP or SYCL module in the
+  releases (`--oidn-gpu` would build them, untested): images from AMD and
+  Intel GPUs are denoised on the CPU.
+
 ## Building
 
 ```bash
-tools/dev-env/build-cycles.sh --cuda   # once (setup-user.sh runs it), about 25 minutes
+tools/dev-env/build-cycles.sh --cuda --hip --oneapi   # once (setup-user.sh runs it)
 cmake --preset dev
 ```
 
@@ -1642,18 +1950,22 @@ cmake --preset dev
   Cycles' CUDA device and its kernels for `--cuda-arch` (default
   `CUDA_ARCHITECTURES` in `versions.sh`: sm_50, 52, 60, 61, 70, 75, 86,
   89, 120 and PTX for compute 7.5); no OptiX ([Devices](#devices)).
-  `setup-user.sh` passes `--cuda` (mitcad#202) unless
+  `--hip` builds HIP and a kernel for each architecture of `--hip-arch`
+  (default `HIP_ARCHITECTURES`), `--oneapi` oneAPI with its kernels'
+  library and the SYCL runtime in `install/cycles/oneapi`
+  ([AMD and Intel GPUs](#amd-and-intel-gpus)).
+  `setup-user.sh` passes all three (mitcad#202, mitcad#7165) unless
   `MITCAD_RENDER_CUDA=0`, which a development machine may set to skip
-  the kernels' build: the releases need CUDA ([Release
-  builds](#release-builds)). `--hip`
-  HIP (ROCm's HIP SDK) and `--oneapi` oneAPI (the DPC++ compiler and Level
-  Zero), both untested so far; `--oidn-gpu` Open Image Denoise's devices
-  for those GPUs. The [macOS script](#macos) enables CPU and Metal, with
+  the kernels' build (`MITCAD_RENDER_HIP` and `MITCAD_RENDER_ONEAPI`, 0 or
+  1, decide for those two alone): the releases need them ([Release
+  builds](#release-builds)). `--oidn-gpu` builds Open Image Denoise's devices
+  for the chosen GPUs (HIP and SYCL untested). The [macOS script](#macos) enables CPU and Metal, with
   CPU/BNNS and Metal denoising. Each choice gets its own build stamp, so changing
   them builds Cycles again; `install/cycles/kernels/lib` holds the kernels
   and `mitcad-cycles.cmake` names them (`MITCAD_CYCLES_KERNELS`) with the
   devices (`MITCAD_CYCLES_DEVICES`, which CMake prints: `Cycles devices:
-  CPU;CUDA (10 GPU kernel files)`).
+  CPU;CUDA;HIP;ONEAPI (28 GPU kernel files)`; oneAPI's kernels are not in
+  the count).
 - The CUDA toolkit is only a build tool: `MITCAD_CUDA_TOOLKIT`, else the
   script fetches the pinned compiler components (nvcc, the CUDA runtime's
   headers, CCCL) from NVIDIA's redistributable archives
@@ -1674,6 +1986,16 @@ cmake --preset dev
   host code that needs glibc's GNU extensions: `--oidn-gpu` there needs
   `MITCAD_OIDN_CUDA_TOOLKIT` (a CUDA 13 toolkit, enough for its Turing and
   newer kernels) and stops with that message otherwise.
+
+- AMD's and Intel's compilers are build tools too, unpacked into the prefix
+  without an installer or root, against pins of `versions.sh`: ROCm 7.2.1's
+  `rocm-llvm`, `rocm-device-libs`, `hipcc` and `hip-dev` packages
+  (`repo.radeon.com`; `MITCAD_HIP_TOOLKIT` names another toolkit), the open
+  source DPC++ 6.3.0 (`intel/llvm` on GitHub; `MITCAD_DPCPP_TOOLKIT`), whose
+  SYCL runtime is what ships, and Level Zero 1.32.0's headers. DPC++ 6 is the
+  version with `libsycl.so.8`, which Cycles 5.2.0 is written for. Cycles'
+  configure only warns when it does not take the HIP compiler, so the script
+  checks that every kernel was made.
 
 The build makes `mitcad-render` next to `mitcad` (`build/<preset>/app/`);
 building `mitcad` builds it too. The application has the client's
@@ -1701,22 +2023,31 @@ The kernels are 28 MB compressed with zstd (165 MB uncompressed): 2.7 to
 
 ### Release builds
 
-The Linux and Windows releases ship the CUDA device (mitcad#202), and
-fail rather than ship a CPU-only renderer:
+The Linux and Windows releases ship the CUDA, HIP and oneAPI devices
+(mitcad#202, mitcad#7165), and fail rather than ship a renderer without one
+of them:
 
 - `MITCAD_RENDER_REQUIRED_DEVICES` (a CMake or environment variable,
   `cmake/Render.cmake`; empty by default) names devices the prefix must
-  have; the release builds configure with `CPU;CUDA`, and a prefix
-  without CUDA, or with a kernel file missing or no `kernel_sm_*.cubin.zst`
-  at all, stops the configure with the script to run.
-- `tools/appimage-test.sh` fails on an AppImage without CUDA kernels or
-  cuew's licence when the build folder it tests requires CUDA (or with
+  have; the release builds configure with `CPU;CUDA`. CUDA there marks a
+  release and also requires HIP and oneAPI (`cmake/RenderDevices.cmake`),
+  so a release script that names only CUDA cannot lose them. A prefix
+  without one of the three, without CUDA or HIP kernels at all, without
+  oneAPI's libraries or with a file missing stops the configure with the
+  script to run (the ctest `repo.render_devices_gate` checks the rule on
+  made-up lists). A prefix built with `--cuda` alone must be built again
+  with `--cuda --hip --oneapi` before a release.
+- `tools/appimage-test.sh` fails on an AppImage without CUDA or HIP
+  kernels, the oneAPI libraries or their licences, or whose worker does not
+  list CUDA, HIP and ONEAPI among its GPU types, when the build folder it
+  tests requires CUDA (or with
   `--require-cuda`), whether or not the machine has a GPU; with a CUDA
   device it still checks that the render ran on it.
 - `tools/installer-windows-test.ps1` (`app.installer-windows`) checks that
   every kernel of the build folder is in the installer's `bin\cycles\lib`
-  with cuew's licence, fails without kernels when the build requires
-  CUDA, and runs the installed worker's `--list-devices`.
+  and the oneAPI DLLs in `bin`, with their licences, fails without any of
+  them when the build requires CUDA, and runs the installed worker's
+  `--list-devices`, which must then list the three GPU types.
 - No OptiX (mitcad#1332): a configure with `MITCAD_RENDER_REQUIRED_DEVICES`
   set (a release's) stops on a prefix whose devices have `OPTIX` or
   whose kernels have an OptiX kernel (`kernel_optix*`), and no configure
@@ -1825,12 +2156,14 @@ Automatic takes OptiX first (`chooseDevice`).
 In the build VM (mitcad#51), in the Visual Studio x64 environment:
 
 ```bat
-tools\dev-env\msvc.cmd powershell -ExecutionPolicy Bypass -File tools\dev-env\build-cycles.ps1 -Cuda
+tools\dev-env\msvc.cmd powershell -ExecutionPolicy Bypass -File tools\dev-env\build-cycles.ps1 -Cuda -Hip -OneApi
 tools\dev-env\msvc.cmd cmake --preset dev
 ```
 
-- `build-cycles.ps1 [-Prefix dir] [-Cuda [-CudaArch list]] [-Optix SDK]` (which
-  `setup-windows.ps1` runs, with `-Cuda` unless `MITCAD_RENDER_CUDA=0`)
+- `build-cycles.ps1 [-Prefix dir] [-Cuda [-CudaArch list]] [-Hip [-HipArch
+  list]] [-OneApi] [-Optix SDK] [-VcpkgRoot dir]` (which `setup-windows.ps1` runs, with
+  `-Cuda -Hip -OneApi` unless `MITCAD_RENDER_CUDA=0`, `MITCAD_RENDER_HIP=0`
+  or `MITCAD_RENDER_ONEAPI=0`)
   does what `build-cycles.sh` does,
   with MSVC and Ninja: the manifest's libraries for `x64-windows`, ISPC's
   Windows release (`ISPC_WINDOWS_SHA256`; the script reads the pins of
@@ -1841,9 +2174,10 @@ tools\dev-env\msvc.cmd cmake --preset dev
   devices and the kernels). The
   prefix defaults to `MITCAD_RENDER_DEPS`, else
   `C:\dev\mitcad-render-deps`, which is also `cmake/RenderDeps.cmake`'s
-  default on Windows. Cycles' `FindTBB` looks for `tbb.lib`; the script
-  names oneTBB's `tbb12.lib`. MSVC's linker needs no link group for
-  Cycles' libraries.
+  default on Windows; `setup-windows.ps1 -Root` builds it under that root
+  ([another drive](development.md#another-drive)). Cycles' `FindTBB` looks
+  for `tbb.lib`; the script names oneTBB's `tbb12.lib`. MSVC's linker needs
+  no link group for Cycles' libraries.
 - `-Cuda` (mitcad#202) builds Cycles' CUDA device and its kernels for
   `-CudaArch` (default `CUDA_ARCHITECTURES`, as on Linux) with the same
   CUDA 12.9.1 compiler components as Linux, from their Windows archives
@@ -1874,12 +2208,26 @@ tools\dev-env\msvc.cmd cmake --preset dev
   where that works, so a machine without the driver denoises on the CPU.
   OptiX stays off without `-Optix` ([Building an OptiX worker
   yourself](#building-an-optix-worker-yourself)).
+- `-Hip` (mitcad#7165) builds Cycles' HIP device and its kernels for
+  `-HipArch` (default `HIP_ARCHITECTURES`, as on Linux) with AMD's ROCm
+  7.11.0 package for Windows (`ROCM_WINDOWS_URL`, a wheel unpacked into
+  `<prefix>\rocm-7.11.0`; AMD publishes no digest for it, so the pin is of
+  the archive as fetched), or with `MITCAD_HIP_TOOLKIT`, such as an
+  installed HIP SDK. The kernels are built with `MITCAD_HIP_JOBS` parallel
+  compiles (default 3). `-OneApi` builds the oneAPI device with DPC++ 6.3.0's
+  Windows release (`MITCAD_DPCPP_TOOLKIT` names another); its DLLs
+  (`cycles_kernel_oneapi_jit.dll`, `sycl8.dll`, `ur_loader.dll`,
+  `ur_win_proxy_loader.dll`, `ur_adapter_level_zero.dll`,
+  `ur_adapter_level_zero_v2.dll`) go to `install\cycles\oneapi`, next to the
+  worker in the build folder and to `bin` in the installer. Both devices
+  find their driver at run time ([AMD and Intel
+  GPUs](#amd-and-intel-gpus)).
 - A release configuration only (the Windows preset is RelWithDebInfo;
   there is no Windows Debug preset): a Debug build's runtime library
   (`/MDd`) does not match the release libraries, and `cmake/Render.cmake`
   stops with a message.
 - The compiler cache (`C:\dev\ccache`, shared by the checkouts) has a
-  limit of 4G (`setup-ccache-windows.ps1`): one build's objects are about
+  limit of 20G (`setup-ccache-windows.ps1`): one build's objects are about
   0.8 GB with the renderer, and at 2G the shared cache was cleaned 41
   times during one fresh build.
 - `mitcad-render.exe` is built next to `mitcad.exe` with vcpkg's DLLs
@@ -1888,14 +2236,15 @@ tools\dev-env\msvc.cmd cmake --preset dev
   tests and `mitcad-cli`'s, which then loads Qt (`mitcad-cli render`),
   find Qt's DLLs through `PATH`, as `app.unit` does.
 - The frames go through a named `QSharedMemory` (`FrameMemory`);
-  `app.ui-windows` turns View > Rendered on with the in-process test
+  `app.ui-windows-rendered-view` turns View > Rendered on with the in-process test
   driver (`MITCAD_TEST_INPUT`) on the demo block and checks that the
   frames refine to all samples and show the block.
 - The installer has `mitcad-render.exe` with its DLLs (the runtime
   dependency set, with Open Image Denoise's folder) and Open Image
-  Denoise's CPU and CUDA devices, the CUDA kernels in `bin\cycles\lib` (next to the
+  Denoise's CPU and CUDA devices, the CUDA and HIP kernels in `bin\cycles\lib` (next to the
   worker, as in the build folder, where `app/CMakeLists.txt` copies
-  them), the licences in `licenses\cycles` (with cuew's) and
+  them), the oneAPI kernels and the SYCL runtime in `bin`, the licences in
+  `licenses\cycles` (with cuew's, hipew's and the SYCL runtime's) and
   `licenses\openimagedenoise`, and `THIRD-PARTY-NOTICES.txt` lists them;
   `tools/installer-windows-test.ps1` checks them, renders the test
   scene with the installed worker on a system-only `PATH` and lists its
@@ -2799,13 +3148,16 @@ build's AppImage is about 145 MB.
 With `--cuda` (the default of `setup-user.sh` and required by the
 release) the AppImage also has the kernels in
 `usr/lib/mitcad/cycles/lib` (a Debug build's AppImage 181 MB instead of
-152 MB) and the cuew licence; the driver stays the system's.
+152 MB) and the cuew licence; the driver stays the system's. `--hip` adds
+its kernels there and hipew's licence, `--oneapi` the kernels' library and
+the SYCL runtime in `usr/lib`; `make-appimage.sh` names the Level Zero
+adapters to linuxdeploy, since nothing links them (mitcad#7165).
 `tools/appimage-test.sh` then also checks that the libraries and licences
 are there and that `mitcad` links none of the renderer's libraries, and
 renders the demo block with the AppImage's worker on Xvfb (the worker
-loads only the AppImage's and the system's libraries); that the kernels
-and cuew's licence are there when the build requires CUDA ([Release
-builds](#release-builds)); and when the worker has a CUDA device, that
+loads only the AppImage's and the system's libraries); that the kernels,
+the oneAPI libraries and their licences are there when the build requires
+CUDA ([Release builds](#release-builds)); and when the worker has a CUDA device, that
 the render ran on the GPU (tested with the build of `--cuda` on the GTX
 1060 below).
 
@@ -2982,29 +3334,16 @@ scope; they are not inferred from the M1 tests. Qt remains the default UI.
   The acknowledgement timeout bounds a failure, without a render-speed
   requirement. This checks decoder and renderer behavior inside the worker;
   it does not establish pipe or XPC transport delivery or physical visibility.
-- `tools/ui-render-materials-test.sh`: appearances in the render
-  ([Materials](#materials)).
 - `tools/ui-render-faces-test.sh`: appearances of faces and textures
   ([Materials](#materials)).
 - `ctest` `app.render_worker_environment`: the test scene outdoors, the
   sky as the background, a polished ground at a height.
 - `ctest` `app.unit`: the exposure and the view transforms of
   `displayImage`.
-- `tools/ui-render-glass-test.sh`: an STL cube wound inwards, imported:
-  its triangles turned outwards, Glass - Clear assigned while rendering
-  renders at once as bright as the design opened again with it
-  (mitcad#319). `ctest` `app.unit` checks `meshOf` on synthetic shapes
+- `ctest` `app.unit` checks `meshOf` on synthetic shapes
   wound the other way, and `app.render_updates` glass given while the
   session renders against glass given before it.
-- `tools/ui-render-ground-test.sh` (Windows:
-  `tools/ui-windows-render-ground-test.ps1`, ctest
-  `app.ui-windows-render-ground`): a box with the ground's shadows,
-  orbited under the ground and back in the orthographic and the
-  perspective view; the worker turns the ground off and on, and every
-  view's frames cover the box (mitcad#320).
-- `tools/ui-render-section-toggle-test.sh` (Windows:
-  `tools/ui-windows-render-section-toggle-test.ps1`, ctest
-  `app.ui-windows-render-section-toggle`): a section analysis shown and
+- `tools/ui-render-section-toggle-test.sh`: a section analysis shown and
   hidden twelve times while the worker renders on the CPU; the worker
   does not stop, and deletes the meshes it left after its render thread
   built the scene without them (mitcad#1432).
@@ -3015,6 +3354,18 @@ scope; they are not inferred from the M1 tests. Qt remains the default UI.
   and no later frame covers it, the style is checked with Rendered off;
   Rendered's own toggle, entered and left twice, returns to the style
   under it (mitcad#3777).
+- `tools/ui-render-automatic-fillet-test.sh`: the scene of a reported
+  worker abort (mitcad#2686), a rectangle extruded with one edge filleted
+  (`tools/ui-scripts/render-automatic-fillet.json`), in the Rendered view
+  with Automatic and then with the CPU chosen explicitly: each renders all
+  its samples on its own device, with no worker stop, no renderer-thread
+  failure and no CPU fallback, and the design stays unchanged and
+  pickable. The test prints both choices' `Render device`, `Render
+  diagnostics` and `Render denoising diagnostics` lines (and on a failure
+  the `Render worker thread failure` line with the device, stage and
+  memory). Automatic chooses the CPU without a supported GPU; on Windows
+  with an NVIDIA GPU it chooses CUDA, the reported path, and `-Worker`
+  can name an installed release's `mitcad-render.exe`.
 - `tools/ui-render-environment-test.sh`: Render Environment on a white box
   and a glass sphere: the Dark Studio renders the box darker than the
   Studio over the same background; a background colour shows without a
@@ -3092,7 +3443,7 @@ scope; they are not inferred from the M1 tests. Qt remains the default UI.
   scroll's drag; where an orthographic render's camera stands
   (`orthographicEye`, mitcad#215); whether a rendered image still fits
   the view (`sameView`, mitcad#216).
-- `ctest` `app.ui-windows`: View > Rendered in the Windows VM, with the
+- `ctest` `app.ui-windows-rendered-view`: View > Rendered in the Windows VM, with the
   test driver: the frames refine and show the block; an orbit sends no
   view while the button is held and one after the release, and a burst of
   five wheel steps (`wheel-burst`) sends one view (mitcad#214); once the
@@ -3232,9 +3583,11 @@ about 3 s.
 | Variable | Effect |
 |---|---|
 | `MITCAD_RENDER_SAMPLES` | Samples per pixel of the rendered view (default 64). |
+| `MITCAD_RENDER_SCALE` | The part of the view's width and height the rendered view is rendered at, 0.1 to 1 (default 1); the frame is stretched over the view. For UI tests that read colours, not sharpness (mitcad#7669); what a frame covers is logged in the view's logical pixels at every scale (mitcad#7903). File › Render Image keeps its own size. |
 | `MITCAD_RENDER_PREVIEWS` | Sample counts of full-resolution denoised previews, e.g. `4,16` (default none; [Previews](#previews)). |
 | `MITCAD_RENDER_TEST_SCENE=1` | The rendered view shows the fixed test scene instead of the document. |
 | `MITCAD_RENDER_TEST_DEVICE_FAILURE` | The worker's first render device fails with this message after its first frame (tests of the CPU's fallback, mitcad#50). |
+| `MITCAD_RENDER_TEST_GPU_LISTING` | `<type>:crash` or `<type>:hang`, e.g. `ONEAPI:crash`: listing that GPU type's devices crashes or hangs in whichever process does it, also in a build without the type (tests, mitcad#8167; not on macOS). |
 | `MITCAD_RENDER_TEST_DENOISER` | Test-only OIDN selection: `cpu` or `metal`, independently of the render device. Automatic selection remains the product behaviour. |
 | `MITCAD_RENDER_TEST_COMPARE_DENOISER` | Test-only OIDN selection for the second run of the worker's `--compare` benchmark. |
 | `MITCAD_RENDER_TEST_DENOISER_FAILURE` | Inject a denoiser error after its first successful denoise; the CPU retry ignores this hook and any Metal override. |
@@ -3277,11 +3630,15 @@ GPU devices (mitcad#50; also in [development.md](development.md#licence-policy))
   the SDK they downloaded and accepted themselves; passing it on is
   between that user and NVIDIA's licence ([Building an OptiX worker
   yourself](#building-an-optix-worker-yourself), mitcad#1332).
-- **HIP**: the HIP SDK's compiler (ROCm's clang, Apache-2.0 with LLVM
-  exception) is a build tool; hipew (as cuew) loads the HIP runtime at run
-  time. **oneAPI**: the DPC++ compiler and the SYCL runtime (Apache-2.0
-  with LLVM exception) and Level Zero (MIT), the runtime linked
-  dynamically; not built here so far. **Metal**: Apple's system
+- **HIP**: ROCm's compiler (clang, Apache-2.0 with LLVM exception; hipcc
+  and the headers, MIT) is a build tool; hipew (as cuew; its licence goes to
+  `licenses/cycles/hipew-license.txt`) loads the HIP runtime at run
+  time. **oneAPI**: the open source DPC++ compiler is a build tool, and its
+  SYCL runtime and Unified Runtime (Apache-2.0 with LLVM exception), with
+  the Unified Memory Framework (the same licence, with hwloc, BSD-3-Clause)
+  and Level Zero's headers (MIT) in them, are linked dynamically and
+  shipped; their licences go to `licenses/cycles`. Nothing of Intel's oneAPI
+  toolkit, whose compiler has a licence of its own, is used. **Metal**: Apple's system
   frameworks.
 - **Open Image Denoise's GPU modules** (`--oidn-gpu`; on Windows part of
   `build-cycles.ps1 -Cuda`, mitcad#202): Apache-2.0 with
@@ -3295,8 +3652,8 @@ GPU devices (mitcad#50; also in [development.md](development.md#licence-policy))
 
 ## Not done yet (follow-ups)
 
-- GPU devices (mitcad#50): HIP and oneAPI built and tested on their
-  hardware; Open Image Denoise's CUDA device on Linux (built with CUDA 13)
+- GPU devices (mitcad#50): HIP and oneAPI tested on an AMD and an Intel
+  GPU ([AMD and Intel GPUs](#amd-and-intel-gpus)), denoising on them; Open Image Denoise's CUDA device on Linux (built with CUDA 13)
   and tested on Turing or newer on Linux and Windows; several GPUs at
   once. Metal denoising on macOS is implemented and physically validated
   (mitcad#184), with the broader M1 scene/UI/package acceptance and explicit
@@ -3310,8 +3667,7 @@ GPU devices (mitcad#50; also in [development.md](development.md#licence-policy))
   image formats (TIFF), render passes and render queues for the final
   render ([Final render](#final-render)); `mitcad-cli render` in
   `tools/appimage-test.sh`.
-- HIP in `build-cycles.ps1` (AMD GPUs on Windows); the Windows CUDA
-  build run on an NVIDIA GPU (mitcad#202 tested it only in a VM without
+- The Windows CUDA build run on an NVIDIA GPU (mitcad#202 tested it only in a VM without
   one, where it renders on the CPU).
 - A body recomputed to the same geometry (a later feature changed) is
   another `TopoDS_Shape`: its display triangulation is read and hashed
@@ -3319,3 +3675,6 @@ GPU devices (mitcad#50; also in [development.md](development.md#licence-policy))
   shapes of unchanged bodies.
 - Frames are not re-composited when the background changes after the
   render finished.
+- A shot's Display State (mitcad#5547) renders the decals the 3D view
+  draws: a decal on a body that the state shows but the view hides is not
+  in the image, since the decals' meshes are the view's.

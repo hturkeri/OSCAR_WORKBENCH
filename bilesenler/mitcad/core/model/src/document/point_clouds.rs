@@ -51,7 +51,8 @@ use crate::point_cloud_store::{self, StoreReader, StoreWriter, StoredPoints};
 use crate::topo::FaceName;
 use crate::transform::Transform;
 
-type Vec3 = [f64; 3];
+#[doc(hidden)]
+pub type Vec3 = [f64; 3];
 
 /// The largest coordinate (mm) of a cloud's origin and of a point from it.
 pub use crate::point_cloud_files::MAX_COORD;
@@ -214,10 +215,10 @@ impl<'de> Deserialize<'de> for CloudColors {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         let bytes = crate::base64::decode(&text)
-            .map_err(|e| serde::de::Error::custom(format!("the colours are no base64: {e}")))?;
+            .map_err(|e| serde::de::Error::custom(format!("the colors are no base64: {e}")))?;
         if !bytes.len().is_multiple_of(3) {
             return Err(serde::de::Error::custom(
-                "the colours are not whole r, g, b triples",
+                "the colors are not whole r, g, b triples",
             ));
         }
         Ok(Self::new(bytes.as_chunks::<3>().0.to_vec()))
@@ -304,7 +305,7 @@ impl PointCloud {
         if let Some(colors) = &data.colors
             && colors.len() != data.points.len()
         {
-            return Err("the point cloud's colours do not match its points".to_owned());
+            return Err("the point cloud's colors do not match its points".to_owned());
         }
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];
@@ -507,7 +508,8 @@ impl PointCloud {
     }
 
     /// Why the cloud cannot be kept, if it cannot.
-    pub(crate) fn check(&self) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn check(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("the point cloud needs a name".to_owned());
         }
@@ -518,7 +520,7 @@ impl PointCloud {
                     return bad("the point cloud has no points");
                 }
                 if !self.colors.is_empty() && self.colors.len() != self.points.len() {
-                    return bad("its colours do not match its points");
+                    return bad("its colors do not match its points");
                 }
             }
             Some(data) => {
@@ -573,7 +575,8 @@ impl PointCloud {
 }
 
 /// The inverse of a rigid motion.
-pub(super) fn rigid_inverse(t: &Transform) -> Transform {
+#[doc(hidden)]
+pub fn rigid_inverse(t: &Transform) -> Transform {
     let linear: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| t.linear[c][r]));
     let back = Transform {
         linear,
@@ -667,7 +670,8 @@ pub struct PointCloudDeviation {
 
 impl PointCloudDeviation {
     /// Why the settings cannot be kept, if they cannot (not the geometry).
-    pub(crate) fn check(&self) -> Result<(), String> {
+    #[doc(hidden)]
+    pub fn check(&self) -> Result<(), String> {
         if self.cloud.trim().is_empty() {
             return Err("the deviation needs a point cloud".to_owned());
         }
@@ -695,7 +699,7 @@ pub fn check_deviation_settings(
         && !(limit > 0.0 && limit.is_finite())
     {
         return Err(format!(
-            "the colour scale's limit must be greater than zero, got {limit}"
+            "the color scale's limit must be greater than zero, got {limit}"
         ));
     }
     Ok(())
@@ -1487,19 +1491,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn points_round_trip_through_their_bytes() {
-        let points = CloudPoints::new(vec![[1.0, -2.5, 3.25], [0.0, 1e6, -7.0]]);
-        let back = CloudPoints::from_bytes(&points.to_bytes()).unwrap();
-        assert_eq!(back, points);
-        let json = serde_json::to_string(&points).unwrap();
-        assert_eq!(serde_json::from_str::<CloudPoints>(&json).unwrap(), points);
-        assert!(CloudPoints::from_bytes(&[0; 13]).is_err());
-        let nan = f32::NAN.to_le_bytes();
-        let bad: Vec<u8> = [nan, nan, nan].concat();
-        assert!(CloudPoints::from_bytes(&bad).is_err());
-    }
-
-    #[test]
     fn a_cloud_far_from_the_origin_keeps_a_micrometre() {
         // A part 2 km off the origin, its points a micrometre apart.
         let base = [2.0e6, -1.5e6, 3.0e5];
@@ -1549,16 +1540,5 @@ mod tests {
         assert_eq!((s.outside, s.inside, s.on_boundary), (2, 2, 1));
         assert_eq!(s.within_tolerance, 3);
         assert!((s.rms - ((0.25 * 2.0 + 0.09 * 2.0) / 5.0_f64).sqrt()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn a_rigid_inverse_undoes_its_motion() {
-        let motion = Transform::rotation([1.0, 2.0, 3.0], [0.3, -1.0, 0.5], 0.7).unwrap();
-        let back = rigid_inverse(&motion);
-        let p = [5.0, -6.0, 7.5];
-        let q = back.apply_point(motion.apply_point(p));
-        for k in 0..3 {
-            assert!((q[k] - p[k]).abs() < 1e-12);
-        }
     }
 }

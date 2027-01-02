@@ -29,7 +29,6 @@
 #     orthographic camera's eye on its centre. Orbited, Create Sketch on the
 #     origin's XZ plane gives the upright frame seen from the front, normal
 #     (0, -1, 0) (mitcad#1060), and looks against it, along (0, 1, 0).
-# The Windows test is tools/ui-windows-occurrence-face-sketch-test.ps1.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-occurrence-face-sketch-test.sh
@@ -170,7 +169,7 @@ sketch_on_face() {
   ui_crashed && ui_fail "the application crashed"
 }
 
-# Box:1 (O1, C1): Sketch1 (F1) 30 x 20, Extrude1 (F2) 10 up: Body1 (F2.b0),
+# Box:1 (O1, C1): Sketch1 (F1) 30 x 20, Extrude1 (F2) 10 up: the body Box (F2.b0),
 # placed by the turn and the move. The root's sketches may lie on Box's
 # faces (mitcad#220). The root's Sketch2 (F3): a cross of two 120 mm lines
 # on the origin's XZ plane through the origin, for the last part (the

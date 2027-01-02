@@ -2,19 +2,17 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/drawings app/browser/DocumentHost.hpp app/framework/DocumentSession.cpp
 # check-all sources: app/framework/TestDriver.cpp app/MainWindowJobs.cpp tools/cli
-# check-all sources: core/model-api/src/drawings.rs core/ffi/src/kernel/mod.rs core/ffi/src/kernel/abandon.rs
+# check-all sources: core/model-api/src/drawings.rs core/ffi-kernel/src/kernel/mod.rs core/ffi-kernel/src/kernel/abandon.rs
 # check-all sources: tools/ui-scripts/drawing-large-view.mitcad-ui tools/ui-scripts/drawing-large-view.json
 # A large design's drawing (mitcad#1997, GitHub #425) through the real UI,
 # the shared input script tools/ui-scripts/drawing-large-view.mitcad-ui
-# (also run by tools/ui-windows-drawing-large-view-test.ps1 and
-# tools/ui-macos-drawing-large-view-test.sh) on a design that mitcad-cli
-# makes (tools/ui-scripts/drawing-large-view.json: 36 cylinders and a
-# drawing of them), each projection of the jobs held 3 s as a large view's
-# takes: the drawing opened is drawn in a job while the window stays
-# usable, with its note; a new scale shows the old lines scaled while the
-# command projects; a base view's placing cancelled adds nothing, placed
-# again it is projected once inside its command; a model change draws the
-# sheet in a job.
+# on a design that mitcad-cli makes (tools/ui-scripts/drawing-large-view.json:
+# 36 cylinders and a drawing of them), each projection of the jobs held 3 s as
+# a large view's takes: the drawing opened is drawn in a job while the window
+# stays usable, with its note; a new scale shows the old lines scaled while the
+# command projects; a base view's placing cancelled adds nothing, placed again
+# it is projected once inside its command; a model change draws the sheet in a
+# job; closing the drawing during another stops that job.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-drawing-large-view-test.sh
@@ -24,9 +22,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-drawing-large-view.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-drawing-large-view.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/drawing-large-view.mitcad-ui
 export MITCAD_TEST_RECOMPUTE_DELAY_MS='add_drawing_view=3000,edit_drawing_view=3000,drawing sheet=3000'
 "$cli" run "$here/ui-scripts/drawing-large-view.json" --save "$work/cylinders.mitcad" || exit 1

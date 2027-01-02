@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/report tools/cli
-# check-all sources: core/model/src/document/design_package.rs core/model-api/src/design_package.rs
+# check-all sources: core/model-commands/src/document/design_package.rs core/model-api/src/design_package.rs
 # check-all sources: core/model/src/document/components.rs core/model/src/file/mod.rs core/zip
 # Help > Send Feedback with Include the design (mitcad#1795, GitHub
 # mitcad/Mitcad#328), through the real UI, on a holder design in a project
@@ -34,7 +34,7 @@ source "$(dirname "$0")/ui-test-lib.sh"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-feedback-design.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-feedback-design.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 PROFILE_NAME='Private Feedback Profile'
 export XDG_DATA_HOME="$UI_DATA/$PROFILE_NAME"

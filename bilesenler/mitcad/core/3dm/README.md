@@ -3,7 +3,7 @@
 Reader for `.3dm` models, the archive format of versions 5 to 8 (archive
 versions 50 to 80), for the import of their bodies and blocks
 (mitcad#1715). No geometry: the bodies are built by the import
-(`core/ffi/src/import_3dm.rs`, the `import_3dm` command, `mitcad-cli
+(`core/ffi-imports/src/import_3dm.rs`, the `import_3dm` command, `mitcad-cli
 import-3dm`) with the B-rep builder of the other imports.
 
 ## Provenance
@@ -71,7 +71,7 @@ recurse without end or allocate far more than the file holds:
 - Layer parents and nested blocks are followed 32 deep at most (a file's
   parents may form a loop); layers are looked up by index and id, not by
   walking the table for every object.
-- The import (`core/ffi/src/import_3dm.rs`) leaves out an instance of a
+- The import (`core/ffi-imports/src/import_3dm.rs`) leaves out an instance of a
   block inside that block (directly or through others), stops copies of
   blocks at 10,000 instances and 100,000 bodies, and takes a panic in the
   reader or in an object's conversion as that file or object not read.
@@ -104,7 +104,7 @@ layers) corrected these points:
   nested chunks are); it checks every length and count against its chunk
   instead. The compressed buffers of meshes carry the CRC of their whole
   uncompressed data, which it checks. The test writer computes chunk CRCs
-  as the format does (`the_writer_computes_crcs_as_the_format_does`).
+  as the format does.
 - **Older class ids:** version 7 files still save B-reps, NURBS curves
   and surfaces and surfaces of revolution under the ids of an older
   library (the `*_TL` ids of `geom::class`), which name the same classes.
@@ -164,7 +164,14 @@ neutral model of `core/asm` in millimetres:
   seam from pole to pole and back, a singular trim at each pole) is all
   of its surface: it has no loops, on a bounded surface (a surface of
   revolution as its exact B-spline, the profile times a rational circle),
-  which the builder takes whole with its seam and poles.
+  which the builder takes whole with its seam and poles. A face that runs
+  to a pole and has another edge too (a cone to its apex, a dome cut by a
+  plane, a ball with a hole; mitcad#8190) keeps that edge as its loop and
+  the pole as a point loop, as the other formats store a cone's apex: the
+  seam that runs to the pole and back is left out, and the builder puts
+  the seam and the pole's degenerated edge in. Its NURBS surface is marked
+  closed where its ends meet, and an arc turned about the axis is its
+  exact B-spline there (the arc's whole circle would cover it twice).
 - A face faces as the file means: its surface's normal (a plane
   surface's `z`, against it where one extent runs against its domain),
   turned round by the face's own `reversed`; its loops run
@@ -236,10 +243,10 @@ sharpness a crease of that sharpness (the mean of its ends' where they
 differ, said in a note), corner vertices corners, vertices on no face left
 out (a note); the vertices and faces keep the file's ids where they are
 all above 0 and distinct. The notes and the errors are words, without ids
-or points. The import (`core/ffi/src/import_3dm.rs`) makes each cage an
+or points. The import (`core/ffi-imports/src/import_3dm.rs`) makes each cage an
 editable Form feature; what is not carried (the symmetry, the subdivided
 levels, per-face texture, material and colour, the format's own sector
-rules) is listed in `core/model-api/src/commands.md`, *.3dm import*.
+rules) is listed in `core/model-api/src/reference/import-export.md`, *.3dm import*.
 
 The test writer writes SubD objects as the reader reads them
 (`testfile::write_subd`, `testfile::subd`): a cube of 2 cm with a creased
@@ -274,13 +281,13 @@ or parameters, a count larger than its chunk, and the models of
 faces as the file means: its loop's sense by its vertices, turned by the
 face's `reversed`; each SubD's net makes a Form's cage). Through OCCT (`tools/cli`): `cli.import_3dm` (the
 sample), `cli.import_3dm_block_in_itself` (the block placed once, the
-instance in itself left out), `cli.render_3dm_plane_surfaces` (the three
-plane surfaces imported facing up and rendered lit from above) and
+instance in itself left out),
 `3dm.corpus` (the models an `index.tsv`
-under `MITCAD_3DM_CORPUS` lists; [development.md](../../docs/development.md#3dm-corpus)),
+under `MITCAD_3DM_CORPUS` lists; [development.md](../../docs/development.md#3dm-corpus)) and
 `cli.import_3dm_subd` (the SubD cube as a Form feature, built as a solid)
-and `cli.import_3dm_subd_edit` (that Form's cage as the file's, a vertex
-moved with `form.move`).
+and `cli.import_3dm_pole_faces` (`pole_faces`: two cones to their apex and a
+ball with a flat, by their volumes; the model of GitHub #2210 against its
+STEP file).
 
 `mitcad-3dm-inspect [--convert] [--faces] <file.3dm>` prints a model's
 summary; with `--convert` each B-rep's and extrusion's conversion and its

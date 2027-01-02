@@ -3,7 +3,7 @@
 
 A reference of MitCad's model API for users and integrators (scripts,
 `mitcad-cli`, MCP clients), made from the sources (mitcad#2606):
-`core/model-api/src/commands.md` stays the one source of truth, and the
+the topic files of `core/model-api/src/reference/` stay the one source of truth, and the
 reference is generated again from it for each release. It is published
 with the website at <https://mitcad.org/docs/api/>.
 
@@ -24,7 +24,7 @@ them.
 
 ## What it reads
 
-- `commands.md` as MCP's agents see it (`model_reference`): without the
+- the topic files of `core/model-api/src/reference/` as MCP's agents see it (`model_reference`): without the
   sections marked `<!-- mcp: internal -->` under their heading and
   without the sections whose command and query tables name only what MCP
   does not permit.
@@ -35,6 +35,9 @@ them.
 - The names `model_reference` lists: the commands and queries an
   external client may run (`core/model-api/src/classes.rs`) and the
   feature types (`FeatureDef::TYPE_NAMES`).
+- The queries' examples (`core/mcp/src/query_examples.rs`, mitcad#5594):
+  a request of each query whose topic file has no example of it; a
+  query's page shows the topic file's examples first, else this one.
 - The queries' purposes (`core/mcp/src/query_purposes.rs`, mitcad#2636):
   a sentence or two per query on what it is for, as a command's schema
   gives its purpose; `model_reference` answers the same sentence as a
@@ -73,11 +76,13 @@ what a user does not need, a sentence at a time
 
 Every sentence left out is listed in the report with its page and why.
 Where a sentence is only history, leaving it out is right; where it says
-something a user needs, rewrite it in `commands.md` without the ticket
+something a user needs, rewrite it in its topic file without the ticket
 or the history, or move a whole section that is about the code inside
 under `<!-- mcp: internal -->`. The report also lists the names without
-an example or a description (*Gaps*); an example in `commands.md` (a
-code block or inline code `{"query": "<name>", …}`) gives the page one.
+an example or a description (*Gaps*); an example in the topic file (a
+code block or inline code `{"query": "<name>", …}`) gives the page one,
+and so does, for a query, a request appended to
+`core/mcp/src/query_examples.rs`. The check below keeps the list empty.
 
 ## The check
 
@@ -90,7 +95,11 @@ of `add_feature` (with an extrude), `sketch.add_line`, `bodies`,
 `measure` and `extrude`: their fields, a JSON example and their result.
 Every query page opens with its purpose (mitcad#2636), and every query
 `model_reference` lists has one, a clean sentence the cleaning keeps
-whole (the tests in `core/mcp/src/query_purposes.rs`). An output folder
+whole (the tests in `core/mcp/src/query_purposes.rs`). No name is under
+*Gaps* (mitcad#5594): every command, query and feature type page has a
+JSON example, so a new name without one is refused; the examples of
+`core/mcp/src/query_examples.rs` are each one request of their own
+permitted query (its tests). An output folder
 with files that are not pages of the reference is told. The example
 program itself is built by the same cargo test build.
 
@@ -109,7 +118,7 @@ tools/api-reference/build.sh build/api-reference-<version>
    relative, so the folder works under any path). The report
    (`build/api-reference-<version>.report.txt`) stays out.
 2. The report is read: a sentence under *could not be cleaned*, or one a
-   user needs under the other reasons, is rewritten in `commands.md`
+   user needs under the other reasons, is rewritten in its topic file
    (without the ticket or the history) for the next release, and so is a
    name under *Gaps*.
 3. After the upload, <https://mitcad.org/docs/api/> opens the index, and

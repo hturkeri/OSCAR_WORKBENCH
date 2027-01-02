@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/files/MainWindowPrint app/files/Print3d app/browser/BrowserPanel app/framework/CommandSession app/platform/macos/NativeForms app/platform/macos/NativeMacWindow
-# check-all sources: core/3mf core/model/src/exchange core/model-api/src/exchange tools/cli
+# check-all sources: core/3mf core/model/src/exchange core/model-leaves/src/exchange core/model-api/src/exchange tools/cli
 # 3MF occurrence and bed face UI parity (mitcad#856, #857), with local boxes:
 # one picked occurrence, two separate print-bed objects, then a selected
 # component sent as assembled by its button or put on a picked green face.
@@ -23,10 +23,13 @@ UI_TIMEOUT=180
 # HOME, global GUI locking and the user's installed slicers stay untouched.
 export TMPDIR=$UI_OUT/tmp
 mkdir -p "$TMPDIR"
-for scheme in light dark; do
+# Nothing in the Qt steps looks at the theme: qt runs light, native both.
+schemes=light
+[ "$frontend" = qt ] || schemes='light dark'
+for scheme in $schemes; do
   rm -rf "$MITCAD_SETTINGS_DIR"
   # QSettings uses the macOS organization domain even with IniFormat.
-  mkdir -p "$MITCAD_SETTINGS_DIR/nocodo.fi"
+  mkdir -p "$MITCAD_SETTINGS_DIR/mitcad.org"
   export MITCAD_TEST_WORK=$UI_OUT/files/$frontend-$scheme
   # A repeat must wait for this run's detached launches, never old receipts.
   rm -rf "$MITCAD_TEST_WORK"
@@ -34,7 +37,7 @@ for scheme in light dark; do
   cp "$here/ui-scripts/print-occurrences-record-slicer.py" "$MITCAD_TEST_WORK/record-slicer.py"
   chmod +x "$MITCAD_TEST_WORK/record-slicer.py"
   printf '[print]\nslicerName=Fixture slicer\nslicerProgram=%s\nformat=3mf\nrefinement=high\n' \
-    "$MITCAD_TEST_WORK/record-slicer.py" > "$MITCAD_SETTINGS_DIR/nocodo.fi/Mitcad.ini"
+    "$MITCAD_TEST_WORK/record-slicer.py" > "$MITCAD_SETTINGS_DIR/mitcad.org/Mitcad.ini"
   for case_name in plain bed; do
     if ! "$cli" run "$here/ui-scripts/print-occurrences-$case_name.json" \
         --save "$MITCAD_TEST_WORK/$case_name.mitcad" > "$UI_OUT/setup-$scheme-$case_name.log" 2>&1; then
@@ -71,4 +74,4 @@ for scheme in light dark; do
     exit 1
   }
 done
-echo "PASS: 3MF occurrence UI parity ($frontend, light and dark)"
+echo "PASS: 3MF occurrence UI parity ($frontend, ${schemes/ / and })"

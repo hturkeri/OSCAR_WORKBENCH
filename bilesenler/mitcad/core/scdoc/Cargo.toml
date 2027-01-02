@@ -19,7 +19,7 @@ path = "src/bin/mitcad-scdoc-inspect.rs"
 # The bodies of .scdoc files (ACIS SAB) and the neutral B-rep model.
 mitcad-asm = { path = "../asm" }
 # The bodies of .scdocx and .dsco files (XT).
-mitcad-xt = { path = "../xt" }
+mitcad-scxt = { path = "../scxt" }
 # The package is a zip file.
 mitcad-zip = { path = "../zip" }
 # Its document, versions and relationships are XML.

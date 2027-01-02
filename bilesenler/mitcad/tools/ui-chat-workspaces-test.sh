@@ -29,9 +29,8 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-chat-workspaces.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-chat-workspaces.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_RENDER_SAMPLES=4
 mkdir -p "$UI_CONFIG/Mitcad"
 printf '[render]\ndevice=cpu\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
@@ -72,6 +71,8 @@ else
 fi
 ui_expect_log 'Drawing column ends at ' 'the drawing logged its column end (floating)'
 
-run_layout docked
-ui_expect_log 'Dock state: the default arrangement restored: ' 'Restore Default Layout during Render (docked)'
+if ui_layout_part docked; then
+  run_layout docked
+  ui_expect_log 'Dock state: the default arrangement restored: ' 'Restore Default Layout during Render (docked)'
+fi
 ui_finish 'UI chat in Drawing and Render'

@@ -378,7 +378,11 @@ impl LiveOp {
         };
         LiveOp {
             side,
-            path: Toolpath { moves, cycles },
+            path: Toolpath {
+                dwells: Vec::new(),
+                moves,
+                cycles,
+            },
             ..self.clone()
         }
     }
@@ -783,7 +787,15 @@ pub fn moves(
         live.path
             .cycles
             .iter()
-            .filter(|c| c.kind != CycleKind::ChipBreak)
+            // What the control's drilling cycle does: in, and out at the
+            // rapid. A reaming or boring (out at the feed) is written as
+            // its moves, a tapping never gets here (`turning_post`).
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    CycleKind::Drill | CycleKind::Dwell | CycleKind::Peck
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -1241,12 +1253,14 @@ pub fn simulate_live(
             let op = &program.operations[i];
             let Some(live) = &op.live else { continue };
             milling.operations.push(ProgramOp {
+                copy: None,
                 name: op.name.clone(),
                 tool: live.cutter.clone(),
                 spindle_rpm: op.spindle.rpm_at(0.0),
                 spindle: op.direction,
                 coolant: op.coolant,
                 toolpath: live.path.clone(),
+                notes: String::new(),
             });
         }
         let mut simulation = simulate(&milling, initial.clone(), None, |_, _| {});

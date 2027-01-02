@@ -12,7 +12,8 @@
 #     holds pyörä_d; a place outside the window and an input the panel
 #     does not show are refused;
 #   - ui_dialog: commands that ui_command runs, or whose dialogs read or
-#     write files, are refused; open Edit Parameters, read its title,
+#     write files, are refused; open Edit Parameters, read its title
+#     ("Parameters", mitcad#6769),
 #     buttons and the parameters' table (pyörä_d in it), ui_click and
 #     ui_type refused while it is open, a whole-window ui_screenshot shows
 #     it (the window's pixels where it lies change), press OK refused (it
@@ -148,6 +149,9 @@ mcp_tool ui_command "$(jq -cn --arg d "$DOC" '{document: $d, id: "solid.extrude"
 expect '.open == true and (.panel.inputs | has("distance"))' "Extrude's panel stays open with its distance field"
 # The panel logs its fields' places once it is laid out, after the answer.
 ui_expect_log "Panel Extrude input distance at " "its log gives the field's place"
+# A short Command card scrolls the field below its view (mitcad#5991),
+# where ui_click refuses it: scrolled into the view first.
+ui_panel_reveal "Panel Extrude input distance"
 mcp_tool ui_click "$(jq -cn --arg d "$DOC" '{document: $d, input: "distance"}')"
 expect '.posted == true and .target.field == true and .input == "distance" and (.at | length == 2)' \
   "ui_click clicks the distance field by its input key"
@@ -188,6 +192,7 @@ HEIGHT=$(jq -r '.full_height' "$WORK/result.json")
 mcp_tool ui_dialog '{"open": "solid.parameters"}'
 expect '.opening == true and .command == "solid.parameters"' "ui_dialog opens Edit Parameters"
 mcp_retry ui_dialog '{"read": true}'
+# Its design stands in a row under the title (mitcad#6769).
 expect '.kind == "dialog" and .title == "Parameters" and .command == "solid.parameters"' "read names the window"
 expect '[.buttons[].text] | index("OK")' "read lists its buttons"
 expect '[.fields[] | select(.kind == "tree" or .kind == "table") | .rows[][]] | index($n)' \

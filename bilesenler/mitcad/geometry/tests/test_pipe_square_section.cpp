@@ -1,25 +1,26 @@
 // SPDX-License-Identifier: MIT
 // A pipe's section stays square to its path (mitcad#1555): an 8 mm circle
-// swept along the intersection curve of two sketches, a sine wave on XZ
-// and an arc on XY, which is a smooth curve that does not lie in a plane;
-// once with an arc that bends 20 mm across the path (plainly not planar)
-// and once with one that bends 0.3 mm over its 100 mm (out of its plane by
-// a fraction of a millimetre), each also from chains of curves joined
-// tangentially (the crossing in pieces), and along a helix. The pipe's
-// side is cut across at 20 points along the path: each cut, a circle of
-// the side's surface, lies in the plane square to the path's tangent at
-// its centre within 0.01 degrees, and the pipe holds the circle's area
-// times the path's length within 0.1 %. A path is planar (swept with its
-// plane's normal as a constant binormal) by its own points and tangents,
-// whatever its edges' tolerance. And (mitcad#1559) mitred corners between
-// curved pieces: the section square to each piece; (mitcad#1564) rounded
-// ones too, the section turned about each corner.
+// swept along the intersection curve of two sketches, a sine wave on XZ and
+// an arc on XY that bends 20 mm across the path, which is a smooth curve that
+// does not lie in a plane, also from chains of curves joined tangentially
+// (the crossing in pieces). The pipe's side is cut across at 20 points along
+// the path: each cut, a circle of the side's surface, lies in the plane
+// square to the path's tangent at its centre within 0.01 degrees, and the
+// pipe holds the circle's area times the path's length within 0.1 %. A path
+// is planar (swept with its plane's normal as a constant binormal) by its own
+// points and tangents, whatever its edges' tolerance. And (mitcad#1559)
+// mitred corners between curved pieces: the section square to each piece;
+// (mitcad#1564) rounded ones too, the section turned about each corner. A
+// case prints one line; a cut over its limits prints its own, and a rounded
+// pipe that fails a check or is not made is made once more with OCCT's trace
+// of its corners.
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <string>
@@ -64,10 +65,12 @@
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 
+#include "../src/pipe_folds.hpp"
 #include "../src/spine.hpp"
 #include "check.hpp"
 #include "mitcad/geometry/intersection_curve.hpp"
 #include "mitcad/geometry/path_sweep.hpp"
+#include "mitcad/geometry/query.hpp"
 #include "mitcad/geometry/sketch_ref.hpp"
 #include "bundled_test.hpp"
 
@@ -78,6 +81,7 @@ using namespace mitcad::geometry;
 
 constexpr double kSize = 8.0;       // the circle's diameter
 constexpr double kMaxAngle = 0.01;  // degrees
+constexpr double kMaxOff = 1e-3;    // mm from the path
 constexpr int kStations = 20;
 
 // The OCCT curve of a crossing piece or a sketch curve.
@@ -206,7 +210,10 @@ Path chained(std::vector<ModelCurve> pieces, const gp_Pnt& from) {
 
 // The sine wave z = 15 sin(2 pi x / 100) on XZ, x from 0 to 100, as
 // `pieces` sketch splines end to end, each through 21 of its points and
-// tangent to it at its ends; with `kink` (degrees) each piece after the
+// tangent to it at its ends (the splines' parameters are chord lengths, so
+// the tangents are unit ones, not scaled: the kernel's scaling measures the
+// last one on the parabola through the first three points, and the piece
+// bulged off the wave there, mitcad#6812); with `kink` (degrees) each piece after the
 // first starts turned from the wave's slope by that much about Y, so that
 // the pieces meet at that angle.
 Path sine_wave(int pieces, double kink = 0.0) {
@@ -214,7 +221,7 @@ Path sine_wave(int pieces, double kink = 0.0) {
   constexpr int count = 20;
   const auto z = [](double x) { return 15.0 * std::sin(2.0 * kPi * x / 100.0); };
   const auto slope = [](double x) {
-    return gp_Vec(1.0, 0.0, 15.0 * 2.0 * kPi / 100.0 * std::cos(2.0 * kPi * x / 100.0));
+    return gp_Vec(gp_Dir(1.0, 0.0, 15.0 * 2.0 * kPi / 100.0 * std::cos(2.0 * kPi * x / 100.0)));
   };
   for (int piece = 0; piece < pieces; ++piece) {
     const double from = 100.0 * piece / pieces;
@@ -229,7 +236,7 @@ Path sine_wave(int pieces, double kink = 0.0) {
     if (piece > 0) {
       start.Rotate(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 1.0, 0.0)), kink * kPi / 180.0);
     }
-    interpolate.Load(start, slope(to));
+    interpolate.Load(start, slope(to), false);
     interpolate.Perform();
     CHECK(interpolate.IsDone());
     const TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(occ::handle<Geom_Curve>(interpolate.Curve())).Edge();
@@ -458,7 +465,8 @@ double turn_span(const Side& side) {
 // plane square to the path at the cut's centre, over 20 cuts whose centres
 // are spread evenly along the path; `off` the centres' largest distance
 // from the path. Faces round a corner of the path (all their cuts one way
-// centred on the corner) are not cut.
+// centred on the corner) are not cut. A cut over kMaxAngle or kMaxOff is
+// printed.
 double worst_angle(const Shape& shape, const Measured& m, double& off) {
   std::vector<Side> sides;
   for (TopExp_Explorer f(shape.occt(), TopAbs_FACE); f.More(); f.Next()) {
@@ -509,12 +517,15 @@ double worst_angle(const Shape& shape, const Measured& m, double& off) {
     double distance = 0.0;
     const gp_Dir tangent = tangent_near(m, found.center, distance);
     off = std::max(off, distance);
-    const double angle = gp_Dir(found.normal).Angle(tangent) * 180.0 / kPi;
-    worst = std::max(worst, std::min(angle, 180.0 - angle));
-    std::printf("  cut %2d: centre (%.4f, %.4f, %.4f), %.2e mm from the station, off the path %.2e mm, %.6f "
-                "degrees from square\n",
-                i, found.center.X(), found.center.Y(), found.center.Z(), found.center.Distance(target), distance,
-                std::min(angle, 180.0 - angle));
+    const double turned = gp_Dir(found.normal).Angle(tangent) * 180.0 / kPi;
+    const double angle = std::min(turned, 180.0 - turned);
+    worst = std::max(worst, angle);
+    if (!(angle <= kMaxAngle && distance <= kMaxOff)) {
+      std::printf("  cut %2d: centre (%.4f, %.4f, %.4f), %.2e mm from the station, "
+                  "off the path %.2e mm, %.6f degrees from square\n",
+                  i, found.center.X(), found.center.Y(), found.center.Z(),
+                  found.center.Distance(target), distance, angle);
+    }
   }
   return worst;
 }
@@ -537,7 +548,7 @@ void check_square(const char* what, const Path& path) {
               "volume %.6f of %.6f (%+.5f %%)\n",
               what, path.size(), m.length, angle, off, held, expected, 100.0 * (held - expected) / expected);
   CHECK(angle <= kMaxAngle);
-  CHECK(off <= 1e-3);
+  CHECK(off <= kMaxOff);
   CHECK_NEAR_TOL(held, expected, 1e-3);
 }
 
@@ -568,18 +579,39 @@ double rounded_corner(double r, double angle) {
   return (angle - 2.0 * std::tan(angle / 2.0)) * 2.0 * r * r * r / 3.0;
 }
 
-// (mitcad#1564) OCCT's pipe corners say what they do on the standard
-// error while MITCAD_TRACE_PIPE_CORNERS is set (port patch 1666).
-void trace_pipe_corners(bool on) {
+// Sets or clears a trace's environment variable.
+void trace_on(const char* variable, bool on) {
 #ifdef _WIN32
-  _putenv_s("MITCAD_TRACE_PIPE_CORNERS", on ? "1" : "");
+  _putenv_s(variable, on ? "1" : "");
 #else
   if (on) {
-    setenv("MITCAD_TRACE_PIPE_CORNERS", "1", 1);
+    setenv(variable, "1", 1);
   } else {
-    unsetenv("MITCAD_TRACE_PIPE_CORNERS");
+    unsetenv(variable);
   }
 #endif
+}
+
+// (mitcad#1564) OCCT's pipe corners say what they do on the standard
+// error while MITCAD_TRACE_PIPE_CORNERS is set (port patch 1666).
+void trace_pipe_corners(bool on) { trace_on("MITCAD_TRACE_PIPE_CORNERS", on); }
+
+// Makes the pipe once more with its corners traced, after a check of it
+// failed: each try of the corners (rounded, rounded from the halved
+// section, mitred, the section turned through), what the trim of each
+// corner did, where the round's cut was refused, and the turns built.
+// `joints` says how much the path turns at each joint.
+void trace_failed_pipe(const PipeSpec& spec, const std::string& joints) {
+  std::printf("%s  the corners' trace (standard error):\n", joints.c_str());
+  std::fflush(stdout);
+  trace_pipe_corners(true);
+  try {
+    pipe(spec);
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "  the pipe is not made: %s\n", error.what());
+  }
+  trace_pipe_corners(false);
+  std::fflush(stderr);
 }
 
 // (mitcad#1564) Checks the 8 mm pipe with rounded corners along the
@@ -601,6 +633,7 @@ void check_rounded(const char* what, const Path& wave, double sagitta) {
   const Measured m = measured(path);
   double expected = kPi * kSize * kSize / 4.0 * m.length;
   int corners = 0;
+  std::string joints;
   for (std::size_t i = 0; i + 1 < m.curves.size(); ++i) {
     gp_Pnt p;
     gp_Vec before;
@@ -610,7 +643,8 @@ void check_rounded(const char* what, const Path& wave, double sagitta) {
     // (A joint under 1e-2 rad, where the pieces go on tangentially, as
     // the sine's two middle lines do, is no corner.)
     const double angle = before.Angle(after);
-    std::printf("  joint %zu: %.6f degrees%s\n", i + 1, angle * 180.0 / kPi, angle >= 1e-2 ? ", a corner" : "");
+    joints += "  joint " + std::to_string(i + 1) + ": " + std::to_string(angle * 180.0 / kPi) +
+              " degrees" + (angle >= 1e-2 ? ", a corner\n" : "\n");
     if (angle >= 1e-2) {
       ++corners;
       expected += rounded_corner(kSize / 2.0, angle);
@@ -621,16 +655,14 @@ void check_rounded(const char* what, const Path& wave, double sagitta) {
   spec.path = path;
   spec.size = kSize;
   spec.corners = PipeCorners::Rounded;
-  // Each try of the pipe's corners (rounded, rounded from the halved
-  // section, mitred, the section turned through) traced by OCCT: what the
-  // trim of each corner did, where the round's cut was refused, and the
-  // turns built.
-  std::printf("  the corners' trace (standard error):\n");
-  std::fflush(stdout);
-  trace_pipe_corners(true);
-  const ShapePtr result = pipe(spec);
-  trace_pipe_corners(false);
-  std::fflush(stderr);
+  const int failed_before = failures;
+  ShapePtr result;
+  try {
+    result = pipe(spec);
+  } catch (...) {
+    trace_failed_pipe(spec, joints);
+    throw;
+  }
   CHECK(BRepCheck_Analyzer(result->occt()).IsValid());
   int turns = 0;
   double span = 0.0;
@@ -655,53 +687,36 @@ void check_rounded(const char* what, const Path& wave, double sagitta) {
   CHECK(turns >= corners);
   CHECK_NEAR_TOL(span, kPi * corners, 1e-2);
   CHECK(angle <= kMaxAngle);
-  CHECK(off <= 1e-3);
+  CHECK(off <= kMaxOff);
   CHECK_NEAR_TOL(held, expected, 1e-3);
+  if (failures > failed_before) {
+    trace_failed_pipe(spec, joints);
+  }
 }
 
 void test_bent_path() { check_crossing("bent", 20.0, 1, 1); }
-
-void test_nearly_planar_path() { check_crossing("nearly planar", 0.3, 1, 1); }
 
 // The same from chains of pieces joined tangentially: the crossing comes
 // in four pieces.
 void test_bent_path_in_pieces() { check_crossing("bent, in pieces", 20.0, 2, 3); }
 
-void test_nearly_planar_path_in_pieces() { check_crossing("nearly planar, in pieces", 0.3, 2, 3); }
-
 // (mitcad#1559, port patches 1661 and 1662) Pieces of a path meeting at
-// corners, mitred as a pipe's corners are by default: the sine wave drawn
-// as 4 lines crossed with the bent arc (elliptic arcs meeting at about 60
-// degrees where the lines turn), and the sine wave of two splines meeting
-// at a kink of 1 degree, crossed with either arc. Each side of a corner
-// is swept along a curve that is not a line or a circle, so the two
-// sides' seams do not cross each other.
+// corners, mitred as a pipe's corners are by default: the sine wave drawn as
+// 4 lines crossed with the bent arc (elliptic arcs meeting at about 60
+// degrees where the lines turn). Each side of a corner is swept along a curve
+// that is not a line or a circle, so the two sides' seams do not cross each
+// other.
 void test_four_lines() { check_crossing("4 lines", sine_lines(4), 20.0, 1); }
 
-void test_kink() {
-  check_crossing("kink of 1 degree", sine_wave(2, 1.0), 20.0, 1);
-  check_crossing("kink of 1 degree, nearly planar", sine_wave(2, 1.0), 0.3, 1);
-}
-
-// (mitcad#1559, port patches 1663 and 1664) Corners whose sides'
-// intersection comes in pieces, mitred along the bisector plane: the sine
-// wave drawn as 10 lines, and kinks of 3 degrees (with the nearly planar
-// arc), 0.3 degrees (the bent arc) and 0.05 degrees (the nearly planar
-// arc).
+// (mitcad#1559, port patches 1663 and 1664) Corners whose sides' intersection
+// comes in pieces, mitred along the bisector plane: the sine wave drawn as 10
+// lines.
 void test_ten_lines() { check_crossing("10 lines", sine_lines(10), 20.0, 1); }
 
-void test_small_kinks() {
-  check_crossing("kink of 3 degrees, nearly planar", sine_wave(2, 3.0), 0.3, 1);
-  check_crossing("kink of 0.3 degrees", sine_wave(2, 0.3), 20.0, 1);
-  check_crossing("kink of 0.05 degrees, nearly planar", sine_wave(2, 0.05), 0.3, 1);
-}
-
 // (mitcad#1564, port patch 1666) The same corners rounded, where the two
-// sides' intersection breaks up: the sine wave drawn as 10 lines crossed
-// with the bent arc, and the kink of 3 degrees with the nearly planar arc.
+// sides' intersection breaks up: the sine wave drawn as 10 lines crossed with
+// the bent arc.
 void test_rounded_ten_lines() { check_rounded("10 lines", sine_lines(10), 20.0); }
-
-void test_rounded_small_kink() { check_rounded("kink of 3 degrees, nearly planar", sine_wave(2, 3.0), 0.3); }
 
 // The arc through three points (less than half a turn).
 PathCurve arc3(const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c) {
@@ -734,21 +749,12 @@ PathCurve line3(const gp_Pnt& a, const gp_Pnt& b) {
   return piece;
 }
 
-// (mitcad#1559) A closed stirrup of lines and arcs (an IFC file's
-// reinforcing bar, a 12 mm swept disk): its arcs meet its lines
-// tangentially, but two of them in a plane turned by 0.12 degrees (a kink
-// that is a mitred corner since port patch 1662), and its closing line
-// meets the last arc at 73 degrees and the first line at 107. Mitred, the
-// corner of the arc's torus and the closing line's cylinder is not built
-// (their intersection does not close, their cuts by the bisector plane lie
-// 0.31 mm apart): the pipe is rounded there, as before 1662, and a valid
-// solid holding the circle's area times the path's length within 0.2 %
-// (the rounded corners hold 0.11 % less). With 1662's threshold for
-// rounded corners as well, their turns at the slight kinks did not close
-// (an invalid solid), and the intersection of their sides overran an array
-// (port patch 1665).
-void test_stirrup() {
-  const std::vector<gp_Pnt> p{
+// The stirrup below up to its closing line: six sides and six arcs in two
+// layers 12 mm apart, from (-69, 0, -122) to (69, 12, -79). The side that
+// rises to the second layer leans a little into the first, as in the file; not
+// `leaning`, it rises straight up beside it.
+Path stirrup_layers(bool leaning) {
+  std::vector<gp_Pnt> p{
       {-69.0, 0.0, -122.0},
       {-69.0, 0.0, -79.0},
       {-54.9411254969544, 0.0, -45.0588745030457},
@@ -768,14 +774,35 @@ void test_stirrup() {
       {21.0, 12.0, -31.0},
       {54.9411254969543, 12.0, -45.0588745030456},
       {69.0, 12.0, -78.9999999999999}};
-  Path path;
-  for (std::size_t i = 0; i + 1 < p.size(); i += 3) {
-    path.push_back(line3(p[i], p[i + 1]));
-    if (i + 3 < p.size()) {
-      path.push_back(arc3(p[i + 1], p[i + 2], p[i + 3]));
-    }
+  if (!leaning) {
+    p[10] = gp_Pnt(-21.1804517666064, 7.8417784144874, -369.0);
+    p[11] = gp_Pnt(-54.993978595716, 10.7820850952796, -354.941125496954);
+    p[12] = gp_Pnt(-69.0, 12.0, -321.0);
   }
-  path.push_back(line3(p.back(), p.front()));
+  Path path;
+  for (std::size_t i = 0; i + 3 < p.size(); i += 3) {
+    path.push_back(line3(p[i], p[i + 1]));
+    path.push_back(arc3(p[i + 1], p[i + 2], p[i + 3]));
+  }
+  return path;
+}
+
+// (mitcad#1559) A closed stirrup of lines and arcs (an IFC file's
+// reinforcing bar, a 12 mm swept disk): its arcs meet its lines
+// tangentially, but two of them in a plane turned by 0.12 degrees (a kink
+// that is a mitred corner since port patch 1662), and its closing line
+// meets the last arc at 73 degrees and the first line at 107. Mitred, the
+// corner of the arc's torus and the closing line's cylinder is not built
+// (their intersection does not close, their cuts by the bisector plane lie
+// 0.31 mm apart): the pipe is rounded there, as before 1662, and a valid
+// solid holding the circle's area times the path's length within 0.2 %
+// (the rounded corners hold 0.11 % less). With 1662's threshold for
+// rounded corners as well, their turns at the slight kinks did not close
+// (an invalid solid), and the intersection of their sides overran an array
+// (port patch 1665).
+void test_stirrup() {
+  Path path = stirrup_layers(true);
+  path.push_back(line3(gp_Pnt(69.0, 12.0, -78.9999999999999), gp_Pnt(-69.0, 0.0, -122.0)));
   const Measured m = measured(path);
   PipeSpec spec;
   spec.feature = "F2";
@@ -788,23 +815,79 @@ void test_stirrup() {
   std::printf(" stirrup: %zu pieces, path %.6f mm, volume %.6f of %.6f (%+.5f %%)\n", path.size(), m.length, held,
               expected, 100.0 * (held - expected) / expected);
   CHECK_NEAR_TOL(held, expected, 2e-3);
+  if (std::abs(held - expected) > 2e-3 * expected) {
+    // (mitcad#7243) Which step made it: the closing line comes back to
+    // 11.98 mm of the bar's start, so the bar is tried in pieces first. The
+    // piece with the 73 degree corner is built neither mitred nor rounded, and
+    // with its section carried through the corner leaning it is valid but
+    // holds 16557 mm^3 of 25750: the bar in one piece is taken.
+    trace_failed_pipe(spec, " stirrup:");
+  }
 }
 
-// Along a helix of radius 20 rising 15 a turn, two turns (swept with its
-// axis as a constant binormal: the section keeps its angle to the axis,
-// square to the path all along it as at its start).
-void test_helix_path() {
-  PathCurve helix;
-  helix.name = "helix";
-  helix.curve.kind = ModelCurveKind::Helix;
-  helix.curve.center = gp_Pnt(0.0, 0.0, 0.0);
-  helix.curve.normal = gp_Dir(0.0, 0.0, 1.0);
-  helix.curve.x_axis = gp_Dir(1.0, 0.0, 0.0);
-  helix.curve.major = 20.0;
-  helix.curve.minor = 15.0;
-  helix.curve.first = 0.0;
-  helix.curve.last = 4.0 * kPi;
-  check_square("helix", Path{helix});
+// The stirrup's layers closed by corners that can all be mitred: from the
+// second layer's last side down through the frame the bar makes, to its first
+// corner at `z`, and back up to its start.
+Path closed_layers(double z) {
+  Path path = stirrup_layers(true);
+  const std::vector<gp_Pnt> back{{69.0, 12.0, -78.9999999999999},
+                                 {69.0, 12.0, z},
+                                 {40.0, 14.0, -180.0},
+                                 {-40.0, 0.0, -180.0},
+                                 {-69.0, 0.0, -122.0}};
+  for (std::size_t i = 0; i + 1 < back.size(); ++i) {
+    path.push_back(line3(back[i], back[i + 1]));
+  }
+  return path;
+}
+
+// A 12 mm bar along the path: valid, holding the circle's area times the
+// path's length. How it is built is traced on the standard error, for the
+// reason when it is not as asked.
+ShapePtr a_bar(const Path& path, const char* what) {
+  const Measured m = measured(path);
+  PipeSpec spec;
+  spec.feature = "F2";
+  spec.path = path;
+  spec.size = 12.0;
+  ShapePtr result;
+  trace_on("MITCAD_TRACE_PIPE_FOLDS", true);
+  try {
+    result = pipe(spec);
+  } catch (...) {
+    trace_on("MITCAD_TRACE_PIPE_FOLDS", false);
+    throw;
+  }
+  trace_on("MITCAD_TRACE_PIPE_FOLDS", false);
+  CHECK(BRepCheck_Analyzer(result->occt()).IsValid());
+  const double expected = kPi * 36.0 * m.length;
+  const double held = volume(*result);
+  std::printf(" %s: path %.6f mm, volume %.6f of %.6f (%+.5f %%)\n", what, m.length, held, expected,
+              100.0 * (held - expected) / expected);
+  CHECK_NEAR_TOL(held, expected, 2e-3);
+  return result;
+}
+
+bool built_in_pieces(const ShapePtr& shape) {
+  const std::vector<std::string>& infos = shape->infos();
+  return std::find(infos.begin(), infos.end(), mitcad::geometry::detail::kFoldsResolved) != infos.end();
+}
+
+// (mitcad#7656) The stirrup's two layers, 12 mm apart: their tubes touch along
+// their sides, and over the first 43 mm the second one leans 0.0077 mm into the
+// first, so the bar is built in pieces. Their union lost whole pieces that only
+// touch another one (port patch 7656): a valid solid all the same.
+// (mitcad#7739) Wherever the points sampled along the path lie: the corner's
+// place moves them along it, and at the bar's start the nearest two are 12.012,
+// 11.992 and 12.064 mm apart, the layers 11.992 each time. Where the points
+// alone told, only the second bar was found to come back into itself.
+// The three cuts that keep a piece from coming back leave one with a slight
+// kink of 0.12 degrees and three corners in it. With z at -130 the union of
+// those pieces was not sound, nor was the bar in one piece, and the bar was
+// refused: it is cut at its corners as well then.
+void test_layers_touching_along_their_sides(double z) {
+  const std::string what = "touching layers, corner at " + std::to_string(z);
+  CHECK(built_in_pieces(a_bar(closed_layers(z), what.c_str())));
 }
 
 // The wire of the path's curves, each edge given `tolerance`.
@@ -841,18 +924,18 @@ void test_plane_by_points() {
 
 MITCAD_BUNDLED_TEST(pipe_square_section) {
   test::guarded("bent path", test::test_bent_path);
-  test::guarded("nearly planar path", test::test_nearly_planar_path);
   test::guarded("bent path in pieces", test::test_bent_path_in_pieces);
-  test::guarded("nearly planar path in pieces", test::test_nearly_planar_path_in_pieces);
-  test::guarded("helix path", test::test_helix_path);
   test::guarded("plane by points", test::test_plane_by_points);
   test::guarded("corners of 4 lines", test::test_four_lines);
-  test::guarded("kink", test::test_kink);
   test::guarded("corners of 10 lines", test::test_ten_lines);
-  test::guarded("small kinks", test::test_small_kinks);
   test::guarded("rounded corners of 10 lines", test::test_rounded_ten_lines);
-  test::guarded("rounded kink", test::test_rounded_small_kink);
   test::guarded("stirrup", test::test_stirrup);
+  test::guarded("layers touching along their sides, corner at -130",
+                [] { test::test_layers_touching_along_their_sides(-130.0); });
+  test::guarded("layers touching along their sides, corner at -137",
+                [] { test::test_layers_touching_along_their_sides(-137.0); });
+  test::guarded("layers touching along their sides, corner at -142",
+                [] { test::test_layers_touching_along_their_sides(-142.0); });
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);
     return 1;

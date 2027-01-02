@@ -16,8 +16,7 @@
 #   4. Sketch1 selected on its Browser row before Extrude: Profiles are its
 #      outline set; Sketch2's Browser row then adds nothing and the panel
 #      says that its closed curves cross.
-# Run by tools/ui-outline-set-test.sh (Linux) and
-# tools/ui-windows-outline-set-test.ps1 (Windows).
+# Run by tools/ui-outline-set-test.sh (Linux).
 expect-ever 'View area'
 wait-idle
 command view.fit
@@ -66,7 +65,6 @@ expect-no-log '^Panel Extrude note: '
 type-in '^Panel Extrude input distance at ' '10 mm'
 wait-log '^Preview Extrude: ok' 30
 wait-log '^Pick profile F1/r[{]c1[[]' 20
-screenshot '${MITCAD_TEST_WORK}/outline-set-plate.png'
 mark
 click-pick 'profile F1/r[{]c1[[]'
 wait-log '^Extrude Profiles: 1 profile [[]profile r[{]c[0-9]+[[].* of F1[]]$'

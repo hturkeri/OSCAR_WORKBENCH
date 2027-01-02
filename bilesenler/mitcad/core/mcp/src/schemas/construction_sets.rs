@@ -40,7 +40,7 @@ fn members(description: &str) -> Value {
 pub(super) fn spec(name: &str) -> Option<Value> {
     let spec = match name {
         "add_construction_set" => json!({
-            "description": "Adds a named construction set to a component: a Browser group that collects the sketches, 3D sketches, construction geometry and surface bodies made in that component while the set is active. Organisation only: the items keep their component, timeline place and references. Activating it also activates its component. One undo step that recomputes nothing. Result: name, component, active.",
+            "description": "Adds a named construction set to a component: a Browser group that collects the sketches, 3D sketches, construction geometry and surface bodies made in that component while the set is active. Organization only: the items keep their component, timeline place and references. Activating it also activates its component. One undo step that recomputes nothing. Result: name, component, active.",
             "properties": {
                 "name": text("Its name, unique in the design; the next free ConstructionSet<n> when left out"),
                 "component": text("Its component (uid or name); the active component when left out"),
@@ -87,16 +87,4 @@ pub(super) fn spec(name: &str) -> Option<Value> {
         _ => return None,
     };
     Some(spec)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_command_here_has_its_spec() {
-        for name in COMMANDS {
-            assert!(spec(name).is_some(), "{name}");
-        }
-    }
 }

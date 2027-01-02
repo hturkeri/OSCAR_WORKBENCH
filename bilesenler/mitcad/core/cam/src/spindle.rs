@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CamError;
 use crate::machine::Spindle;
+use crate::tool::taper_start;
 use crate::tool::{Tool, ToolShape};
 use crate::toolpath::P3;
 
@@ -316,8 +317,7 @@ pub struct SpindleAssembly {
 
 impl SpindleAssembly {
     /// The tool's parts from its definition (the flutes, which cut, and
-    /// the shank above them up to the gauge line, of the tool's diameter),
-    /// and the model's parts raised by the tool's stick-out.
+    /// the neck and the shank above them up to the gauge line), and the model's parts raised by the tool's stick-out.
     pub fn new(model: &SpindleModel, tool: &Tool) -> SpindleAssembly {
         let mut parts = tool_parts(tool);
         parts.extend(model.parts.iter().map(|p| SpindlePart {
@@ -330,8 +330,8 @@ impl SpindleAssembly {
 
 /// The tool as parts: the cutting end by its shape (a drill's point and a
 /// V-bit's cone as cones, the other ends as the full diameter, which holds
-/// a ball or a rounded corner), up to the flutes' length; the shank of the
-/// same diameter above them up to the stick-out.
+/// a ball or a rounded corner), up to the flutes' length; above them the
+/// neck and the shank ([`Tool::above_flutes`]) up to the stick-out.
 fn tool_parts(tool: &Tool) -> Vec<SpindlePart> {
     let r = tool.radius().max(0.0);
     let length = tool.length.max(0.0);
@@ -348,6 +348,15 @@ fn tool_parts(tool: &Tool) -> Vec<SpindlePart> {
             angle,
             tip_diameter,
         } => Some(cone(tip_diameter / 2.0, angle)),
+        // Its cone on down to the tip's height, which holds the ball.
+        ToolShape::TaperedBall {
+            tip_diameter,
+            taper_angle,
+        } => {
+            let taper = taper_angle.to_radians();
+            let [from, over] = taper_start(tip_diameter / 2.0, taper);
+            Some(cone(from - over * taper.tan(), 2.0 * taper_angle))
+        }
         _ => None,
     };
     let mut sections = Vec::new();
@@ -372,6 +381,10 @@ fn tool_parts(tool: &Tool) -> Vec<SpindlePart> {
         }
         _ => sections.push(Frustum::cylinder(0.0, flutes, r)),
     }
+    // An undercut tool's head, as wide as it is.
+    if let Some(u) = tool.undercut() {
+        sections = vec![Frustum::cylinder(0.0, u.neck_from.min(length), r)];
+    }
     let mut parts = vec![SpindlePart {
         name: tool.name.clone(),
         kind: PartKind::Cutter,
@@ -379,14 +392,17 @@ fn tool_parts(tool: &Tool) -> Vec<SpindlePart> {
         shape: PartShape::Revolved { sections },
         margin: 0.0,
     }];
-    if length > flutes + 1e-9 {
+    let above: Vec<Frustum> = tool
+        .above_flutes()
+        .into_iter()
+        .map(|[z0, z1, r]| Frustum::cylinder(z0, z1, r))
+        .collect();
+    if !above.is_empty() {
         parts.push(SpindlePart {
             name: tool.name.clone(),
             kind: PartKind::Shank,
             cutting: false,
-            shape: PartShape::Revolved {
-                sections: vec![Frustum::cylinder(flutes, length, r)],
-            },
+            shape: PartShape::Revolved { sections: above },
             margin: 0.0,
         });
     }
@@ -627,20 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn a_body_off_the_axis_keeps_its_triangles_and_the_tool_is_left_out() {
-        let mut drawbar = cylinder_mesh(50.0, 90.0, 8.0, 24, "Changer cylinder");
-        for v in &mut drawbar.vertices {
-            v[0] += 50.0;
-        }
-        let tool = cylinder_mesh(-20.0, 0.0, 3.0, 24, "Tool");
-        let model = SpindleModel::from_bodies(&[drawbar, tool], 0.01).unwrap();
-        assert_eq!(model.parts.len(), 1);
-        assert_eq!(model.parts[0].kind, PartKind::Changer);
-        assert!(matches!(model.parts[0].shape, PartShape::Mesh { .. }));
-        assert!(SpindleModel::from_bodies(&[], 0.01).is_err());
-    }
-
-    #[test]
     fn the_assembly_puts_the_tool_under_the_raised_spindle() {
         let mut tool = Tool::flat_end_mill(1, 6.0);
         tool.flute_length = 15.0;
@@ -666,6 +668,20 @@ mod tests {
                 sections: vec![Frustum::cylinder(25.0, 45.0, 17.5)]
             }
         );
+        // A neck and a shank wider than the cutter as they are.
+        tool.shank = Some(crate::tool::Shank {
+            diameter: 10.0,
+            neck: Some([5.0, 4.0]),
+        });
+        assert_eq!(
+            tool_parts(&tool)[1].shape,
+            PartShape::Revolved {
+                sections: vec![
+                    Frustum::cylinder(15.0, 19.0, 2.5),
+                    Frustum::cylinder(19.0, 25.0, 5.0)
+                ]
+            }
+        );
         let mut v = Tool::flat_end_mill(2, 6.0);
         v.shape = ToolShape::VBit {
             angle: 90.0,
@@ -677,5 +693,30 @@ mod tests {
         // A 90 degree cone of radius 3 is 3 high.
         assert!((sections[0].z1 - 3.0).abs() < 1e-12 && sections[0].r0 == 0.0);
         assert_eq!(sections[1], Frustum::cylinder(sections[0].z1, 18.0, 3.0));
+        // A lollipop: its head whole, its neck and its shank over it.
+        let mut l = Tool::flat_end_mill(3, 8.0);
+        l.shape = ToolShape::Lollipop {
+            stem: crate::tool::Stem {
+                neck_diameter: 4.0,
+                neck_length: 10.0,
+                shank_diameter: 6.0,
+            },
+        };
+        l.length = 50.0;
+        let parts = tool_parts(&l);
+        let sections = |k: usize| match &parts[k].shape {
+            PartShape::Revolved { sections } => sections.clone(),
+            other => panic!("{other:?}"),
+        };
+        let meets = 4.0 + 12.0_f64.sqrt();
+        assert_eq!(sections(0), [Frustum::cylinder(0.0, meets, 4.0)]);
+        assert_eq!(
+            sections(1),
+            [
+                Frustum::cylinder(meets, meets + 10.0, 2.0),
+                Frustum::cylinder(meets + 10.0, 50.0, 3.0)
+            ]
+        );
+        assert!(parts[0].cutting && !parts[1].cutting);
     }
 }

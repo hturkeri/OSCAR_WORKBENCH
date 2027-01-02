@@ -3,7 +3,8 @@
 # GitHub mitcad/Mitcad#453): a frame 40 mm wide dragged with the Text tool
 # and a long text typed, its lines within the frame; Edit Text's Height,
 # a frame corner dragged, Wrap in Frame off and on, and a line break typed
-# in Edit Text's Text box with Enter, committed with Ctrl+Enter. The
+# in Edit Text's Text box with Enter, committed with Ctrl+Enter; then Line
+# Spacing, Width Scale (%), Frame Margin and Fit to Frame (mitcad#5708). The
 # wrapper replaces ENTER_SKETCH with the frontend's ordinary timeline
 # activation on the fixture's Sketch1: two framing points at (-30, -22)
 # and (30, 22).
@@ -11,9 +12,7 @@
 # The words are 9 or 10 letters of the bundled Droid Sans, each 23 to
 # 26 mm wide at 5 mm (the Text tool's default) and 14 to 16 mm at 3 mm:
 # one to a line of 40 mm at 5 mm, two at 3 mm, one again at 3 mm in a
-# frame about 22 mm wide. Run by tools/ui-sketch-text-wrap-test.sh (Linux),
-# tools/ui-windows-sketch-text-wrap-test.ps1 (Windows) and
-# tools/ui-macos-sketch-text-wrap-test.sh (macOS).
+# frame about 22 mm wide. Run by tools/ui-sketch-text-wrap-test.sh (Linux).
 wait-idle
 ENTER_SKETCH
 expect-log '^Editing sketch F1 \(Sketch1\)'
@@ -107,6 +106,38 @@ wait-log '^Panel Edit Text: Ctrl\+Enter in a text box is OK'
 wait-log '^Added Edit Text'
 expect-log '^Edited text t[0-9]+: "Two\\nlines", Droid Sans, left, wrapped$'
 expect-no-log '^Sketch finished'
+wait-idle
+expect-sketch-text '^Two\nlines$' 2
+
+# 6. Edit Text's Line Spacing 20 mm, Width Scale 80 %, Frame Margin 1 mm
+# and Fit to Frame (mitcad#5708): two lines 20 mm apart do not fit the
+# frame 20 mm high less its margin, so Fit to Frame lays them out smaller;
+# still two lines.
+mark
+sketch-click-text '^Two'
+expect-selection 1 0
+mark
+command sketch.edit_text
+wait-log '^Command Edit Text started'
+wait-log '^Panel Edit Text input line_spacing at [0-9]+,[0-9]+$'
+wait-log '^Panel Edit Text input width_scale at [0-9]+,[0-9]+$'
+wait-log '^Panel Edit Text input frame_margin at [0-9]+,[0-9]+$'
+wait-log '^Panel Edit Text input fit_frame at [0-9]+,[0-9]+$'
+mark
+type-in '^Panel Edit Text input line_spacing at ' '20'
+wait-log '^Preview Edit Text: ok'
+mark
+type-in '^Panel Edit Text input width_scale at ' '80'
+wait-log '^Preview Edit Text: ok'
+mark
+type-in '^Panel Edit Text input frame_margin at ' '1'
+wait-log '^Preview Edit Text: ok'
+mark
+click-logged '^Panel Edit Text input fit_frame at '
+wait-log '^Preview Edit Text: ok'
+button '^OK$'
+wait-log '^Added Edit Text'
+expect-log '^Edited text t[0-9]+: "Two\\nlines", Droid Sans, left, wrapped$'
 wait-idle
 expect-sketch-text '^Two\nlines$' 2
 screenshot '${MITCAD_TEST_WORK}/sketch-text-wrap.png'

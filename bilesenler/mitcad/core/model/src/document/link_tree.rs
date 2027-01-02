@@ -47,10 +47,16 @@
 //! design) updates everything in place: bodies, placements, grounding,
 //! joints (whose uids stay, so a flexible occurrence keeps its own values
 //! of them, within their new limits), new components, occurrences and
-//! joints come in, and those the design no longer has go. A part gone
-//! that a feature of this design uses (a joint of the parent on it) stays
-//! where it was, with its saved bodies and a message; a flexible
+//! joints come in, and those the design no longer has go. The joints and
+//! the other relationships take their names there with their definitions,
+//! unless they were renamed here (mitcad#7367, `linked_feature_names.rs`).
+//! A part gone that a feature of this design uses (a joint of the parent on
+//! it) stays where it was, with its saved bodies and a message; a flexible
 //! occurrence's own values of a joint gone are dropped with a message.
+//! The design's components and occurrences are followed by their numbers
+//! there, which it gives to no others once a file has had them, also after
+//! an undo (mitcad#6877, mitcad#6879, `parameter_numbers.rs`) or when an
+//! older version is restored (mitcad#6880, `file/parameter_numbers.rs`).
 //!
 //! Choosing parts on a tree prunes its components and relationships.
 //! A design without components, a link initially inserted with chosen
@@ -81,12 +87,14 @@ use super::board_link::board_properties;
 use super::copy::CopySource;
 use super::linked_looks::SourceLook;
 use super::mounts::SourceMount;
+use super::unbuilt_bodies::{UnbuiltRoot, unbuilt_root_bodies};
 use super::{ComponentCopy, DocState, Document, ModelError, invalid};
 use crate::assembly::{
     Assembly, ExternalLink, Flex, Instance, LinkPart, LinkTop, LinkTree, LinkedComponent,
     LinkedFeature, LinkedOccurrence,
 };
 use crate::constraints::GeoKind;
+use crate::ended_placements::EndedBelow;
 use crate::exchange::ImportBody;
 use crate::features::{
     BaseBody, BaseDef, FeatureDef, GeomRef, JointOrigin, OccurrencePath, References, ValueInput,
@@ -96,14 +104,15 @@ use crate::joints::Motion;
 use crate::kernel::Kernel;
 use crate::parameters::ParamId;
 use crate::policy::Policy;
-use crate::recompute::{Cache, recompute};
 use crate::transform::Transform;
 
 /// A design read to link with its components: its root's own bodies and
 /// mount frames, its components, occurrences and joints.
 pub(super) struct TreeRead {
     /// The root's own visible bodies, in its coordinates, and what the
-    /// design gives each (mitcad#1921).
+    /// design gives each (mitcad#1921). Among them the saved shapes of the
+    /// chosen ones whose features failed, which it gives nothing now
+    /// (mitcad#7200, [`TreeRead::kept_root`]).
     pub root: Vec<BaseBody>,
     pub root_looks: Vec<SourceLook>,
     /// The design's mount frames (mitcad#525), as a flat link has them.
@@ -117,9 +126,36 @@ pub(super) struct TreeRead {
     /// component, its components those placed in it.
     pub top: Option<LinkTop>,
     /// The purchased items the linked component lists per placement
-    /// (mitcad#2941): the design's root's (and its one component's), none
-    /// for chosen parts.
-    pub root_purchased: Vec<super::PurchasedRow>,
+    /// (mitcad#2941) and its flow data (mitcad#7193): the design's root's
+    /// (and its one component's), none for chosen parts.
+    pub root_given: super::given_facts::GivenFacts,
+}
+
+impl TreeRead {
+    /// The numbers of the root's bodies that are saved shapes: those of the
+    /// chosen parts whose features failed (mitcad#7200).
+    fn kept_root(&self) -> BTreeSet<u32> {
+        let gone: BTreeSet<String> = self
+            .parts
+            .iter()
+            .flatten()
+            .filter(|part| part.gone)
+            .filter_map(|part| part.body.map(|body| body.to_string()))
+            .collect();
+        self.root
+            .iter()
+            .filter(|b| b.source.as_ref().is_some_and(|s| gone.contains(&s.body)))
+            .filter_map(|b| b.number)
+            .collect()
+    }
+
+    /// Whether the design gives any of its bodies a grain direction
+    /// (mitcad#7659).
+    pub(super) fn gives_grain(&self) -> bool {
+        std::iter::once(&self.root_looks)
+            .chain(self.components.iter().map(|c| &c.looks))
+            .any(|looks| super::linked_looks::gives_grain(looks))
+    }
 }
 
 /// A component of the design placed in it, with its own visible bodies in
@@ -137,8 +173,13 @@ pub(super) struct ReadComponent {
     /// design file's.
     pub properties: Vec<crate::properties::PropertyGroup>,
     /// The purchased items it lists per placement in the design
-    /// (mitcad#2941), which the component made for it keeps.
-    pub purchased: Vec<super::PurchasedRow>,
+    /// (mitcad#2941) and its flow data (mitcad#7193), which the component
+    /// made for it keeps.
+    pub given: super::given_facts::GivenFacts,
+    /// The design has it from a library (mitcad#7679).
+    library: bool,
+    /// The file the design links it from in turn (mitcad#8096).
+    nested: Option<crate::assembly::NestedLink>,
 }
 
 /// An occurrence of the design: where the design places it at its marker.
@@ -181,6 +222,9 @@ pub(super) struct TreeUpdate {
     /// Linked with options (mitcad#2695): the options it is read in now,
     /// with the source the design keeps for them when that changed.
     pub options: Option<super::link_tree_options::OptionsRead>,
+    /// What failed in the design as it was read (mitcad#7658); not taken
+    /// when nothing was.
+    pub failures: Vec<crate::source_failures::SourceFailure>,
 }
 
 /// Whether a whole design linked now keeps its components: it has
@@ -417,17 +461,17 @@ pub(super) type RestPose<S> = (DocState, crate::recompute::Recomputed<S>, Option
 /// line saying so (`file` names the design in it). A mechanism whose rest
 /// values do not hold together (a closed loop that cannot close with every
 /// free motion at rest) would else lose those relationships: the parts
-/// they place would come in loose and could not move together. `cache`
-/// serves all the evaluations.
+/// they place would come in loose and could not move together. One read
+/// ([`Document::linked_read`]) serves all the evaluations; a cancel stops
+/// them.
 pub(super) fn rest_pose<K: Kernel>(
-    kernel: &K,
+    document: &Document<K>,
     source: &DocState,
-    cache: &mut Cache<K::Shape>,
-    monitor: Option<&Arc<crate::monitor::RecomputeMonitor>>,
     file: &str,
 ) -> Result<RestPose<K::Shape>, ModelError> {
+    let mut read = document.linked_read(source, file);
     let posed = at_rest(source);
-    let result = recompute(kernel, &posed, cache, monitor)?;
+    let result = read.recompute(&posed)?;
     let held = holding_relations(&posed, &result);
     let failing: BTreeSet<FeatureUid> = source.features[..source.marker.min(source.features.len())]
         .iter()
@@ -442,7 +486,7 @@ pub(super) fn rest_pose<K: Kernel>(
         return Ok((posed, result, None));
     }
     let mut saved = at_rest_but(source, &kept);
-    let mut again = recompute(kernel, &saved, cache, monitor)?;
+    let mut again = read.recompute(&saved)?;
     // Only the mechanisms that hold so: one that fails as the file has it
     // too stays at rest.
     let now = holding_relations(&saved, &again);
@@ -453,7 +497,7 @@ pub(super) fn rest_pose<K: Kernel>(
     let only = mechanism_joints(source, &recovered);
     if only != kept {
         saved = at_rest_but(source, &only);
-        again = recompute(kernel, &saved, cache, monitor)?;
+        again = read.recompute(&saved)?;
     }
     if holding_relations(&saved, &again).len() <= held.len() {
         return Ok((posed, result, None));
@@ -468,10 +512,15 @@ pub(super) fn rest_pose<K: Kernel>(
 }
 
 /// Resolved part names for the picker and a message for each missing part.
+/// A chosen body of the root that the design shows and whose feature failed
+/// (`unbuilt`, mitcad#7200) has none: `DocState::failure_lines` names it. It
+/// is `gone` only for its saved shape to stay; one the design hides brings
+/// nothing, as any hidden body.
 fn tree_parts(
     assembly: &Assembly,
     root_bodies: &[BodyUid],
     names: &BTreeMap<BodyUid, String>,
+    unbuilt: &BTreeMap<BodyUid, UnbuiltRoot>,
     file: &str,
     chosen: Option<&[LinkPart]>,
 ) -> (Option<Vec<LinkPart>>, Vec<String>) {
@@ -481,8 +530,15 @@ fn tree_parts(
             .iter()
             .cloned()
             .map(|mut part| {
+                let failed = part
+                    .body
+                    .filter(|_| part.occurrence.is_empty())
+                    .and_then(|body| unbuilt.get(&body));
                 part.gone = !super::link_parts::part_in(assembly, root_bodies, &part);
-                if !part.gone {
+                if let Some(root) = failed {
+                    part.gone = root.shown;
+                    part.name.clone_from(&root.name);
+                } else if !part.gone {
                     part.name = part.body.map_or_else(
                         || assembly.path_name(&part.occurrence),
                         |body| names.get(&body).cloned().unwrap_or_default(),
@@ -522,6 +578,9 @@ struct SelectionKey {
     previous: Option<ComponentUid>,
     /// None when this component and all its descendants are selected.
     parts: Option<Vec<Vec<OccurrenceUid>>>,
+    /// What Remove Component steps of the source took out of this
+    /// placement of it (mitcad#8216).
+    ended: EndedBelow,
 }
 
 struct SelectedComponent {
@@ -579,6 +638,9 @@ impl TreeSelection {
         });
         self.known.insert(key.clone(), variant);
         for child in assembly.children(key.source) {
+            let Some(ended) = key.ended.through(assembly, child.uid, child.component) else {
+                continue;
+            };
             let parts = if let Some(selected) = &key.parts {
                 let tails: Vec<_> = selected
                     .iter()
@@ -611,7 +673,7 @@ impl TreeSelection {
                 SelectionKey {
                     source: child.component,
                     previous: old.map(|(_, c)| c).or(opened).or_else(|| {
-                        if parts.is_none() {
+                        if parts.is_none() && ended.is_empty() {
                             previous
                                 .unique_components
                                 .get(&child.component)
@@ -622,6 +684,7 @@ impl TreeSelection {
                         }
                     }),
                     parts,
+                    ended,
                 },
                 child_path,
             );
@@ -702,13 +765,22 @@ fn tree_selection(
         }
     }
     let mut selection = TreeSelection::default();
+    let source = top.map_or(ComponentUid::ROOT, |t| t.component);
+    let ended = EndedBelow::of(assembly, ComponentUid::ROOT);
+    let ended = match top {
+        Some(top) => ended
+            .through(assembly, top.occurrence, source)
+            .unwrap_or_default(),
+        None => ended,
+    };
     selection.visit(
         assembly,
         &previous,
         SelectionKey {
-            source: top.map_or(ComponentUid::ROOT, |t| t.component),
+            source,
             previous: existing.map(|(component, _)| component),
             parts: selected,
+            ended,
         },
         top.map(|t| vec![t.occurrence]).unwrap_or_default(),
     );
@@ -755,11 +827,39 @@ pub(super) fn mounts_in_top(top: &LinkTop, mounts: Vec<SourceMount>) -> Vec<Sour
     let inverse = crate::assembly::inverse(&top.placement);
     mounts
         .into_iter()
-        .map(|m| SourceMount {
-            frame: inverse.after(&m.frame),
-            ..m
+        .map(|m| {
+            // A frame of a component placed in the one component keeps
+            // its way from there (mitcad#4955); one of the one component
+            // itself is the link's own.
+            let inside = m.inside.as_ref().and_then(|i| match i.path.split_first() {
+                Some((first, rest)) if *first == top.occurrence && !rest.is_empty() => {
+                    Some(super::mounts::FrameInside {
+                        path: rest.to_vec(),
+                        local: i.local,
+                    })
+                }
+                _ => None,
+            });
+            SourceMount {
+                frame: inverse.after(&m.frame),
+                inside,
+                ..m
+            }
         })
         .collect()
+}
+
+/// Where a frame of a design linked with its components rides
+/// (mitcad#4955): the component made here for the frame's component and
+/// the frame in its coordinates. None for a frame of the root (or of the
+/// one component the link stands for) and for one whose component is not
+/// made here (a part not chosen).
+fn frame_home(placed: &PlacedTree, mount: &SourceMount) -> Option<(ComponentUid, Transform)> {
+    let inside = mount.inside.as_ref()?;
+    let mut path = inside.path.clone();
+    let variant = placed.map_path(Variant::ROOT, &mut path)?;
+    let component = *placed.components.get(&variant)?;
+    Some((component, inside.local))
 }
 
 /// What a link that stands for its design's one component (mitcad#2429)
@@ -1004,9 +1104,17 @@ fn tree_feature_def(f: &ReadFeature, placed: &PlacedTree) -> Option<FeatureDef<V
     let mut def = f.def.clone();
     let map = |path: &mut [OccurrenceUid]| placed.map_path(f.component, path);
     match &mut def {
+        // With its offsets' references (mitcad#5789).
         FeatureDef::Joint(j) => {
-            map(&mut j.a.occurrence.0)?;
-            map(&mut j.b.occurrence.0)?;
+            // What it is aimed at may be outside: it is then square.
+            if let Some(aim) = &j.aim
+                && map(&mut aim.to.occurrence.0.clone()).is_none()
+            {
+                j.aim = None;
+            }
+            for origin in j.origins_mut() {
+                map(&mut origin.occurrence.0)?;
+            }
         }
         FeatureDef::AsBuiltJoint(j) => {
             map(&mut j.a.0)?;
@@ -1084,13 +1192,11 @@ impl<K: Kernel> Document<K> {
         top: Option<&LinkTop>,
     ) -> Result<TreeRead, ModelError> {
         let kernel = &self.kernel;
-        // A cancel (P7) stops this too.
-        let monitor = self.monitor.as_ref();
         // Its joints at rest (mitcad#2695): what the file was left driven
         // or dragged to moves nothing here; a mechanism that does not hold
-        // at rest keeps its saved values (mitcad#2902).
-        let (posed, result, rest_line) =
-            rest_pose(kernel, source, &mut Cache::default(), monitor, path)?;
+        // at rest keeps its saved values (mitcad#2902). A cancel (P7) stops
+        // this too.
+        let (posed, result, rest_line) = rest_pose(self, source, path)?;
         let source = &posed;
         let mut mounts = super::mounts::evaluated_mounts(source, &result);
         super::mounts::measure_feet(kernel, source, &result, &mut mounts);
@@ -1100,14 +1206,22 @@ impl<K: Kernel> Document<K> {
         let names = super::display_names(source, &result);
         // What its copies were made from, for their looks (mitcad#3623).
         let made = super::made_from::made_from_map(&result);
-        let a = source.assembly.at_placements(&result.placements);
+        // And the materials its Wing Structures give (mitcad#7196).
+        let with_materials = super::wing_structures::with_materials(source, &result);
+        let source: &DocState = &with_materials;
+        let a = source.placed_assembly(&result.placements);
         let root_bodies: Vec<_> = result
             .owners
             .iter()
             .filter(|(_, c)| c.is_root())
             .map(|(body, _)| *body)
             .collect();
-        let (parts, mut messages) = tree_parts(&a, &root_bodies, &names, path, chosen);
+        let unbuilt = if chosen.is_some() {
+            unbuilt_root_bodies(source, &result)
+        } else {
+            BTreeMap::new()
+        };
+        let (parts, mut messages) = tree_parts(&a, &root_bodies, &names, &unbuilt, path, chosen);
         messages.extend(rest_line);
         let envelope_body = |component, body| {
             a.component(component)
@@ -1144,6 +1258,25 @@ impl<K: Kernel> Document<K> {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        // Those of them whose features failed (mitcad#7200) keep their saved
+        // shapes, each with its face count.
+        let mut saved_root = Vec::new();
+        for (uid, _) in unbuilt.iter().filter(|(uid, root)| {
+            let chosen = |part: &LinkPart| part.body == Some(**uid);
+            root.shown && parts.iter().flatten().any(chosen)
+        }) {
+            let from = uid.to_string();
+            let saved = before_root
+                .iter()
+                .find(|b| b.source.as_ref().is_some_and(|s| s.body == from));
+            if let Some(body) = saved {
+                saved_root.push((*uid, body.clone(), self.saved_faces(body)?));
+            }
+        }
+        // The bodies' cosmetic threads (mitcad#6575).
+        let threads = self.design_threads(source, &result);
+        // And how those with an accepted overlap lie (mitcad#7242).
+        let accepted = source.overlap_bodies();
         // A component's own visible bodies, in its coordinates.
         let own =
             |selected: &SelectedComponent| -> Result<(Vec<BaseBody>, Vec<SourceLook>), ModelError> {
@@ -1151,12 +1284,14 @@ impl<K: Kernel> Document<K> {
                 let mut bodies = Vec::new();
                 let mut looks = Vec::new();
                 let mut numbers = Vec::new();
+                let mut uids = Vec::new();
                 let mut sources = Vec::new();
+                let mut wings = Vec::new();
                 let mut number = 0;
                 let mut first_face = Some(0u32);
-                for (body, owner) in &result.owners {
+                for body in &result.bodies_of(c) {
                     let shown = source.body_attributes.get(body).is_none_or(|b| b.visible);
-                    if *owner != c || !shown || envelope_body(c, *body) {
+                    if !shown || envelope_body(c, *body) {
                         continue;
                     }
                     let Some(shape) = result.bodies.get(body) else {
@@ -1198,30 +1333,53 @@ impl<K: Kernel> Document<K> {
                         transform: Transform::IDENTITY,
                         visible: true,
                     };
-                    let mut look =
-                        super::linked_looks::source_look(source, &made, &instance, origin);
-                    // Its painted faces (mitcad#2926).
-                    super::linked_looks::add_face_looks(
+                    looks.push(super::linked_looks::whole_look(
                         kernel,
                         source,
-                        *body,
+                        &result,
+                        &made,
+                        &instance,
                         &shape.value,
                         origin,
-                        &mut look,
-                    );
-                    looks.push(look);
+                    ));
                     // Its faces' names there (mitcad#3643).
-                    sources.push(super::linked_faces::linked_source(
+                    let mut linked = super::linked_faces::linked_source(
                         kernel,
                         body.to_string(),
                         &shape.value,
+                        // Its threads, in its component (mitcad#6575).
+                        &|names| threads.recorded(*body, &Transform::IDENTITY, names),
+                    );
+                    if let Some(linked) = &mut linked {
+                        linked.made_at =
+                            source.overlap_made_at(&result, &accepted, *body, &Transform::IDENTITY);
+                    }
+                    sources.push(linked);
+                    wings.push(super::wing_structures::wing_mark(
+                        source,
+                        &result,
+                        *body,
+                        &selected.example,
                     ));
                     numbers.push(index);
+                    uids.push(*body);
                 }
                 let mut bodies = self.base_bodies(&bodies)?;
                 // Each records where its faces come from (mitcad#3643).
                 super::linked_faces::give_sources(&mut bodies, sources);
+                super::wing_structures::mark_wings(&mut bodies, wings);
                 if c.is_root() && parts.is_some() {
+                    // The saved ones where the design has them, in the
+                    // order of their ids as the others.
+                    for (uid, body, faces) in &saved_root {
+                        let at = uids.partition_point(|other| other < uid);
+                        uids.insert(at, *uid);
+                        numbers.insert(
+                            at,
+                            (body.number.unwrap_or(0), body.first_face, Some(*faces)),
+                        );
+                        bodies.insert(at, body.clone());
+                    }
                     // By their places, a body the link held keeping its
                     // number (mitcad#3958: a preset that hides or
                     // suppresses another body renumbers nothing).
@@ -1231,6 +1389,8 @@ impl<K: Kernel> Document<K> {
             };
         let (root, root_looks) = own(&selection.components[Variant::ROOT.0])?;
         let mut components = Vec::with_capacity(selection.components.len().saturating_sub(1));
+        let from_library = source.library_components();
+        let nested = super::nested_links::nested_links(source);
         for c in &a.components {
             for &variant in by_source.get(&c.uid).into_iter().flatten() {
                 // The one component read as the root (mitcad#2429).
@@ -1248,7 +1408,9 @@ impl<K: Kernel> Document<K> {
                     bodies,
                     looks,
                     properties: board_properties(source, c.uid),
-                    purchased: source.purchased_rows_of(c.uid),
+                    given: source.facts_of(c.uid),
+                    library: from_library.contains(&c.uid),
+                    nested: nested.get(&c.uid).cloned(),
                 });
             }
         }
@@ -1323,11 +1485,59 @@ impl<K: Kernel> Document<K> {
                     .map(|frame| fixed_origin(o, &frame))
             };
             let framed = match (&entry.def, &mut def) {
-                (FeatureDef::Joint(j), FeatureDef::Joint(d)) => match (fixed(&j.a), fixed(&j.b)) {
-                    (Some(a), Some(b)) => {
+                (FeatureDef::Joint(j), FeatureDef::Joint(d)) => match (
+                    fixed(&j.a),
+                    // Where its place on a face puts it (mitcad#6892).
+                    crate::joints::resolved_place_frame(
+                        kernel,
+                        source,
+                        &result,
+                        entry.component,
+                        j,
+                    )
+                    .ok()
+                    .map(|frame| fixed_origin(&j.b, &frame)),
+                ) {
+                    (Some(a), Some(mut b)) => {
+                        // An aimed joint's side b goes in as it stands
+                        // turned.
+                        if j.aim.is_some()
+                            && let Some(made) = result.joints.joints.get(&entry.uid)
+                        {
+                            let place = crate::joints::path_placement(
+                                &result.placements,
+                                &result.joints.flexed,
+                                &j.b.occurrence.0,
+                            );
+                            let turned = crate::assembly::inverse(&place).after(&made.frame_b);
+                            b = fixed_origin(&j.b, &turned);
+                        }
+                        d.aim = None;
                         d.a = a;
                         d.b = b;
-                        true
+                        d.place = None;
+                        // Offsets measured from faces (mitcad#5789) go in
+                        // as the plain values they gave, as the frames go
+                        // in fixed; threaded ends (mitcad#6756) with the
+                        // depth they stood at, their Gap in it.
+                        let made = result.joints.joints.get(&entry.uid);
+                        let seat = made.and_then(|r| r.seat.as_ref());
+                        d.gap = None;
+                        let plain = made
+                            .and_then(|r| r.offsets)
+                            .map(|[x, y, z]| [x, y, z + seat.map_or(0.0, |s| s.shift)]);
+                        match plain {
+                            _ if d.offset_from.is_empty() && seat.is_none() => true,
+                            None => false,
+                            Some(plain) => {
+                                let value = |v: f64| (v != 0.0).then_some(ValueInput::Number(v));
+                                d.x_offset = value(plain[0]);
+                                d.y_offset = value(plain[1]);
+                                d.offset = value(plain[2]);
+                                d.offset_from = crate::features::OffsetFrom::default();
+                                true
+                            }
+                        }
                     }
                     _ => false,
                 },
@@ -1402,10 +1612,10 @@ impl<K: Kernel> Document<K> {
         // The design's own purchased items, with its one component's when
         // it stands for that (mitcad#2941); chosen parts list those of the
         // components chosen only.
-        let root_purchased = if parts.is_some() {
-            Vec::new()
+        let root_given = if parts.is_some() {
+            Default::default()
         } else {
-            source.inserted_purchased_rows(top.map_or(ComponentUid::ROOT, |t| t.component))
+            source.inserted_facts(top.map_or(ComponentUid::ROOT, |t| t.component))
         };
         Ok(TreeRead {
             root,
@@ -1417,7 +1627,7 @@ impl<K: Kernel> Document<K> {
             parts,
             messages,
             top: top.copied(),
-            root_purchased,
+            root_given,
         })
     }
 }
@@ -1452,7 +1662,8 @@ impl DocState {
             };
             let origin = |origin: &mut JointOrigin| remap.origin(component, origin, split);
             let followed = match &mut entry.def {
-                FeatureDef::Joint(joint) => origin(&mut joint.a) && origin(&mut joint.b),
+                // With its offsets' references (mitcad#5789).
+                FeatureDef::Joint(joint) => joint.origins_mut().all(origin),
                 FeatureDef::AsBuiltJoint(joint) => {
                     path(&mut joint.a.0)
                         && path(&mut joint.b.0)
@@ -1505,7 +1716,7 @@ impl DocState {
         };
         // The design's own purchased items (mitcad#2941).
         if let Some(c) = self.assembly.component_mut(made) {
-            c.purchased = read.root_purchased.clone();
+            c.take_given(read.root_given.clone());
         }
         let mut placed = PlacedTree::new(made);
         for c in &read.components {
@@ -1537,10 +1748,73 @@ impl DocState {
             tree.features.push(LinkedFeature {
                 source: f.source,
                 feature,
+                name: self.entry(feature).map(|e| e.name.clone()),
             });
         }
         self.take_inner_flex(read, &placed);
+        self.seat_tree_frames(made, &read.mounts, &placed, &tree)?;
         Ok(tree)
+    }
+
+    /// The mount frames of the design's components ride on the components
+    /// made for them (mitcad#4955): each frame's joint origin, which the
+    /// insert made in the linked component `made` at the root's frame, goes
+    /// into the component made for the frame's component, at the frame in
+    /// its coordinates, after what was made for the tree and in the order of
+    /// the design's frames, for the first face frame is the one a component
+    /// is mounted by (mitcad#7928); its uid is kept, so that the insert's
+    /// frames and plan still name it. A rod clevis
+    /// joined to a rod's end frame then follows the rod when the design's
+    /// slider moves it. Frames of the root stay in `made`.
+    fn seat_tree_frames(
+        &mut self,
+        made: ComponentUid,
+        mounts: &[SourceMount],
+        placed: &PlacedTree,
+        tree: &LinkTree,
+    ) -> Result<(), ModelError> {
+        // The last feature made for the tree: the frames go after it, each
+        // after the one before it.
+        let mut seated: Option<FeatureUid> = None;
+        let last = |state: &Self| {
+            tree.components
+                .iter()
+                .map(|c| c.feature)
+                .chain(tree.features.iter().map(|f| f.feature))
+                .filter_map(|uid| state.position(uid))
+                .max()
+        };
+        for mount in mounts {
+            let Some((component, local)) = frame_home(placed, mount) else {
+                continue;
+            };
+            if component == made {
+                continue;
+            }
+            let Some(position) = self.features.iter().position(|e| {
+                e.component == made
+                    && matches!(&e.def, FeatureDef::JointOrigin(d)
+                        if d.mount.as_ref().is_some_and(|s| s.name == mount.spec.name))
+            }) else {
+                continue;
+            };
+            let mut entry = (*self.features[position]).clone();
+            let uid = entry.uid;
+            entry.component = component;
+            if let FeatureDef::JointOrigin(def) = &mut entry.def {
+                def.geometry = super::mounts::fixed_plane(&local);
+            }
+            self.features[position] = Arc::new(entry);
+            let before = seated.and_then(|frame| self.position(frame));
+            if let Some(after) = last(self).max(before)
+                && after > position
+            {
+                let moved = self.features.remove(position);
+                self.features.insert(after, moved);
+            }
+            seated = Some(uid);
+        }
+        Ok(())
     }
 
     /// A component made for one of the design's, with its bodies.
@@ -1559,7 +1833,7 @@ impl DocState {
         self.follow_board_properties(component, &c.properties);
         // Its purchased items in the design (mitcad#2941).
         if let Some(def) = self.assembly.component_mut(component) {
-            def.purchased = c.purchased.clone();
+            def.take_given(c.given.clone());
         }
         Ok(LinkedComponent {
             source: c.source,
@@ -1567,6 +1841,8 @@ impl DocState {
             component,
             feature: added.uid,
             gone: false,
+            library: Some(c.library),
+            nested: Some(c.nested.clone()),
         })
     }
 
@@ -1612,7 +1888,7 @@ impl DocState {
     /// joints on the linked parts, would hold nothing together for them.
     fn order_tree_features(&mut self, kept: &[LinkedFeature], fresh: &BTreeSet<FeatureUid>) {
         let moved = |state: &mut DocState, at: usize, to: usize| {
-            let uses = state.features[at].def.references().features;
+            let uses = state.features[at].def.info().references().features;
             if state.features[to..at].iter().any(|f| uses.contains(&f.uid)) {
                 return;
             }
@@ -1667,12 +1943,15 @@ impl DocState {
 
     /// A base feature of the tree takes new bodies, with what the design
     /// gives them (mitcad#1921) and their names there (mitcad#3623; not an
-    /// envelope's, read without looks).
+    /// envelope's, read without looks). Those numbered in `kept` are saved
+    /// shapes and keep what they have (mitcad#7200); `looks` has none of
+    /// them.
     fn set_tree_bodies(
         &mut self,
         feature: FeatureUid,
         mut bodies: Vec<BaseBody>,
         looks: &[SourceLook],
+        kept: &BTreeSet<u32>,
     ) -> Result<(), ModelError> {
         let position = self.require(feature)?;
         let mut entry = (*self.features[position]).clone();
@@ -1683,11 +1962,14 @@ impl DocState {
             if !looks.is_empty() {
                 super::linked_numbers::keep_source_numbers(&base.bodies, &mut bodies, &mut looks);
             }
-            let looks = looks.as_slice();
-            self.give_linked_looks(feature, &base.bodies, &mut bodies, looks);
-            if !looks.is_empty() {
-                self.give_linked_names(feature, &base.bodies, &bodies);
-            }
+            super::link_parts::give_chosen_looks(
+                self,
+                feature,
+                &base.bodies,
+                &mut bodies,
+                &looks,
+                kept,
+            );
             base.bodies = bodies;
             base.linked_tree = true;
         }
@@ -1836,6 +2118,8 @@ impl DocState {
             component,
             feature: old,
             gone: false,
+            library: Some(c.library),
+            nested: Some(c.nested.clone()),
         });
         // The update keeps them as what was made for it.
         read.components[at_c].previous = Some(component);
@@ -1977,6 +2261,13 @@ impl DocState {
                         }
                     }
                 }
+                // A rectangular pattern of components' directions and the
+                // objects it measures from and patterns to (mitcad#6559).
+                FeatureDef::RectangularPattern(p) => {
+                    for (geometry, path) in p.placed_references_mut() {
+                        changed |= deepen(ComponentUid::ROOT, path, geometry, true);
+                    }
+                }
                 FeatureDef::MotionLink(link) => {
                     for o in link.coupling.origins_mut() {
                         changed |= deepen(f.component, &mut o.occurrence, &o.geometry, false);
@@ -2071,9 +2362,11 @@ impl DocState {
             let mut def = f.def.clone();
             let mut changed = false;
             match &mut def {
+                // With its offsets' references (mitcad#5789).
                 FeatureDef::Joint(j) => {
-                    changed |= origin(&mut j.a);
-                    changed |= origin(&mut j.b);
+                    for o in j.origins_mut() {
+                        changed |= origin(o);
+                    }
                 }
                 FeatureDef::AsBuiltJoint(j) => {
                     // With the slide's line (mitcad#3856).
@@ -2095,6 +2388,18 @@ impl DocState {
                 FeatureDef::BoundLength(b) => {
                     changed |= deepen(&mut b.from.occurrence, &b.from.geometry);
                     changed |= deepen(&mut b.to.occurrence, &b.to.geometry);
+                }
+                // The faces an edge frame's ends are cut to (mitcad#8196).
+                FeatureDef::EdgeFrame(e) => {
+                    for (_, trim) in e.trims_mut() {
+                        changed |= deepen(&mut trim.occurrence, &trim.geometry);
+                    }
+                }
+                // A Measured Parameter's picks (mitcad#4708).
+                FeatureDef::MeasuredParameter(m) => {
+                    for p in m.all_picks_mut() {
+                        changed |= deepen(&mut p.occurrence, &p.geometry);
+                    }
                 }
                 FeatureDef::MotionLink(l) => {
                     for o in l.coupling.origins_mut() {
@@ -2134,6 +2439,7 @@ impl DocState {
             read,
             envelopes,
             options,
+            failures,
         } = update;
         let Some(mut link) = self.assembly.component(made).and_then(|c| c.link.clone()) else {
             return Ok(());
@@ -2141,6 +2447,9 @@ impl DocState {
         let Some(mut tree) = link.tree.clone() else {
             return Ok(());
         };
+        // It has the file; what the design links in turn is recorded after
+        // (mitcad#8165).
+        self.linked_through.remove(&made);
         // Linked with options (mitcad#2695): the options it is read in, its
         // source kept in the design.
         if let Some(options) = options {
@@ -2170,9 +2479,10 @@ impl DocState {
         }
         let prior_tree = tree.clone();
         let prior_assembly = self.assembly.clone();
-        // The root's own bodies and mount frames.
-        super::mounts::update_linked_mounts(self, made, &read.mounts)?;
-        self.set_tree_bodies(link.feature, read.root.clone(), &read.root_looks)?;
+        // The root's own bodies (its mount frames once the components are
+        // placed, mitcad#4955).
+        let kept = read.kept_root();
+        self.set_tree_bodies(link.feature, read.root.clone(), &read.root_looks, &kept)?;
         // A board's bodies keep the names its design gives them
         // (mitcad#3006).
         if link.board.is_some() {
@@ -2180,10 +2490,10 @@ impl DocState {
         }
         // The design's own purchased items now (mitcad#2941).
         if let Some(c) = self.assembly.component_mut(made) {
-            c.purchased = read.root_purchased.clone();
+            c.take_given(read.root_given.clone());
         }
         for (feature, bodies) in envelopes {
-            self.set_tree_bodies(feature, bodies, &[])?;
+            self.set_tree_bodies(feature, bodies, &[], &BTreeSet::new())?;
         }
 
         // The components: taken again, or new.
@@ -2203,7 +2513,7 @@ impl DocState {
                 Some(i) => {
                     let (component, feature) =
                         (tree.components[i].component, tree.components[i].feature);
-                    self.set_tree_bodies(feature, c.bodies.clone(), &c.looks)?;
+                    self.set_tree_bodies(feature, c.bodies.clone(), &c.looks, &BTreeSet::new())?;
                     self.follow_board_properties(component, &c.properties);
                     // Renamed in the design: renamed here.
                     if tree.components[i].name != c.name {
@@ -2214,11 +2524,13 @@ impl DocState {
                     }
                     // Its purchased items in the design now (mitcad#2941).
                     if let Some(def) = self.assembly.component_mut(component) {
-                        def.purchased = c.purchased.clone();
+                        def.take_given(c.given.clone());
                     }
                     self.assembly.set_policy(component, c.policy);
                     tree.components[i].name = c.name.clone();
                     tree.components[i].gone = false;
+                    tree.components[i].library = Some(c.library);
+                    tree.components[i].nested = Some(c.nested.clone());
                     placed.components.insert(c.variant, component);
                 }
                 None => {
@@ -2311,6 +2623,12 @@ impl DocState {
                 .occurrences
                 .insert((o.parent, o.source), (uid, o.component));
         }
+        // The mount frames: the root's in the linked component, those of
+        // the design's components on the components made for them
+        // (mitcad#4955).
+        let homes: Vec<Option<(ComponentUid, Transform)>> =
+            read.mounts.iter().map(|m| frame_home(&placed, m)).collect();
+        super::mounts::update_tree_mounts(self, made, &read.mounts, &homes, &|c| tree.holds(c))?;
         let remap = LinkPathRemap {
             root: made,
             before: &prior_assembly,
@@ -2338,11 +2656,14 @@ impl DocState {
                             e.component == component && e.def.type_name() == def.type_name()
                         })
                 })
-                .map(|row| row.feature);
+                .cloned();
+            // The name goes with the definition (mitcad#7367).
+            let mut named = None;
             let feature = match same {
-                Some(uid) => {
-                    self.edit_feature(uid, &def)?;
-                    uid
+                Some(row) => {
+                    named = Some(self.follow_feature_name(&row, row.feature, &f.name)?);
+                    self.edit_feature(row.feature, &def)?;
+                    row.feature
                 }
                 None => {
                     let feature = self.add_tree_feature(f, component, &def)?;
@@ -2377,11 +2698,20 @@ impl DocState {
                         .is_some_and(|e| Some(e.component) == owner)
             }) && old.feature != feature
             {
+                // It takes the place of one that may have been renamed here.
+                named = Some(self.follow_feature_name(old, feature, &f.name)?);
                 replacements.entry(old.feature).or_default().push(feature);
+            }
+            if let Some(old) = named.as_ref().and_then(|n| n.replaced.as_ref()) {
+                messages.push(self.replaced_name_line(made, old, &f.name, &file));
             }
             kept.push(LinkedFeature {
                 source: f.source,
                 feature,
+                name: match named {
+                    Some(named) => Some(named.given),
+                    None => self.entry(feature).map(|e| e.name.clone()),
+                },
             });
         }
         let gone: BTreeSet<FeatureUid> = tree
@@ -2502,10 +2832,10 @@ impl DocState {
         // design uses stay where they are, with their saved bodies and a
         // line; the others go, with the components no longer placed.
         // A part the design no longer has lists none of its purchased
-        // items (mitcad#2941).
+        // items (mitcad#2941) and has none of its flow data.
         for record in tree.components.iter().filter(|t| t.gone) {
             if let Some(def) = self.assembly.component_mut(record.component) {
-                def.purchased.clear();
+                def.take_given(Default::default());
             }
         }
         let used = self.used_outside(&tree, made);
@@ -2560,8 +2890,10 @@ impl DocState {
         {
             l.digest = digest;
             l.looks = true;
+            l.grain = true;
             l.parts = read.parts;
             l.tree = Some(tree);
+            l.failures = failures;
         }
         Ok(())
     }

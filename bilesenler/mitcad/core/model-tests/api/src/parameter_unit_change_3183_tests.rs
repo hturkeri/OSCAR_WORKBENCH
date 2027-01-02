@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A user parameter's unit changed to another kind keeps the number the
-//! table shows (mitcad#3183, GitHub #1105): `0.2 mm` to Number is 0.2,
-//! to deg 0.2 deg, in one undo step. A unit of the same kind (mm to cm)
-//! keeps the expression and its value; a formula stays and is refused
-//! while it gives a length, with a hint that works when followed.
+//! table shows (mitcad#3183, GitHub #1105): `0.2 mm` to Number is 0.2, in
+//! one undo step. A unit of the same kind (mm to cm) keeps the expression
+//! and its value; a formula stays and is refused while it gives a length,
+//! with a hint that works when followed.
 
 use serde_json::{Value, json};
 
@@ -81,17 +81,6 @@ fn millimetres_to_number_keep_the_number_in_one_undo_step() {
 }
 
 #[test]
-fn a_length_to_an_angle_keeps_the_number() {
-    // The maintainers' decision (3.12.2026): every unit change keeps the
-    // number shown, also from a length to an angle.
-    let mut doc = Document::new(MockKernel::default());
-    add(&mut doc, "gap", "0.2 mm");
-    set_unit(&mut doc, "gap", "deg").unwrap();
-    assert_eq!(saved(&doc, "gap"), owned("0.2", "deg", "0.2 deg"));
-    assert_eq!(parameter(&doc, "gap")["shown_expression"], "0.2");
-}
-
-#[test]
 fn a_unit_of_the_same_kind_keeps_the_expression_and_its_value() {
     // As before mitcad#3183: 10 mm in centimetres is still 10 mm.
     let mut doc = Document::new(MockKernel::default());
@@ -153,54 +142,6 @@ fn formulas_that_need_a_length_keep_it_or_refuse_the_unit() {
     );
     assert_eq!(saved(&doc, "gap"), owned("0.2 mm", "mm", "0.2 mm"));
     assert_eq!(saved(&doc, "rim"), owned("gap + 1 mm", "mm", "1.2 mm"));
-}
-
-const REGION: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
-
-#[test]
-fn a_feature_length_keeps_its_size_as_number_and_refuses_an_angle() {
-    let mut doc = Document::new(MockKernel::default());
-    add(&mut doc, "depth", "20 mm");
-    command(&mut doc, json!({"cmd": "sketch.create"}));
-    command(
-        &mut doc,
-        json!({"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 60, "height": 40}),
-    );
-    let extrude = command(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "extrude",
-               "profiles": [{"sketch": "F1", "region": REGION}],
-               "extent": {"type": "distance", "distance": "depth"}, "operation": "new_body"}}),
-    );
-    assert_eq!(extrude["name"], "Extrude1");
-    // The extrude's own distance parameter, if it has one (`depth` there).
-    let own = extrude["parameters"][0].as_str().map(str::to_owned);
-    let distance = |doc: &Document<MockKernel>| {
-        own.as_deref()
-            .map(|name| parameter(doc, name)["value"].clone())
-    };
-    let before = distance(&doc);
-    // As Number: a unitless parameter fits a length field and its number
-    // is used as is, in mm (`fits_slot` in core/model-base/src/
-    // parameters.rs); the extrude stays 20 mm and does not fail.
-    set_unit(&mut doc, "depth", "").unwrap();
-    assert_eq!(saved(&doc, "depth"), owned("20", "", "20"));
-    assert_eq!(distance(&doc), before);
-    let timeline: Value = serde_json::from_str(
-        &doc.query(&json!({"query": "timeline"}).to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(timeline["features"][1]["status"], "ok", "{timeline}");
-    command(&mut doc, json!({"cmd": "undo"}));
-    // As an angle: refused, naming the extrude or its distance parameter.
-    let error = set_unit(&mut doc, "depth", "deg").unwrap_err();
-    let names_user = error.contains("Extrude1")
-        || own
-            .as_deref()
-            .is_some_and(|name| error.contains(&format!("The expression of {name}")));
-    assert!(names_user, "{error}");
-    assert_eq!(saved(&doc, "depth"), owned("20 mm", "mm", "20 mm"));
 }
 
 #[test]

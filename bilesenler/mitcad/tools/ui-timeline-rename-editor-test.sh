@@ -25,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-timeline-rename-editor.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-timeline-rename-editor.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 "$cli" run "$here/ui-scripts/timeline-rename-editor.json" --save "$work/rename-editor.mitcad" || exit 1
 ui_start_display
 export MITCAD_TEST_INPUT=$here/ui-scripts/timeline-rename-editor.mitcad-ui
@@ -76,6 +76,7 @@ check_editor() {
 }
 
 for layout in floating docked; do
+  ui_layout_pass "$layout" || continue
   echo "--- $layout: renaming the last item"
   ui_start_app --ui=qt --no-mcp --chrome=$layout --open "$work/rename-editor.mitcad"
   for _ in $(seq 1 900); do

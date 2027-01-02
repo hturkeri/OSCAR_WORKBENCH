@@ -39,8 +39,8 @@ use super::face_refs::{add_faces, check_faces, kernel_error, require_faces};
 use super::mapping::map_params;
 use super::thread::{ThreadDef, length_text};
 use super::{
-    BodyChange, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo, FeatureOutput,
-    References, is_false,
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, FeatureDef, FeatureInfo,
+    FeatureOutput, References, is_false,
 };
 use crate::ids::{BodyUid, FeatureUid};
 use crate::kernel::{Kernel, KernelError, ShellFace, ShellSpec, ThreadSpec};
@@ -205,6 +205,14 @@ impl FeatureInfo for ShellDef {
         }
         Ok(())
     }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        ChangedBodies::these([self.body])
+    }
+
+    fn stored(&self) -> bool {
+        true
+    }
 }
 
 /// What a face's own thickness may be given for.
@@ -348,7 +356,7 @@ impl ShellDef {
         for (uid, def) in &threads {
             let mut faces = Vec::new();
             for face in def.faces.iter().filter(|f| f.body == self.body) {
-                let Ok(found) = ctx.face_or(&plain, &face.face, String::new) else {
+                let Ok(found) = ctx.face_or((self.body, &plain), &face.face, String::new) else {
                     return Ok(None);
                 };
                 faces.push(found);
@@ -542,6 +550,52 @@ impl ShellDef {
     }
 }
 
+/// What the geometry notes about a shell it built (`shell_cavity.cpp`'s
+/// `note_missing_walls`), listed here as whole messages, for one face and
+/// for several, so that each is a template of the model's messages
+/// (mitcad#6141). The geometry is C++, whose texts the template list is not
+/// made from: without these a general template (`%1 is not %2`) took a note
+/// apart and showed it half translated, saying the opposite. The feature
+/// passes them on as the geometry words them; a test checks that the
+/// geometry still says each of them.
+pub const GEOMETRY_NOTES: [&str; 10] = [
+    "the wall does not fit under a face; it is left solid there",
+    "the wall does not fit under {plural_count} faces; the body is left solid there",
+    "the inside of the wall runs past a face, which is too small or too tightly curved for it to follow",
+    "the inside of the wall runs past {plural_count} faces, which are too small or too tightly curved for it to follow",
+    "a rounding closes up at this wall thickness, which is not less than its radius; the inside of the wall meets in an edge there",
+    "a rounding over {plural_count} faces closes up at this wall thickness, which is not less than its radius; the inside of the wall meets in an edge there",
+    "the wall is thinner than {wall} mm beside a face: down to {thinnest} mm ({shortfall} mm less)",
+    "the wall is thinner than {wall} mm beside {plural_count} faces: down to {thinnest} mm ({shortfall} mm less)",
+    "the wall could not be measured beside a face; it may not be as thick as given there",
+    "the wall could not be measured beside {plural_count} faces; it may not be as thick as given there",
+];
+
+/// The geometry's refusals of a shell whose wall was built but could not be
+/// checked, as the geometry kernel raised an error in the check
+/// (`shell_cavity.hpp`, mitcad#6268), listed here as whole messages for the
+/// same reason as [`GEOMETRY_NOTES`]; a test checks that the geometry still
+/// says each of them.
+pub const GEOMETRY_REFUSALS: [&str; 4] = [
+    "shell failed; the wall was built, but the geometry kernel raised an error while checking that it leaves the removed faces open",
+    "shell failed; the wall was built, but the geometry kernel raised an error while checking that it is a valid solid",
+    "shell failed; the wall was built, but the geometry kernel raised an error while checking that it keeps the other faces of the body whole",
+    "shell failed; the wall was built, but the geometry kernel raised an error while checking that the body is hollow inside it",
+];
+
+/// What the geometry says of a shell's wall built with faces that cross each
+/// other (its refusal) or cannot be drawn (its notes), which the kernel's
+/// checker passes, and of a wall whose offset faces do not close up
+/// (`wall_crossing.hpp`, mitcad#6761), listed as [`GEOMETRY_REFUSALS`] are;
+/// the last where its check did not finish (mitcad#7333).
+pub const GEOMETRY_WALL_CHECKS: [&str; 5] = [
+    "shell failed; the inside of the wall would cross itself where the walls of the painted faces meet",
+    "the geometry kernel built the wall of a face broken, so it cannot be drawn there; try another wall thickness",
+    "the geometry kernel built the walls of some faces broken, so they cannot be drawn there; try another wall thickness",
+    "shell failed; the offset faces do not close up, most likely along the painted edges: the angle between the faces there fades out towards an end of the edge, which the geometry kernel's offset often cannot follow",
+    "the check of the wall for faces that cross each other did not finish; look for them with Check Geometry",
+];
+
 #[cfg(test)]
 mod tests {
     //! Faces with their own thickness (mitcad#2443) with the mock kernel:
@@ -552,6 +606,35 @@ mod tests {
     use crate::FeatureStatus;
     use crate::test_support::{Block, block, def, side};
     use crate::topo::FaceName;
+
+    /// Each refusal listed is still the geometry's (mitcad#6268).
+    #[test]
+    fn the_listed_refusals_are_the_geometrys() {
+        let geometry = crate::test_support::joined_literals(include_str!(
+            "../../../../geometry/src/shell_cavity.hpp"
+        ));
+        for refusal in super::GEOMETRY_REFUSALS {
+            assert!(
+                geometry.contains(&format!("\"{refusal}\"")),
+                "the geometry no longer says \"{refusal}\""
+            );
+        }
+    }
+
+    /// So is each message of a wall with faces that cross or cannot be drawn
+    /// (mitcad#6761).
+    #[test]
+    fn the_listed_wall_checks_are_the_geometrys() {
+        let geometry = crate::test_support::joined_literals(include_str!(
+            "../../../../geometry/src/wall_crossing.hpp"
+        ));
+        for said in super::GEOMETRY_WALL_CHECKS {
+            assert!(
+                geometry.contains(&format!("\"{said}\"")),
+                "the geometry no longer says \"{said}\""
+            );
+        }
+    }
 
     fn top(b: &Block) -> FaceName {
         FaceName::end(b.extrude, b.region.clone())

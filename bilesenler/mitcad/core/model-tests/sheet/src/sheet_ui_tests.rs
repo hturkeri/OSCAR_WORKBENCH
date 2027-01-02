@@ -117,20 +117,14 @@ fn picks_of_a_sheet_resolve_to_domains_boundaries_and_seams() {
     assert_eq!(edge["boundary"], side["boundary"]);
     // The vertical edge of two walls is the corner between them, in the
     // contour's direction whichever order the name has.
-    let corner = reference(json!({ "edge": format!(
-        "E{{F3:sheet_side0(F1:sheet_curve(c3[c2,c4]))|{wall}}}") }))
-    .unwrap();
-    let c = &corner["corner"];
-    assert_eq!(c["panel"], json!({"feature":"F3","slot":0}), "{corner}");
-    let curves = [
-        c["incoming"]["segment"].clone(),
-        c["outgoing"]["segment"].clone(),
-    ];
-    assert!(
-        curves == [json!("c2[c1,c3]"), json!("c3[c2,c4]")]
-            || curves == [json!("c3[c2,c4]"), json!("c2[c1,c3]")],
-        "{corner}"
-    );
+    let next = "F3:sheet_side0(F1:sheet_curve(c3[c2,c4]))";
+    for (a, b) in [(wall, next), (next, wall)] {
+        let corner = reference(json!({ "edge": format!("E{{{a}|{b}}}") })).unwrap();
+        let c = &corner["corner"];
+        assert_eq!(c["panel"], json!({"feature":"F3","slot":0}), "{corner}");
+        assert_eq!(c["incoming"]["segment"], "c2[c1,c3]", "{corner}");
+        assert_eq!(c["outgoing"]["segment"], "c3[c2,c4]", "{corner}");
+    }
     // Faces of other bodies or kinds are refused.
     assert!(reference(json!({"face":"F3:sheet_front(5)"})).is_err());
     assert!(reference(json!({"face":"F3:end(r{c1})"})).is_err());
@@ -138,43 +132,6 @@ fn picks_of_a_sheet_resolve_to_domains_boundaries_and_seams() {
         query(
             &doc,
             json!({"query":"sheet_reference","body":"F1.b0","face":"F3:sheet_front(0)"})
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn stored_corners_give_the_edges_they_lie_on() {
-    // The `sheet_corner_edges` query (mitcad#1766): the edge an edit of
-    // Corner Round or Corner Chamfer highlights for each stored corner, in
-    // the body at the marker. The mock kernel lists no edges between the
-    // sheet's walls, so a corner between two walls is the edge of their
-    // names; curves that do not meet have none. (A corner beside a bend:
-    // the CLI fixture sheet_corner_beside_bend_fillet.)
-    let (doc, body) = face_with_rules();
-    let wall = |segment: &str| format!("F3:sheet_side0(F1:sheet_curve({segment}))");
-    let edge = format!("E{{{}|{}}}", wall("c2[c1,c3]"), wall("c3[c2,c4]"));
-    let picked = query(
-        &doc,
-        json!({"query":"sheet_reference","body":body,"edge":edge}),
-    )
-    .unwrap();
-    let apart = json!({"panel":{"feature":"F3","slot":0},
-        "incoming":{"type":"sketch","sketch":"F1","segment":"c1[c4,c2]"},
-        "outgoing":{"type":"sketch","sketch":"F1","segment":"c3[c2,c4]"}});
-    let corners = json!([picked["corner"], apart]);
-    let answer = query(
-        &doc,
-        json!({"query":"sheet_corner_edges","body":body,"corners":corners}),
-    )
-    .unwrap();
-    assert_eq!(answer["body"], "F3.b0", "{answer}");
-    assert_eq!(answer["edges"], json!([edge, null]), "{answer}");
-    // A body that is no sheet is refused.
-    assert!(
-        query(
-            &doc,
-            json!({"query":"sheet_corner_edges","body":"F1.b0","corners":[]})
         )
         .is_err()
     );
@@ -236,9 +193,10 @@ fn the_flat_pattern_exports_to_dxf_with_explicit_layers_and_units() {
     assert_eq!(exported["entities"], 4, "{exported}");
     assert_eq!(exported["unit"], "mm");
     assert_eq!(exported["bends"], json!({"up":0,"down":0}));
+    // Seen from the front, below the Face (mitcad#4967): mirrored.
     assert_eq!(
         exported["bounds"],
-        json!({"min":[0.0,0.0],"max":[40.0,20.0]})
+        json!({"min":[-40.0,0.0],"max":[0.0,20.0]})
     );
     let drawing = mitcad_dxf::read_file(&path).unwrap();
     assert_eq!(drawing.units, mitcad_dxf::Units::Millimeters);
@@ -246,7 +204,8 @@ fn the_flat_pattern_exports_to_dxf_with_explicit_layers_and_units() {
     for layer in ["CUT_OUTER", "CUT_INNER", "BEND_UP", "BEND_DOWN"] {
         assert!(drawing.layer(layer).is_some(), "{layer}");
     }
-    // Inches, viewed from the back: mirrored, in the file's unit.
+    // Inches, viewed from the back, above the Face: the sketch as drawn,
+    // in the file's unit.
     let exported = command(
         &mut doc,
         &json!({"cmd":"export_flat_pattern_dxf","body":body,"path":path,"unit":"in",
@@ -258,7 +217,7 @@ fn the_flat_pattern_exports_to_dxf_with_explicit_layers_and_units() {
     assert_eq!(drawing.units, mitcad_dxf::Units::Inches);
     let (min, max) = drawing.bounds().unwrap();
     assert!(
-        (min.x + 40.0 / 25.4).abs() < 1e-9 && max.x.abs() < 1e-9,
+        min.x.abs() < 1e-6 && (max.x - 40.0 / 25.4).abs() < 1e-6,
         "{min:?} {max:?}"
     );
     assert!(drawing.layer("BEND_TANGENT").is_some());

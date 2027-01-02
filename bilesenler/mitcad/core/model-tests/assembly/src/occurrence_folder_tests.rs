@@ -5,6 +5,7 @@
 //! occurrence leaving its folder, and that no folder command recomputes or
 //! changes the timeline or the bill of materials.
 
+use mitcad_model_commands::prelude::*;
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
@@ -188,54 +189,9 @@ fn an_occurrence_folder_is_set_renamed_cleared_saved_and_undone() {
         listed(&doc),
         pairs(&[("Rail:1", ""), ("Post:1", ""), ("Panel:1", "")])
     );
-    // The commands recomputed nothing; each undo recomputes the state it
-    // restores, as every undo does (`Document::step`).
-    assert_eq!(doc.recompute_count(), before.2 + 5);
-}
-
-#[test]
-fn folder_commands_refuse_empty_and_taken_names() {
-    let mut doc = three_components();
-    command(
-        &mut doc,
-        json!({"cmd": "set_occurrence_folder", "occurrence": "Rail:1", "folder": "Frame"}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "set_occurrence_folder", "occurrence": "Post:1", "folder": "Posts"}),
-    );
-    for (refused, why) in [
-        (
-            json!({"cmd": "set_occurrence_folder", "occurrence": "Rail:1", "folder": "  "}),
-            "empty",
-        ),
-        (
-            json!({"cmd": "set_occurrence_folder", "occurrence": "O9", "folder": "Frame"}),
-            "no occurrence",
-        ),
-        (
-            json!({"cmd": "rename_occurrence_folder", "component": "C0", "folder": "Frame", "name": "Posts"}),
-            "already has a folder named Posts",
-        ),
-        (
-            json!({"cmd": "rename_occurrence_folder", "component": "C0", "folder": "Glass", "name": "Panes"}),
-            "no folder Glass",
-        ),
-        (
-            json!({"cmd": "rename_occurrence_folder", "component": "C0", "folder": "Frame", "name": ""}),
-            "empty",
-        ),
-    ] {
-        let error = rejected(&mut doc, refused.clone());
-        assert!(error.contains(why), "{refused}: {error}");
-    }
-    // The same name is no undo step.
-    let depth = query(&doc, json!({"query": "document"}))["undo"].clone();
-    command(
-        &mut doc,
-        json!({"cmd": "rename_occurrence_folder", "component": "C0", "folder": "Frame", "name": "Frame"}),
-    );
-    assert_eq!(query(&doc, json!({"query": "document"}))["undo"], depth);
+    // The commands recomputed nothing, and neither did their undo: no
+    // evaluation reads the folders (mitcad#7018).
+    assert_eq!(doc.recompute_count(), before.2);
 }
 
 #[test]

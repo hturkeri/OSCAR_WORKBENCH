@@ -45,3 +45,33 @@ mod print_regions_3837_tests;
 // Documents of other CAD programs (SpaceClaim's): components, and named
 // selections as selection sets.
 mod design_import_tests;
+// The occurrences picked limit a body's placements in every format, as
+// Export…'s Selected bodies sends them (mitcad#4107).
+mod export_picked_occurrences_4107_tests;
+// The visible bodies with Isolate on: only what the view shows is written
+// (mitcad#4280, GitHub mitcad/Mitcad#1437).
+mod visible_export_isolated_4280_tests;
+// Mesh exports of large designs stopped by the memory guard between bodies,
+// and STL files written as they go (mitcad#5116).
+mod export_memory_5116_tests;
+// import_file's to_origin: what a file brought moved to the origin by Move
+// features in the import's undo step (mitcad#5435, GitHub
+// mitcad/Mitcad#1744).
+mod import_to_origin_5435_tests;
+// Bodies packed for a manufacturing service's online quote
+// (mitcad#2043).
+mod quote_package_2043_tests;
+// An import_file that fails after its first step leaves the user's Redo step
+// and none of its own: Move to origin, Find Repeated Parts, STL and STEP
+// bodies, a STEP assembly and a 3MF file (mitcad#6775).
+mod import_failed_redo_6775_tests;
+// A STEP assembly of many parts placed in one edit, not one for each, and an
+// import after a cancelled one (mitcad#8130, cloud report 2805).
+mod step_assembly_scale_8130_tests;
+// The design's annotations in STEP AP242 files: every kind handed to the
+// kernel as data with its picture, what is left out in words, a file's made
+// the design's in the import's undo step (mitcad#7236).
+mod step_annotations_7236_tests;
+// Export on Save (mitcad#7241): the setting, which saves write their files
+// and where, files of somebody else, failures and the application's run.
+mod export_on_save_7241_tests;

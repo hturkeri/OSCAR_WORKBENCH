@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::feedback::control;
 use super::{cmd, ok, scratch, sign_in};
-use crate::fake::{FakeService, seeded_libraries};
+use crate::fake::{FakeService, seeded_libraries, seeded_library_versions};
 
 fn names(answer: &Value, field: &str) -> Vec<String> {
     answer["items"]
@@ -28,7 +28,7 @@ fn names(answer: &Value, field: &str) -> Vec<String> {
 }
 
 /// A library of one's own on this computer: the manifest, its licence,
-/// one design and its preview.
+/// one design and its preview, one ready connection and its picture.
 fn write_library(dir: &Path, version: &str, place: &str) {
     std::fs::create_dir_all(dir.join("brackets")).expect("folder");
     std::fs::create_dir_all(dir.join("previews")).expect("folder");
@@ -37,7 +37,9 @@ fn write_library(dir: &Path, version: &str, place: &str) {
         "description": "Brackets for shelves",
         "categories": [{"id": "angles", "name": place}],
         "components": [{"id": "angle", "path": "brackets/angle.mitcad", "name": "Angle bracket",
-                        "category": "angles", "preview": "previews/angle.png"}]});
+                        "category": "angles", "preview": "previews/angle.png"}],
+        "connections": [{"id": "direct", "name": "Direct screw", "preview": "previews/direct.png",
+                         "systems": [{"type": "I", "slot": 5, "grid": 20}]}]});
     std::fs::write(dir.join("mitcad-library.json"), manifest.to_string()).expect("manifest");
     std::fs::write(dir.join("LICENSE"), "MIT\n").expect("licence");
     std::fs::write(
@@ -46,7 +48,11 @@ fn write_library(dir: &Path, version: &str, place: &str) {
     )
     .expect("design");
     std::fs::write(dir.join("previews/angle.png"), b"\x89PNG\r\n\x1a\nfake").expect("preview");
+    std::fs::write(dir.join("previews/direct.png"), DIRECT_PICTURE).expect("picture");
 }
+
+/// The picture of the connection that [`write_library`] writes.
+const DIRECT_PICTURE: &[u8] = b"\x89PNG\r\n\x1a\ndirect";
 
 #[test]
 fn the_tree_and_the_catalogue_answer_without_a_sign_in() {
@@ -82,6 +88,8 @@ fn the_tree_and_the_catalogue_answer_without_a_sign_in() {
     assert_eq!(names(&fasteners, "name"), ["Hex bolt"]);
     assert_eq!(fasteners["items"][0]["library"]["name"], "Example bolts");
     assert_eq!(fasteners["items"][0]["group"]["path"], "Fasteners/Screws");
+    // By its standard: the service's cards do not say it (mitcad#7713).
+    assert_eq!(fasteners["items"][0]["unit_system"], "metric");
     let words = ok(json!({"cmd": "library_components", "service": fake.address, "q": "hexagon"}));
     assert_eq!(names(&words, "name"), ["Hex bolt"]);
     let none =
@@ -91,6 +99,61 @@ fn the_tree_and_the_catalogue_answer_without_a_sign_in() {
                          "library": "example-bolts"}));
     assert_eq!(info["review"]["state"], "approved", "{info}");
     assert_eq!(info["approved"], "1.0.0");
+}
+
+/// The region of a card's standards (mitcad#7833): read from its standard,
+/// or the service's own word; and the groups' counts under a choice of the
+/// pickers' filters, from a service that has them.
+#[test]
+fn the_cards_and_the_counts_follow_the_region_of_the_standards() {
+    let fake = FakeService::start(seeded_libraries());
+    let card = || {
+        let page = ok(json!({"cmd": "library_components", "service": fake.address}));
+        page["items"][0].clone()
+    };
+    // Its standard is ISO 4017.
+    assert_eq!(card()["standards_regions"], json!(["international"]));
+    let say = |field: Value| {
+        let fields = json!({"standards_regions": field, "unit_system": "inch"});
+        let mut world = fake.world();
+        world
+            .libraries
+            .card_fields
+            .insert("hex-bolt".to_owned(), fields);
+    };
+    say(Value::Null);
+    assert_eq!(card()["standards_regions"], json!(["international"]));
+    // Its library says that nobody knows.
+    say(json!([]));
+    assert_eq!(card()["standards_regions"], Value::Null);
+    say(json!(["north_america", "a region of later"]));
+    assert_eq!(card()["standards_regions"], json!(["north_america"]));
+
+    let screws = |choice: Value| {
+        let mut command = json!({"cmd": "community_groups", "service": fake.address, "q": "bolt"});
+        for (name, value) in choice.as_object().unwrap() {
+            command[name.as_str()] = value.clone();
+        }
+        ok(command)["items"][0].clone()
+    };
+    // A service that does not count under a choice.
+    let old = screws(json!({"region": "europe"}));
+    assert_eq!(old["components"], 1, "{old}");
+    assert!(old["components_shown"].is_null(), "{old}");
+    fake.world().libraries.counts_by_choice = true;
+    for (choice, shown) in [
+        (json!({"region": "europe"}), json!(0)),
+        (json!({"region": "north_america"}), json!(1)),
+        (
+            json!({"region": "north_america", "units": "metric"}),
+            json!(0),
+        ),
+        (json!({}), Value::Null),
+    ] {
+        let group = screws(choice.clone());
+        assert_eq!(group["components"], 1, "{choice}: {group}");
+        assert_eq!(group["components_shown"], shown, "{choice}: {group}");
+    }
 }
 
 #[test]
@@ -105,6 +168,7 @@ fn a_library_goes_through_review_and_comes_back_placed() {
     let changes = ok(json!({"cmd": "library_changes", "service": fake.address,
                             "dir": dir.to_string_lossy()}));
     assert_eq!(changes["added"], json!(["angle"]), "{changes}");
+    assert_eq!(changes["connections"]["added"][0]["id"], "direct");
     assert_eq!(changes["published"], false);
     assert_eq!(
         changes["missing"],
@@ -169,10 +233,15 @@ fn a_library_goes_through_review_and_comes_back_placed() {
 
     // Sent again with a new version; approved with the group renamed by
     // the curator.
+    // The library's index of its designs goes with it (mitcad#6102).
     write_library(&dir, "1.0.1", "Shelf hardware/Angles");
+    let index = json!({"cmd": "library_index", "dir": dir.to_string_lossy()});
+    let cache = mitcad_vcs::library::LibraryCache::new(base.join("cache"));
+    mitcad_vcs::library::api::command(&index.to_string(), &cache, None, None).expect("the index");
     let again = ok(json!({"cmd": "library_submit", "service": fake.address,
                           "dir": dir.to_string_lossy(), "stage": stage.to_string_lossy()}));
     assert_eq!(again["review"]["state"], "in_review", "{again}");
+    assert!(stage.join("mitcad-library-index.json").is_file());
     let approved = control(
         &fake,
         "library-review",
@@ -198,6 +267,18 @@ fn a_library_goes_through_review_and_comes_back_placed() {
     assert_eq!(next["added"], json!([]));
     assert_eq!(next["changed"], json!([]));
     assert_eq!(next["missing"], json!([]));
+    // Only the connection's picture differs (mitcad#8177).
+    let none = json!({"added": [], "removed": [], "changed": []});
+    assert_eq!(next["connections"], none, "{next}");
+    std::fs::write(dir.join("previews/direct.png"), b"\x89PNG\r\n\x1a\nanother").expect("picture");
+    let next = ok(json!({"cmd": "library_changes", "service": fake.address,
+                         "dir": dir.to_string_lossy()}));
+    assert_eq!(next["changed"], json!([]), "{next}");
+    assert_eq!(
+        next["connections"],
+        json!({"added": [], "removed": [],
+               "changed": [{"id": "direct", "name": "Direct screw"}]})
+    );
     std::fs::write(dir.join("brackets/angle.mitcad"), "{}").expect("design");
     let next = ok(json!({"cmd": "library_changes", "service": fake.address,
                          "dir": dir.to_string_lossy()}));
@@ -224,6 +305,9 @@ fn a_library_goes_through_review_and_comes_back_placed() {
         )
         .expect("the fetched version");
     assert_eq!(repo.manifest(commit).unwrap().name, "Ada's brackets");
+    // The connection's picture, sent and fetched with the version.
+    let picture = repo.read(commit, "previews/direct.png").unwrap();
+    assert_eq!(picture.as_deref(), Some(DIRECT_PICTURE));
 }
 
 /// How many blobs the stand-in has served.
@@ -238,7 +322,7 @@ fn blob_reads(fake: &FakeService) -> usize {
 #[test]
 fn a_version_fetched_before_comes_from_the_cache() {
     let fake = FakeService::start(seeded_libraries());
-    let cache = scratch("library-fetch-cache").join("libraries");
+    let cache = scratch("library-fetch-cache").within("libraries");
     let fetch = |version: Option<&str>| {
         let mut command = json!({"cmd": "community_library_fetch", "service": fake.address,
                                  "library": "example-bolts", "cache": cache.to_string_lossy()});
@@ -287,32 +371,213 @@ fn a_version_fetched_before_comes_from_the_cache() {
     assert_eq!(missing["error"]["class"], "not_found", "{missing}");
 }
 
+/// The account's downloads of the day used up (mitcad#6917): the refusal
+/// names the limit and keeps the service's own words, nothing is kept; a
+/// version on this computer still answers, and the next day it is got.
 #[test]
-fn a_catalogue_component_names_its_preview() {
+fn a_used_up_daily_download_limit_is_named_in_the_services_words() {
     let fake = FakeService::start(seeded_libraries());
-    let page = ok(json!({"cmd": "library_components", "service": fake.address, "q": "hex"}));
-    let url = page["items"][0]["preview_url"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a preview: {page}"))
-        .to_owned();
+    let cache = scratch("library-daily-limit").within("libraries");
+    let fetch = || {
+        cmd(
+            json!({"cmd": "community_library_fetch", "service": fake.address,
+                   "library": "example-bolts", "version": "1.0.0",
+                   "cache": cache.to_string_lossy()}),
+        )
+    };
+    control(&fake, "library-downloads", &json!({"used_up": true}));
+    let refused = fetch();
+    let error = &refused["error"];
+    assert_eq!(error["class"], "too_many_requests", "{refused}");
+    assert_eq!(error["detail"]["details"]["limit"], "download.account");
     assert_eq!(
-        url,
-        "/api/v1/libraries/example-bolts/components/hex-bolt/preview"
+        error["detail"]["message"],
+        "Your daily download allowance is used up. It starts again at midnight UTC."
     );
-    // Served as a PNG picture without a sign-in, as the service does.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let answer = reqwest::blocking::Client::new()
-        .get(format!("{}{url}", fake.address))
-        .send()
-        .expect("preview");
-    assert_eq!(answer.status().as_u16(), 200);
-    assert_eq!(answer.headers()["content-type"], "image/png");
-    let data = answer.bytes().expect("picture");
-    assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"), "a PNG picture");
-    let nut = url.replace("hex-bolt", "nut");
-    let none = reqwest::blocking::Client::new()
-        .get(format!("{}{nut}", fake.address))
-        .send()
-        .expect("no preview");
-    assert_eq!(none.status().as_u16(), 404);
+    // Its page is no download.
+    let info = ok(json!({"cmd": "library_info", "service": fake.address,
+                         "library": "example-bolts"}));
+    assert_eq!(info["approved"], "1.0.0", "{info}");
+
+    control(&fake, "library-downloads", &json!({"used_up": false}));
+    let got = fetch();
+    assert_eq!(got["cached"], false, "nothing was kept: {got}");
+    control(&fake, "library-downloads", &json!({"used_up": true}));
+    assert_eq!(fetch()["cached"], true);
+}
+
+/// The sign-in the application's own picture requests carry (mitcad#7304):
+/// none without an account; the account's, which the stand-in knows; one
+/// the service refuses is renewed once, the rotated refresh token handed
+/// over; an ended sign-in gives none.
+#[test]
+fn a_library_picture_is_asked_for_with_the_accounts_sign_in() {
+    let fake = FakeService::start(seeded_libraries());
+    let command = json!({"cmd": "picture_sign_in", "service": fake.address});
+    assert!(ok(command.clone())["bearer"].is_null());
+    sign_in(&fake);
+    let client = reqwest::blocking::Client::new();
+    let get = |bearer: Option<&str>| {
+        let mut request = client.get(format!(
+            "{}/api/v1/libraries/example-bolts/components/hex-bolt/preview",
+            fake.address
+        ));
+        if let Some(bearer) = bearer {
+            request = request.header("Authorization", format!("Bearer {bearer}"));
+        }
+        request.send().expect("an answer")
+    };
+    let reads = || control(&fake, "state", &json!({}))["preview_reads"].clone();
+    let first = ok(command.clone());
+    let bearer = first["bearer"].as_str().expect("a sign-in").to_owned();
+    assert_eq!(get(Some(&bearer)).status().as_u16(), 200);
+    assert_eq!(reads(), json!({"signed_in": 1, "without": 0}));
+    assert_eq!(get(None).status().as_u16(), 200);
+    assert_eq!(reads(), json!({"signed_in": 1, "without": 1}));
+    // The same one until it runs out or the service refuses it.
+    assert_eq!(ok(command.clone())["bearer"], bearer.as_str());
+    fake.world().expire_access_tokens();
+    let again = json!({"cmd": "picture_sign_in", "service": fake.address, "refused": bearer});
+    let renewed = ok(again.clone());
+    assert_ne!(renewed["bearer"], bearer.as_str());
+    assert!(renewed["session"]["refresh_token"].is_string());
+    // Refused for a second picture too: renewed already.
+    let second = ok(again);
+    assert_eq!(second["bearer"], renewed["bearer"]);
+    assert!(second["session"].is_null(), "{second}");
+
+    // Too many requests: 429 and how long to wait.
+    control(&fake, "library-previews", &json!({"too_many": 7}));
+    let refused = get(None);
+    assert_eq!(refused.status().as_u16(), 429);
+    assert_eq!(refused.headers()["retry-after"], "7");
+    control(&fake, "library-previews", &json!({"too_many": 0}));
+    assert_eq!(get(None).status().as_u16(), 200);
+
+    fake.world().revoke_all();
+    let ended = cmd(json!({"cmd": "picture_sign_in", "service": fake.address,
+                           "refused": renewed["bearer"]}));
+    assert_eq!(ended["error"]["class"], "sign_in_ended", "{ended}");
+    assert!(ok(command)["bearer"].is_null(), "signed out");
+}
+
+/// The web page's insert links (mitcad#6182): the component at the link's
+/// older version is looked up without a sign-in and without fetching a file
+/// of the library; what the service does not have is not found, each with
+/// its code; a refused link sends nothing.
+#[test]
+fn an_insert_link_names_a_component_at_its_version() {
+    let fake = FakeService::start(seeded_library_versions());
+    let start = "mitcad://library/insert?library=example-bolts";
+    let link =
+        |text: &str| cmd(json!({"cmd": "link_target", "service": fake.address, "link": text}));
+    let found = link(&format!(
+        "{start}&version=1.0.0&component=hex-bolt&row=M5+%C3%97+16&copy=1"
+    ));
+    let target = &found["target"];
+    assert_eq!(target["kind"], "library_component", "{found}");
+    assert_eq!(target["title"], "Hex bolt");
+    assert_eq!(target["author"], "Ben Example");
+    assert_eq!(target["version"], "1.0.0");
+    assert_eq!(target["row"], "M5 × 16");
+    assert_eq!(target["copy"], true);
+    let versions: Vec<&str> = target["library"]["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|v| v["version"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(versions, ["1.1.0", "1.0.0"], "{found}");
+    // The card as the catalogue gives it, but at the link's version.
+    let catalogue = ok(json!({"cmd": "library_components", "service": fake.address}));
+    let (card, listed) = (&target["component"], &catalogue["items"][0]);
+    assert_eq!(card["library"]["version"], "1.0.0");
+    for field in [
+        "key",
+        "name",
+        "standard",
+        "category",
+        "licence",
+        "tags",
+        "preview_url",
+        "standards_regions",
+    ] {
+        assert_eq!(card[field], listed[field], "{field}: {found} {catalogue}");
+    }
+    let plain = link(&format!("{start}&version=1.1.0&component=hex-bolt"));
+    assert_eq!(plain["target"]["copy"], false, "{plain}");
+    assert!(plain["target"]["row"].is_null(), "{plain}");
+    for (missing, code) in [
+        (
+            "mitcad://library/insert?library=no-bolts&version=1.0.0&component=hex-bolt".to_owned(),
+            "library_missing",
+        ),
+        (
+            format!("{start}&version=9.9.9&component=hex-bolt"),
+            "version_missing",
+        ),
+        (
+            format!("{start}&version=1.0.0&component=nut"),
+            "component_missing",
+        ),
+    ] {
+        let answer = link(&missing);
+        assert_eq!(answer["error"]["class"], "not_found", "{missing}: {answer}");
+        assert_eq!(answer["error"]["detail"]["code"], code, "{answer}");
+    }
+    assert_eq!(blob_reads(&fake), 0, "a link fetches no file");
+    fake.world().log.clear();
+    let refused = link(&format!(
+        "{start}&version=1.0.0&component=hex-bolt&host=127.0.0.1"
+    ));
+    assert_eq!(refused["error"]["class"], "invalid", "{refused}");
+    assert!(fake.world().log.is_empty(), "a refused link sent something");
+}
+
+/// A library got once and a newer version approved since (mitcad#4192):
+/// library_info lists both, newest first; the catalogue's component and
+/// the one-library catalogue name the newer one; getting it keeps a
+/// commit of its own beside the first, which stays as it was.
+#[test]
+fn a_newer_version_is_got_beside_the_kept_one() {
+    let fake = FakeService::start(seeded_library_versions());
+    let cache = scratch("library-versions-cache").within("libraries");
+    let fetch = |version: Option<&str>| {
+        let mut command = json!({"cmd": "community_library_fetch", "service": fake.address,
+                                 "library": "example-bolts", "cache": cache.to_string_lossy()});
+        if let Some(version) = version {
+            command["version"] = json!(version);
+        }
+        ok(command)
+    };
+    let first = fetch(Some("1.0.0"));
+    assert_eq!(first["cached"], false, "{first}");
+    assert_eq!(first["version"], "1.0.0");
+    let info =
+        ok(json!({"cmd": "library_info", "service": fake.address, "library": "example-bolts"}));
+    let versions: Vec<&str> = info["library"]["versions"]
+        .as_array()
+        .expect("versions")
+        .iter()
+        .map(|v| v["version"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(versions, ["1.1.0", "1.0.0"], "{info}");
+    assert_eq!(info["approved"], "1.1.0", "{info}");
+    let catalogue = ok(json!({"cmd": "library_components", "service": fake.address,
+                              "library": "example-bolts"}));
+    assert_eq!(names(&catalogue, "key"), ["hex-bolt"], "{catalogue}");
+    assert_eq!(
+        catalogue["items"][0]["library"]["version"], "1.1.0",
+        "{catalogue}"
+    );
+    // The current version: the newer one, downloaded as a commit of its own.
+    let newer = fetch(None);
+    assert_eq!(newer["cached"], false, "{newer}");
+    assert_eq!(newer["version"], "1.1.0");
+    assert_eq!(newer["url"], first["url"]);
+    assert_ne!(newer["rev"], first["rev"]);
+    // The first kept as it was: got again from the cache, the same commit.
+    let again = fetch(Some("1.0.0"));
+    assert_eq!(again["cached"], true, "{again}");
+    assert_eq!(again["rev"], first["rev"]);
 }

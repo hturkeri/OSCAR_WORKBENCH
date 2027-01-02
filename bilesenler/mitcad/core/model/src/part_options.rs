@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Options of inserted components (mitcad#801; `docs/configurations.md`,
-//! "Inserted components"; `commands.md`, "Options of inserted
+//! "Inserted components"; `reference/parameters.md`, "Options of inserted
 //! components").
 //!
 //! A component inserted from a library or from a linked design with
@@ -28,7 +28,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::build::LibrarySourceDef;
-use crate::configurations::{ConfigurationMove, Domain, DomainValue, OptionValue, RuleViolation};
+use crate::configurations::{
+    CLOSED_TABLE, ConfigurationMove, Configurations, Domain, DomainValue, OptionValue,
+    RuleViolation,
+};
 use crate::document::DocState;
 use crate::expr::{DEFAULT_DECIMALS, Expr, Unit, format_value, text_literal, value_to_expression};
 use crate::features::derived_part::DerivedPartDef;
@@ -38,7 +41,8 @@ use crate::parameters::{ParamId, Parameters};
 
 /// A value a derived part gives a parameter of its source: a number in
 /// millimetres or radians, or a text.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
 pub enum PartValue {
     Number(f64),
     Text(String),
@@ -132,14 +136,33 @@ pub struct ConfiguredSource {
 /// bound to the design's parameters) are never moved, the others may be.
 /// Its bound values (a feature suppressed by a condition, an appearance
 /// that follows a text) then follow the parameters.
+///
+/// The values choose a closed table's row as its name does (mitcad#6281):
+/// the row their combination is sets its other parameters too, but for
+/// those among the `values`. Without a `config` the values may name only
+/// some of the options: the only row that has them gives the others
+/// (`moves`).
 pub fn configure(
     source: &LibrarySourceDef,
     config: Option<&str>,
     values: &[(String, PartValue)],
     pinned: &BTreeSet<String>,
 ) -> Result<ConfiguredSource, String> {
-    let design = source.design.state()?;
+    // A part cut to length with its length an option (mitcad#4462).
+    let design = source.state()?;
     configure_state(&design, &source.label(), config, values, pinned)
+}
+
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    static CONFIGURED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has configured a source's design (the tests'
+/// counter, mitcad#7018).
+#[cfg(any(test, feature = "testing"))]
+pub fn configurations_made() -> u64 {
+    CONFIGURED.with(std::cell::Cell::get)
 }
 
 /// [`configure`] on a design's state (`label` names it in messages).
@@ -150,6 +173,8 @@ pub fn configure_state(
     values: &[(String, PartValue)],
     pinned: &BTreeSet<String>,
 ) -> Result<ConfiguredSource, String> {
+    #[cfg(any(test, feature = "testing"))]
+    CONFIGURED.with(|n| n.set(n.get() + 1));
     let mut state = design.clone();
     let table = state.configurations.clone();
     let row = match config {
@@ -167,7 +192,31 @@ pub fn configure_state(
     }
     let broken_before = violations(&state)?;
     set_values(&mut state.parameters, label, values)?;
-    let (moves, broken) = cascade(&mut state, pinned)?;
+    // The row the values choose, with its parameter columns (mitcad#6281):
+    // before the cascade, whose rules may read them, and again for a row
+    // the cascade moved to.
+    let given = |name: &str| values.iter().any(|(n, _)| n == name);
+    let at = |e: String| format!("{label}: {e}");
+    let mut moves = Vec::new();
+    let chosen = values.iter().any(|(name, _)| table.is_row_option(name));
+    if chosen {
+        if config.is_none() {
+            let only = table.take_only_row(&mut state.parameters, &given);
+            moves.extend(only.map_err(at)?.iter().map(OptionMove::from));
+        }
+        table
+            .take_row_columns(&mut state.parameters, &given)
+            .map_err(at)?;
+    }
+    let (cascaded, mut broken) = cascade(&mut state, pinned)?;
+    if !cascaded.is_empty()
+        && table
+            .take_row_columns(&mut state.parameters, &given)
+            .map_err(at)?
+    {
+        broken = violations(&state)?;
+    }
+    moves.extend(cascaded);
     // The source's bindings follow its parameters (mitcad#800), as they do
     // in the design itself: a row that rounds a steel tube's inner corners
     // suppresses its sharp bore (mitcad#873).
@@ -182,6 +231,105 @@ pub fn configure_state(
         broken,
         broken_before,
     })
+}
+
+/// Whether the values a command gives a component go together
+/// (mitcad#6281): `configured` is its source with them, `given` the names
+/// of the parameters the command gives, `length` the parameter a part is
+/// cut to length by, which no row fixes. A value that no row of a closed
+/// table has with the others (the cascade moved it, or it is bound and
+/// left without a row), and a value of a parameter column that is not that
+/// of the row the given options choose, are refused in words that name the
+/// option. The moves of the open tables' rules, and of options the command
+/// does not give, are no fault.
+pub fn check_given(
+    label: &str,
+    configured: &ConfiguredSource,
+    given: &BTreeSet<String>,
+    length: Option<&str>,
+) -> Result<(), String> {
+    let table = &configured.state.configurations;
+    let parameters = &configured.state.parameters;
+    if !given.iter().any(|name| table.is_row_option(name)) {
+        return Ok(());
+    }
+    let at = |e: String| format!("{label}: {e}");
+    let moved = configured
+        .moves
+        .iter()
+        .find(|m| m.rule == CLOSED_TABLE && given.contains(&m.option));
+    if let Some(moved) = moved {
+        // The value as it was asked for.
+        let mut asked = parameters.clone();
+        if let Some(id) = asked.find(&moved.option) {
+            asked
+                .set_expression(id, &moved.from_expression)
+                .map_err(|e| format!("{label}: {e}"))?;
+        }
+        let why = table.no_row_text(&asked).map_err(at)?;
+        return Err(at(why.unwrap_or_else(|| moved.text.clone())));
+    }
+    let fixed = |name: &str| given.contains(name) && Some(name) != length;
+    let why = match table.no_row_text(parameters).map_err(at)? {
+        Some(why) => Some(why),
+        None => table.column_conflict(parameters, &fixed).map_err(at)?,
+    };
+    why.map_or(Ok(()), |why| Err(at(why)))
+}
+
+/// Which of a component's own constant values (`stored`, by name) a change
+/// of its options lets go, so that the new row's hold (mitcad#6281): in a
+/// closed table another row chosen by its name (`row`) gives its options
+/// and its parameter columns, and options `given` a value choose a row that
+/// gives its columns. A value the change gives, one bound to the design's
+/// parameters (not in `stored`), an open option and the part's cut
+/// `length` stay.
+pub fn released<'a>(
+    table: &Configurations,
+    stored: impl Iterator<Item = &'a str>,
+    given: &BTreeSet<String>,
+    row: bool,
+    length: Option<&str>,
+) -> BTreeSet<String> {
+    let chosen = given.iter().any(|name| table.is_row_option(name));
+    stored
+        .filter(|name| !given.contains(*name) && Some(*name) != length)
+        .filter(|name| {
+            (row && table.is_row_option(name)) || ((row || chosen) && table.is_row_column(name))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a component can take the row `row` by its name (mitcad#6281):
+/// refused, naming the option, when one of its options `bound` to the
+/// design's parameters has another value than the row, so that the part
+/// would stay in the row that value chooses. `configured` is its source in
+/// the row with its values.
+pub fn check_row(
+    label: &str,
+    configured: &ConfiguredSource,
+    row: &str,
+    bound: &BTreeSet<String>,
+) -> Result<(), String> {
+    let table = &configured.state.configurations;
+    let parameters = &configured.state.parameters;
+    let Some(option) = bound.iter().find(|name| table.is_row_option(name)) else {
+        return Ok(());
+    };
+    match table.row(row) {
+        Some(wanted) if !table.row_matches(wanted, parameters) => Err(format!(
+            "{label}: {option} follows a parameter of this design, so the row {row} cannot be \
+             chosen: give {option} a value of its own, or change that parameter"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The parameter a library component is cut to length by (its `build`
+/// block's `length`).
+pub fn length_parameter(build: Option<&Value>) -> Option<String> {
+    CutLength::of(build).map(|length| length.parameter)
 }
 
 /// The rules a design's parameters break now.
@@ -343,6 +491,9 @@ pub struct Combination {
     /// The row's own, if it has one.
     pub part_number: Option<String>,
     pub supplier_url: Option<String>,
+    /// The standard the row is named by (mitcad#949), one of its own; empty
+    /// when it names none.
+    pub standard: String,
 }
 
 /// The combination a configured source's state stands for: its row (the
@@ -368,6 +519,12 @@ pub fn combination(
         supplier_url: row.and_then(|r| r.supplier_url.clone()),
         ..Combination::default()
     };
+    // A row tagged with standards is named by one of them (mitcad#949).
+    let named = row
+        .zip(naming.rows)
+        .and_then(|(r, rows)| rows.get(&r.name))
+        .and_then(|r| r.named_standard(naming.chosen));
+    out.standard = named.unwrap_or_default().to_owned();
     if let Some(own) = row.and_then(|r| r.designation.clone()) {
         out.designation = own;
         return out;
@@ -387,11 +544,6 @@ pub fn combination(
         }
         pattern
     };
-    // A row tagged with standards is named by one of them (mitcad#949).
-    let named = row
-        .zip(naming.rows)
-        .and_then(|(r, rows)| rows.get(&r.name))
-        .and_then(|r| r.named_standard(naming.chosen));
     let (pattern, non_standard) =
         crate::library::standard_in_pattern(&pattern, naming.standard, named);
     let mut text = pattern
@@ -481,9 +633,10 @@ pub fn warnings_json(state: &DocState) -> Value {
 /// `warnings`, mitcad#2691, as the design's own `configure` gives them) for a source's
 /// design in the row `config` with `values` tried as [`configure_state`]
 /// sets them (the `pinned` ones are not moved; one that breaks a rule is
-/// `refused`). `parameters` are a component's expressions by option (its
-/// bound ones are shown driven, [`options_json`]); with `naming` the
-/// answer also has the combination's `designation`. Nothing is changed.
+/// `refused`), `threads` and `modeled_threads` (mitcad#6716). `parameters`
+/// are a component's expressions by option (its bound ones are shown driven,
+/// [`options_json`]); with `naming` the answer also has the combination's
+/// `designation`. Nothing is changed.
 pub fn configure_json(
     design: &DocState,
     label: &str,
@@ -515,12 +668,134 @@ pub fn configure_json(
         "problems": problems,
         "warnings": warnings_json(state),
     });
+    // Whether it has threads, and the choice Modeled Threads, off (null
+    // where there is nothing to choose, mitcad#6716).
+    let threads = crate::modeled_threads::DesignThreads::of(state);
+    answer["threads"] = json!(threads.any);
+    answer["modeled_threads"] = threads.choice_json(false);
     if let Some(naming) = naming {
         answer["designation"] =
             json!(combination(state, config, naming, &BTreeMap::new()).designation);
     }
     Ok(answer)
 }
+
+/// The length of a component cut to length as its library's manifest
+/// declares it (`build.length`, mitcad#1950; `docs/libraries.md`): the
+/// design's parameter that sets it (`parameter`, `L` when left out) and its
+/// shortest and longest (`min`, `max`: expressions such as `20 mm`; None
+/// when not given).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CutLength {
+    pub parameter: String,
+    pub min: Option<String>,
+    pub max: Option<String>,
+}
+
+impl CutLength {
+    /// The length a manifest's `build` block declares; None for a
+    /// component that is not cut to length.
+    pub fn of(build: Option<&Value>) -> Option<Self> {
+        let length = build?.get("length")?.as_object()?;
+        if length.is_empty() {
+            return None;
+        }
+        let parameter = length
+            .get("parameter")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("L")
+            .to_owned();
+        // A bare number is in millimetres, as BUILD reads it.
+        let limit = |key: &str| match length.get(key)? {
+            Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            Value::Number(number) => number
+                .as_f64()
+                .map(|mm| format!("{} mm", crate::build::round(mm))),
+            _ => None,
+        };
+        Some(Self {
+            parameter,
+            min: limit("min"),
+            max: limit("max"),
+        })
+    }
+
+    /// Makes the length an option of `table` when the table has none for
+    /// it (mitcad#4462): a library version written before every part cut
+    /// to length had its length as an option (the parts library before
+    /// 2.12.0) offers it all the same, as the versions after it do. An
+    /// open table (or none) takes it as one more option, a closed table of
+    /// sizes as an open option beside its rows (mitcad#1950). A table
+    /// whose rows or other parameters set the length already chooses it by
+    /// its rows and is left as it is. Returns whether it was added.
+    pub fn add_option(&self, table: &mut crate::Configurations) -> bool {
+        let name = &self.parameter;
+        if table.options.contains(name)
+            || table.parameters.contains(name)
+            || table.rows.iter().any(|row| row.values.contains_key(name))
+        {
+            return false;
+        }
+        table.options.push(name.clone());
+        if table.closed {
+            table.open.push(name.clone());
+        }
+        true
+    }
+}
+
+/// A library design with the length option of a component cut to length
+/// (mitcad#4462): None when `build` declares no length, its parameter is
+/// not a user length parameter of the design, or the design's table offers
+/// the length already ([`CutLength::add_option`]); else the design with the
+/// length an option and, when the parameter has no limits of its own, the
+/// manifest's shortest and longest as its limits (as the library's
+/// generator writes them, `docs/libraries.md`, "The length as an option"),
+/// unless the design's own length is outside them. What Insert from
+/// Library, Derived Component and the parts list read of a library
+/// source's options goes through this (`LibrarySourceDef::state`, the
+/// library commands `library_show` and `library_configure`).
+pub fn with_cut_length_option(design: &DocState, build: Option<&Value>) -> Option<DocState> {
+    let length = CutLength::of(build)?;
+    let id = design.parameters.find(&length.parameter)?;
+    let param = design.parameters.get(id)?;
+    let unit = param.unit();
+    if unit.is_text()
+        || unit.dims() != Unit::MM.dims()
+        || param.kind() != crate::expr::ParamKind::User
+    {
+        return None;
+    }
+    let mut state = design.clone();
+    if !length.add_option(&mut state.configurations) {
+        return None;
+    }
+    let own = param.limits();
+    if own.min.is_none() && own.max.is_none() && (length.min.is_some() || length.max.is_some()) {
+        let before = design.parameters.value(id);
+        let mut limited = state.parameters.clone();
+        let limits = crate::expr::ParamLimits {
+            min: length.min.clone(),
+            max: length.max.clone(),
+            ..own.clone()
+        };
+        // Limits that would move the design's own length are not the
+        // design's: it keeps its length and the option has none.
+        if limited.set_limits(id, limits).is_ok()
+            && let (Some(before), Some(after)) = (before, limited.value(id))
+            && (before - after).abs() <= 1e-9
+        {
+            state.parameters = limited;
+        }
+    }
+    Some(state)
+}
+
+#[cfg(test)]
+#[path = "part_options_cut_length_tests.rs"]
+mod cut_length_tests;
 
 /// A value for the parameter `name` of a design as a command gives it: a
 /// number (millimetres or radians), a text option's text, or a constant

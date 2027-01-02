@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! An assembly's own construction geometry and patterns (mitcad#3657, see
-//! `commands.md`, "An assembly's datums and patterns of components"): the
+//! `reference/assemblies.md`, "Assembly datums and patterns"): the
 //! commands `release_pattern_copy`, run by `Document::release_pattern_copy`,
 //! and `freeze_datum`, run by `Document::freeze_datum`.
 
+use mitcad_model_commands::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

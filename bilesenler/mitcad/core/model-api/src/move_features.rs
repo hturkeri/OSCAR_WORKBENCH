@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Commands and queries of Move Features into a Component (mitcad#171, see
-//! `commands.md`, "Moving features into components").
+//! `reference/assemblies.md`, "Moving features into components").
 
+use mitcad_model_commands::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -10,10 +11,10 @@ use super::dispatch::named_enum;
 use super::prelude::*;
 use mitcad_model::features::{FeatureDef, OccurrencePath, ValueInput};
 use mitcad_model::ids::{BodyUid, ComponentUid, FeatureUid};
-use mitcad_model::internal::document::MoveDestination;
 use mitcad_model::kernel::Kernel;
 use mitcad_model::parameters::ParamId;
 use mitcad_model::{Document, MoveGroup, MovePlan, PlannedGroup};
+use mitcad_model_commands::MoveDestination;
 
 /// What goes: `bodies` and `features` (one component), or `groups` of
 /// bodies (a component each); none of them: every modelled feature.
@@ -385,7 +386,8 @@ impl<K: Kernel> MoveFeaturesLocal<K> for Document<K> {
         plan: &MovePlan,
         source_occurrence: Option<&OccurrencePath>,
     ) -> Vec<Value> {
-        let a = self.assembly();
+        // Not the placements a Remove Component step ended (mitcad#8216).
+        let a = self.live_assembly();
         let components =
             std::iter::once(ComponentUid::ROOT).chain(a.components.iter().map(|c| c.uid));
         let mut destinations = Vec::new();

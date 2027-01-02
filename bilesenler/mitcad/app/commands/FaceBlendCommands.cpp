@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Face Blend (the SURFACE tab's CREATE group; commands.md "Face Blend and
-// Deform Body", app/COMMANDS.md the same): a ball rolled between two faces,
+// Face Blend (the SURFACE tab's CREATE group; mihad-additions.md "Face Blend and
+// Deform Body", app/command-notes/mihad-additions.md the same): a ball rolled between two faces,
 // or two chains of faces, that need not share an edge.
 #include <algorithm>
 #include <utility>

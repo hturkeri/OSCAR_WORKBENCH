@@ -18,6 +18,11 @@
 #   - Joint1's cell in the timeline highlights it as its row does; a click
 #     on nothing in the view clears it.
 #   - The pointer over Joint2's row previews it; off the rows, nothing.
+#   - Joints drawn by their eyes (mitcad#4351): none at first; Joint1's
+#     eye draws its two frames; the pointer on a drawn frame marks
+#     Joint1's row and a click selects it; the Joints folder's eye draws
+#     Joint2 too; undo takes the folder's eye back, then Joint1's, each one
+#     step; the pointer over Joint1's row still previews it.
 # Then a BUILD joint, in a design with a small library of synthetic parts
 # made here (mitcad-cli: a 300 x 200 timber member; no supplier's files),
 # fetched from a local git repository: a post on the ground and a member
@@ -28,11 +33,14 @@
 # Usage: tools/ui-joint-highlight-test.sh
 
 source "$(dirname "$0")/ui-test-lib.sh"
+# Where a click takes a drawn joint's frame (mitcad#4351): "Drawn joint
+# Joint1 frame b at x,y".
+export MITCAD_LOG_PICKS=1
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CLI=${UI_CLI:-$(dirname "$UI_APP")/../tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-joint-highlight.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-joint-highlight.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
 export MITCAD_LIBRARIES_DIR=$WORK/cache
 LIB=$WORK/test-timber
@@ -41,9 +49,9 @@ TIMBER=$WORK/timber.mitcad
 g() { git -C "$1" -c user.name=T -c user.email=t@example.invalid "${@:2}" > /dev/null; }
 RECT='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 
-# Plate (C1, Plate:1 O1): Sketch1 F1, Extrude1 F2 (Body1); Pin (C2, Pin:1
-# O2): Sketch2 F3, Extrude2 F4 (Body2); Shaft (C3, Shaft:1 O3): Cylinder1
-# F5 (Body3); Joint1 F6, Joint2 F7.
+# Plate (C1, Plate:1 O1): Sketch1 F1, Extrude1 F2 (body Plate); Pin (C2,
+# Pin:1 O2): Sketch2 F3, Extrude2 F4 (body Pin); Shaft (C3, Shaft:1 O3):
+# Cylinder1 F5 (body Shaft); Joint1 F6, Joint2 F7.
 sed "s/RECT/$RECT/g" > "$WORK/model.json" << 'EOF'
 [
   {"cmd": "create_component", "name": "Plate"},
@@ -180,8 +188,8 @@ ui_expect_new "Joint highlight b: face F2:end($RECT) of F2.b0 in Plate:1 (O1) [J
 ui_expect_new "Joint highlight frame a at 20.0,20.0,10.0 [Joint1]" "side a's frame where the faces meet"
 ui_expect_new "Joint highlight frame b at 20.0,20.0,10.0 [Joint1]" "side b's frame there too"
 ui_expect_new "Joint highlight occurrences: Pin:1 (O2), Plate:1 (O1) [Joint1]" "the two occurrences it joins"
-ui_expect_new "Joint card: Joint1: revolute, a = Pin:1, face of Body2" "the card names the joint and side a in words"
-ui_expect_new ", b = Plate:1, face of Body1" "and side b"
+ui_expect_new "Joint card: Joint1: revolute, a = Pin:1, face of Pin" "the card names the joint and side a in words"
+ui_expect_new ", b = Plate:1, face of Plate" "and side b"
 
 echo "--- Joint2 replaces it: a frame override and a circular edge"
 ui_mark
@@ -218,6 +226,56 @@ fi
 ui_mark
 ui_step "point at the view"                xdotool mousemove $(ui_view_at 3 50)
 ui_expect_new "Joint hover preview: none" "the preview goes with the pointer"
+
+echo "--- Joints drawn by their eyes (mitcad#4351)"
+# expect_drawn TEXT DESCRIPTION: the last "Joints drawn: " line since the
+# mark is "Joints drawn: TEXT".
+expect_drawn() {
+  local line
+  ui_expect_new "Joints drawn: $1" "$2"
+  line=$(tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -F "Joints drawn: " | tail -1)
+  [ "$line" = "Joints drawn: $1" ] || ui_fail "$2: '$line'"
+}
+J1="Joint1 frame a at 20.0,20.0,10.0; Joint1 frame b at 20.0,20.0,10.0"
+ui_expect_log "Joints drawn: none" "no joint is drawn while the eyes are off"
+ui_mark
+ui_step "turn Joint1's eye on"             ui_click_logged "Browser eye Root/Joints/Joint1"
+expect_drawn "$J1" "Joint1's eye draws its frames where the faces meet"
+if tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -q "^Selected: 1 feature"; then
+  ui_fail "the eye selected the joint"
+fi
+ui_mark
+ui_step "point at Joint1's drawn frame"    xdotool mousemove $(ui_logged_at "Drawn joint Joint1 frame b")
+ui_expect_new "Joint view hover: Joint1" "the view's pointer is on the drawn joint"
+ui_expect_new "Browser row pointed from the view: Root/Joints/Joint1" "its Browser row is marked"
+ui_mark
+ui_step "point at nothing"                 xdotool mousemove $(ui_view_at 3 50)
+ui_expect_new "Browser row pointed from the view: none" "the row's mark goes with the pointer"
+# Back on the frame, then a click there. (The selection's highlight takes
+# the view's hover away at once, the pointer still on the frame, so the
+# row's mark is not checked after the click: the row is selected then.)
+ui_mark
+ui_step "point at the frame again"         xdotool mousemove $(ui_logged_at "Drawn joint Joint1 frame b")
+ui_expect_new "Browser row pointed from the view: Root/Joints/Joint1" "its row is marked again"
+ui_mark
+ui_step "click the drawn frame"            xdotool click 1
+ui_expect_new "Selected: 1 feature [feature F6]" "a click on the drawn joint selects it"
+ui_expect_new "Joint highlight frame a at 20.0,20.0,10.0 [Joint1]" "and highlights it"
+ui_expect_new "Browser selected: Root/Joints/Joint1" "its row is selected"
+ui_step "point at nothing"                 xdotool mousemove $(ui_view_at 3 50)
+ui_step "click on nothing in the view"     ui_view_click 3 50
+ui_mark
+ui_step "turn the Joints folder's eye on"  ui_click_logged "Browser eye Root/Joints"
+ui_expect_new "Joints drawn: $J1; Joint2 frame a at 5.0,5.0,10.0" "the folder's eye draws Joint2 too"
+ui_mark
+ui_step "undo (Ctrl+Z)"                    ui_key ctrl+z
+expect_drawn "$J1" "undo takes the folder's eye back in one step"
+ui_mark
+ui_step "undo (Ctrl+Z)"                    ui_key ctrl+z
+expect_drawn "none" "and then Joint1's eye"
+ui_mark
+ui_step "point at Joint1's row"            xdotool mousemove $(ui_logged_at "Browser Root/Joints/Joint1")
+ui_expect_new "Joint hover preview: Joint1" "the row under the pointer still previews the joint"
 ui_stop_app
 
 echo "--- A BUILD joint: a member on a post's side"

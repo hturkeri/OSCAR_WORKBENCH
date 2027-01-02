@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Placement by picked geometry (mitcad#656; commands.md, "Placement by
+// Placement by picked geometry (mitcad#656; reference/holes-machine-elements.md, "Placement by
 // picked geometry"): the panel inputs every part placed by a pick shares
 // (Pulley, Gear, Bearing, Coil, Box, Cylinder, Sphere, Torus, Hole), and
 // the definition's `at` they make. One pick says where the part goes:
@@ -42,6 +42,7 @@
 #include <optional>
 #include <utility>
 
+#include <QColor>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -155,6 +156,17 @@ std::optional<std::pair<QJsonValue, QJsonArray>> planeCenterOf(const CommandStat
 // left: a rack runs along it (mitcad#656). 0 on an origin plane and for
 // another form.
 double referenceAngle(const CommandState& state, const CommandContext& context);
+// On a face: the ways Distance 1 and Distance 2 are measured, square to
+// their reference lines toward the point, in the placement's coordinates
+// (a point lies its Distance 1 along the first from Reference 1's line);
+// none for another form or before the references are known (mitcad#4873:
+// a hole's dimensions where Place On placed it before).
+std::optional<std::pair<gp_Dir, gp_Dir>> placeSides(const CommandState& state, const PlacePanel& panel = {});
+// The item the placement was made from, as Place On's pick kept it; in a
+// command's own reaction to a Place On pick (InputDef::onPick, before
+// Place On's), the one before the pick, while the selection already has
+// the item picked (mitcad#4873). Invalid without one.
+SelectionItem placeHeldItem(const CommandState& state);
 // What a panel's note says of a part on a shaft from its values query
 // (`bore_diameter`, `shaft_diameter`): "bore 8.2 mm (shaft 8 mm)"; empty
 // when it has no shaft.
@@ -169,6 +181,11 @@ QJsonObject shaftSeat(const CommandState& state, const CommandContext& context, 
 // it; empty for the active component's own geometry and for axes, points
 // and sketch curves (Gear Pair and Belt Drive, mitcad#754).
 QJsonObject occurrenceLinkOf(const CommandContext& context, const SelectionItem& item);
+// The same for a feature of `component`, whichever component is active (an
+// edited feature's, mitcad#6401), seen at `target` while that path still
+// places the component, else at its first occurrence.
+QJsonObject occurrenceLinkOf(const CommandContext& context, const SelectionItem& item, const QString& component,
+                             const QString& target);
 
 // --- Where earlier definitions put their part (mitcad#656: belt_with and
 // mesh_with.angle opened again, a placement for the Belt Drive query)
@@ -195,6 +212,16 @@ bool placeAtFrame(CommandState& state, const CommandContext& context, const Buil
 // take placements: Belt Drive's check of a pulley made before); empty when
 // it cannot be told.
 QJsonObject atOfFeature(const QJsonObject& def, const QString& uid, const CommandContext& context);
+// What a click on a flat face snaps to as Place On's clicks do: the face's
+// vertices, its circles' centres and its edges' middles, the nearest
+// within `tolerance` (mm) of the item's `at`, in the coordinates of the
+// face's component; none without one (mitcad#6892: Mount Component).
+std::optional<gp_Pnt> snapOnFace(const SelectionItem& face, double tolerance, const CommandContext& context);
+// The step a click's distances round to where a pixel is `pixel` mm, as
+// their handles' drags do.
+double clickStep(double pixel);
+// The colours of Reference 1 and 2 (`which` 0 and 1).
+QColor referenceColor(int which);
 // Evaluates a definition's value slot (a number, or a parameter's name or
 // an expression) as a length or an angle ("length", "angle"); NaN when it
 // does not evaluate.

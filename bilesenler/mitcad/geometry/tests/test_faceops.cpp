@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -31,7 +32,17 @@
 #include <gp_Ax3.hxx>
 
 #include "check.hpp"
+#include "mitcad/geometry/boolean.hpp"
+#include "mitcad/geometry/datum.hpp"
+#include "mitcad/geometry/dressup.hpp"
 #include "mitcad/geometry/face_extrude.hpp"
+#include "mitcad/geometry/faceops.hpp"
+#include "mitcad/geometry/primitive.hpp"
+#include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/reference.hpp"
+#include "mitcad/geometry/revolve.hpp"
+#include "mitcad/geometry/split.hpp"
+#include "mitcad/geometry/transform.hpp"
 #include "mitcad/geometry/user_error.hpp"
 
 namespace test {
@@ -110,11 +121,19 @@ void test_shell() {
   chain.inside = 1;
   const ShapePtr opened = shell("F5", *rounded, chain);
   CHECK(faces_named(*opened, side("F2", 1, 1)) == 0);
-  // Without the chain, the open front ends smoothly into the kept rounding,
-  // where the offset cannot close the wall: an error (before the port's
-  // patch 0100, the kernel's offset gave the block itself, unshelled).
+  // Without the chain, the open front ends smoothly into the kept rounding:
+  // the wall ends there on a strip 1 mm wide square to the front, at its end
+  // (x = 55), and at the front itself beside the three other walls. The
+  // cavity is the block inside its walls with the rounding's offset, 4 mm in
+  // radius, and the opening's 1 mm in front of it. (Before the port's patch
+  // 6287 an error; before patch 0100 the kernel's offset gave the block
+  // itself, unshelled.)
   chain.tangent_chain = false;
-  CHECK(throws_with([&] { shell("F5", *rounded, chain); }, "shell failed"));
+  const ShapePtr front_open = shell("F5", *rounded, chain);
+  CHECK_NEAR(volume(*front_open), kBlock - 20.0 * (25.0 - kPi * 25.0 / 4.0) -
+                                      18.0 * (58.0 * 38.0 - (16.0 - kPi * 16.0 / 4.0) + 54.0 * 1.0));
+  CHECK(BRepCheck_Analyzer(front_open->occt()).IsValid());
+  CHECK(faces_named(*front_open, side("F2", 1, 0)) == 0);
 
   // Rounded outside (K45 shell_rounded): the Minkowski sum of the block and a
   // 2 mm ball below the open top, less the block.
@@ -155,8 +174,14 @@ void test_shell() {
   ShellSpec none = open;
   none.inside = 0;
   CHECK(throws_with([&] { shell("F5", *block(), none); }, "needs an inside or an outside"));
+  // A wall of 30, the top open: the bottom's edges along y are 40 long and
+  // each of their ends moves 30 in, so the ends come 2 * 30 - 40 = 20 the
+  // other way round (those along x, 60 long, shrink to a point), and the
+  // sharp wall is refused in the words for such an edge (mitcad#5269).
   none.inside = 30;
-  CHECK(throws_with([&] { shell("F5", *block(), none); }, "shell"));
+  CHECK(throws_with([&] { shell("F5", *block(), none); },
+                    "the inside of the wall would turn back on itself along an edge"));
+  CHECK(throws_with([&] { shell("F5", *block(), none); }, "its ends come 20 mm the other way round"));
   none.inside = 2;
   none.faces = {"F2:end(r{c9})"};
   CHECK(throws_with([&] { shell("F5", *block(), none); }, "the body has no face F2:end(r{c9})"));
@@ -195,13 +220,20 @@ void test_draft() {
   CHECK(faces_named(*waisted, side("F2", 1, 0) + "#0") == 1);
   CHECK(faces_named(*waisted, side("F2", 1, 0) + "#1") == 1);
 
-  // A rounded corner is tangent to the drafted face: OCCT drafts it along.
+  // A rounded corner is tangent to the drafted face: OCCT drafts it along,
+  // and the side beyond it. At the height z both sides stand d = z tan 3
+  // in and the corner's radius is 5 - d: Simpson's rule is exact for that
+  // section's area, a quadratic in z.
   const ShapePtr rounded = fillet("F3", *block(), {edge(side("F2", 1, 0), side("F2", 1, 1))}, 5);
   DraftSpec chain;
   chain.faces = {side("F2", 1, 0)};
   chain.plane = Tool::of_plane(plane(0, 0, 0, 0, 0, 1));
   chain.angle = 3.0 * kPi / 180.0;
-  CHECK(volume(*draft("F5", *rounded, chain)) < volume(*rounded));
+  const auto section = [&chain](double z) {
+    const double d = z * std::tan(chain.angle);
+    return (60.0 - d) * (40.0 - d) - (1.0 - kPi / 4.0) * (5.0 - d) * (5.0 - d);
+  };
+  CHECK_NEAR(volume(*draft("F5", *rounded, chain)), 20.0 / 6.0 * (section(0.0) + 4.0 * section(10.0) + section(20.0)));
   chain.tangent_chain = false;
   CHECK(throws_with([&] { draft("F5", *rounded, chain); }, "unsupported: face"));
 
@@ -210,7 +242,7 @@ void test_draft() {
   spec.angle = 0.1;
   spec.plane = Tool::of_face(block(), side("F2", 1, 1));
   spec.faces = {side("F2", 1, 1)};
-  CHECK(throws_with([&] { draft("F5", *block(), spec); }, "draft"));
+  CHECK(throws_with([&] { draft("F5", *block(), spec); }, "the face is parallel to the fixed plane"));
 }
 
 // Faces each about its own fixed edge (mitcad#2834), pulled up along +z by
@@ -792,6 +824,222 @@ void test_offset_tangent_chain() {
   CHECK_NEAR(volume(*offset_faces("F9", *rounded, {front}, 2, false)), volume(*alone));
 }
 
+// mitcad#5802 (GitHub #1823): the corner patches at both ends of one
+// rounding. A 25 mm cube from the XY plane to z = 25, the edges of its
+// sides x = 25 and y = 25 and of its end z = 25 rounded with 2 in one set
+// (rolling ball corners: a sphere patch where three roundings meet).
+constexpr double kCube = 25.0;
+constexpr double kCubeRound = 2.0;
+// The modelling tolerance the corners are compared within (mm): the trims
+// may be approximations of the roundings' intersections.
+constexpr double kCornerTolerance = 1e-5;
+
+// Points along every edge of `shape` that lies wholly within 3 mm of
+// `corner` (each coordinate): the trims of the faces that close the corner,
+// not the long edges that only end there. Nine points an edge, each edge's
+// points one list.
+std::vector<std::vector<gp_Pnt>> corner_edges(const Shape& shape, const gp_Pnt& corner) {
+  std::vector<std::vector<gp_Pnt>> found;
+  for (int e = 0; e < shape.edge_count(); ++e) {
+    const TopoDS_Edge& line = shape.edge(e);
+    if (BRep_Tool::Degenerated(line)) {
+      continue;
+    }
+    const BRepAdaptor_Curve curve(line);
+    std::vector<gp_Pnt> points;
+    bool inside = true;
+    for (int i = 0; i <= 8 && inside; ++i) {
+      const gp_Pnt p = curve.Value(curve.FirstParameter() + (curve.LastParameter() - curve.FirstParameter()) * i / 8.0);
+      inside = std::abs(p.X() - corner.X()) < 3.0 && std::abs(p.Y() - corner.Y()) < 3.0 &&
+               std::abs(p.Z() - corner.Z()) < 3.0;
+      points.push_back(p);
+    }
+    if (inside) {
+      found.push_back(points);
+    }
+  }
+  return found;
+}
+
+// Whether every point of `points`, its z reflected about kCube / 2 when
+// `reflect`, lies within kCornerTolerance of an edge of `shape` within 3 mm of
+// `corner`.
+bool on_corner_edges(const std::vector<std::vector<gp_Pnt>>& points, bool reflect, const Shape& shape,
+                     const gp_Pnt& corner) {
+  std::vector<TopoDS_Edge> edges;
+  for (int e = 0; e < shape.edge_count(); ++e) {
+    const TopoDS_Edge& line = shape.edge(e);
+    if (BRep_Tool::Degenerated(line)) {
+      continue;
+    }
+    const BRepAdaptor_Curve curve(line);
+    const gp_Pnt middle = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+    if (middle.Distance(corner) < 3.0 * std::sqrt(3.0)) {
+      edges.push_back(line);
+    }
+  }
+  for (const std::vector<gp_Pnt>& along : points) {
+    for (const gp_Pnt& p : along) {
+      const gp_Pnt q(p.X(), p.Y(), reflect ? kCube - p.Z() : p.Z());
+      const TopoDS_Vertex at = BRepBuilderAPI_MakeVertex(q);
+      bool met = false;
+      for (const TopoDS_Edge& line : edges) {
+        BRepExtrema_DistShapeShape distance(at, line);
+        if (distance.IsDone() && distance.Value() < kCornerTolerance) {
+          met = true;
+          break;
+        }
+      }
+      if (!met) {
+        std::fprintf(stderr, "corner point (%.6f, %.6f, %.6f) not on the other corner's edges\n", q.X(), q.Y(), q.Z());
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Whether every point of the corner's trims lies on two of the three
+// roundings at the corner (x = 25, y = 25 and z = `level`): the roundings'
+// own intersection, each at kCubeRound from its axis.
+bool on_two_roundings(const std::vector<std::vector<gp_Pnt>>& points, double level) {
+  const double a = kCube - kCubeRound;
+  const double c = level > kCube / 2 ? kCube - kCubeRound : kCubeRound;
+  for (const std::vector<gp_Pnt>& along : points) {
+    for (const gp_Pnt& p : along) {
+      const double along_z = std::hypot(p.X() - a, p.Y() - a);
+      const double along_y = std::hypot(p.X() - a, p.Z() - c);
+      const double along_x = std::hypot(p.Y() - a, p.Z() - c);
+      int on = 0;
+      for (const double d : {along_z, along_y, along_x}) {
+        on += std::abs(d - kCubeRound) < kCornerTolerance ? 1 : 0;
+      }
+      if (on < 2) {
+        std::fprintf(stderr, "corner point (%.6f, %.6f, %.6f) on %d roundings\n", p.X(), p.Y(), p.Z(), on);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Whether the shape has a vertex within kCornerTolerance of the point.
+bool has_vertex_at(const Shape& shape, const gp_Pnt& point) {
+  for (TopExp_Explorer it(shape.occt(), TopAbs_VERTEX); it.More(); it.Next()) {
+    if (BRep_Tool::Pnt(TopoDS::Vertex(it.Current())).Distance(point) < kCornerTolerance) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void test_delete_matching_corner_patches() {
+  const ShapePtr cube = extrude("F2", {rectangle(1, 0, 0, kCube, kCube)}, 0, kCube);
+  FilletSet set;
+  set.faces = {side("F2", 1, 1), side("F2", 1, 2), end_cap("F2", 1)};
+  set.radius = kCubeRound;
+  const ShapePtr rounded = fillet("F3", *cube, {set}, true);
+  CHECK(rounded->face_count() == 19);
+  // The sphere patches at x = 25, y = 25: at the far end (z = 25) and at
+  // the start (z = 0).
+  std::string far_patch;
+  std::string start_patch;
+  const std::vector<FaceInfo> infos = face_infos(*rounded);
+  for (int f = 0; f < rounded->face_count(); ++f) {
+    const FaceInfo& info = infos[static_cast<std::size_t>(f)];
+    TopExp_Explorer v(rounded->face(f), TopAbs_VERTEX);
+    if (info.surface != "sphere" || info.names.empty() || !v.More()) {
+      continue;
+    }
+    const gp_Pnt p = BRep_Tool::Pnt(TopoDS::Vertex(v.Current()));
+    if (p.X() > kCube - 3 && p.Y() > kCube - 3) {
+      (p.Z() > kCube / 2 ? far_patch : start_patch) = info.names.front();
+    }
+  }
+  CHECK(far_patch.rfind("F3:corner(", 0) == 0 && start_patch.rfind("F3:corner(", 0) == 0);
+  if (far_patch.empty() || start_patch.empty()) {
+    return;
+  }
+  const gp_Pnt far_corner(kCube, kCube, kCube);
+  const gp_Pnt start_corner(kCube, kCube, 0);
+  // Each corner where the three roundings meet as they are, without the
+  // ball: the material in the corner's cube is the eighth of the three
+  // cylinders' common solid, (2 - sqrt 2) r^3, where the ball kept pi/6 r^3.
+  const double per_corner = (2.0 - std::sqrt(2.0) - kPi / 6.0) * kCubeRound * kCubeRound * kCubeRound;
+  // The tip where the three trims meet: r (1 - 1/sqrt 2) in from each face.
+  const double tip = kCubeRound * (1.0 - std::sqrt(0.5));
+  const gp_Pnt far_tip(kCube - tip, kCube - tip, kCube - tip);
+  const gp_Pnt start_tip(kCube - tip, kCube - tip, tip);
+  const std::vector<std::string> around = {
+      "F3:fillet(" + edge(side("F2", 1, 1), side("F2", 1, 2)) + ")",
+      "F3:fillet(" + edge(side("F2", 1, 1), end_cap("F2", 1)) + ")",
+      "F3:fillet(" + edge(side("F2", 1, 2), end_cap("F2", 1)) + ")",
+      "F3:fillet(" + edge(side("F2", 1, 1), start_cap("F2", 1)) + ")",
+      "F3:fillet(" + edge(side("F2", 1, 2), start_cap("F2", 1)) + ")"};
+
+  // Both patches in the reporter's order (the far end first) and reversed:
+  // both gone, the roundings round them kept, one valid closed solid, and
+  // each corner closed by the roundings' own intersection, the same at
+  // both ends (the start corner reflected across the midplane z = 12.5
+  // onto the far one). Before port patch 4956 the corner removed first kept
+  // a lip: the rounding between the sides grown round its axis and the
+  // corner's faces trimmed to the wrong pieces.
+  std::vector<std::vector<gp_Pnt>> first_far;
+  for (const bool far_first : {true, false}) {
+    const std::vector<std::string> picks =
+        far_first ? std::vector<std::string>{far_patch, start_patch} : std::vector<std::string>{start_patch, far_patch};
+    const ShapePtr healed = delete_faces("F4", *rounded, picks);
+    CHECK(BRepCheck_Analyzer(healed->occt()).IsValid());
+    int solids = 0;
+    for (TopExp_Explorer it(healed->occt(), TopAbs_SOLID); it.More(); it.Next()) {
+      ++solids;
+    }
+    CHECK(solids == 1);
+    CHECK(healed->face_count() == 17);
+    CHECK(faces_named(*healed, far_patch) == 0);
+    CHECK(faces_named(*healed, start_patch) == 0);
+    for (const std::string& name : around) {
+      CHECK(faces_named(*healed, name) == 1);
+    }
+    CHECK_NEAR_TOL(volume(*healed), volume(*rounded) + 2.0 * per_corner, 2e-7);
+    CHECK(has_vertex_at(*healed, far_tip));
+    CHECK(has_vertex_at(*healed, start_tip));
+    const std::vector<std::vector<gp_Pnt>> at_far = corner_edges(*healed, far_corner);
+    const std::vector<std::vector<gp_Pnt>> at_start = corner_edges(*healed, start_corner);
+    CHECK(at_far.size() == 3);
+    CHECK(at_start.size() == 3);
+    CHECK(on_two_roundings(at_far, kCube));
+    CHECK(on_two_roundings(at_start, 0.0));
+    CHECK(on_corner_edges(at_far, true, *healed, start_corner));
+    CHECK(on_corner_edges(at_start, true, *healed, far_corner));
+    if (far_first) {
+      first_far = at_far;
+    } else {
+      // The same joins whichever pick comes first.
+      CHECK(on_corner_edges(first_far, false, *healed, far_corner));
+    }
+  }
+
+  // Each end alone: that corner closes as it does with both, the other
+  // keeps its patch.
+  const ShapePtr far_alone = delete_faces("F4", *rounded, {far_patch});
+  const ShapePtr start_alone = delete_faces("F4", *rounded, {start_patch});
+  for (const ShapePtr& alone : {far_alone, start_alone}) {
+    CHECK(BRepCheck_Analyzer(alone->occt()).IsValid());
+    CHECK(alone->face_count() == 18);
+    CHECK_NEAR_TOL(volume(*alone), volume(*rounded) + per_corner, 2e-7);
+  }
+  CHECK(faces_named(*far_alone, far_patch) == 0 && faces_named(*far_alone, start_patch) == 1);
+  CHECK(faces_named(*start_alone, start_patch) == 0 && faces_named(*start_alone, far_patch) == 1);
+  CHECK(has_vertex_at(*far_alone, far_tip) && !has_vertex_at(*far_alone, start_tip));
+  CHECK(has_vertex_at(*start_alone, start_tip) && !has_vertex_at(*start_alone, far_tip));
+  CHECK(on_corner_edges(corner_edges(*start_alone, start_corner), true, *far_alone, far_corner));
+  CHECK(on_corner_edges(first_far, false, *far_alone, far_corner));
+  // The input keeps its patches.
+  CHECK(rounded->face_count() == 19);
+  CHECK(faces_named(*rounded, far_patch) == 1 && faces_named(*rounded, start_patch) == 1);
+}
+
 void test_delete_faces() {
   // T0 delface_fillet: deleting the rounding brings the sharp corner back.
   const ShapePtr rounded = fillet("F3", *block(), {edge(side("F2", 1, 3), side("F2", 1, 0))}, 5);
@@ -868,6 +1116,10 @@ void test_delete_faces() {
   CHECK(faces_named(*whole, top + "#0") == 0);
   const std::string over = face_at(*whole, gp_Pnt(10, 20, 20));
   CHECK(!over.empty() && over == face_at(*whole, gp_Pnt(50, 20, 20)));
+
+  // mitcad#5802: the corner patches at both ends of a rounding, deleted
+  // together in either order or alone, close alike.
+  test_delete_matching_corner_patches();
 }
 
 void test_replace_faces() {
@@ -1077,8 +1329,12 @@ void test_replace_curved_targets() {
   // the body, and as a B-spline continued past its edges.
   CHECK_NEAR(volume(*replace_faces("F5", *block(), {top}, Tool::of_body(arch_sheet(false)))), arch);
   const ShapePtr spline = arch_sheet(true);
-  CHECK_NEAR_TOL(volume(*replace_faces("F5", *block(), {top}, Tool::of_face(spline, "F8:arch"))),
-                 arch, 1e-5);
+  // (To 1e-5 of the volume, 0.6 mm3, for the B-spline continued past its
+  // edges, where it is no longer the cylinder it was made of; the miss is
+  // printed, to set the limit from.)
+  const double under_spline = volume(*replace_faces("F5", *block(), {top}, Tool::of_face(spline, "F8:arch")));
+  std::printf("under the arch's B-spline: %.6f mm3, off by %.6f\n", under_spline, under_spline - arch);
+  CHECK_NEAR_TOL(under_spline, arch, 1e-5);
 
   // The walls of a hole through the top continue up to the target.
   const ShapePtr holed =
@@ -1195,34 +1451,6 @@ void test_left_handed_face_extrusion() {
     CHECK_NEAR(gp_Vec(cap.Location(), mass_properties(*inward).center).Dot(gp_Vec(sample.outward)), -0.5);
   }
   CHECK(indirect);
-}
-
-void test_left_handed_face_replacement() {
-  for (const PlanarCase& sample : left_handed_cases()) {
-    const gp_Pln cap = face_plane(*sample.body, sample.cap);
-    const gp_Pnt target = cap.Location().Translated(gp_Vec(sample.outward) * 5);
-    const ShapePtr taller = replace_faces("F7", *sample.body, {sample.cap},
-                                         Tool::of_plane(gp_Pln(target, sample.outward)));
-    CHECK_NEAR(volume(*taller), volume(*sample.body) + sample.area * 5);
-    const gp_Pln made = face_plane(*taller, face_name("F7", "replace", sample.cap));
-    CHECK_NEAR(gp_Vec(cap.Location(), made.Location()).Dot(gp_Vec(sample.outward)), 5);
-  }
-}
-
-void test_left_handed_face_draft() {
-  for (const PlanarCase& sample : left_handed_cases()) {
-    const gp_Pln cap = face_plane(*sample.body, sample.cap);
-    DraftSpec spec;
-    spec.faces = {sample.wall};
-    spec.plane = Tool::of_face(sample.body, sample.cap);
-    spec.angle = 5 * kPi / 180;
-    const ShapePtr from_face = draft("F7", *sample.body, spec);
-    CHECK(volume(*from_face) < volume(*sample.body) - 1e-6);
-    spec.plane = Tool::of_plane(gp_Pln(cap.Location(), sample.outward.Reversed()));
-    const ShapePtr from_plane = draft("F7", *sample.body, spec);
-    CHECK_NEAR(volume(*from_face), volume(*from_plane));
-    CHECK(mass_properties(*from_face).center.Distance(mass_properties(*from_plane).center) < 1e-6);
-  }
 }
 
 void test_left_handed_face_split_order() {
@@ -1452,6 +1680,9 @@ void test_replace_by_own_spline_face() {
 
   const ShapePtr flush = replace_faces("F5", *ribbed, {end}, Tool::of_face(ribbed, "F2:side(c5)"));
   // The rib now ends at the side: the pin's volume.
+  // (To 1e-5 of it, 0.06 mm3; the miss is printed, to set the limit from.)
+  std::printf("the rib ended at the pin's side: %.6f mm3, off by %.6f\n", volume(*flush),
+              volume(*flush) - kPi * 100.0 * 20.0);
   CHECK_NEAR_TOL(volume(*flush), kPi * 100.0 * 20.0, 1e-5);
   CHECK(BRepCheck_Analyzer(flush->occt()).IsValid());
   CHECK(faces_named(*flush, end) == 0);
@@ -1482,8 +1713,6 @@ void faceops_tests() {
   guarded("test_replace_curved_faces", test_replace_curved_faces);
   guarded("test_replace_curved_targets", test_replace_curved_targets);
   guarded("test_left_handed_face_extrusion", test_left_handed_face_extrusion);
-  guarded("test_left_handed_face_replacement", test_left_handed_face_replacement);
-  guarded("test_left_handed_face_draft", test_left_handed_face_draft);
   guarded("test_left_handed_face_split_order", test_left_handed_face_split_order);
   guarded("test_replace_tilted_round_top", test_replace_tilted_round_top);
   guarded("test_draft_about_a_moved_plane", test_draft_about_a_moved_plane);

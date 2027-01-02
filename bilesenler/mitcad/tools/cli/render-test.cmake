@@ -4,8 +4,13 @@
 # image files checked: PNG's size, bit depth and alpha from its header, a
 # transparent PNG's alpha that is not empty (larger than an empty one),
 # JPEG's and OpenEXR's signatures; an unknown view fails; the render
-# devices, and a missing one's fallback to the CPU.
+# devices, a missing one's fallback to the CPU, and a GPU type whose driver
+# crashes or hangs while its devices are listed.
 #   cmake -DCLI=<mitcad-cli> -DWORKER=<mitcad-render> -DSCRIPT=<render_scene.json> -DWORK=<dir> -P render-test.cmake
+
+# The project's policies in script mode: without them CMake 3.x leaves
+# CMP0057 unset and if(... IN_LIST ...) below is an error.
+cmake_minimum_required(VERSION 3.24)
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
@@ -82,6 +87,55 @@ if(NOT result EQUAL 0 OR NOT out MATCHES "^CPU\tCPU\t([^\r\n]+)")
 endif()
 set(cpu_name "${CMAKE_MATCH_1}")
 message(STATUS "${out}")
+# The build's GPU types (mitcad#5527): the worker's --list-devices names
+# them in "gpu_types", the render prefix's devices (DEVICES, comma
+# separated) without the CPU in the automatic choice's order, each with
+# why this machine has no device of it ("device", "driver" or "kernels"),
+# or without a reason when the devices list one of it.
+execute_process(COMMAND "${WORKER}" --list-devices RESULT_VARIABLE result OUTPUT_VARIABLE listed ERROR_VARIABLE err)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "mitcad-render --list-devices (${result}): ${listed}${err}")
+endif()
+string(JSON gpu_count ERROR_VARIABLE json_error LENGTH "${listed}" gpu_types)
+if(json_error)
+  message(FATAL_ERROR "mitcad-render --list-devices has no gpu_types: ${listed}")
+endif()
+string(JSON device_count LENGTH "${listed}" devices)
+set(told)
+if(gpu_count GREATER 0)
+  math(EXPR last "${gpu_count} - 1")
+  foreach(i RANGE ${last})
+    string(JSON type GET "${listed}" gpu_types ${i} type)
+    string(JSON missing ERROR_VARIABLE no_reason GET "${listed}" gpu_types ${i} missing)
+    set(found FALSE)
+    math(EXPR last_device "${device_count} - 1")
+    foreach(d RANGE ${last_device})
+      string(JSON device_type GET "${listed}" devices ${d} type)
+      if(device_type STREQUAL type)
+        set(found TRUE)
+      endif()
+    endforeach()
+    if(found AND NOT no_reason)
+      message(FATAL_ERROR "${type} has a device but a reason for none (${missing}): ${listed}")
+    elseif(NOT found AND (no_reason OR NOT missing MATCHES "^(device|driver|kernels|unsupported)$"))
+      message(FATAL_ERROR "${type} has no device and no known reason: ${listed}")
+    endif()
+    list(APPEND told "${type}")
+  endforeach()
+endif()
+if(DEFINED DEVICES AND NOT DEVICES STREQUAL "")
+  string(REPLACE "," ";" devices "${DEVICES}")
+  set(expected)
+  foreach(type OPTIX CUDA HIP METAL ONEAPI)
+    if(type IN_LIST devices)
+      list(APPEND expected "${type}")
+    endif()
+  endforeach()
+  if(NOT "${told}" STREQUAL "${expected}")
+    message(FATAL_ERROR "gpu_types '${told}', the render prefix's GPU devices '${expected}': ${listed}")
+  endif()
+endif()
+message(STATUS "GPU types: ${told}")
 execute_process(COMMAND ${render} --size 80x60 --samples 2 --device NO_SUCH_DEVICE -o "${WORK}/fallback.png"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)
 # CPU descriptions can contain parentheses and need not contain "CPU".
@@ -93,4 +147,50 @@ if(NOT result EQUAL 0 OR NOT err MATCHES "Warning: There is no render device \"N
 endif()
 png_header("${WORK}/fallback.png" 80 60 8 2)
 message(STATUS "${out}")
+# A GPU type whose driver crashes or hangs while its devices are listed
+# (mitcad#8167; the worker's switch stands in for the driver, also in a
+# build without that type): it is skipped with its reason, no crash report
+# is left, and the rest is listed and renders. A render on the CPU looks at
+# no GPU type. Not on macOS, whose Metal is listed in the worker itself.
+if(NOT CMAKE_HOST_APPLE)
+  foreach(how crash hang)
+    set(ENV{MITCAD_RENDER_TEST_GPU_LISTING} "ONEAPI:${how}")
+    execute_process(COMMAND "${WORKER}" --list-devices RESULT_VARIABLE result OUTPUT_VARIABLE listed ERROR_VARIABLE err)
+    set(skipped)
+    if(result EQUAL 0)
+      string(JSON first_type GET "${listed}" devices 0 type)
+      string(JSON gpu_count LENGTH "${listed}" gpu_types)
+      math(EXPR last "${gpu_count} - 1")
+      foreach(i RANGE ${last})
+        string(JSON type GET "${listed}" gpu_types ${i} type)
+        if(type STREQUAL "ONEAPI")
+          string(JSON skipped ERROR_VARIABLE no_reason GET "${listed}" gpu_types ${i} missing)
+        endif()
+      endforeach()
+    endif()
+    if(how STREQUAL "crash")
+      set(expected "crashed")
+    else()
+      set(expected "timeout")
+    endif()
+    if(NOT result EQUAL 0 OR NOT first_type STREQUAL "CPU" OR NOT skipped STREQUAL expected OR err MATCHES "Crash report")
+      message(FATAL_ERROR "a driver's ${how} was not told as '${expected}' (${result}): ${listed}${err}")
+    endif()
+  endforeach()
+  set(ENV{MITCAD_RENDER_TEST_GPU_LISTING} "ONEAPI:crash")
+  execute_process(COMMAND "${CLI}" render --list-devices --worker "${WORKER}" RESULT_VARIABLE result
+                  OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT result EQUAL 0 OR NOT out MATCHES "^CPU\tCPU\t"
+     OR NOT err MATCHES "Warning: Intel oneAPI GPUs were skipped: their driver stopped")
+    message(FATAL_ERROR "--list-devices with a crashing driver (${result}): ${out}${err}")
+  endif()
+  run(${render} --size 80x60 --samples 2 --device auto -o "${WORK}/skipped.png")
+  png_header("${WORK}/skipped.png" 80 60 8 2)
+  execute_process(COMMAND "${WORKER}" --bench 64x48 --samples 2 --device cpu RESULT_VARIABLE result
+                  OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT result EQUAL 0 OR NOT out MATCHES "render-device CPU" OR err MATCHES "render-gpu-skipped")
+    message(FATAL_ERROR "a render on the CPU looked for GPUs (${result}): ${out}${err}")
+  endif()
+  unset(ENV{MITCAD_RENDER_TEST_GPU_LISTING})
+endif()
 message(STATUS "Render test passed")

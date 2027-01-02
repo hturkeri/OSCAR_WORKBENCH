@@ -18,7 +18,9 @@ whose fillet the other program built on it, its result stored in the file.
   face folds over itself at the crests: the kernel walks the twisted
   stretch across each crest as a piece of its own and fills it between the
   untwisted ones, cut where their contact lines cross (OCCT port patch
-  2228).
+  2228). There the volume taken lies between nine tenths of that section
+  along the edge and 1.05 of what a ball of the radius cannot reach
+  (UNREACHED).
 - The `.f3d` design, imported with mitcad-cli import-f3d: its fillet (8.7
   mm, the design's parameter d2) built by MitCad at the file's radius.
   Parametric, each final body against the body stored in the file within
@@ -41,8 +43,10 @@ whose fillet the other program built on it, its result stored in the file.
 
 The `.f3d` import runs with its trace on (f3d-import.trace in the work
 folder); where the fillet falls back for another reason, the failure shows
-the trace's lines of the fillet (its definitions, what each built or why
-it failed).
+the replay's reason first (whether a definition gave way at its share or
+was cut short, how long each took, when the item fell back: the item's time
+or a definition's own error, mitcad#4880), then the trace's lines of the
+fillet (its definitions, what each built or why it failed).
 
 Skipped when the folder or a file is not there.
 
@@ -76,6 +80,16 @@ KNOWN_DIFFERENCE = {"volume": 2.0e-3, "distance": 0.1}
 EDGES = ("E{F1:import(0)|F1:import(5)}", "E{F1:import(2)|F1:import(5)}")
 BAND = 14400.0  # 24 x 60 x 10
 EDGE_LENGTH = 90.85212
+# What a ball of the radius rolling along the wall and under the top cannot
+# reach (mm3), for the radii whose contact line folds: with the wall at
+# y(x) = 12 + 8 sin(2 pi (x + 30) / 30) over x -30 to 30 (EDGE_LENGTH long),
+# the lines y - y1(x), y1 the highest of the discs of radius r sin(p) round the
+# centres r off the wall at the depth r (1 - cos(p)), summed over x and the
+# depth 0 to r. The section swept along the edge is 175.47, 487.43, 1408.66
+# and 1475.73 at these radii; the kernel's filling across a crest leaves more
+# than the ball would (1447.19 taken of such a band at 8.5, the port patch's
+# doc).
+UNREACHED = {3.0: 175.49, 5.0: 508.61, 8.5: 1759.12, 8.7: 1861.27}
 VOLUME_TOLERANCE = 1.0e-3  # 0.1 %
 
 
@@ -126,6 +140,31 @@ def trace_of(trace, name, most=80):
     return f"\n  the import's trace of {name} ({trace}):\n    " + "\n    ".join(lines) if lines else ""
 
 
+# The trace's words for how an item's definitions ended in time
+# (core/import-replay): one gave way at its share, was cut short at the end
+# of a time, did not stop, or the item fell back after how long.
+REASON_WORDS = ("gives way", "cut short", "time was over", "did not stop", ": fallback in ",
+                "evaluated ahead in ")
+
+
+def replay_reason(trace, name):
+    """The replay's reason for item `name` in the trace (mitcad#4880): the
+    lines that say whether a definition gave way at its share or was cut
+    short, how long each took and when the item fell back, before the item's
+    note (the last error of a definition), so that a failure says whether
+    the item's time decided it (definitions longer than their share beside a
+    load) or a definition's own error."""
+    if not os.path.exists(trace):
+        return ""
+    with open(trace, encoding="utf-8", errors="replace") as f:
+        lines = [line.rstrip()[:240] for line in f
+                 if f"{name}:" in line and any(word in line for word in REASON_WORDS)]
+    timed = any("gives way" in line or "cut short" in line or "time was over" in line for line in lines)
+    head = ("a definition gave way at its share or was cut short (the item's time)" if timed
+            else "no definition was cut short (a definition's own error)")
+    return f"\n  the replay's reason: {head}:\n    " + "\n    ".join(lines[-12:]) if lines else ""
+
+
 def step_model(cli, work, step):
     design = os.path.join(work, "model.mitcad")
     cli_run(cli, ["import", step, "--save", design], "the STEP import")
@@ -141,9 +180,15 @@ def step_model(cli, work, step):
                 {"expect": {"query": {"query": "bodies", "properties": True},
                             "result": [{"uid": "F1.b0", "kind": "solid"}]}},
             ]
+            swept = corner * radius * radius * EDGE_LENGTH
             if radius < 2.77:
                 steps.append({"expect": {"body": "F1.b0", "tolerance": 3e-4,
-                                         "volume": BAND - corner * radius * radius * EDGE_LENGTH}})
+                                         "volume": BAND - swept}})
+            else:
+                least, most = 0.9 * swept, 1.05 * UNREACHED[radius]
+                middle = BAND - 0.5 * (least + most)
+                steps.append({"expect": {"body": "F1.b0", "volume": middle,
+                                         "tolerance": 0.5 * (most - least) / middle}})
             name = f"edge{EDGES.index(edge)}-r{radius:g}"
             script = os.path.join(work, f"{name}.json")
             with open(script, "w", encoding="utf-8") as f:
@@ -197,6 +242,14 @@ def other_program(cli, work, f3d):
     fillets = [i for i in design.get("items", []) if i.get("type") == "FilletFeature"]
     if not fillets:
         fail("the .f3d design has no fillet item")
+    # How long each fillet took on the import's clock, which leaves the
+    # machine's load out (its item has 60 s of it): every run, the bundle
+    # checks' included, leaves it in the log (mitcad#4965).
+    for item in fillets:
+        seconds = item.get("seconds")
+        if isinstance(seconds, (int, float)):
+            print(f"time the .f3d's {item.get('name')}: {item.get('outcome')} in {seconds:.2f} s "
+                  f"on the import's clock")
     for item in fillets:
         if item.get("outcome") == "parametric":
             continue
@@ -204,7 +257,8 @@ def other_program(cli, work, f3d):
         note = item.get("note_message") or item.get("note") or ""
         deviation = item.get("deviation") or {}
         if item.get("outcome") != "fallback" or not note.startswith(NOT_IN_HISTORY) or not deviation:
-            fail(f"the .f3d's {name} (radius {radius}) came in as {item.get('outcome')}: {note}" + trace_of(trace, name))
+            fail(f"the .f3d's {name} (radius {radius}) came in as {item.get('outcome')}: {note}"
+                 + replay_reason(trace, name) + trace_of(trace, name))
         # Built, not within the import's tolerance of the file's: held to
         # the difference named.
         stored = deviation.get("stored_body_volume") or 0.0

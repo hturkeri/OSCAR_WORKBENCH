@@ -93,13 +93,10 @@ impl SketchEdit<'_> {
         let (curve, is_diameter) = match &self.def.dimensions[i].kind {
             DimensionKind::Radius { curve } => (*curve, false),
             DimensionKind::Diameter { curve } => (*curve, true),
-            other => {
+            _ => {
                 return Err(crate::said(
                     "the dimension is not a radius or a diameter",
-                    format!(
-                        "dimension {id} is a {}, not a radius or a diameter",
-                        other.type_name()
-                    ),
+                    format!("dimension {id} is not a radius or a diameter"),
                 ));
             }
         };
@@ -235,6 +232,7 @@ impl SketchEdit<'_> {
         d.value = Some(param);
         d.reference = None;
         d.switched = wrapped;
+        d.tolerance = d.tolerance.as_ref().map(|t| t.scaled(factor));
         Ok(())
     }
 
@@ -258,6 +256,7 @@ impl SketchEdit<'_> {
             let d = &mut self.def.dimensions[i];
             d.kind = kind;
             d.switched = false;
+            d.tolerance = d.tolerance.as_ref().map(|t| t.scaled(factor));
             return Ok(());
         };
         // What it measures now; the reference's value scaled if the sketch
@@ -319,6 +318,7 @@ impl SketchEdit<'_> {
         d.kind = kind;
         d.reference = Some(target);
         d.switched = false;
+        d.tolerance = d.tolerance.as_ref().map(|t| t.scaled(factor));
         Ok(())
     }
 }

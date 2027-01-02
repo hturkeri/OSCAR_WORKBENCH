@@ -20,6 +20,7 @@
 #include <utility>
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QMenu>
 #include <QSignalBlocker>
 #include <QToolButton>
@@ -29,8 +30,10 @@
 #include "framework/CommandRegistry.hpp"
 #include "framework/Icons.hpp"
 #include "framework/Ribbon.hpp"
+#include "framework/RibbonLabels.hpp"
 #include "framework/SelectionFilterPanel.hpp"
 #include "framework/TestSync.hpp"
+#include "sketch/Sketch3dController.hpp"
 #include "sketch/SketchController.hpp"
 #include "view/SelectionLook.hpp"
 
@@ -108,6 +111,9 @@ QAction* MainWindow::createSketchFilterAction() {
   m_sketchFilterAction->setObjectName(QStringLiteral("sketchSelectionFilter"));
   m_sketchFilterAction->setMenu(menu);
   m_sketchFilterAction->setToolTip(tr("What a click and a window select in the sketch"));
+  // Under its icon in the Select group (mitcad#5039), as the model's filter
+  // (mitcad#5574: the short form, whole under the icon).
+  m_sketchFilterAction->setProperty(kRibbonActionShortLabel, QCoreApplication::translate("RibbonLabel", "Filter"));
   return m_sketchFilterAction;
 }
 
@@ -117,6 +123,57 @@ const SelectionScope* MainWindow::commandScope() const {
 
 QString MainWindow::editedSketch() const {
   return editingSketchUid(); // a planar or a 3D sketch (mitcad#1524)
+}
+
+// What the edited sketch has (mitcad#6690): sketch mode's model, which each
+// refresh reads again, so that a command's session tells what its applied
+// preview made.
+QSet<QString> MainWindow::editedSketchItems() const {
+  QSet<QString> ids;
+  const auto add = [&ids](const auto& items) {
+    for (const auto& item : items) {
+      ids.insert(item.id);
+    }
+  };
+  if (m_sketch3d != nullptr && m_sketch3d->isActive()) {
+    const sketch::Sketch3dModel& model = m_sketch3d->model();
+    add(model.points);
+    add(model.curves);
+    add(model.items);
+    for (const QString& id : model.textIds) {
+      ids.insert(id);
+    }
+  } else if (m_sketch != nullptr && m_sketch->isActive()) {
+    const sketch::SketchModel& model = m_sketch->model();
+    add(model.points);
+    add(model.curves);
+    add(model.dimensions);
+    add(model.constraints);
+    add(model.texts);
+  }
+  return ids;
+}
+
+bool MainWindow::editedSketchHas(const QString& id) const {
+  if (m_sketch3d != nullptr && m_sketch3d->isActive()) {
+    const sketch::Sketch3dModel& model = m_sketch3d->model();
+    return model.point(id) != nullptr || model.curve(id) != nullptr || model.item(id) != nullptr ||
+           model.textIds.contains(id);
+  }
+  if (m_sketch == nullptr || !m_sketch->isActive()) {
+    return false;
+  }
+  const sketch::SketchModel& model = m_sketch->model();
+  return model.point(id) != nullptr || model.curve(id) != nullptr || model.dimension(id) != nullptr ||
+         model.constraint(id) != nullptr || model.text(id) != nullptr;
+}
+
+// Also of a command set aside while Measure runs over it (mitcad#2769): its
+// preview stays applied.
+bool MainWindow::sketchItemPreviewed(const QString& id) const {
+  const QString edited = editingSketchUid();
+  return (m_session != nullptr && m_session->previewMade(edited, id)) ||
+         (!m_overSession.isNull() && m_overSession->previewMade(edited, id));
 }
 
 SelectionScope* MainWindow::activeSelectionScope() {
@@ -186,7 +243,7 @@ QStringList MainWindow::sketchAxisPicks() const {
       continue;
     }
     for (const SelectionItem& item : m_session->state().items(input.id)) {
-      if (item.owner == m_sketch->uid() && !m_sketch->model().axisOf(item.name).isEmpty()) {
+      if (item.owner == commandSketch()->uid() && !commandSketch()->model().axisOf(item.name).isEmpty()) {
         axes << item.name;
       }
     }
@@ -212,13 +269,17 @@ QStringList MainWindow::sketchSnapPicks() const {
   if (!m_session || !m_commandInSketch) {
     return picks;
   }
+  // The edited sketch's, a 3D one's (mitcad#6144) and the sheet's
+  // (mitcad#6318) too.
+  const bool spatial = m_sketch3d != nullptr && m_sketch3d->isActive();
+  const QString edited = spatial ? m_sketch3d->uid() : commandSketch()->uid();
   for (const InputDef& input : m_session->def().inputs) {
     if (input.type != InputDef::Type::Selection || !input.sketchSnaps ||
         (input.visible && !input.visible(m_session->state()))) {
       continue;
     }
     for (const SelectionItem& item : m_session->state().items(input.id)) {
-      if (item.owner == m_sketch->uid()) {
+      if (item.owner == edited) {
         picks << item.name;
       }
     }
@@ -298,7 +359,8 @@ Selection MainWindow::sketchWindowItems(const Selection& items) const {
 
 void MainWindow::beginCommandScope(const CommandDef& def) {
   m_commandScope.reset();
-  if (!m_commandInSketch) {
+  // The sheet has no selection filter (mitcad#6318).
+  if (!m_commandInSketch || m_commandOnSheet) {
     return;
   }
   m_commandScope = commandSelectionScope(def.id);
@@ -425,6 +487,9 @@ void MainWindow::registerSelectionFilterCommands() {
       tr("Lets a click select only sketch points"), SelectFilter(SelectKind::SketchPoint).toInt());
   add("view.selection_filter_only_construction", tr("Select Only Construction Geometry"),
       tr("Lets a click select only construction planes, axes and points"), kConstructionGeometry.toInt());
+  // Select Parent and Select Child beside them (mitcad#5212,
+  // MainWindowSelectionStep.cpp).
+  registerSelectionStepCommands();
 }
 
 void MainWindow::chooseIdleFilter(int only) {

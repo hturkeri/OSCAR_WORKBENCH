@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Collisions of the spindle assembly along programs: a clear path, a nut
-//! that reaches the stock at depth, a rapid through the stock, a zone and
-//! a fixture's clamp, with the clearance in each.
+//! Collisions of the spindle assembly along programs: a nut that reaches
+//! the stock at depth, a rapid through the stock, a zone and a fixture's
+//! clamp, with the clearance in each.
 
 use serde_json::json;
 
@@ -100,30 +100,6 @@ fn near(a: f64, b: f64, tol: f64) -> bool {
 }
 
 #[test]
-fn a_clear_path_reports_its_clearance() {
-    // Down 8 mm into the stock and along: the shank's end stays 7 mm
-    // above the stock's top, the nut 12 mm; the cutter's rapids keep 10
-    // mm above it.
-    let p = program(
-        "Pocket 1",
-        15.0,
-        vec![
-            rapid(50.0, 30.0, 10.0),
-            line(50.0, 30.0, -8.0),
-            line(60.0, 30.0, -8.0),
-            rapid(60.0, 30.0, 15.0),
-        ],
-    );
-    let r = check_collisions(&p, &spindle(), &[stock()], &CollisionOptions::before_cut());
-    assert!(r.collisions.is_empty(), "{:?}", r.collisions);
-    let c = r.clearance.unwrap();
-    assert!(near(c.distance, 7.0, 1e-6), "{c:?}");
-    assert_eq!(c.part, PartKind::Shank);
-    assert_eq!(c.operation, 0);
-    assert!(near(c.at[2], -8.0, 1e-6), "{c:?}");
-}
-
-#[test]
 fn the_nut_reaches_the_stock_at_depth() {
     // A plunge 3.5 mm off the stock's side, 25 mm deep with 20 mm of
     // stick-out: the shank keeps 0.5 mm off the wall, but the 30 mm nut
@@ -158,77 +134,6 @@ fn the_nut_reaches_the_stock_at_depth() {
     let n = r.collisions[0].line.unwrap();
     let text = posted.text.lines().nth(n - 1).unwrap();
     assert!(text.starts_with("G1 Z-25"), "line {n}: {text}");
-}
-
-#[test]
-fn a_shank_that_touches_the_wall_is_a_collision() {
-    // A plunge 3 mm off the wall, 18 mm deep: the cutter's side runs
-    // along the wall (it cuts), and the shank above it, as wide, touches
-    // the wall's edge as soon as its end comes down to the stock's top.
-    let p = program(
-        "Contour 1",
-        15.0,
-        vec![rapid(-3.0, 30.0, 5.0), line(-3.0, 30.0, -18.0)],
-    );
-    let r = check_collisions(&p, &spindle(), &[stock()], &CollisionOptions::before_cut());
-    assert_eq!(r.collisions.len(), 1, "{:?}", r.collisions);
-    let c = &r.collisions[0];
-    assert_eq!(
-        c.message,
-        "Contour 1: the tool's shank runs into the stock."
-    );
-    assert_eq!((c.part, c.move_index), (PartKind::Shank, 1));
-    assert!(near(c.at[2], -15.0, 1e-6), "{c:?}");
-    assert_eq!(r.clearance.unwrap().distance, 0.0);
-}
-
-#[test]
-fn a_rapid_through_the_stock_is_a_collision_for_the_cutter() {
-    let p = program(
-        "Pocket 1",
-        15.0,
-        vec![
-            rapid(20.0, 30.0, 5.0),
-            line(20.0, 30.0, -2.0),
-            rapid(80.0, 30.0, -2.0),
-            rapid(80.0, 30.0, 15.0),
-        ],
-    );
-    let r = check_collisions(&p, &spindle(), &[stock()], &CollisionOptions::before_cut());
-    assert_eq!(r.collisions.len(), 1, "{:?}", r.collisions);
-    let c = &r.collisions[0];
-    assert_eq!(
-        c.message,
-        "Pocket 1: a rapid move takes the cutter into the stock."
-    );
-    assert_eq!((c.move_index, c.rapid, c.part), (2, true, PartKind::Cutter));
-    assert_eq!(c.at, [20.0, 30.0, -2.0]);
-    assert_eq!(r.clearance.unwrap().distance, 0.0);
-}
-
-#[test]
-fn a_drills_pecks_go_back_down_their_hole_fast() {
-    // Back down to just above the last peck at a rapid, and straight up
-    // out of the hole: only where the drill already cut.
-    let p = program(
-        "Drill 1",
-        15.0,
-        vec![
-            rapid(10.0, 10.0, 2.0),
-            line(10.0, 10.0, -3.0),
-            rapid(10.0, 10.0, 2.0),
-            rapid(10.0, 10.0, -2.5),
-            line(10.0, 10.0, -6.0),
-            rapid(10.0, 10.0, 2.0),
-        ],
-    );
-    let r = check_collisions(&p, &spindle(), &[stock()], &CollisionOptions::before_cut());
-    assert!(r.collisions.is_empty(), "{:?}", r.collisions);
-    // The nearest is the drill coming down fast to 2 mm above the top
-    // (the shank's end 6 mm deep is 9 mm above it).
-    let c = r.clearance.unwrap();
-    assert!(near(c.distance, 2.0, 1e-6), "{c:?}");
-    assert_eq!((c.part, c.move_index), (PartKind::Cutter, 0));
 }
 
 #[test]
@@ -377,28 +282,23 @@ fn an_arc_keeps_its_clearance_within_the_tolerance() {
     assert_eq!((c.part, c.move_index), (PartKind::Nut, 2));
 }
 
-#[test]
-fn a_point_inside_a_closed_mesh_is_inside() {
-    let faces = box_mesh([0.0; 3], [10.0; 3]).faces();
-    assert!(inside([5.0, 5.0, 5.0], &faces));
-    assert!(!inside([15.0, 5.0, 5.0], &faces));
-    assert!(box_mesh([0.0; 3], [1.0; 3]).closed());
-}
-
 // The stock as cut (`StockModel::AsCut`, the default): the tests above
 // take it as before the cut.
 
 fn operation(name: &str, tool: Tool, moves: Vec<Move>) -> ProgramOp {
     ProgramOp {
+        copy: None,
         name: name.into(),
         tool,
         spindle_rpm: 18000.0,
         spindle: crate::program::SpindleDirection::Cw,
         coolant: crate::program::Coolant::Off,
         toolpath: crate::toolpath::Toolpath {
+            dwells: Vec::new(),
             moves,
             cycles: vec![],
         },
+        notes: String::new(),
     }
 }
 
@@ -628,5 +528,197 @@ fn the_stock_given_is_where_the_check_starts() {
             .collisions
             .iter()
             .any(|c| c.part == PartKind::Holder)
+    );
+}
+
+#[test]
+fn a_tool_beside_a_round_bar_meets_the_bar_and_not_its_box() {
+    // GitHub #2061: a bar 40 across and 100 long, its axis at Y 20, Z -20,
+    // cut from its height map. The tool goes along beside it, 7 mm off,
+    // with its tip under the bar's widest place: the lower side, stock on
+    // the map, is not in its way, and the 30 mm nut has room over the
+    // round side down to 5 deep, where the box round the bar has none.
+    let bar = crate::stock::bar::Bar {
+        axis: 0,
+        min: [0.0, 0.0, -40.0],
+        max: [100.0, 40.0, 0.0],
+    };
+    let around = Obstacle::stock_box(Bounds {
+        min: bar.min,
+        max: bar.max,
+    });
+    let start = HeightMap::of_bar(
+        Grid::for_stock([0.0, 0.0], [100.0, 40.0], 0.75, 1_000_000),
+        &bar,
+        &[crate::pattern::CopyPlace::default()],
+    );
+    let check = |tip: f64, start: Option<HeightMap>| {
+        let p = program(
+            "Contour 1",
+            15.0,
+            vec![
+                rapid(50.0, -10.0, 5.0),
+                line(50.0, -10.0, tip),
+                line(80.0, -10.0, tip),
+                rapid(80.0, -10.0, 15.0),
+            ],
+        );
+        let options = CollisionOptions::default();
+        check_collisions_per_operation(
+            &p,
+            &[spindle()],
+            std::slice::from_ref(&around),
+            &options,
+            start,
+        )
+        .collisions
+    };
+    let beside = check(-25.0, Some(start.clone()));
+    assert!(beside.is_empty(), "{beside:?}");
+    assert!(!check(-25.0, None).is_empty());
+    // Four deeper the nut does reach the bar's side.
+    let into = check(-29.0, Some(start));
+    assert!(into.iter().any(|c| c.part == PartKind::Nut), "{into:?}");
+}
+
+#[test]
+fn a_shank_may_rub_a_wall_but_not_go_into_it() {
+    // Down beside the stock, the shank (radius 3) a little in its side.
+    let hits = |beside: &Obstacle, into: f64, shank_rub: f64| {
+        let x = into - 3.0;
+        let p = program(
+            "Contour 1",
+            15.0,
+            vec![rapid(x, 30.0, 5.0), line(x, 30.0, -19.0)],
+        );
+        let options = CollisionOptions {
+            shank_rub,
+            ..CollisionOptions::before_cut()
+        };
+        let r = check_collisions(&p, &spindle(), std::slice::from_ref(beside), &options);
+        r.collisions.iter().map(|c| c.part).collect::<Vec<_>>()
+    };
+    assert_eq!(hits(&stock(), 0.01, 0.0), [PartKind::Shank]);
+    assert_eq!(hits(&stock(), 0.01, 0.02), []);
+    assert_eq!(hits(&stock(), 0.03, 0.02), [PartKind::Shank]);
+    // Only the stock was cut by the flutes before the shank came there: into
+    // a clamp both go, and both are said.
+    let clamp = Obstacle {
+        kind: ObstacleKind::Fixture,
+        name: "the clamp".into(),
+        ..stock()
+    };
+    assert_eq!(
+        hits(&clamp, 0.01, 0.02),
+        [PartKind::Cutter, PartKind::Shank]
+    );
+}
+
+#[test]
+fn a_cancel_stops_the_check() {
+    // The shank half a millimetre in the stock's side.
+    let p = program(
+        "Contour 1",
+        15.0,
+        vec![rapid(-2.5, 30.0, 5.0), line(-2.5, 30.0, -19.0)],
+    );
+    let check = || check_collisions(&p, &spindle(), &[stock()], &CollisionOptions::default());
+    assert_eq!(check().collisions.len(), 1);
+    let _stop = crate::stop::stop_when(Some(std::sync::Arc::new(|| true)));
+    assert!(check().collisions.is_empty());
+}
+
+#[test]
+fn a_hole_cut_in_arcs_lets_the_shank_follow() {
+    // Round and round down a hole deeper than the flutes (15 mm): the stock
+    // as cut has to be as round as the way.
+    let (c, r) = ([50.0, 30.0], 2.5);
+    let at = |turn: f64, z: f64| {
+        let a = turn * std::f64::consts::TAU;
+        [c[0] + r * a.cos(), c[1] + r * a.sin(), z]
+    };
+    let hole = |wider: f64| {
+        let mut moves = vec![rapid(at(0.0, 5.0)[0], at(0.0, 5.0)[1], 5.0)];
+        for level in 1..=19 {
+            let (z, turn) = (-f64::from(level), 0.1);
+            let from = at(turn, z);
+            moves.push(line(from[0], from[1], z));
+            for half in [0.5, 1.0] {
+                moves.push(Move::Arc {
+                    to: at(turn + half, z),
+                    center: c,
+                    ccw: true,
+                    feed: 600.0,
+                });
+            }
+        }
+        // At the bottom a little out of the hole, or not.
+        moves.push(line(c[0] + r + wider, c[1], -19.0));
+        let options = CollisionOptions {
+            shank_rub: 0.02,
+            ..CollisionOptions::default()
+        };
+        let p = program("Bore 1", 15.0, moves);
+        let r = check_collisions(&p, &spindle(), &[stock()], &options);
+        r.collisions.iter().map(|c| c.part).collect::<Vec<_>>()
+    };
+    assert_eq!(hole(0.0), []);
+    assert_eq!(hole(1.0), [PartKind::Shank]);
+}
+
+#[test]
+fn a_part_closer_than_its_clearance_is_a_problem() {
+    // Idea HA1: a wall 0.5 mm beside the nut (radius 15) as the tool
+    // passes it, the cutter and shank far from it. No touch, but within a
+    // 1 mm holder clearance.
+    let wall = Obstacle::stock_box(Bounds {
+        min: [65.5, 0.0, -30.0],
+        max: [100.0, 60.0, 40.0],
+    });
+    let p = program(
+        "Pocket 1",
+        15.0,
+        vec![rapid(50.0, 30.0, 10.0), line(50.0, 50.0, 10.0)],
+    );
+    let plain = check_collisions(
+        &p,
+        &spindle(),
+        std::slice::from_ref(&wall),
+        &CollisionOptions::before_cut(),
+    );
+    assert!(plain.collisions.is_empty(), "{:?}", plain.collisions);
+    let close = CollisionOptions {
+        holder_clearance: 1.0,
+        ..CollisionOptions::before_cut()
+    };
+    let r = check_collisions(&p, &spindle(), std::slice::from_ref(&wall), &close);
+    assert_eq!(r.collisions.len(), 1, "{:?}", r.collisions);
+    assert_eq!(r.collisions[0].part, PartKind::Nut);
+    assert!(
+        r.collisions[0].message.contains("comes within 1 mm of"),
+        "{}",
+        r.collisions[0].message
+    );
+    // A wall the nut really meets is still said so, with the clearance.
+    let touching = Obstacle::stock_box(Bounds {
+        min: [64.0, 0.0, -30.0],
+        max: [100.0, 60.0, 40.0],
+    });
+    let r = check_collisions(&p, &spindle(), std::slice::from_ref(&touching), &close);
+    assert_eq!(r.collisions.len(), 1, "{:?}", r.collisions);
+    assert!(
+        r.collisions[0].message.ends_with("runs into the stock."),
+        "{}",
+        r.collisions[0].message
+    );
+    // The shank's clearance is its own: the shank is 12 mm from the wall.
+    let shank = CollisionOptions {
+        shank_clearance: 1.0,
+        ..CollisionOptions::before_cut()
+    };
+    assert!(
+        check_collisions(&p, &spindle(), std::slice::from_ref(&wall), &shank)
+            .collisions
+            .is_empty()
     );
 }

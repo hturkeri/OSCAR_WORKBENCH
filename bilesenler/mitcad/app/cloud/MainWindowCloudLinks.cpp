@@ -28,6 +28,10 @@
 //   trusts it (by the service and its publication id, in the settings):
 //   "Cloud link: the course is not trusted yet: the warning is shown",
 //   "Cloud link: the course is trusted now".
+// - a component of the Community library (mitcad#6182), without a question
+//   or a sign-in: Insert from Library opened on it at the link's version,
+//   with its row and Linked or Copy; nothing is fetched or inserted before
+//   Insert there.
 //
 // Logs, one line when the link arrives and one with the answer (ids only in
 // the log, never in what a person reads): "Cloud link from argument:
@@ -87,9 +91,11 @@
 #include "../WindowManager.hpp"
 #include "../files/Projects.hpp"
 #include "../framework/Dialogs.hpp"
+#include "../framework/SavedState.hpp"
 #include "../framework/FloatingLayout.hpp"
 #include "../framework/GlassCard.hpp"
 #include "../framework/Icons.hpp"
+#include "../framework/InputTurn.hpp"
 #include "../framework/Json.hpp"
 #include "../framework/Theme.hpp"
 #include "../framework/UiSizes.hpp"
@@ -99,10 +105,12 @@
 #include "CloudCommunity.hpp"
 #include "CloudConsent.hpp"
 #include "CloudController.hpp"
+#include "CloudLibraryData.hpp"
 #include "CloudLinkData.hpp"
 #include "CloudLinkPanel.hpp"
 #include "CommunityData.hpp"
 #include "CommunityPart.hpp"
+#include "../mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -119,7 +127,8 @@ QString serviceName(const QString& service) {
 }
 
 // "cloud/open project <id> file <id> version 3", "cloud/tutorial
-// publication <id> lesson <id>" (the log's form of a link).
+// publication <id> lesson <id>", "library/insert <library>/<component>
+// version 1.0.0 row M5x16 copy" (the log's form of a link).
 QString linkLog(const QJsonObject& link) {
   if (link.value(QStringLiteral("form")).toString() == QLatin1String("cloud/tutorial")) {
     QString text = QStringLiteral("cloud/tutorial publication %1").arg(link.value(QStringLiteral("publication")).toString());
@@ -127,6 +136,16 @@ QString linkLog(const QJsonObject& link) {
       text += QStringLiteral(" lesson %1").arg(lesson);
     }
     return text;
+  }
+  if (link.value(QStringLiteral("form")).toString() == QLatin1String("library/insert")) {
+    QString text = QStringLiteral("library/insert %1/%2 version %3")
+                       .arg(link.value(QStringLiteral("library")).toString(),
+                            link.value(QStringLiteral("component")).toString(),
+                            link.value(QStringLiteral("version")).toString());
+    if (const QString row = link.value(QStringLiteral("row")).toString(); !row.isEmpty()) {
+      text += QStringLiteral(" row %1").arg(row);
+    }
+    return text + (link.value(QStringLiteral("copy")).toBool() ? QStringLiteral(" copy") : QStringLiteral(" linked"));
   }
   QString text = QStringLiteral("%1 project %2").arg(link.value(QStringLiteral("form")).toString(),
                                                      link.value(QStringLiteral("project")).toString());
@@ -137,6 +156,19 @@ QString linkLog(const QJsonObject& link) {
     text += QStringLiteral(" version %1").arg(version);
   }
   return text;
+}
+
+// `done` for a task's answer, once no job holds `window`'s model
+// (mitcad#6319): an answer comes in a job's wait too, and a link then
+// reads, asks about or replaces the window's design.
+template <typename Done>
+auto whenModelReadable(const QPointer<MainWindow>& window, Done done) {
+  return [window, done](const auto&... answer) {
+    if (window == nullptr) {
+      return;
+    }
+    onceReadable(*window, window, [done, answer...] { done(answer...); })();
+  };
 }
 
 // A folder of its own for a version (new, empty) in the local application
@@ -155,7 +187,7 @@ QString versionFolder(const QString& file, int version) {
 } // namespace
 
 void MainWindow::linkMessage(const QString& text, bool warning) {
-  qInfo().noquote() << QStringLiteral("Cloud link message: %1").arg(text);
+  qInfo().noquote() << QStringLiteral("Cloud link message: %1").arg(logname::text(text));
   if (warning) {
     sheetWarning(this, linkTitle(), text);
   } else {
@@ -214,6 +246,8 @@ void MainWindow::openLink(const QString& link, const QString& source) {
   const QString handoff = read.value(QStringLiteral("handoff")).toString();
   // A lesson of a tutorial course (mitcad#2401, MainWindowCloudTutorials.cpp).
   const bool lesson = read.value(QStringLiteral("form")).toString() == QLatin1String("cloud/tutorial");
+  // A component of the Community library for Insert from Library (mitcad#6182).
+  const bool component = read.value(QStringLiteral("form")).toString() == QLatin1String("library/insert");
   // MitCad Cloud not available here (mitcad#2988): refused, no setting
   // named (its Preferences pages are not shown).
   if (!cloudAvailable()) {
@@ -228,7 +262,10 @@ void MainWindow::openLink(const QString& link, const QString& source) {
   qInfo().noquote() << QStringLiteral("Cloud link from %1: %2; parser: ok; policy: %3")
                            .arg(source, linkLog(read), links::policyLog(policy));
   if (policy == links::Policy::CloudOff) {
-    linkMessage(lesson ? links::cloudOffLessonText() : links::cloudOffText(), false);
+    linkMessage(lesson      ? links::cloudOffLessonText()
+                : component ? links::cloudOffComponentText()
+                            : links::cloudOffText(),
+                false);
     return;
   }
   if (policy == links::Policy::LinksOff) {
@@ -238,13 +275,16 @@ void MainWindow::openLink(const QString& link, const QString& source) {
   // An account's sign-in: a project of one's own needs it, and so does a
   // copy (a fork into the account's own space), as Open from MitCad Cloud
   // and Insert from Community ask for it. A course is public: its
-  // download signs in when the service asks for an account. A window
+  // download signs in when the service asks for an account; so is the
+  // Community library, whose files Insert from Library asks to sign in
+  // for (mitcad#6182). A window
   // opened after another one signed in uses that sign-in (the link goes to
   // the active window, which may be the newest one). A link that started
   // MitCad comes before the keychain's sign-in has resumed: it waits for
   // that first, so that a kept sign-in is not asked for again
   // (mitcad#2458).
-  if (!lesson && m_cloud->resumingSignIn()) {
+  const bool needsAccount = !lesson && !component;
+  if (needsAccount && m_cloud->resumingSignIn()) {
     qInfo().noquote() << QStringLiteral("Cloud link: waiting for the kept sign-in");
     auto waiting = std::make_shared<QMetaObject::Connection>();
     *waiting = connect(m_cloud, &CloudController::resumeEnded, this, [this, link, source, waiting] {
@@ -253,7 +293,7 @@ void MainWindow::openLink(const QString& link, const QString& source) {
     });
     return;
   }
-  if (!lesson && !m_cloud->signedInThisRun()) {
+  if (needsAccount && !m_cloud->signedInThisRun()) {
     qInfo().noquote() << QStringLiteral("Cloud link: signing in first");
     m_cloud->signIn();
     if (!m_cloud->signedIn()) {
@@ -272,7 +312,7 @@ void MainWindow::openLink(const QString& link, const QString& source) {
     self->m_cloud->runTask({{QStringLiteral("cmd"), QStringLiteral("link_target")},
                             {QStringLiteral("service"), self->m_cloud->service()},
                             {QStringLiteral("link"), link}},
-                           [self, policy, handoff](const QJsonObject& answer) {
+                           whenModelReadable(self, [self, policy, handoff](const QJsonObject& answer) {
                              if (self == nullptr) {
                                return;
                              }
@@ -280,7 +320,21 @@ void MainWindow::openLink(const QString& link, const QString& source) {
                                qInfo().noquote()
                                    << QStringLiteral("Cloud link: not opened: %1").arg(cloudErrorClass(answer));
                                self->reportLinkHandoff(handoff, QStringLiteral("failed"));
-                               self->linkMessage(tr("Could not open the link: %1").arg(cloudErrorText(answer)),
+                               // What a component's link names that the
+                               // service does not have (mitcad#6182).
+                               QString missing =
+                                   links::missingComponentText(answer.value(QStringLiteral("error"))
+                                                                   .toObject()
+                                                                   .value(QStringLiteral("detail"))
+                                                                   .toObject()
+                                                                   .value(QStringLiteral("code"))
+                                                                   .toString());
+                               if (cloudErrorClass(answer) == QLatin1String("needs_mitcad")) {
+                                 // Its library is for a newer MitCad (mitcad#7272).
+                                 missing = cloudlibrary::errorText(answer);
+                               }
+                               self->linkMessage(tr("Could not open the link: %1")
+                                                     .arg(missing.isEmpty() ? cloudErrorText(answer) : missing),
                                                  true);
                                return;
                              }
@@ -288,7 +342,7 @@ void MainWindow::openLink(const QString& link, const QString& source) {
                              QJsonObject target = answer.value(QStringLiteral("target")).toObject();
                              target.insert(QStringLiteral("handoff"), handoff);
                              self->confirmLink(target, policy == links::Policy::Ask);
-                           });
+                           }));
   });
 }
 
@@ -298,9 +352,15 @@ void MainWindow::confirmLink(const QJsonObject& target, bool ask) {
   const bool copy = kind == QLatin1String("copy");
   // A lesson of a tutorial course (mitcad#2401).
   const bool lesson = kind == QLatin1String("tutorial");
-  qInfo().noquote() << QStringLiteral("Cloud link: target %1, title %2").arg(kind, title);
+  qInfo().noquote() << QStringLiteral("Cloud link: target %1, title %2").arg(kind, logname::design(title));
   if (target.value(QStringLiteral("version_left_out")).toBool()) {
     qInfo().noquote() << QStringLiteral("Cloud link: version left out: a copy is of the design as published");
+  }
+  if (kind == QLatin1String("library_component")) {
+    // Insert from Library asks what there is to ask (mitcad#6182).
+    qInfo().noquote() << QStringLiteral("Cloud link: answer: open (Insert from Library)");
+    openLinkComponent(target);
+    return;
   }
   if (!lesson && !copy) {
     // A project of one's own opens without a question (mitcad#2459): the
@@ -417,6 +477,29 @@ void MainWindow::confirmLink(const QJsonObject& target, bool ask) {
     qInfo().noquote() << QStringLiteral("Cloud link: answer: open (not asked)");
   }
   openLinkTutorial(target);
+}
+
+void MainWindow::openLinkComponent(const QJsonObject& target) {
+  if (modelBusy()) {
+    whenIdle(this, [this, target] { openLinkComponent(target); });
+    return;
+  }
+  // As Insert from Library's own button: not over a sketch or a command,
+  // nor in a design that keeps no change; here it says why.
+  if (!canChangeModel()) {
+    qInfo().noquote() << QStringLiteral("Cloud link: not opened: the design takes no component now");
+    linkMessage(tr("Could not open the link: %1").arg(changeBlockedReason()), true);
+    return;
+  }
+  // From a drawing or the Start page to the model, as the button leads;
+  // without a design, the empty untitled one that waits under the page.
+  if (!leaveDrawing()) {
+    qInfo().noquote() << QStringLiteral("Cloud link: not opened: the drawing stays open");
+    return;
+  }
+  leaveStartPage();
+  const cloudlibrary::LinkedComponent linked = cloudlibrary::readLinkedComponent(target);
+  browseComponents(true, &linked);
 }
 
 void MainWindow::addCloudLinkCard() {
@@ -587,7 +670,7 @@ void MainWindow::answerLinkCopyPanel(int design) {
       target.insert(QStringLiteral("title"), name.isEmpty() ? QFileInfo(path).completeBaseName() : name);
     }
     qInfo().noquote() << QStringLiteral("Cloud link: answer: open, design %1")
-                             .arg(chosen.value(QStringLiteral("path")).toString());
+                             .arg(logname::file(chosen.value(QStringLiteral("path")).toString()));
   } else {
     qInfo().noquote() << QStringLiteral("Cloud link: answer: open");
   }
@@ -609,7 +692,7 @@ void MainWindow::openLinkWorkingCopy(const QJsonObject& target) {
                     {QStringLiteral("service"), m_cloud->service()},
                     {QStringLiteral("id"), id},
                     {QStringLiteral("dir"), folder}},
-                   [self, id, name, file, version, handoff](const QJsonObject& answer) {
+                   whenModelReadable(self, [self, id, name, file, version, handoff](const QJsonObject& answer) {
                      if (self == nullptr) {
                        return;
                      }
@@ -641,12 +724,21 @@ void MainWindow::openLinkWorkingCopy(const QJsonObject& target) {
                        self->reportLinkHandoff(handoff, QStringLiteral("cancelled"));
                        return;
                      }
+                     // Instructions for AI assistants of another computer or
+                     // of unknown origin: asked about as when the project is
+                     // opened without a link (mitcad#5776, mitcad#6100).
+                     if (!self->confirmCloudInstructions(root, design)) {
+                       qInfo().noquote() << QStringLiteral("Cloud link: not opened: cancelled at its instructions");
+                       self->reportLinkHandoff(handoff, QStringLiteral("cancelled"));
+                       return;
+                     }
                      // The design open here stays (mitcad#2461).
                      MainWindow* target = self->windowForProject();
                      target->setCurrentProject(projectOfInspection(inspectFolder(root)), false);
                      target->openProjectDesign(root, design);
                      qInfo().noquote() << QStringLiteral("Cloud link: opened the working copy %1, design %2")
-                                              .arg(id, design.isEmpty() ? QStringLiteral("none") : design);
+                                              .arg(id,
+                                                   design.isEmpty() ? QStringLiteral("none") : logname::file(design));
                      // The project in the Projects panel (openProjectDesign
                      // shows and expands it), the link's design selected
                      // (mitcad#2459).
@@ -660,7 +752,7 @@ void MainWindow::openLinkWorkingCopy(const QJsonObject& target) {
                      if (version > 0 && !design.isEmpty()) {
                        target->openLinkVersion(root, file, design, version);
                      }
-                   });
+                   }));
 }
 
 void MainWindow::openLinkVersion(const QString& root, const QString& file, const QString& design, int version) {
@@ -677,7 +769,7 @@ void MainWindow::openLinkVersion(const QString& root, const QString& file, const
                     {QStringLiteral("file"), file},
                     {QStringLiteral("version"), version},
                     {QStringLiteral("dir"), folder}},
-                   [self, file, name, version](const QJsonObject& answer) {
+                   whenModelReadable(self, [self, file, name, version](const QJsonObject& answer) {
                      if (self == nullptr) {
                        return;
                      }
@@ -699,7 +791,7 @@ void MainWindow::openLinkVersion(const QString& root, const QString& file, const
                      qInfo().noquote() << QStringLiteral("Cloud link: opened version %1 of %2 beside it")
                                               .arg(version)
                                               .arg(file);
-                   });
+                   }));
 }
 
 void MainWindow::openLinkCopy(const QJsonObject& target) {
@@ -743,7 +835,8 @@ void MainWindow::openLinkCopy(const QJsonObject& target) {
     }
     // Its origin, license and attribution, as Insert from Community keeps
     // them on a component: here on the copy's root.
-    community->meta([self, part, path, title, handoff, projectId](const community::Meta& meta, const QString&) {
+    community->meta(whenModelReadable(self, [self, part, path, title, handoff, projectId](const community::Meta& meta,
+                                                                                         const QString&) {
       if (self == nullptr) {
         return;
       }
@@ -762,11 +855,11 @@ void MainWindow::openLinkCopy(const QJsonObject& target) {
       }
       qInfo().noquote() << QStringLiteral("Cloud link: opened a copy of %1 from the Community, license %2, design %3")
                                .arg(projectId, part.licence.isEmpty() ? QStringLiteral("none") : part.licence,
-                                    QFileInfo(path).fileName());
+                                    logname::file(QFileInfo(path).fileName()));
       if (self != nullptr) {
         self->reportLinkHandoff(handoff, QStringLiteral("opened"));
       }
-    });
+    }));
   });
 }
 
@@ -816,8 +909,9 @@ bool MainWindow::installLinkDesign(const QString& path, const QString& name, con
       }
     }
     if (saved) {
-      // As Version History's Open: nothing to save until it changes.
-      document->command(rustStr(compactJson({{QStringLiteral("cmd"), QStringLiteral("mark_saved")}})));
+      // As Version History's Open: nothing to save until it changes; not
+      // marked (logged, mitcad#4281), it opens as changed.
+      markSavedState(*document, name);
     }
     return document;
   };

@@ -3,7 +3,7 @@
 
 // The joint highlight (mitcad#523; app/COMMANDS.md, "Joints"): what the
 // view shows of a selected joint, read from the `joints` query's entry of
-// it (commands.md, "What each side is on"). Plain Qt Core: the main window
+// it (reference/assemblies.md, "What each side of a joint is on"). Plain Qt Core: the main window
 // makes the shapes and draws them (MainWindowJointHighlight.cpp).
 
 #include <array>
@@ -98,7 +98,21 @@ QStringList jointHighlightLog(const JointHighlight& joint);
 // The selection card's text of a joint (rich text) in words (mitcad#1741):
 // "<b>Joint1</b>: revolute, a = Pin:1, face of Body2, b = Plate:1, face of
 // Body1"; `name` names a body or feature uid (empty when it cannot: "a
-// body", "a sketch"). Never a topological name or an id.
-QString jointCardText(const JointHighlight& joint, const std::function<QString(const QString&)>& name);
+// body", "a sketch"). Never a topological name or an id. `gap`: the Gap of
+// two threaded ends as text ("3 mm", mitcad#6756), at the end; empty for
+// others.
+QString jointCardText(const JointHighlight& joint, const std::function<QString(const QString&)>& name,
+                      const QString& gap = QString());
+
+// The geometry of a drawn joint's frame line as the view picks it (mitcad#4351):
+// a feature item of the joint, told from an Intersection Curve's by it
+// ("joint frame").
+QString drawnJointGeometry();
+
+// The geometry of an item that stands for a mount by its joint (mitcad#7935:
+// one without holes and hardware, which has no faces of its own): a feature
+// item of the joint, its name the path of the mounted component's occurrence,
+// its occurrence the one that places the joint's component ("mount joint").
+QString mountJointGeometry();
 
 } // namespace mitcad

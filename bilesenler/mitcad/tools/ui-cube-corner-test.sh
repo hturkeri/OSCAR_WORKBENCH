@@ -5,13 +5,14 @@
 # check-all sources: app/MainWindow.cpp app/framework/TestDriverWidgets.cpp tools/cli
 # check-all sources: tools/ui-scripts/cube-corner.mitcad-ui tools/ui-scripts/invert-selection.json
 # check-all sources: app/framework/CompactView.cpp app/framework/CompactView.hpp app/view/ViewController.cpp
+# check-all sources: app/view/ViewCube.cpp app/view/ViewCube.hpp app/OcctViewerCubePlace.cpp
 # The orientation cube's corner in the Floating layout (mitcad#2872, GitHub
 # mitcad/Mitcad#916; mitcad#3093) through the real UI, the input script
 # tools/ui-scripts/cube-corner.mitcad-ui on two blocks that mitcad-cli makes
 # (tools/ui-scripts/invert-selection.json), at 75 %: with Compact view off
 # (the default) below the rows, the panel whole, in a wide, a 1280 x 720
 # and a narrow window, with the tall selection card and Box's Command card
-# below it; with Compact view on (Preferences › Display) nested in the
+# below it; with Compact view on (Preferences › Appearance) nested in the
 # panel's upper right corner beside the tabs, the search moved left, in
 # the wide and the 1280 x 720 window, below the rows in a narrow window
 # whose groups fill the panel; 150 % nested; off again: below at once.
@@ -23,11 +24,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-# The design and the screenshots stay in the git-ignored build folder.
-work=$root/build/ui-cube-corner
-mkdir -p "$work"
-trap 'ui_cleanup' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+mkdir -p "$root/build"
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-cube-corner.XXXXXX") || exit 2
+trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_INPUT=$here/ui-scripts/cube-corner.mitcad-ui
 "$cli" run "$here/ui-scripts/invert-selection.json" --save "$work/cube-corner.mitcad" || exit 1
 ui_start_display

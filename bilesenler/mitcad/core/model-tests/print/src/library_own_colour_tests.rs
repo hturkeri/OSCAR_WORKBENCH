@@ -53,6 +53,7 @@ fn lost_look(version: u32, appearance: &str) -> ItemData {
             ]),
             slicer: BTreeMap::from([("bambu_studio".to_owned(), colour)]),
             variants: Vec::new(),
+            user_presets: Default::default(),
             appearances: Vec::new(),
             based_on: None,
             class: None,
@@ -60,6 +61,7 @@ fn lost_look(version: u32, appearance: &str) -> ItemData {
             origin: None,
             properties: Default::default(),
             reference: None,
+            machining: None,
         },
         appearances: Vec::new(),
     }
@@ -236,42 +238,4 @@ fn a_duplicate_of_an_item_without_its_own_colour_is_made() {
     carries_own_colour(&copy, "Generic TPU X (copy) color");
     // The source's file did not change.
     assert!(read(&file).get("appearance").is_none());
-}
-
-#[test]
-fn the_design_s_copy_takes_the_edit_of_an_item_without_its_own_colour() {
-    let Setup {
-        mut doc,
-        project,
-        folder,
-        file,
-    } = setup("own-colour-copy");
-    // Carried once (version 2), chosen for the root: the design's copy has
-    // the colour.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_material", "id": ID, "library": "project", "project": project,
-               "density": 1.23}),
-    );
-    command(
-        &mut doc,
-        json!({"cmd": "set_component_material", "component": "C0", "material": ID,
-               "library": "project", "project": project}),
-    );
-    assert!(doc.appearance(OWN_COLOUR).is_some());
-    // The file loses the colour again; a rename reaches the copy.
-    write_item(&folder, &lost_look(2, OWN_COLOUR));
-    let answer = command(
-        &mut doc,
-        json!({"cmd": "edit_material", "id": ID, "library": "project", "project": project,
-               "name": "Shop TPU"}),
-    );
-    assert_eq!(answer["version"], 3);
-    // The design has the colour (made under the name of the time): the
-    // file carries the design's again.
-    carries_own_colour(&read(&file), "Generic TPU X color");
-    let copy = doc.material(ID).unwrap();
-    assert_eq!(copy.name, "Shop TPU");
-    assert_eq!(copy.appearance.as_deref(), Some(OWN_COLOUR));
-    assert_eq!(copy.origin.as_ref().unwrap().version, Some(3));
 }

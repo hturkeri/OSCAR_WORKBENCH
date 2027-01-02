@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/SurfaceCommands.cpp app/browser/BrowserController.cpp app/browser/TimelineWidget.cpp
 # check-all sources: app/browser/DocumentSnapshot.cpp app/framework/CommandSession.cpp app/framework/TestDriver.cpp
-# check-all sources: core/model/src/features/reference_geometry.rs core/model/src/document/reference_links.rs
+# check-all sources: core/model/src/features/reference_geometry.rs core/model-commands/src/document/reference_links.rs
 # check-all sources: core/model-api/src/reference_links.rs tools/cli
 # check-all sources: tools/ui-scripts/reference-geometry.mitcad-ui tools/ui-scripts/reference-geometry.json
 # Reference Geometry and Reference Edges (mitcad#3444, follow-up of
 # mitcad#3200) through the real UI, in the Floating and the Docked layout:
 # the shared input script tools/ui-scripts/reference-geometry.mitcad-ui
-# (also run by tools/ui-windows-reference-geometry-test.ps1) on a design
-# mitcad-cli makes (tools/ui-scripts/reference-geometry.json): two touching
-# blocks in two components, the root active.
+# on a design mitcad-cli makes (tools/ui-scripts/reference-geometry.json): two
+# touching blocks in two components, the root active.
 #   - Reference Edges: an edge of each block picked in its occurrence,
 #     nothing activated; OK adds a linked curve.
 #   - Reference Geometry: the two tops; OK adds one surface body of two
@@ -30,11 +29,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-# The design stays in the git-ignored build folder.
-work=$root/build/ui-reference-geometry
-mkdir -p "$work"
-trap 'ui_cleanup' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+mkdir -p "$root/build"
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-reference-geometry.XXXXXX") || exit 2
+trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/reference-geometry.mitcad-ui
 "$cli" run "$here/ui-scripts/reference-geometry.json" --save "$work/reference-geometry.mitcad" || exit 1
 ui_start_display
@@ -66,6 +64,11 @@ references() {
   ui_expect_log 'TestDriver: done' 'Reference Geometry and Reference Edges'
 }
 
-references "Floating" --chrome=floating
-references "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  references "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  references "Docked" --chrome=docked
+fi
 ui_finish 'UI Reference Geometry and Reference Edges'

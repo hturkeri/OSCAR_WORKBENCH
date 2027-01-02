@@ -14,22 +14,21 @@
 # stay where they were (docs/ui-conventions.md 15 and 18, mitcad#2077), and
 # those docks come back at their sizes when the selector's Design closes
 # it.
-# Run by tools/ui-dock-state-test.sh (Linux),
-# tools/ui-windows-dock-state-test.ps1 (Windows) and
-# tools/ui-macos-dock-state-test.sh (macOS), all Docked.
+# Run by tools/ui-dock-state-test.sh (Linux) and
+# tools/ui-windows-dock-state-test.ps1 (Windows), all Docked.
 expect-ever '^Dock state: none saved, the default arrangement$' 20
 expect-ever 'View area' 30
 wait-idle
 
 # The Render workspace's docks in the hidden docks' places.
 window-resize 1400 900
-sleep 300
 wait-idle
 expect-ever '^Ribbon workspace at ' 10
 mark
 click-logged '^Ribbon workspace at '
-wait-log '^Ribbon workspace menu: Design [(]current[)] [|] Make [|] Render [|] Drawing$'
+wait-log '^Ribbon workspace menu: Design [(]current[)] [|] Simulate [|] Make [|] Render [|] Drawing$'
 wait-log '^Ribbon workspace entry RENDER at '
+key Down
 key Down
 key Down
 key Return
@@ -39,8 +38,9 @@ wait-log '^Render docks in the places of the docks they hide: renderLeftPanel [0
 wait-idle
 mark
 click-logged '^Ribbon workspace at '
-wait-log '^Ribbon workspace menu: Design [|] Make [|] Render [(]current[)] [|] Drawing$'
+wait-log '^Ribbon workspace menu: Design [|] Simulate [|] Make [|] Render [(]current[)] [|] Drawing$'
 wait-log '^Ribbon workspace entry DESIGN at '
+key Up
 key Up
 key Up
 key Return
@@ -51,7 +51,6 @@ wait-idle
 
 window-resize 1000 700
 window-move 10 10
-sleep 300
 wait-idle
 expect-dock-area browserDock left
 expect-dock-area timelineDock bottom
@@ -74,7 +73,10 @@ mark
 command view.chat
 expect-log '^Chat shown$' 10
 expect-dock chatDock shown
-sleep 500
+# The click on the shown tab waits until the Command panel's width after the
+# Chat panel came is logged: the runners compare the last one with the next
+# start's.
+click-logged '^Ribbon tab SOLID at '
 wait-idle
 set-setting commandPanel/dockWidth 560
 expect-never 'TestDriver: FAIL'

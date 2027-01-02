@@ -2,7 +2,7 @@
 //! Gears (mitcad#472): the `gear_values` query (the derived values a Gear
 //! panel shows: diameters, pitch, the mesh's centre distance) and the
 //! `link_gears` command (the motion link between two meshed gears'
-//! joints). See `commands.md`, "Gears".
+//! joints). See `reference/holes-machine-elements.md`, "Gears".
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -180,7 +180,7 @@ impl<K: Kernel> GearsOps<K> for Document<K> {
         // ring's axis, which no joint's turn follows.
         if values.kind == GearKind::HypocycloidDisc || mate.kind == GearKind::HypocycloidDisc {
             return Err(ApiError(
-                "a hypocycloid disc is not linked to its pin ring: its centre circles the ring's axis as it turns, which a joint's turn about a fixed axis cannot follow"
+                "a hypocycloid disc is not linked to its pin ring: its center circles the ring's axis as it turns, which a joint's turn about a fixed axis cannot follow"
                     .to_owned(),
             ));
         }
@@ -378,7 +378,7 @@ impl<K: Kernel> GearsLocal<K> for Document<K> {
             .last_result()
             .result(gear)
             .and_then(|r| r.output.as_ref())
-            .and_then(|o| o.mounts.as_ref())
+            .and_then(|o| o.extras.mounts.as_ref())
             .and_then(|m| m.get(gear::MOUNT).copied())
             .ok_or_else(|| ApiError(format!("{gear} has no result")))?;
         let result = self

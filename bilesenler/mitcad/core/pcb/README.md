@@ -1,8 +1,8 @@
 # mitcad-pcb
 
 Printed circuit boards from `.kicad_pcb` files (mitcad#2648), for the
-linked board import (`insert_board`, `core/model-api/src/commands.md`,
-"Circuit boards from .kicad_pcb files"). No geometry kernel and no other
+linked board import (`insert_board`, `core/model-api/src/reference/manufacturing.md`,
+"Circuit boards"). No geometry kernel and no other
 crate of MitCad's (only `serde_json`, for the board editor's settings, and
 `ruzstd`, for the fonts a board embeds): the
 model builds the board's design from what this reads
@@ -170,7 +170,9 @@ and the knockout and text box tests hold its numbers):
 - a mirrored text runs the other way along its line about its anchor (a
   text read from the board's other side); then it turns by its angle
   about the anchor;
-- each letter is an area with its counters as holes.
+- each letter is an area with its counters as holes; a single-line
+  font's (`TextGlyphs::strokes`) its strokes, each drawn once as wide as
+  the text's pen (`thickness`). The model reads the bundled one itself.
 
 `knockout` makes a knockout text's box: the box around its letters' ink
 in the text's own frame, wider on each side by half the pen or a ninth of

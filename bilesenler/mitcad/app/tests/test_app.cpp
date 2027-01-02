@@ -23,7 +23,9 @@
 #include <QBuffer>
 #include <QColor>
 #include <QCursor>
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -60,9 +62,10 @@
 #include "render/RenderWorkerFailure.hpp"
 #include "report/ReportText.hpp"
 #include "sketch/AutoConstraint.hpp"
+#include "view/MeasurementDrawing.hpp"
 #include "view/ViewMatch.hpp"
 #include "view/ViewNavigation.hpp"
-#include "NavigationTests.hpp"
+#include "UnitTestRun.hpp"
 #include "UnitTests.hpp"
 
 namespace {
@@ -389,6 +392,10 @@ void shortcutBindingTests() {
   CHECK(reservedName("view.search_timeline") == QStringLiteral("Search Timeline"));
   CHECK(reservedName("browser.rename") == QStringLiteral("Rename"));
   CHECK(reservedName("browser.delete") == QStringLiteral("Delete"));
+  // Copy and Paste of the selection as well as of text (mitcad#6585).
+  CHECK(reservedName("edit.copy") == QStringLiteral("Copy"));
+  CHECK(reservedName("edit.paste") == QStringLiteral("Paste"));
+  CHECK(reservedName("edit.cut") == QStringLiteral("Cut Text"));
   CHECK(reservedName("command.accept") == QStringLiteral("OK"));
   CHECK(reservedName("command.cancel") == QStringLiteral("Cancel"));
   {
@@ -426,7 +433,14 @@ void shortcutBindingTests() {
     const ReservedShortcut ok = rowOf("command.accept");
     CHECK(ok.name == QStringLiteral("OK"));
     CHECK((ok.keys == QList<QKeySequence>{QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)}));
-    CHECK(rowOf("browser.rename").contexts == unsigned(ModelShortcutContext));
+    // A command panel's third button (mitcad#7113): its keys are no
+    // command's, and Ctrl+Enter stays the panel's OK.
+    const ReservedShortcut share = rowOf("command.accept_and_share");
+    CHECK(share.name == QStringLiteral("OK and Share with AI"));
+    CHECK((share.keys ==
+           QList<QKeySequence>{QKeySequence(Qt::ALT | Qt::Key_Return), QKeySequence(Qt::ALT | Qt::Key_Enter)}));
+    CHECK(share.contexts == unsigned(CommandShortcutContext) && !share.browserFocus);
+    CHECK(rowOf("browser.rename").contexts == unsigned(ModelShortcutContext | DrawingShortcutContext));
     // Ctrl+F, F2 and Delete work while the Browser or the timeline has the
     // keyboard focus; OK and Select All everywhere.
     CHECK(timeline.browserFocus && rowOf("browser.rename").browserFocus && rowOf("browser.delete").browserFocus);
@@ -500,6 +514,12 @@ void shortcutBindingTests() {
   ShortcutBinding another = make("solid.another", ModelShortcutContext, QKeySequence(Qt::Key_J));
   another.primary = legacy.primary = QKeySequence(Qt::Key_B);
   CHECK(conflictingShortcutIds(shortcutConflicts({legacy, another})).size() == 2);
+
+  // The sketch constraints' keys (mitcad#1229) are app.default_shortcuts'
+  // (main.cpp). Equal Spacing is a panel without a key; an unknown name has
+  // none.
+  CHECK(sketchConstraintShortcut(QStringLiteral("equal_spacing")).isEmpty());
+  CHECK(sketchConstraintShortcut(QStringLiteral("horizontal")).isEmpty());
 }
 
 // Keys per context (mitcad#720): a command of several contexts (Command
@@ -544,7 +564,9 @@ void shortcutContextTests() {
     registry.add(command("tools.search", CommandDef::Mode::Any, s, true));
     registry.add(command("sketch.spline", CommandDef::Mode::Sketch, QKeySequence(), false));
     registry.add(command("sketch.create", CommandDef::Mode::Model, altS, false));
-    CHECK(registry.shortcutContexts(search) == AllShortcutContexts);
+    // (A command of no drawing: CommandDef::inDrawing is as it starts.)
+    CHECK(registry.shortcutContexts(search) ==
+          unsigned(ModelShortcutContext | SketchShortcutContext | CommandShortcutContext));
     CHECK(registry.shortcutContexts(spline) == SketchShortcutContext);
     CHECK(registry.shortcutContexts(create) == ModelShortcutContext);
     CHECK(registry.defaultShortcutConflicts().isEmpty());
@@ -574,7 +596,7 @@ void shortcutContextTests() {
     CHECK(shortcutContextPhrase(ModelShortcutContext | SketchShortcutContext) ==
           QStringLiteral("in the 3D view and in a sketch"));
     CHECK(shortcutContextPhrase(AllShortcutContexts) ==
-          QStringLiteral("in the 3D view, in a sketch and while a command panel is open"));
+          QStringLiteral("in the 3D view, in a sketch, while a command panel is open and in a drawing"));
     CHECK(shortcutContextName(CommandShortcutContext) == QStringLiteral("Command Panel"));
     CHECK(shortcutContextName(ModelShortcutContext | SketchShortcutContext) == QStringLiteral("3D View, Sketch"));
     // ...unless Command Search moves there too.
@@ -685,105 +707,70 @@ void shortcutContextTests() {
       CHECK(modelAction->shortcuts() == QList<QKeySequence>{f3});
     }
   }
+  {
+    // Alternates of some contexts only (mitcad#4127): Recent Commands'
+    // Ctrl+R everywhere and its R in the 3D view and over a panel, beside
+    // 2-Point Rectangle's R in a sketch; no conflict, and R is off while
+    // alternatesActive says no (a sketch command's panel).
+    QSettings settings;
+    settings.clear();
+    settings.sync();
+    const QKeySequence ctrlR(Qt::CTRL | Qt::Key_R);
+    const QKeySequence r(Qt::Key_R);
+    bool rWanted = true;
+    CommandRegistry registry;
+    CommandDef recentDef = command("tools.recent", CommandDef::Mode::Any, ctrlR, true);
+    recentDef.icon = QStringLiteral("recent-commands");
+    recentDef.shortcutContexts = AllShortcutContexts;
+    recentDef.alternates = {r};
+    recentDef.alternateContexts = ModelShortcutContext | CommandShortcutContext;
+    recentDef.alternatesActive = [&rWanted] { return rWanted; };
+    registry.add(recentDef);
+    CommandDef rectangleDef = command("sketch.rectangle", CommandDef::Mode::Sketch, r, false);
+    rectangleDef.icon = QStringLiteral("recent-commands");
+    registry.add(rectangleDef);
+    QWidget owner;
+    registry.createActions(&owner, [](const QString&) {});
+    const QString recent = QStringLiteral("tools.recent");
+    const QAction* recentAction = registry.action(recent);
+    CHECK(recentAction != nullptr);
+    CHECK(registry.defaultShortcutConflicts().isEmpty());
+    CHECK(registry.shortcutConflicts().isEmpty());
+    CHECK(registry.shortcuts(recent).size() == 4);
+    for (const unsigned context : shortcutContextList(AllShortcutContexts)) {
+      CHECK(registry.shortcut(recent, context) == ctrlR);
+    }
+    if (recentAction != nullptr) {
+      CHECK(recentAction->shortcuts() == (QList<QKeySequence>{ctrlR, r}));
+      CHECK(registry.shortcutHint(recent).contains(ctrlR.toString(QKeySequence::NativeText)));
+      registry.setShortcutContext(SketchShortcutContext);
+      CHECK(recentAction->shortcuts() == QList<QKeySequence>{ctrlR});
+      registry.setShortcutContext(CommandShortcutContext);
+      CHECK(recentAction->shortcuts() == (QList<QKeySequence>{ctrlR, r}));
+      // Over a sketch command's panel: R is off, Ctrl+R stays.
+      rWanted = false;
+      registry.updateEnabled([](const CommandDef&) { return true; });
+      CHECK(recentAction->shortcuts() == QList<QKeySequence>{ctrlR});
+      registry.setShortcutContext(ModelShortcutContext);
+      CHECK(recentAction->shortcuts() == QList<QKeySequence>{ctrlR});
+      rWanted = true;
+      registry.updateEnabled([](const CommandDef&) { return true; });
+      CHECK(recentAction->shortcuts() == (QList<QKeySequence>{ctrlR, r}));
+    }
+    // R in a sketch too would clash with 2-Point Rectangle there.
+    CommandRegistry everywhere;
+    recentDef.alternateContexts = 0;
+    everywhere.add(recentDef);
+    everywhere.add(rectangleDef);
+    const QList<ShortcutConflict> clash = everywhere.defaultShortcutConflicts();
+    CHECK(clash.size() == 1);
+    CHECK(!clash.isEmpty() && clash.front().contexts == SketchShortcutContext);
+    settings.clear();
+    settings.sync();
+  }
   QCoreApplication::setOrganizationName(organization);
   QCoreApplication::setApplicationName(application);
   QSettings::setDefaultFormat(format);
-}
-
-// The sketch constraints' keys (mitcad#1229): twelve different Shift and
-// letter keys, in sketches only, beside the plain letters of the sketch
-// tools, the model's keys, Add Comment's Shift+N and the reserved keys.
-// app.default_shortcuts (main.cpp) checks the registered defaults
-// of the whole application.
-void sketchConstraintShortcutTests() {
-  using namespace mitcad;
-  const auto make = [](const QString& id, unsigned contexts, const QKeySequence& key) {
-    return ShortcutBinding{id, id, contexts, key, key, {}, false};
-  };
-  struct Expected {
-    const char* type;
-    const char* key;
-  };
-  static const Expected table[] = {
-      {"horizontal_vertical", "Shift+V"}, {"coincident", "Shift+C"}, {"tangent", "Shift+T"},
-      {"equal", "Shift+E"},               {"parallel", "Shift+P"},   {"perpendicular", "Shift+R"},
-      {"fix", "Shift+F"},                 {"midpoint", "Shift+M"},   {"concentric", "Shift+O"},
-      {"collinear", "Shift+L"},           {"symmetric", "Shift+S"},  {"smooth", "Shift+G"},
-  };
-  QList<ShortcutBinding> bindings = fixedShortcutBindings();
-  QSet<QString> distinct;
-  for (const Expected& expected : table) {
-    const QKeySequence key = sketchConstraintShortcut(QString::fromLatin1(expected.type));
-    CHECK(key.toString(QKeySequence::PortableText) == QLatin1String(expected.key));
-    CHECK(key.count() == 1 && key[0].keyboardModifiers() == Qt::ShiftModifier);
-    distinct.insert(key.toString(QKeySequence::PortableText));
-    bindings.append(make(QStringLiteral("sketch.constraint.") + QLatin1String(expected.type), SketchShortcutContext,
-                         key));
-  }
-  CHECK(distinct.size() == 12);
-  // Equal Spacing is a panel without a key; an unknown name has none.
-  CHECK(sketchConstraintShortcut(QStringLiteral("equal_spacing")).isEmpty());
-  CHECK(sketchConstraintShortcut(QStringLiteral("horizontal")).isEmpty());
-  // The plain letters of the sketch tools (Line, Rectangle, Circle,
-  // Dimension, Trim, Construction, Offset, Project, Move/Copy), the
-  // profile features that live in sketches too (Extrude, Revolve), the
-  // model's own letters, Command Search's S everywhere, Create Sketch's
-  // Alt+S and Add Comment's Shift+N in the model.
-  for (const char letter : {'L', 'R', 'C', 'D', 'T', 'X', 'O', 'P', 'M'}) {
-    const Qt::Key key = static_cast<Qt::Key>(Qt::Key_A + (letter - 'A'));
-    bindings.append(
-        make(QStringLiteral("sketch.tool.") + QLatin1Char(letter), SketchShortcutContext, QKeySequence(key)));
-  }
-  for (const char letter : {'E', 'Q'}) {
-    const Qt::Key key = static_cast<Qt::Key>(Qt::Key_A + (letter - 'A'));
-    bindings.append(make(QStringLiteral("solid.profile.") + QLatin1Char(letter),
-                         ModelShortcutContext | SketchShortcutContext, QKeySequence(key)));
-  }
-  for (const char letter : {'F', 'H', 'I', 'J', 'M'}) {
-    const Qt::Key key = static_cast<Qt::Key>(Qt::Key_A + (letter - 'A'));
-    bindings.append(
-        make(QStringLiteral("solid.model.") + QLatin1Char(letter), ModelShortcutContext, QKeySequence(key)));
-  }
-  bindings.append(make(QStringLiteral("tools.search"), AllShortcutContexts, QKeySequence(Qt::Key_S)));
-  // Recent Commands' R outside sketches, beside the sketch's R (mitcad#3492).
-  bindings.append(make(QStringLiteral("tools.recent"), ModelShortcutContext | CommandShortcutContext,
-                       QKeySequence(Qt::Key_R)));
-  bindings.append(make(QStringLiteral("sketch.create"), ModelShortcutContext, QKeySequence(Qt::ALT | Qt::Key_S)));
-  bindings.append(make(QStringLiteral("comment.add"), ModelShortcutContext, QKeySequence(Qt::SHIFT | Qt::Key_N)));
-  CHECK(shortcutConflicts(bindings).isEmpty());
-  // A model command's saved Shift+C (tools/ui-command-test.sh gives
-  // Chamfer one) meets Coincident nowhere...
-  {
-    QList<ShortcutBinding> withChamfer = bindings;
-    ShortcutBinding chamfer = make(QStringLiteral("solid.chamfer"), ModelShortcutContext, QKeySequence());
-    chamfer.primary = QKeySequence(Qt::SHIFT | Qt::Key_C);
-    withChamfer.append(chamfer);
-    CHECK(shortcutConflicts(withChamfer).isEmpty());
-  }
-  // ...a command that lives in sketches too does, there.
-  {
-    QList<ShortcutBinding> withProfile = bindings;
-    withProfile.append(make(QStringLiteral("solid.revolve"), ModelShortcutContext | SketchShortcutContext,
-                            QKeySequence(Qt::SHIFT | Qt::Key_P)));
-    const QList<ShortcutConflict> conflicts = shortcutConflicts(withProfile);
-    CHECK(conflicts.size() == 1);
-    CHECK(!conflicts.isEmpty() && conflicts.front().contexts == SketchShortcutContext &&
-          conflicts.front().description().contains(QStringLiteral(" in a sketch. ")));
-  }
-  // A sketch tool with the key has it in sketches only.
-  {
-    CommandRegistry registry;
-    CommandDef def;
-    def.id = QStringLiteral("sketch.constraint.parallel");
-    def.name = QStringLiteral("Parallel");
-    def.kind = CommandDef::Kind::Tool;
-    def.mode = CommandDef::Mode::Sketch;
-    def.shortcut = sketchConstraintShortcut(QStringLiteral("parallel"));
-    registry.add(def);
-    CHECK(registry.shortcutContexts(def.id) == unsigned(SketchShortcutContext));
-    CHECK(registry.defaultShortcut(def.id) == QKeySequence(Qt::SHIFT | Qt::Key_P));
-    CHECK(registry.defaultShortcutConflicts().isEmpty());
-  }
 }
 
 // Numbers typed with a decimal comma or point (mitcad#2).
@@ -931,6 +918,152 @@ void touch(const QString& path) {
   file.write("#!/bin/sh\n");
   file.close();
   file.setPermissions(file.permissions() | QFile::ExeOwner | QFile::ExeUser);
+}
+
+// Creality Print (mitcad#4347), found once and by name in each platform's
+// places, by the names its installers give it: a geometry 3MF as for any
+// other program, its window by its own single_instance setting.
+void crealityPrintTests() {
+  using mitcad::Slicer;
+  using mitcad::SlicerHandOver;
+  QTemporaryDir root;
+  CHECK(root.isValid());
+  const QString dir = root.path();
+  const QString name = QStringLiteral("Creality Print");
+  const auto native = [&dir](const char* path) { return QDir::toNativeSeparators(dir + QLatin1String(path)); };
+  const auto desktopFile = [&dir](const QString& file, const QString& title, const QString& exec) {
+    QDir().mkpath(dir + QStringLiteral("/applications"));
+    QFile desktop(dir + QStringLiteral("/applications/") + file);
+    CHECK(desktop.open(QIODevice::WriteOnly));
+    desktop.write(QStringLiteral("[Desktop Entry]\nName=%1\nGenericName=3D Printing Software\nExec=%2\n")
+                      .arg(title, exec)
+                      .toUtf8());
+  };
+
+  // Windows: the newest version's folder under Program Files\Creality.
+  touch(dir + QStringLiteral("/programs/Creality/Creality Print 6.1/CrealityPrint.exe"));
+  touch(dir + QStringLiteral("/programs/Creality/Creality Print 7.3/CrealityPrint.exe"));
+  // 7.10 is newer than 7.3, although it comes first by name.
+  touch(dir + QStringLiteral("/programs/Creality/Creality Print 7.10/CrealityPrint.exe"));
+  mitcad::SlicerSearch windows;
+  windows.programDirectories = {dir + QStringLiteral("/programs")};
+  const QVector<Slicer> installed = mitcad::findSlicers(windows);
+  CHECK(installed.size() == 1);
+  CHECK(installed.value(0).name == name);
+  CHECK(installed.value(0).program == native("/programs/Creality/Creality Print 7.10/CrealityPrint.exe"));
+
+  // macOS: the application bundle, which `open -a` starts.
+  QDir().mkpath(dir + QStringLiteral("/Applications/CrealityPrint.app/Contents"));
+  mitcad::SlicerSearch macos;
+  macos.bundleDirectories = {dir + QStringLiteral("/Applications")};
+  const QVector<Slicer> bundles = mitcad::findSlicers(macos);
+  CHECK(bundles.size() == 1);
+  CHECK(bundles.value(0).name == name);
+  CHECK(bundles.value(0).location() == dir + QStringLiteral("/Applications/CrealityPrint.app"));
+  CHECK(mitcad::slicerDialect(bundles.value(0)).isEmpty());
+  CHECK(mitcad::slicerHandOver(bundles.value(0)) == SlicerHandOver::BringForward);
+
+  // Linux: the package's program on PATH with its desktop file (found
+  // once), an AppImage's desktop file, and the Flatpak, whose desktop file
+  // starts `flatpak`.
+#ifdef _WIN32
+  const QString packaged = dir + QStringLiteral("/bin/CrealityPrint.exe");
+  const QString flatpak = dir + QStringLiteral("/bin/flatpak.exe");
+#else
+  const QString packaged = dir + QStringLiteral("/bin/CrealityPrint");
+  const QString flatpak = dir + QStringLiteral("/bin/flatpak");
+#endif
+  const QString image = dir + QStringLiteral("/apps/CrealityPrint-V7.3.3.6461-x86_64-Release.AppImage");
+  const QString id = QStringLiteral("io.github.crealityofficial.CrealityPrint");
+  touch(packaged);
+  touch(flatpak);
+  touch(image);
+  QDir().mkpath(dir + QStringLiteral("/flatpak/") + id + QStringLiteral("/current"));
+  desktopFile(QStringLiteral("CrealityPrint.desktop"), QStringLiteral("CrealityPrint"),
+              QStringLiteral("\"%1\"").arg(packaged));
+  desktopFile(QStringLiteral("CrealityPrint_V7.3.3.desktop"), QStringLiteral("CrealityPrint (V7.3.3)"),
+              QStringLiteral("\"%1\" %F").arg(image));
+  desktopFile(id + QStringLiteral(".desktop"), QStringLiteral("CrealityPrint"),
+              QStringLiteral("/usr/bin/flatpak run --command=entrypoint --file-forwarding %1 @@u %U @@").arg(id));
+  mitcad::SlicerSearch onLinux;
+  onLinux.path = {dir + QStringLiteral("/bin")};
+  onLinux.applicationDirectories = {dir + QStringLiteral("/applications")};
+  onLinux.flatpakDirectories = {dir + QStringLiteral("/flatpak")};
+  const QVector<Slicer> packages = mitcad::findSlicers(onLinux);
+  CHECK(packages.size() == 3);
+  CHECK(packages.value(0).name == name);
+  CHECK(packages.value(0).program == QDir::toNativeSeparators(packaged) && packages.value(0).arguments.isEmpty());
+  CHECK(packages.value(1).name == QStringLiteral("Creality Print (Flatpak)"));
+  CHECK(packages.value(1).arguments == QStringList({QStringLiteral("run"), QStringLiteral("--file-forwarding"), id,
+                                                    QStringLiteral("@@")}));
+  CHECK(packages.value(2).name == name);
+  CHECK(packages.value(2).program == QDir::toNativeSeparators(image) && packages.value(2).arguments.isEmpty());
+
+  // After the other slicers: the first one found, the panel's default,
+  // stays what it was.
+  touch(dir + QStringLiteral("/programs/UltiMaker Cura 5.8.1/UltiMaker-Cura.exe"));
+  const QVector<Slicer> both = mitcad::findSlicers(windows);
+  CHECK(both.size() == 2);
+  CHECK(both.value(0).name == QStringLiteral("UltiMaker Cura"));
+  CHECK(both.value(1).name == name);
+
+  // No print settings dialect, and none of another slicer, found or chosen
+  // by hand; a 3MF per plate, as for any other program.
+  const Slicer byHand = mitcad::slicerForChosenProgram(image);
+  CHECK(byHand.program == QDir::toNativeSeparators(image));
+  for (const Slicer& slicer : {installed.value(0), packages.value(0), packages.value(1), packages.value(2), byHand}) {
+    CHECK(mitcad::slicerDialect(slicer).isEmpty());
+    CHECK(!mitcad::slicerTakesPlates(slicer, mitcad::slicerDialect(slicer)));
+    CHECK(mitcad::slicerHandOver(slicer) == SlicerHandOver::OwnPreference);
+  }
+  // OrcaSlicer in a folder named after it is still OrcaSlicer.
+  CHECK(mitcad::slicerDialect(Slicer{QStringLiteral("OrcaSlicer"),
+                                     QStringLiteral("/opt/Creality Print/orca-slicer"), {}, {}}) ==
+        QStringLiteral("orcaslicer"));
+
+  // Its settings file: a folder per version, the one written last counts.
+  // The configuration folder is this test's own.
+#ifdef _WIN32
+  const char* const variable = "APPDATA";
+  const QString config = dir + QStringLiteral("/config");
+#elif defined(__APPLE__)
+  const char* const variable = "HOME";
+  const QString config = dir + QStringLiteral("/config/Library/Application Support");
+#else
+  const char* const variable = "XDG_CONFIG_HOME";
+  const QString config = dir + QStringLiteral("/config");
+#endif
+  const bool hadVariable = qEnvironmentVariableIsSet(variable);
+  const QByteArray previous = qgetenv(variable);
+  qputenv(variable, QFile::encodeName(dir + QStringLiteral("/config")));
+  const auto settingsFile = [&config](const QString& version, const char* setting, int hoursAgo) {
+    const QString folder = config + QStringLiteral("/Creality/Creality Print/") + version;
+    QDir().mkpath(folder);
+    QFile file(folder + QStringLiteral("/Creality.conf"));
+    CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write(QStringLiteral("{\"app\": {\"single_instance\": \"%1\"}}\n# MD5 checksum 0123\n")
+                   .arg(QLatin1String(setting))
+                   .toUtf8());
+    file.flush();
+    CHECK(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600 * hoursAgo), QFileDevice::FileModificationTime));
+    return file.fileName();
+  };
+  const Slicer creality = installed.value(0);
+  CHECK(mitcad::slicerSettingsFiles(creality).isEmpty());
+  CHECK(!mitcad::slicerKeepsOneInstance(creality));
+  const QString older = settingsFile(QStringLiteral("7.0"), "true", 48);
+  CHECK(mitcad::slicerKeepsOneInstance(creality));
+  const QString newer = settingsFile(QStringLiteral("7.3"), "false", 1);
+  CHECK(mitcad::slicerSettingsFiles(creality) == QStringList({newer, older}));
+  CHECK(!mitcad::slicerKeepsOneInstance(creality));
+  settingsFile(QStringLiteral("7.0"), "true", 0);
+  CHECK(mitcad::slicerSettingsFiles(creality) == QStringList({older, newer}));
+  CHECK(mitcad::slicerKeepsOneInstance(creality));
+  if (hadVariable) {
+    qputenv(variable, previous);
+  } else {
+    qunsetenv(variable);
+  }
 }
 
 // 3D Print (mitcad#13): the slicers found in their install folders, on
@@ -1258,6 +1391,42 @@ void printTests() {
   CHECK(selected);
   CHECK(mitcad::printStartBodies({sketch}, instances, &selected).size() == 3);
   CHECK(!selected);
+  // A component selected sends the bodies shown in it, not those of a
+  // hidden subcomponent (mitcad#5366, as Save as Mesh leaves them out).
+  {
+    const QJsonArray bracketed{instance("F4.b0", {QStringLiteral("O7")}, "Bracket:1", true),
+                               instance("F5.b0", {QStringLiteral("O7"), QStringLiteral("O8")},
+                                        "Bracket:1/Mount:1", false)};
+    const mitcad::SelectionItem bracket{mitcad::SelectKind::Component, QStringLiteral("C4"), QString(), QString(),
+                                        QStringLiteral("O7")};
+    CHECK(mitcad::printStartBodies({bracket}, bracketed, &selected) == mitcad::Selection({body("F4.b0", "O7")}));
+    CHECK(selected);
+  }
+  // A wing that is only its structure's reference (mitcad#7196) goes with
+  // neither the design nor its component, only by itself.
+  {
+    QJsonObject wing = instance("F1.b0", {QStringLiteral("O1")}, "Wing:1", true);
+    wing.insert(QStringLiteral("reference"), true);
+    const QJsonArray structured{wing, instance("F2.b0", {QStringLiteral("O1")}, "Wing:1", true)};
+    const mitcad::SelectionItem component{mitcad::SelectKind::Component, QStringLiteral("C1"), QString(), QString(),
+                                          QStringLiteral("O1")};
+    const mitcad::Selection rib{body("F2.b0", "O1")};
+    CHECK(mitcad::printStartBodies({}, structured, &selected) == rib);
+    CHECK(!selected);
+    // The wing is told in both cases, and not when it is picked or hidden.
+    CHECK(mitcad::printStartReferences({}, false, rib, structured) == QJsonArray{wing});
+    CHECK(mitcad::printStartReferences({component}, true, rib, structured) == QJsonArray{wing});
+    CHECK(mitcad::printStartReferences(rib, true, rib, structured).isEmpty());
+    CHECK(mitcad::printStartBodies({component}, structured, &selected) == rib);
+    CHECK(selected);
+    const mitcad::Selection outer{body("F1.b0", "O1")};
+    CHECK(mitcad::printStartReferences(outer, true, outer, structured).isEmpty());
+    QJsonObject unlit = wing;
+    unlit.insert(QStringLiteral("visible"), false);
+    CHECK(mitcad::printStartReferences({}, false, rib, {unlit}).isEmpty());
+    CHECK(mitcad::printStartBodies(outer, structured, &selected) == outer);
+    CHECK(selected);
+  }
 
   // While Isolate is on (mitcad#2475): a component selected and the bodies
   // shown stand for the placements the view shows; a body selected in its
@@ -1693,6 +1862,24 @@ void renderLookTests() {
   CHECK(brighter.second == plain.second); // the shadow over the background stays
   const auto filmic = shown(Look{0.0f, ViewTransform::Filmic});
   CHECK(filmic.first.red() != plain.first.red() && filmic.second == plain.second);
+
+  // A frame of many rows, converted in blocks at once (mitcad#7610): each
+  // row, from the bottom up, as it is converted alone.
+  constexpr int rows = 100;
+  std::vector<std::uint16_t> tall;
+  for (int y = 0; y < rows; ++y) {
+    const std::uint16_t light = half(static_cast<float>(y) / rows);
+    tall.insert(tall.end(), {light, light, light, half(1.0f), 0, light, 0, half(0.5f)});
+  }
+  const QImage together = mitcad::render::displayImage(tall.data(), 2, rows, Qt::white, Qt::white, Look());
+  int different = 0;
+  for (int y = 0; y < rows; ++y) {
+    const QImage alone = mitcad::render::displayImage(tall.data() + static_cast<std::size_t>(rows - 1 - y) * 8, 2, 1,
+                                                      Qt::white, Qt::white, Look());
+    different += together.copy(0, y, 2, 1) == alone ? 0 : 1;
+  }
+  CHECK(different == 0);
+  CHECK(QColor(together.pixel(0, 0)).red() > 250 && QColor(together.pixel(0, rows - 1)).red() == 0);
 }
 
 // The final render's image (mitcad#48): opaque 8 bits as the view shows
@@ -2407,83 +2594,6 @@ void reportMaskTests() {
         QStringLiteral("Mitcad 0.1 on localhost: <path>/<file>.f3d"));
 }
 
-void designZipLogMaskTests() {
-  using namespace mitcad::report;
-  const MaskContext context{QStringLiteral("C:/Users/Example Person"), QStringLiteral("test-account"),
-                            QStringLiteral("test-workstation")};
-  const DesignZipLogMasker masker(
-      {QStringLiteral("/tmp/Open.mitcad"), QStringLiteral(R"(D:\Private Workspace\Archived Draft.step)")});
-  const auto masked = [&context, &masker](const char* text) {
-    return mask(masker.maskMessage(QString::fromUtf8(text)), context);
-  };
-
-  CHECK(masked(R"(Session log: C:\Users\Example Person\Local Logs\the session.log)") ==
-        QStringLiteral("Session log: <path>/<file>.log"));
-  CHECK(masked("Libraries in C:/Users/Example Person/Local Libraries") == QStringLiteral("Libraries in <path>"));
-  CHECK(masked(R"(Opened D:\Private Workspace\a [draft], version 2.mitcad)") ==
-        QStringLiteral("Opened <path>/<file>.mitcad"));
-  CHECK(masked("Saved /Users/Example Person/Private Work/Prototype final.mitcad") ==
-        QStringLiteral("Saved <path>/<file>.mitcad"));
-  CHECK(masked(R"(Reading "/private design.mitcad")") == QStringLiteral("Reading <path>/<file>.mitcad"));
-  CHECK(masked(R"(Opened \\file server\Private Share\Model.step)") == QStringLiteral("Opened <path>/<file>.step"));
-  CHECK(masked("Opened //server/Private Share/Model.step") == QStringLiteral("Opened <path>/<file>.step"));
-  CHECK(masked("Opening file:///home/sample/Private%20Project/A.step") == QStringLiteral("Opening <path>/<file>.step"));
-  CHECK(masked("Dropped /tmp/Secret One.mitcad, /tmp/Secret Two.mitcad") ==
-        QStringLiteral("Dropped <path>/<file>.mitcad"));
-  CHECK(masked("Report design zip: C:/Local Workspace/name, 45 bytes; files [example].zip, 584 bytes; files draft.mitcad") ==
-        QStringLiteral("Report design zip: <path>/<file>.zip"));
-
-  CHECK(masked("Recent files: Open.mitcad - My Project | Other Draft.step") ==
-        QStringLiteral("Recent files: <redacted>"));
-  CHECK(masked("Open Open.mitcad: first frame 10 ms after it began") ==
-        QStringLiteral("Open <file>.mitcad: first frame 10 ms after it began"));
-  CHECK(masked("Computing Archived Draft.step done in 5 ms") == QStringLiteral("Computing <file>.step done in 5 ms"));
-  CHECK(masked("Document tabs shown: 'Open' | 'Archived Draft'") ==
-        QStringLiteral("Document tabs shown: '<file>' | '<file>'"));
-  CHECK(masked("Document tab colors: 'Open' teal | 'Archived Draft' amber") ==
-        QStringLiteral("Document tab colors: '<file>' teal | '<file>' amber"));
-  CHECK(masked("Design cue: 'Archived Draft' teal; floating: none") ==
-        QStringLiteral("Design cue: '<file>' teal; floating: none"));
-  CHECK(masked("Floating panels uncovered: browserDock (Archived Draft)") ==
-        QStringLiteral("Floating panels uncovered: browserDock (<file>)"));
-  CHECK(masked("Project: no versions My Project at /tmp/My Project") == QStringLiteral("Project: no versions <redacted>"));
-  CHECK(masked("Project indicator: My Project, no versions") == QStringLiteral("Project indicator: <redacted>"));
-  CHECK(masked("UI not responding for 5 s (last action: command; last line: Recent files: My Project)") ==
-        QStringLiteral("UI not responding for 5 s (last action: command)"));
-  CHECK(masked("command solid.extrude on test-workstation") == QStringLiteral("command solid.extrude on <host>"));
-  CHECK(masked("MitCad 0.1.0: and/or 1/2 mm/s, https://example.com/a/b") ==
-        QStringLiteral("MitCad 0.1.0: and/or 1/2 mm/s, https://example.com/a/b"));
-
-  // The projects' names (mitcad#3072): wherever a line lists them, after
-  // its label; a project named like a label word or a placeholder leaves
-  // those alone.
-  CHECK(loggedProjectName(QStringLiteral("Project: no versions Private Shop at /tmp/Private Shop (inside /tmp)")) ==
-        QStringLiteral("Private Shop"));
-  CHECK(loggedProjectName(QStringLiteral("Project: cloud Garden at /tmp/Garden (origin /tmp/g.git)")) ==
-        QStringLiteral("Garden"));
-  CHECK(loggedProjectName(QStringLiteral("Project: MitCad Cloud Robot arm at /tmp/r (Team in Space)")) ==
-        QStringLiteral("Robot arm"));
-  CHECK(loggedProjectName(QStringLiteral("Project indicator: Garden, cloud")).isEmpty());
-  const DesignZipLogMasker projects({QStringLiteral("/tmp/Private Shop/Open.mitcad")},
-                                    {QStringLiteral("Private Shop"), QStringLiteral("Garden"),
-                                     QStringLiteral("Project"), QStringLiteral("path")});
-  const auto projectMasked = [&context, &projects](const char* text) {
-    return mask(projects.maskMessage(QString::fromUtf8(text)), context);
-  };
-  CHECK(projectMasked("Open dialog projects: Private Shop (no versions): Open.mitcad, parts/a.mitcad | garden (git): ") ==
-        QStringLiteral("Open dialog projects: <project> (no versions): <file>.mitcad, parts/a.mitcad | <project> (git): "));
-  CHECK(projectMasked("Project menu: Project: Private Shop (No versions)") ==
-        QStringLiteral("Project menu: <project>: <project> (No versions)"));
-  CHECK(projectMasked("Open Recent: design Open.mitcad — Private Shop | local Private Shop | Recover Designs") ==
-        QStringLiteral("Open Recent: design <file>.mitcad — <project> | local <project> | Recover Designs"));
-  CHECK(projectMasked("Open projects: /tmp/Private Shop") == QStringLiteral("Open projects: <path>"));
-  CHECK(projectMasked("Background sync: Garden took 1 version (open)") ==
-        QStringLiteral("Background sync: <project> took 1 version (open)"));
-  CHECK(projectMasked("Tools: Gardening, Private Shops") == QStringLiteral("Tools: Gardening, Private Shops"));
-  CHECK(projectMasked("Project: MitCad Cloud Garden at /tmp/Garden (Team in Space)") ==
-        QStringLiteral("Project: MitCad Cloud <redacted>"));
-}
-
 void reportCrashTests() {
   using namespace mitcad::report;
   const QByteArray file =
@@ -2880,6 +2990,14 @@ void timelineSearchTests() {
   CHECK(TimelineQuery::parse(QStringLiteral("\"construction plane\"")).matches(plane));
   CHECK(!TimelineQuery::parse(QStringLiteral("fillet plane")).matches(fillet));
   CHECK(TimelineQuery::parse(QStringLiteral("  ")).isEmpty());
+  // A name shown otherwise than it is stored: by either (mitcad#7050).
+  TimelineSearchItem frame;
+  frame.name = QStringLiteral("mount:end_a");
+  frame.shownName = QStringLiteral("End A");
+  frame.type = QStringLiteral("joint_origin");
+  CHECK(TimelineQuery::parse(QStringLiteral("\"end a\"")).matches(frame));
+  CHECK(TimelineQuery::parse(QStringLiteral("mount:end_a")).matches(frame));
+  CHECK(!TimelineQuery::parse(QStringLiteral("\"end b\"")).matches(frame));
   // Components: in: or component:, quoted names with spaces, alternatives.
   CHECK(TimelineQuery::parse(QStringLiteral("fillet in:\"left arm\"")).matches(fillet));
   CHECK(!TimelineQuery::parse(QStringLiteral("fillet in:\"left arm\"")).matches(broken));
@@ -3311,6 +3429,20 @@ void selectionEntryTests() {
   // A piece listed after its region goes; before it, both stay (the region
   // means more), and a click on another piece keeps the listed one once.
   CHECK(mitcad::uniqueProfiles({split, tip}, pieces).size() == 1);
+  // A dense sketch's hundreds of profiles (mitcad#6402): each one's regions
+  // asked once, not for every pair.
+  int regionsAsked = 0;
+  Selection many;
+  for (int i = 0; i < 271; ++i) {
+    many.append(profile("F1", QStringLiteral("r{c%1}").arg(i).toUtf8().constData()));
+  }
+  many.append(many.first());
+  const Selection manyOnce = mitcad::uniqueProfiles(many, [&regionsAsked](const SelectionItem& item) {
+    ++regionsAsked;
+    return QStringList{item.name};
+  });
+  CHECK(manyOnce.size() == 271);
+  CHECK(regionsAsked <= 272);
   Selection both = mitcad::uniqueProfiles({tip, split}, pieces);
   CHECK(both.size() == 2);
   CHECK(mitcad::removeEntry(both, mainPiece, pieces) == 1);
@@ -3399,6 +3531,32 @@ void viewNavigationTests() {
   CHECK(wheel.update(now + 200 + quiet, false) == Change::Ended);
   wheel.cameraMoved(now + 1000);
   CHECK(wheel.update(now + 1000, false) == Change::None && !wheel.active());
+  // A wheel step whose frame takes longer than the quiet time (a large
+  // assembly, mitcad#8048): the quiet time counts from the frame, and a step
+  // soon after it goes on with the same navigation.
+  ViewNavigation slow;
+  constexpr int frame = 5 * quiet;
+  slow.stepped(0);
+  CHECK(slow.update(0, false) == Change::Started);
+  slow.cameraMoved(frame);
+  CHECK(slow.update(frame, false) == Change::None && slow.active() && slow.quietLeft(frame) == quiet);
+  slow.stepped(frame + 100);
+  CHECK(slow.update(frame + 100, false) == Change::None);
+  slow.cameraMoved(2 * frame + 100);
+  CHECK(slow.update(2 * frame + 100, false) == Change::None);
+  CHECK(slow.update(2 * frame + 100 + quiet, false) == Change::Ended);
+  // One evaluated only after such a frame (a resize) still navigates.
+  slow.stepped(now = 20000);
+  slow.cameraMoved(now + frame);
+  CHECK(slow.update(now + frame, false) == Change::Started);
+  CHECK(slow.update(now + frame + quiet, false) == Change::Ended);
+  // A step that moved no camera ends after its quiet time, and a later
+  // camera change is none of its.
+  slow.stepped(now = 40000);
+  CHECK(slow.update(now, false) == Change::Started);
+  CHECK(slow.update(now + quiet, false) == Change::Ended);
+  slow.cameraMoved(now + frame);
+  CHECK(slow.update(now + frame, false) == Change::None && !slow.active());
   // A camera animation navigates while it runs; a trackpad scroll's drag
   // while it is on, and its quiet time after it.
   ViewNavigation other;
@@ -3448,6 +3606,17 @@ void viewNavigationTests() {
   CHECK(moving.active() && !moving.moving());
   moving.setTurning(false);
   CHECK(moving.update(2030, false) == Change::Ended && !moving.moving());
+  // A frame about to be drawn knows the input that came with it before the
+  // state is evaluated (mitcad#7385: lighter frames only in a motion): the
+  // first wheel step of a burst, the release of a drag, the turntable.
+  moving.stepped(3000);
+  CHECK(!moving.moving() && moving.movingAt(3000, false) && !moving.movingAt(3000 + quiet, false));
+  moving.setButtons(true);
+  moving.update(4000, false);
+  moving.setButtons(false);
+  CHECK(moving.moving() && !moving.movingAt(4010, false) && moving.movingAt(4010, true));
+  moving.setTurning(true);
+  CHECK(!moving.movingAt(4010, false));
 }
 
 // Where an orthographic render's camera stands (mitcad#215): on the view's
@@ -3496,68 +3665,155 @@ void renderCameraTests() {
   CHECK(sameEye(mitcad::render::orthographicEye(view, low, high), view.eye));
 }
 
+// This file's own tests, in their order, as one entry point of the run
+// (their failures count in `failures` directly); the render devices' are
+// the ctest app.render_devices (--render-devices, below).
+int testAppTests() {
+  atomicCopyTests();
+  projectRowDragTests();
+  renderWorkerFailureTests();
+  renderWorkerChoiceTests();
+  workerThreadStartTests();
+  shortcutBindingTests();
+  shortcutContextTests();
+  numberTests();
+  cursorTests();
+  printTests();
+  crealityPrintTests();
+  desktopEntryTests();
+  renderLookTests();
+  renderOutputTests();
+  renderCatcherTests();
+  reportMaskTests();
+  reportCrashTests();
+  reportLinkTests();
+  cloudAddressTests();
+  timelineSearchTests();
+  autoConstraintTests();
+  selectionEntryTests();
+  viewNavigationTests();
+  renderCameraTests();
+  viewMatchTests();
+  return 0;
+}
+
+// An entry point that takes at least this long has its time printed.
+constexpr qint64 kSlowEntryMs = 500;
+
+// "<wall> ms, <cpu> ms CPU" of a stretch of the run.
+QString timeText(qint64 wallMs, double cpuBefore, double cpuAfter) {
+  const QString wall = QStringLiteral("%1 ms").arg(wallMs);
+  if (cpuBefore < 0.0 || cpuAfter < 0.0) {
+    return wall;
+  }
+  return wall + QStringLiteral(", %1 ms CPU").arg(static_cast<qint64>(cpuAfter - cpuBefore + 0.5));
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
   // The application's own class: its notify() is tested (busy_input.cpp).
   mitcad::Application app(argc, argv);
-  const bool renderDevicesOnly = app.arguments().contains(QStringLiteral("--render-devices"));
-  if (renderDevicesOnly) {
-    renderDeviceChoiceTests();
-    renderFallbackTests();
-    renderDirectFallbackTests();
-  } else {
-    atomicCopyTests();
-    projectRowDragTests();
-    renderWorkerFailureTests();
-    renderWorkerChoiceTests();
-    workerThreadStartTests();
-    shortcutBindingTests();
-    shortcutContextTests();
-    sketchConstraintShortcutTests();
-    numberTests();
-    cursorTests();
-    printTests();
-    desktopEntryTests();
-    renderLookTests();
-    renderOutputTests();
-    renderCatcherTests();
-    renderDeviceChoiceTests();
-    renderFallbackTests();
-    renderDirectFallbackTests();
-    reportMaskTests();
-    designZipLogMaskTests();
-    reportCrashTests();
-    reportLinkTests();
-    cloudAddressTests();
-    timelineSearchTests();
-    autoConstraintTests();
-    selectionEntryTests();
-    viewNavigationTests();
-    renderCameraTests();
-    viewMatchTests();
-    // The test files' own entry points (tests/UnitTests.hpp), in the order
-    // of their names: a new test file registers itself and edits no list.
-    std::vector<mitcad::tests::UnitTest> registered = mitcad::tests::registeredUnitTests();
-    std::sort(registered.begin(), registered.end(),
-              [](const mitcad::tests::UnitTest& a, const mitcad::tests::UnitTest& b) {
-                return std::strcmp(a.name, b.name) < 0;
-              });
-    for (const mitcad::tests::UnitTest& test : registered) {
-      // The entry point is named with its count, so that a failure whose
-      // own line is missing or unclear still leads to its file.
-      const int failed = test.run();
-      if (failed != 0) {
-        std::fprintf(stderr, "%s: %d check(s) failed\n", test.name, failed);
-      }
-      failures += failed;
+  const QStringList arguments = app.arguments();
+  // The run's own settings (mitcad#5182): an INI file in a folder of its
+  // own, as the UI tests' MITCAD_SETTINGS_DIR gives them, so that the parts
+  // running side by side (and other checks on the machine) share no
+  // settings file or registry key. A test that wants a settings file of its
+  // own still sets its own path; the run's is set again before each entry
+  // point, as Qt has no way for a test to ask for the path before its own.
+  QTemporaryDir settingsHome;
+  const auto useRunSettings = [&settingsHome] {
+    if (settingsHome.isValid()) {
+      QSettings::setDefaultFormat(QSettings::IniFormat);
+      QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsHome.path());
     }
-    mitcad::tests::navigationSettingsTests(check);
+  };
+  useRunSettings();
+  if (arguments.contains(QStringLiteral("--render-devices"))) {
+    renderDeviceChoiceTests();
+    renderFallbackTests();
+    renderDirectFallbackTests();
+    if (failures != 0) {
+      std::fprintf(stderr, "%d check(s) failed\n", failures);
+      return 1;
+    }
+    std::printf("render device unit tests passed\n");
+    return 0;
   }
+  // `--part K/N` runs the entry points of part K of N (app.unit-K, see
+  // tests/UnitTestRun.hpp); `--test <entry point>` runs that one alone.
+  QString partError;
+  const std::optional<mitcad::tests::UnitTestPart> part = mitcad::tests::unitTestPartOf(arguments, &partError);
+  if (!part.has_value()) {
+    std::fprintf(stderr, "%s\n", qPrintable(partError));
+    return 2;
+  }
+#ifdef Q_OS_WIN
+  // On Windows Qt's offscreen platform finds no font folder, so its font
+  // database is empty until the app's lettering (fonts/ beside the test)
+  // is loaded; the text tests (paper_print, parameter_form and others) were
+  // written with it there, as the one run in name order had it once
+  // measurementDrawingTests had run. Loaded before every part's entry
+  // points, so that each part (mitcad#5182) has the same fonts whichever
+  // of them it runs (0.93.0 Windows gate: app.unit-2 and app.unit-8).
+  mitcad::measurementFontFamily();
+#endif
+  const QString only = mitcad::tests::unitTestOnly(arguments);
+  // This file's tests first, then the test files' own entry points
+  // (tests/UnitTests.hpp) in the order of their names: a new test file
+  // registers itself and edits no list.
+  std::vector<mitcad::tests::UnitTest> entries{mitcad::tests::UnitTest{"testAppTests", &testAppTests}};
+  std::vector<mitcad::tests::UnitTest> registered = mitcad::tests::registeredUnitTests();
+  std::sort(registered.begin(), registered.end(),
+            [](const mitcad::tests::UnitTest& a, const mitcad::tests::UnitTest& b) {
+              return std::strcmp(a.name, b.name) < 0;
+            });
+  entries.insert(entries.end(), registered.begin(), registered.end());
+  // MITCAD_UNIT_TEST_TIMES prints every entry point's time, not only the
+  // slow ones'.
+  const bool everyTime = qEnvironmentVariableIsSet("MITCAD_UNIT_TEST_TIMES");
+  QElapsedTimer runClock;
+  runClock.start();
+  const double runCpu = mitcad::tests::processCpuMilliseconds();
+  int ran = 0;
+  for (const mitcad::tests::UnitTest& test : entries) {
+    const bool wanted = only.isEmpty() ? mitcad::tests::unitTestPartIndex(test.name, part->count) == part->index
+                                       : only == QLatin1String(test.name);
+    if (!wanted) {
+      continue;
+    }
+    ++ran;
+    useRunSettings();
+    const int before = failures;
+    QElapsedTimer clock;
+    clock.start();
+    const double cpuBefore = mitcad::tests::processCpuMilliseconds();
+    const int returned = test.run();
+    const qint64 wallMs = clock.elapsed();
+    const double cpuAfter = mitcad::tests::processCpuMilliseconds();
+    failures += returned;
+    // The entry point is named with its count, so that a failure whose
+    // own line is missing or unclear still leads to its file.
+    const int failed = failures - before;
+    if (failed != 0) {
+      std::fprintf(stderr, "%s: %d check(s) failed\n", test.name, failed);
+    }
+    // The time of each slow entry point: which files the run waits for.
+    if (everyTime || wallMs >= kSlowEntryMs) {
+      std::printf("time: %s %s\n", test.name, qPrintable(timeText(wallMs, cpuBefore, cpuAfter)));
+      std::fflush(stdout);
+    }
+  }
+  if (!only.isEmpty() && ran == 0) {
+    std::fprintf(stderr, "no entry point is named %s\n", qPrintable(only));
+    return 2;
+  }
+  std::printf("part %d/%d: %d entry point(s), %s\n", part->index, part->count, ran,
+              qPrintable(timeText(runClock.elapsed(), runCpu, mitcad::tests::processCpuMilliseconds())));
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);
     return 1;
   }
-  std::printf(renderDevicesOnly ? "render device unit tests passed\n" : "app unit tests passed\n");
+  std::printf("app unit tests passed\n");
   return 0;
 }

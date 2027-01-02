@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # A STEP file's bodies made again as features (`import-parametric`,
-# commands.md "Bodies without history made parametric"): a small
+# mihad-additions.md "Bodies without history made parametric"): a small
 # reverse-flow combustor made by MitCad and written as STEP; its bodies come
 # back parametric, equal to the file's; the saved design follows its
 # parameters (a hole's diameter and count, a vane count); a block comes back

@@ -10,6 +10,9 @@
 #include <QStringList>
 #include <QVector>
 
+class QMessageBox;
+class QObject;
+class QPushButton;
 class QWidget;
 
 namespace mitcad {
@@ -25,9 +28,13 @@ struct ExportChoice {
   QString refinement; // STL, OBJ, 3MF, USDZ, web page: low, medium, high
   bool ascii = false; // STL
   bool selectedOnly = false;
-  // STL and 3MF without plates (mitcad#3191): only the bodies the design
-  // shows (the model's `visible`), not the hidden ones.
+  // STL, 3MF without plates (mitcad#3191) and STEP (mitcad#7494): only the
+  // bodies the design shows (the model's `visible`), not the hidden ones.
   bool visibleOnly = false;
+  // With visibleOnly (mitcad#5547): the Display State whose bodies are
+  // written, without applying it (the model's `display_state`); empty: the
+  // design's display.
+  QString displayState;
   // IGES (mitcad#3540): "sketch" writes the curves of `sketch` as wire
   // geometry, in `unit`; "bodies" (the default) the bodies.
   QString source;
@@ -61,6 +68,10 @@ struct ExportChoice {
   bool onBed = false;
   bool center = true;
   bool drop = true;
+  // STEP AP242 (mitcad#7236): the design's annotations as data and
+  // pictures, and the hidden ones too.
+  bool annotations = false;
+  bool hiddenAnnotations = false;
   // Another kind of file Export… hands over to its own command
   // (mitcad#2628: "view.export_snapshot", "file.export_script",
   // "drawing.export_pdf", …); the other fields are empty then.
@@ -107,16 +118,43 @@ QString exportStartPlates(bool hasPlates, const QString& dialect);
 // ends with ExportChoice::other and the command asks the rest. `startOther`:
 // the one to start with (the open drawing's PDF), else the usual type.
 // `visibleBodies` (mitcad#3191): how many bodies the design shows; an STL
-// file and a 3MF file without plates offer Visible bodies (n) beside All
-// bodies, and start with it when nothing selected supplies bodies; with
-// none shown the dialog says so instead of exporting the hidden ones.
+// file, a 3MF file without plates and a STEP file (mitcad#7494) offer
+// Visible bodies (n) beside All bodies. When nothing selected supplies
+// bodies, STL and 3MF start with it, STEP with All bodies; with none shown
+// the dialog says so instead of exporting the hidden ones.
+// `displayStates` (mitcad#5547): the design's Display States, each with how
+// many bodies it shows; with Visible bodies a Display State row offers
+// them (ExportChoice::displayState, the model's `display_state`), and a
+// state that shows none is said, not exported.
+// `annotations` (mitcad#7236): how many annotations the design shows and
+// hides; a STEP file then offers Include annotations, on for AP242 and
+// not available for AP214.
+struct ExportAnnotations {
+  int shown = 0;
+  int hidden = 0;
+};
 std::optional<ExportChoice> askExport(QWidget* parent, const QString& stem, int selectedBodies, int visibleBodies,
                                       const QVector<QPair<QString, QString>>& sketches,
                                       const QString& sketch, bool occurrences, const QString& designUnit,
                                       const ExportPlates& plates = {},
                                       const QVector<QPair<QString, QString>>& frames = {},
                                       const QVector<QPair<QString, QString>>& others = {},
-                                      const QString& startOther = QString());
+                                      const QString& startOther = QString(),
+                                      const QVector<QPair<QString, int>>& displayStates = {},
+                                      const ExportAnnotations& annotations = {});
+
+// What the model's `export` takes of a STEP, STL or 3MF file's choices
+// beside the path, the format, the bodies and the colors.
+QJsonObject exportOptions(const ExportChoice& choice);
+// Export on Save (mitcad#7241): the options a format starts with there, as
+// the export dialog remembers them; and Options…, the export dialog's rows
+// of a STEP, STL or 3MF file alone (no file, no bodies, no file per plate),
+// starting from `options` and answering them as exportOptions does, nothing
+// remembered for the next export; none when cancelled.
+QJsonObject exportStartOptions(const QString& format);
+std::optional<QJsonObject> askExportOptions(QWidget* parent, const QString& format, const QJsonObject& options,
+                                            bool occurrences, const ExportPlates& plates,
+                                            const QVector<QPair<QString, QString>>& frames);
 
 bool confirmExportOverwrite(QWidget* parent, const QStringList& files);
 
@@ -144,14 +182,14 @@ struct DxfChoice {
   // corner goes; the scale, and stroked paths as bands of their width.
   double scale = 1.0;
   bool strokeOutline = false;
+  // Insert DXF's One sketch per layer (mitcad#5748): a new sketch for each
+  // of `layers`, which then names every checked layer, also when all are.
+  bool perLayer = false;
 };
 std::optional<DxfChoice> askDxfInsert(QWidget* parent, const QString& file,
                                       const QVector<QPair<QString, QString>>& planes, const QJsonObject& info);
-// Insert SVG (mitcad#473): the plane of a new sketch (as Insert DXF), the
-// scale, where the lower left corner goes and the stroke bands. `info`:
-// the model's `svg_info` of the file.
-std::optional<DxfChoice> askSvgInsert(QWidget* parent, const QString& file,
-                                      const QVector<QPair<QString, QString>>& planes, const QJsonObject& info);
+// Insert SVG (mitcad#473) is placed by its panel since mitcad#5709
+// (files/MainWindowSvgPlace.cpp), not by a dialog.
 
 // Insert Points (mitcad#2232): the plane of a new sketch (as Insert DXF;
 // none: into the edited sketch), a spline or points, and for plain points
@@ -179,23 +217,28 @@ std::optional<PointsChoice> askPointsInsert(QWidget* parent, const QString& file
 // Insert Mesh: millimetres per unit of the file, and whether the mesh
 // bodies are converted to solids by Convert Mesh's Faceted Solid
 // (mitcad#1082) with its weld tolerance (mm) and merge angle (degrees);
-// the choice to convert is remembered.
+// the choice to convert is remembered. `toOrigin`: Move to origin
+// (mitcad#5435), import_file's `to_origin`, remembered too.
 struct MeshInsertChoice {
   double unitMillimetres = 1.0;
   bool convert = false;
   double tolerance = 0.01;
   double angleDegrees = 0.5;
+  bool toOrigin = false;
 };
 std::optional<MeshInsertChoice> askMeshInsert(QWidget* parent, const QString& file);
 
 // Insert Component: linked, the whole design or chosen parts of it
-// (mitcad#2130), or a copy. A design with components and configuration
-// rows (`rows`, the `link_parts` query's, in order) linked whole is linked
-// in one of its rows (mitcad#2695): the Configuration row chooser under
+// (mitcad#2130), or a copy. A design with configuration rows (`rows`, the
+// `link_parts` query's, in order) linked whole is linked in one of its rows
+// (mitcad#2695; also one without components, as a derived part of the file,
+// mitcad#4254): the Configuration row chooser under
 // Whole design, `defaultRow` (else the first row) chosen first, is enabled
 // for Linked > Whole design only. No rows: no chooser. Choose parts… offers
-// its own under the parts' list (`chooseLinkParts`, mitcad#3958).
-enum class InsertLink { Whole, ChooseParts, Copy };
+// its own under the parts' list (`chooseLinkParts`, mitcad#3958). Whole
+// design and Choose parts… are asked for a copy too (mitcad#4094): a copy
+// of chosen parts brings only them, with their features.
+enum class InsertLink { Whole, ChooseParts, Copy, CopyChooseParts };
 struct InsertLinkChoice {
   InsertLink how = InsertLink::Whole;
   // The row chosen (`insert_component`'s `config`); empty: none offered,
@@ -203,10 +246,27 @@ struct InsertLinkChoice {
   QString row;
 };
 // `presets`: the rows are an open table's (mitcad#2691), the chooser
-// labelled Preset instead of Configuration row.
+// labelled Preset instead of Configuration row. `rowOnly` (mitcad#4254):
+// linked whole is decided already (Copy into the Project and Link,
+// `askOutsideLink`), so the same dialog asks only the row, its chooser
+// enabled; the answer is Whole with that row. Needs `rows`.
+// `rowOfCopy` (with `rowOnly`): the design linked is the copy in the
+// project (as above); false (Insert Component of several designs,
+// mitcad#5090): a design of the project, linked as it is. `inProject`
+// (with `rowOfCopy`): the design is in a project; else the text names the
+// parts folder the copy goes to (mitcad#6513).
 std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file,
                                           const QStringList& rows = QStringList(),
-                                          const QString& defaultRow = QString(), bool presets = false);
+                                          const QString& defaultRow = QString(), bool presets = false,
+                                          bool rowOnly = false, bool rowOfCopy = true,
+                                          bool inProject = true);
+
+// Insert Component of several designs at once (mitcad#5090): linked, so
+// that they follow their files, or copies, asked once for all of them (the
+// designs whole: Choose parts… is offered for one design only); true
+// linked, none when cancelled. The same dialog as askLinked's
+// (`insertLinkDialog`), Enter takes Linked.
+std::optional<bool> askLinkedSeveral(QWidget* parent, const QStringList& files);
 
 // Choose Parts… and Choose Linked Parts… (mitcad#2130): the occurrences of
 // a design and the bodies of its root, as the `link_parts` query answers
@@ -218,9 +278,16 @@ std::optional<InsertLinkChoice> askLinked(QWidget* parent, const QString& file,
 // With `rowsFor` and a design with rows (Insert Component's Choose Parts…,
 // mitcad#3958), a Preset chooser under the list (Configuration row for a
 // design with Only these rows) offers the design's default row and the
-// rows that change a ticked part: `rowsFor` answers the `link_part_rows`
+// rows that change a ticked part: `rowsFor` asks the `link_part_rows`
 // query for the ticked parts each time they change. A row that takes a
 // ticked part out of the design says so under it and leaves OK off.
+//
+// The rows are read off the UI thread (mitcad#4336): when the dialog opens,
+// one read of every row for all listed parts, which the model keeps; then
+// one read at a time for the ticks as they are, a comparison of what was
+// read. Meanwhile the list stays usable, the chooser shows the busy mark
+// and OK waits until the answer for the ticks as they are has come; Cancel
+// asks the read to stop.
 struct LinkPartsChoice {
   bool whole = false;
   // `parts` of insert_component and set_link_parts: occurrence paths and
@@ -229,18 +296,41 @@ struct LinkPartsChoice {
   // The row chosen (`insert_component`'s `config`); empty: none offered.
   QString row;
 };
-using LinkPartRowsQuery = std::function<QJsonObject(const QJsonObject& parts)>;
+// The rows' reads off the UI thread: `read` starts the `link_part_rows`
+// query for `parts` on the model's worker and calls `done` on the UI thread
+// with its answer (an empty object when it was not read: `cancelled` when a
+// cancel stopped it), dropped when `context` is gone; false when it could
+// not start (the model is busy). `cancel` asks the read running to stop.
+struct LinkPartRowsQuery {
+  using Done = std::function<void(const QJsonObject& answer, bool cancelled)>;
+  std::function<bool(const QJsonObject& parts, QObject* context, Done done)> read;
+  std::function<void()> cancel;
+  explicit operator bool() const { return static_cast<bool>(read); }
+};
 std::optional<LinkPartsChoice> chooseLinkParts(QWidget* parent, const QString& title, const QJsonObject& tree,
                                                bool offerWhole, const LinkPartRowsQuery& rowsFor = {});
 
 // Insert Component of a file outside the design's project (mitcad#1719): a
 // link to it would not be followed when the design opens again. Copy into
 // the project and link (the default) the whole design or, with Choose parts…
-// ticked, chosen parts of the copy (mitcad#2137); insert as a copy; or
-// nothing when cancelled. `inProject`: the design is in a project (else the
-// rule is its folder).
-enum class OutsideLinkChoice { CopyIntoProject, CopyIntoProjectChooseParts, Copy };
+// ticked, chosen parts of the copy (mitcad#2137); insert as a copy, of
+// the whole design or, with Choose parts… ticked, of chosen parts with
+// their features (mitcad#4094); or nothing when cancelled. `inProject`: the
+// design is in a project (else the rule is its folder).
+enum class OutsideLinkChoice { CopyIntoProject, CopyIntoProjectChooseParts, Copy, CopyChooseParts };
 std::optional<OutsideLinkChoice> askOutsideLink(QWidget* parent, const QString& file, bool inProject);
+// The same once for several designs outside the project (Insert Component
+// of several designs, mitcad#5090): each copied into the project and linked
+// (CopyIntoProject), or inserted as a copy (Copy), the designs whole.
+std::optional<OutsideLinkChoice> askOutsideLinks(QWidget* parent, const QStringList& files, bool inProject);
+// The default button of those questions and of Duplicate Design's and Save
+// Copy As's (MainWindow::askBringLinked), so that they stay alike
+// (mitcad#6509): Copy into the Project and Link, or, where there is no
+// project, Copy into the Parts Folder and Link. `one`: one design is copied.
+QPushButton* addCopyAndLinkButton(QMessageBox& box, bool inProject, bool one);
+// The icon of a message box for its log line: "question", "warning",
+// "information", "critical" or "none".
+QString messageIconName(const QMessageBox& box);
 
 // Import or Open of a STEP file with an assembly (mitcad#1274): its parts
 // as components with an occurrence per instance ("components", the
@@ -273,9 +363,15 @@ std::optional<DesignImportPlace> askDesignImportPlace(QWidget* parent, const QSt
 
 // File > Open or Import of an .iam assembly (mitcad#507): Parts with
 // their design history (true, the default) or the parts' stored bodies
-// only (false); the choice is remembered (iamPartsHistory). Nothing when
-// cancelled.
-std::optional<bool> askIamImport(QWidget* parent, const QString& file);
+// only (false); the choice is remembered (iamPartsHistory). With the
+// history, Preserve geometry or Preserve parametric history in each part
+// (ImportHistoryChoice.hpp, mitcad#7372), `preserveHistory` chosen first,
+// not remembered. Nothing when cancelled.
+struct IamImportChoice {
+  bool history = true;
+  bool preserveHistory = false;
+};
+std::optional<IamImportChoice> askIamImport(QWidget* parent, const QString& file, bool preserveHistory = false);
 
 // The report of an .f3d import: what came in with its history, what as
 // the file's bodies, and the bodies compared with the file's.
@@ -287,5 +383,9 @@ QString importCounts(const QJsonObject& result);
 // Where an .f3d import was stopped (T1e), for the log: "at Extrude5 (item
 // 12)", "after the last item"; empty when it ran to its end.
 QString importStop(const QJsonObject& result);
+
+// The import ran with Preserve parametric history (mitcad#7372): no stored
+// body took the place of a feature's result.
+bool importPreservedHistory(const QJsonObject& result);
 
 } // namespace mitcad

@@ -17,6 +17,8 @@
 #include <QtLogging>
 
 #include "../framework/DesktopEntry.hpp"
+#include "../framework/OutsideProgram.hpp"
+#include "../framework/TrialIdentity.hpp"
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -163,7 +165,9 @@ std::optional<QString> runXdgMime(const SchemeLocation& location, const XdgFolde
   if (tool.isEmpty()) {
     return std::nullopt;
   }
-  QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+  // The user's environment, without MitCad's own changes (mitcad#4099):
+  // xdg-mime may run the desktop's Qt tools.
+  QProcessEnvironment environment = userEnvironment();
   if (location.isolated) {
     environment.insert(QStringLiteral("XDG_DATA_HOME"), folders.dataHome);
     environment.insert(QStringLiteral("XDG_CONFIG_HOME"), folders.configHome);
@@ -297,7 +301,7 @@ bool xdgRegister(const SchemeLocation& location, SchemeFailure* failure) {
   if (location.notify && wrote) {
     // The desktop's cache of which desktop file takes which scheme.
     const QString update = QStandardPaths::findExecutable(QStringLiteral("update-desktop-database"));
-    if (update.isEmpty() || !QProcess::startDetached(update, {applications})) {
+    if (update.isEmpty() || !startOutsideProgram(update, {applications})) {
       qDebug().noquote() << QStringLiteral("Links: the desktop database in %1 was not updated").arg(applications);
     }
   }
@@ -369,14 +373,21 @@ SchemeLocation testSchemeLocation(const QString& root, const QString& program) {
   return location;
 }
 
-SchemeState linkSchemeState(const SchemeLocation& location) {
-  const QString handler = location.handler ? location.handler() : platformHandler(location);
-  const SchemeState state = stateForProgram(handler, location.program);
-  qDebug().noquote() << QStringLiteral("Links: scheme handler %1")
-                            .arg(handler.isEmpty() ? QStringLiteral("none") : handler);
-  qInfo().noquote() << QStringLiteral("Links: scheme opens %1").arg(schemeStateLog(state));
-  return state;
+SchemeCheck checkLinkScheme(const SchemeLocation& location) {
+  SchemeCheck check;
+  check.handler = location.handler ? location.handler() : platformHandler(location);
+  check.state = stateForProgram(check.handler, location.program);
+  return check;
 }
+
+SchemeState logLinkScheme(const SchemeCheck& check) {
+  qDebug().noquote() << QStringLiteral("Links: scheme handler %1")
+                            .arg(check.handler.isEmpty() ? QStringLiteral("none") : check.handler);
+  qInfo().noquote() << QStringLiteral("Links: scheme opens %1").arg(schemeStateLog(check.state));
+  return check.state;
+}
+
+SchemeState linkSchemeState(const SchemeLocation& location) { return logLinkScheme(checkLinkScheme(location)); }
 
 bool registerLinkScheme(const SchemeLocation& location, SchemeFailure* failure) {
   SchemeFailure why = SchemeFailure::Refused;
@@ -627,6 +638,10 @@ QString ownDesktopFile(const QString& program) {
 }
 
 QString runBlocker(bool screenshot, bool headless, bool testRun, bool testLocation) {
+  if (trialIdentity()) {
+    // The links stay the release's (mitcad#5973).
+    return QStringLiteral("a trial version");
+  }
   if (screenshot) {
     return QStringLiteral("a screenshot run");
   }

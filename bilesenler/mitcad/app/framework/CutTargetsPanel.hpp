@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 #include <QWidget>
@@ -36,11 +37,20 @@ QJsonObject includeMovingCutTarget(const QJsonObject& scope, const QJsonObject& 
 // isolated items], "seen": []}.
 QJsonObject cutTargetVisibility(const QJsonObject& components, const QJsonArray& bodies,
                                 const QJsonObject& document);
+// What an Affected components row says under its name (mitcad#5895, GitHub
+// mitcad/Mitcad#1842): a row's `reason`, `note` or `walls` in the words a
+// person reads (the text before a `[placed: …]` tail, userText),
+// translated, without the row's name `name` before it ("Root / Part1: …"
+// as a failed boolean's reason gave it); empty for an empty text.
+QString cutRowText(const QString& text, const QString& name);
 // A preview's cut targets against that visibility (mitcad#475): each row
 // seen for the first time in an automatic scope starts unchecked when it is
 // hidden (its occurrence's light bulb or one above it off, or Isolate
 // shows none of its bodies: `excluded`), or only its hidden bodies do
-// (`excluded_bodies`); a row seen before keeps what the user chose. The
+// (`excluded_bodies`); a row seen before keeps what the user chose. In an
+// explicit scope (a new cut of its own component alone, mitcad#4588) an
+// included row seen for the first time does so too: hidden, it leaves
+// `included`, else its hidden bodies are excluded. The
 // rows and bodies of the report that are hidden get "hidden": true, for
 // the list. True when the scope changed.
 bool excludeHiddenCutTargets(QJsonObject& scope, QJsonObject& visibility, QJsonObject& report);
@@ -65,10 +75,18 @@ public:
   // For UI tests: "Cut target row C1@O1 at x,y" and "Cut target check C1@O1
   // at x,y" for each row in sight, in the window's coordinates.
   QStringList places() const;
+  // Select All and Select none, whose places the command panel logs with
+  // its inputs' (mitcad#4588).
+  const QWidget* selectAllButton() const;
+  const QWidget* selectNoneButton() const;
 
 signals:
   void scopeChanged(const QJsonObject& scope);
   void highlightChanged(const mitcad::Selection& items);
+  // The places of the row under the pointer (mitcad#5895: where the cut's
+  // boolean failed, its reason's places), painted in the view meanwhile;
+  // empty when the pointer left the rows or the row has none.
+  void placesHovered(const QJsonArray& places);
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -81,6 +99,17 @@ private:
   void setStatus(const QString& text);
   // The stale list: rows and buttons off.
   void markStale();
+  // No row hovered any more: nothing highlighted, no places painted.
+  void clearHover();
+  // What the view highlights for the row, given once per change
+  // (highlightChanged): the list turns stale at every typed character, and
+  // the command draws every pick's highlight anew when told (mitcad#6402).
+  void setHighlighted(const mitcad::Selection& items);
+  mitcad::Selection m_highlighted;
+  // The places of the row under the pointer, given once per change
+  // (placesHovered).
+  void setHoveredPlaces(const QJsonArray& places);
+  QJsonArray m_hoveredPlaces;
   QJsonObject m_scope;
   QJsonObject m_report;
   bool m_current = false;

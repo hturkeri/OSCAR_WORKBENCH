@@ -46,6 +46,7 @@
 #include "../build/BuildModel.hpp"
 #include "../framework/CommandRegistry.hpp"
 #include "../framework/Json.hpp"
+#include "../mcp/LogNames.hpp"
 #include "CommandSupport.hpp"
 
 namespace mitcad {
@@ -66,10 +67,10 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 // The axis an end's cut turns about (`derived_part`'s `tilt`); the labels
 // are BUILD Ends' (translated as choices).
-const Choices kTilts = {{QStringLiteral("x"), QStringLiteral("About x")},
-                        {QStringLiteral("-x"), QStringLiteral("About x, the other way")},
-                        {QStringLiteral("y"), QStringLiteral("About y")},
-                        {QStringLiteral("-y"), QStringLiteral("About y, the other way")}};
+const Choices kTilts = {{QStringLiteral("x"), QStringLiteral("+X")},
+                        {QStringLiteral("-x"), QStringLiteral("-X")},
+                        {QStringLiteral("y"), QStringLiteral("+Y")},
+                        {QStringLiteral("-y"), QStringLiteral("-Y")}};
 
 // A member placed Along an edge (mitcad#1814): its edge frame's edge, face
 // and offsets (`build_edit`'s `along`) and its lie.
@@ -224,7 +225,7 @@ void load(const QJsonObject& def, CommandState& state, const CommandContext& con
                                      {QStringLiteral("component"), componentUid}});
   } catch (const std::exception& error) {
     qWarning().noquote() << QStringLiteral("Derived component %1: its options not read: %2")
-                                .arg(componentUid, errorText(error));
+                                .arg(componentUid, logname::text(errorText(error)));
   }
   const QStringList rows = names(configure.value(QStringLiteral("rows")));
   QString row = str(def, "config");
@@ -315,7 +316,7 @@ void load(const QJsonObject& def, CommandState& state, const CommandContext& con
                      .toObject();
     } catch (const std::exception& error) {
       qWarning().noquote() << QStringLiteral("Derived component %1: its edge frame not read: %2")
-                                  .arg(componentUid, errorText(error));
+                                  .arg(componentUid, logname::text(errorText(error)));
     }
     const QString occurrence = build::rootPath(str(frameDef, "occurrence"), context);
     const auto item = [&occurrence](SelectKind kind, const QJsonObject& reference, const char* key) {
@@ -612,9 +613,15 @@ CommandDef derivedPartCommand(DocumentHost& host) {
                         .withTooltip(QObject::tr("The face the member lies on, beside the edge: it decides which side "
                                                  "of the edge the member is on")));
   const QStringList offsetLabels = {QObject::tr("Inset"), QObject::tr("Start"), QObject::tr("End"), QObject::tr("Lift")};
+  const QStringList offsetTooltips = {
+      QObject::tr("Across the face, away from the edge: 0 is flush, negative out over the edge"),
+      QObject::tr("Along the edge at its start: positive shortens the member, negative runs past the edge's end"),
+      QObject::tr("Along the edge at its end: positive shortens the member, negative runs past the edge's end"),
+      QObject::tr("Off the face along its normal: 0 rests on it")};
   for (int i = 0; i < kOffsets.size(); ++i) {
     def.inputs.append(valueInput(kOffsets.at(i).first, offsetLabels.at(i), ValueKind::Length, QStringLiteral("0 mm"))
-                          .withVisible(along));
+                          .withVisible(along)
+                          .withTooltip(offsetTooltips.at(i)));
   }
   def.inputs.append(choiceInput(kLie, QObject::tr("Lie"), kLies, QStringLiteral("flat"))
                         .withVisible(along)
@@ -637,12 +644,18 @@ CommandDef derivedPartCommand(DocumentHost& host) {
                         .withHeading(QObject::tr("End A"))
                         .withVisible(cut)
                         .withTooltip(QObject::tr("From square, 0 up to 90 degrees; 0 is a square end")));
-  def.inputs.append(choiceInput(tiltKey(QStringLiteral("a")), QObject::tr("About"), kTilts, QStringLiteral("x")).withVisible(cut));
+  def.inputs.append(choiceInput(tiltKey(QStringLiteral("a")), QObject::tr("About"), kTilts, QStringLiteral("x"))
+                        .withVisible(cut)
+                        .withTooltip(QObject::tr("The section's axis the end's cut turns about, and which way it "
+                                                 "leans")));
   def.inputs.append(valueInput(angleKey(QStringLiteral("b")), QObject::tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
                         .withHeading(QObject::tr("End B"))
                         .withVisible(cut)
                         .withTooltip(QObject::tr("From square, 0 up to 90 degrees; 0 is a square end")));
-  def.inputs.append(choiceInput(tiltKey(QStringLiteral("b")), QObject::tr("About"), kTilts, QStringLiteral("x")).withVisible(cut));
+  def.inputs.append(choiceInput(tiltKey(QStringLiteral("b")), QObject::tr("About"), kTilts, QStringLiteral("x"))
+                        .withVisible(cut)
+                        .withTooltip(QObject::tr("The section's axis the end's cut turns about, and which way it "
+                                                 "leans")));
   // A Build panel's grain (mitcad#2604).
   def.inputs.append(choiceInput(kGrain, QObject::tr("Grain"), kGrains, kLongerSide)
                         .withVisible([](const CommandState& state) {

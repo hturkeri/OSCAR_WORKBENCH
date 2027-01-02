@@ -27,6 +27,7 @@
 #include <QStringList>
 #include <QStyle>
 #include <QStyleOption>
+#include <QTextDocumentFragment>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -35,20 +36,25 @@
 
 #include "../framework/ChromeStyle.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../framework/Diagnostics.hpp"
 #include "../framework/GlassCard.hpp"
+#include "../framework/HistoryKeys.hpp"
 #include "../framework/TestSync.hpp"
 #include "../framework/Theme.hpp"
-#include "CurvatureCombFields.hpp"
+#include "../framework/PreferenceLinks.hpp" // the settings button (mitcad#5804)
+#include "../mcp/LogNames.hpp"
 #include "Sketch3dController.hpp"
 #include "Sketch3dEdit.hpp"
 #include "Sketch3dModel.hpp"
+#include "PaletteSections.hpp"
 #include "SketchPalette.hpp" // finishButtons (mitcad#2225)
 
 namespace mitcad::sketch {
 namespace {
 
 const char* const kFieldIds[] = {"dx",     "dy",    "dz",    "length", "radius", "arc_length", "diameter", "major",
-                                 "minor",  "width", "height", "sides", "text",   "text_height"};
+                                 "minor",  "width", "height", "sides", "text",   "text_height", "degree", "distance",
+                                 "start_extension", "end_extension", "once_x", "once_y", "once_z"};
 
 // The columns of the relations and dimensions buttons (mitcad#1592).
 constexpr int kEditColumns = 2;
@@ -89,6 +95,34 @@ Sketch3dPalette::Sketch3dPalette(Sketch3dController& controller, CommandRegistry
     return made;
   };
   m_title = label(QStringLiteral("sketch3dTitle"));
+  // The settings button at the title row's right end (mitcad#5804), as the
+  // 2D Sketch Palette's: Preferences › Sketch, the whole page.
+  {
+    auto* settings = new PreferencePageButton(QStringLiteral("sketch"), QT_TRANSLATE_NOOP("View", "Sketch"));
+    settings->setObjectName(QStringLiteral("sketch3dSettingsButton"));
+    m_settingsButton = settings;
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 0, 0, 0);
+    layout->removeWidget(m_title);
+    row->addWidget(m_title, 1);
+    row->addWidget(settings, 0, Qt::AlignTop | Qt::AlignRight);
+    layout->addLayout(row);
+    // The sketch's name after the title (mitcad#6699).
+    m_nameField = new FeatureNameField(FeatureNameField::Keys::Own, this);
+    m_nameField->setObjectName(QStringLiteral("sketch3dName"));
+    m_nameField->hide();
+    connect(m_nameField, &FeatureNameField::nameTyped, this, [this](const QString& text) {
+      if (m_naming.typed) {
+        m_naming.typed(text);
+      }
+    });
+    connect(m_nameField, &FeatureNameField::left, this, [this] {
+      if (m_naming.left) {
+        m_naming.left();
+      }
+    });
+    m_namePlace = new TitleRowField(this, row, layout, m_title, 1, m_nameField);
+  }
   // The 2D Sketch Palette's `3D Sketch` box, here checked (mitcad#1544).
   // Unchecking it turns the sketch back into 2D when it all lies in its
   // sketch plane (mitcad#1550); otherwise it is disabled naming what does
@@ -106,20 +140,8 @@ Sketch3dPalette::Sketch3dPalette(Sketch3dController& controller, CommandRegistry
   });
   layout->addWidget(m_kind);
   m_status = label(QStringLiteral("sketch3dStatus"));
-  // The curvature comb (mitcad#3636), as the 2D Sketch Palette's: the box,
-  // and its Density and Scale under it while it is checked; above the
-  // tool's and the editing's details.
-  m_comb = new QCheckBox(tr("Curvature Comb"));
-  m_comb->setObjectName(QStringLiteral("sketch3dCurvatureComb"));
-  m_comb->setToolTip(tr("Comb the selected curves, else the splines, with their inflection points"));
-  m_comb->setFocusPolicy(Qt::NoFocus);
-  m_comb->setChecked(m_c.showCurvatureComb());
-  layout->addWidget(m_comb);
-  m_combFields = new CurvatureCombFields(QStringLiteral("sketch3d"));
-  m_combFields->setVisible(m_c.showCurvatureComb());
-  layout->addWidget(m_combFields);
-  connect(m_comb, &QCheckBox::clicked, this, [this](bool on) { m_c.setShowCurvatureComb(on); });
-  connect(m_combFields, &CurvatureCombFields::changed, this, [this] { m_c.refreshCurvatureComb(); });
+  // The curvature comb is Inspect › Curvature Comb's, which runs in the 3D
+  // sketch too (mitcad#5804): no box here.
   // A drawing tool's options right under the status, where they are seen
   // first (mitcad#1525); the details give way to them meanwhile.
   buildTool();
@@ -132,18 +154,25 @@ Sketch3dPalette::Sketch3dPalette(Sketch3dController& controller, CommandRegistry
   // (mitcad#1592); a new selection's is scrolled into sight
   // (logEditLayout).
   m_selection = label(QStringLiteral("sketch3dSelection"));
+  // The two selected points' Distance under it (mitcad#8214, showPair).
+  m_pair = label(QStringLiteral("sketch3dPair"));
+  m_pair->setTextFormat(Qt::RichText);
+  m_pair->hide();
   layout->addWidget(m_itemsBox);
   layout->addWidget(m_refsBox);
   m_details = label(QStringLiteral("sketch3dDetails"));
   m_hover = label(QStringLiteral("sketch3dHover"));
   m_tools = label(QStringLiteral("sketch3dTools"));
-  m_tools->setForegroundRole(QPalette::PlaceholderText);
+  setRoleStyleSheet(m_tools, quietTextRole());
   m_tools->setText(tr("Point, Line, the arcs and the splines of the SKETCH tab draw in space, and Sketch Fillet "
-                      "rounds corners of lines; Coincident, Tangent, Equal, Fix, Midpoint and Sketch Dimension "
+                      "rounds corners of lines; Trim, Extend, Break, Split at Point and Offset work on its "
+                      "curves; Coincident, Tangent, Equal, Fix, Midpoint and Sketch Dimension "
                       "apply to the selection, Align lines along sets lines along X, Y or Z of the sketch's or "
                       "the design's axes, and the relations and dimensions above (Parallel, Perpendicular, "
-                      "Angle, Symmetric, Concentric, Curvature, On Plane among them); the other 2D sketch tools do "
-                      "not apply to a 3D sketch. Drag a point, a curve or a tangent handle to move it."));
+                      "Angle, Symmetric, Concentric, Curvature, On Plane among them); Mirror, Rectangular Pattern "
+                      "and Circular Pattern copy the selection across a plane, along directions or around axes; "
+                      "the other 2D sketch tools do not apply to a 3D sketch. Drag a point, a curve or a tangent "
+                      "handle to move it."));
   // Finish Sketch and Cancel Sketch, as the 2D palette has them
   // (mitcad#2225).
   if (QDialogButtonBox* buttons = finishButtons(registry, QStringLiteral("sketch3d"), m_finish, m_cancel)) {
@@ -173,12 +202,8 @@ void Sketch3dPalette::buildTool() {
   m_toolBox->setObjectName(QStringLiteral("sketch3dTool"));
   auto* column = new QVBoxLayout(m_toolBox);
   column->setContentsMargins(0, 4, 0, 4);
-  m_toolTitle = new QLabel;
-  column->addWidget(m_toolTitle);
-  m_toolHint = new QLabel;
-  m_toolHint->setWordWrap(true);
-  m_toolHint->setForegroundRole(QPalette::PlaceholderText);
-  column->addWidget(m_toolHint);
+  // No tool name and hint here (mitcad#5804): the hint line shows the
+  // tool's next step (MainWindow).
 
   const auto row = [column](const QString& caption) {
     auto* line = new QWidget;
@@ -305,6 +330,31 @@ void Sketch3dPalette::buildTool() {
   connect(pickNormal, &QToolButton::clicked, this, [this] { m_c.startNormalPick(); });
   connect(fromPlane, &QToolButton::clicked, this, [this] { m_c.useActivePlaneNormal(); });
 
+  // What Extend runs a curve to, Offset's chain and corners (mitcad#6979).
+  QHBoxLayout* targets = row(tr("Extend To"));
+  m_extendRow = targets->parentWidget();
+  QToolButton* nextCurve = choiceButton(tr("Next Curve"), tr("The next curve of the sketch it meets"));
+  QToolButton* planeOrFace =
+      choiceButton(tr("Plane or Face"), tr("A construction plane, a face or another sketch's plane, clicked after "
+                                           "the end; it holds the new end"));
+  group(targets, {{QStringLiteral("Extend to Next Curve"), nextCurve},
+                  {QStringLiteral("Extend to Plane or Face"), planeOrFace}});
+  connect(nextCurve, &QToolButton::clicked, this, [this] { m_c.setExtendToPlane(false); });
+  connect(planeOrFace, &QToolButton::clicked, this, [this] { m_c.setExtendToPlane(true); });
+  QHBoxLayout* corners = row(tr("Corners"));
+  m_cornersRow = corners->parentWidget();
+  QToolButton* sharpCorners = choiceButton(tr("Sharp"), tr("The curves run on to where they meet"));
+  QToolButton* roundCorners =
+      choiceButton(tr("Round"), tr("Round: an arc about each outer corner, as far from it as the offset"));
+  group(corners, {{QStringLiteral("Sharp Corners"), sharpCorners}, {QStringLiteral("Round Corners"), roundCorners}});
+  connect(sharpCorners, &QToolButton::clicked, this, [this] { m_c.setRoundCorners(false); });
+  connect(roundCorners, &QToolButton::clicked, this, [this] { m_c.setRoundCorners(true); });
+  m_chainSelection = new QCheckBox(tr("Chain Selection"));
+  m_chainSelection->setToolTip(tr("A pick takes the whole chain of curves joined end to end"));
+  m_chainSelection->setFocusPolicy(Qt::NoFocus);
+  column->addWidget(m_chainSelection);
+  connect(m_chainSelection, &QCheckBox::clicked, this, [this](bool on) { m_c.setChainSelection(on); });
+
   // The options that store intent.
   QHBoxLayout* options = row(QString());
   m_keepAxis = new QCheckBox(tr("Keep Axis"));
@@ -321,6 +371,27 @@ void Sketch3dPalette::buildTool() {
   connect(m_keepAxis, &QCheckBox::clicked, this, [this](bool on) { m_c.setKeepAxis(on); });
   connect(m_keepPlane, &QCheckBox::clicked, this, [this](bool on) { m_c.setKeepPlane(on); });
   connect(m_construction, &QCheckBox::clicked, this, [this](bool on) { m_c.setConstruction(on); });
+
+  // The face a line is limited to, if any (mitcad#8106).
+  QHBoxLayout* limits = row(QString());
+  m_limitRow = limits->parentWidget();
+  m_limitToFace = new QCheckBox(tr("Limit to Face"));
+  // Named as the buttons are, so that a UI test's click follows it when the
+  // card is sized or scrolled after its place was logged.
+  m_limitToFace->setObjectName(QStringLiteral("sketch3dControl Limit to Face"));
+  m_limitToFace->setToolTip(tr("Pick a face that the whole line, with its extensions, must lie on"));
+  m_limitToFace->setFocusPolicy(Qt::NoFocus);
+  limits->addWidget(m_limitToFace);
+  m_limitText = new QLabel;
+  m_limitText->setWordWrap(true);
+  limits->addWidget(m_limitText, 1);
+  connect(m_limitToFace, &QCheckBox::clicked, this, [this](bool on) {
+    if (on) {
+      m_c.startFaceLimitPick();
+    } else {
+      m_c.clearFaceLimit();
+    }
+  });
 
   // The input mode of a line.
   QHBoxLayout* modes = row(tr("Input"));
@@ -358,7 +429,7 @@ void Sketch3dPalette::buildTool() {
     auto* caption = new QLabel(Sketch3dController::fieldLabel(key));
     auto* edit = new QLineEdit;
     edit->setObjectName(QStringLiteral("sketch3dField ") + key);
-    edit->setToolTip(tr("Type a value or an expression to make it driving; empty, it shows the measurement"));
+    edit->setToolTip(Sketch3dController::fieldTip(key));
     edit->installEventFilter(this);
     grid->addWidget(caption, line, 0);
     grid->addWidget(edit, line, 1);
@@ -451,6 +522,9 @@ void Sketch3dPalette::refresh() {
   const Sketch3dModel& model = m_c.model();
   if (!m_c.isActive()) {
     m_title->clear();
+    m_nameField->showName(FeatureName());
+    m_namePlace->place();
+    m_loggedName.clear();
     m_status->clear();
     m_details->clear();
     m_selection->clear();
@@ -469,17 +543,8 @@ void Sketch3dPalette::refresh() {
     refreshEdit();
     return;
   }
-  m_title->setText(tr("<b>3D Sketch</b> %1").arg(model.name.toHtmlEscaped()));
+  refreshName();
   refreshKind();
-  // The comb's box, and its Density and Scale as kept now (mitcad#3636).
-  {
-    const QSignalBlocker block(m_comb);
-    m_comb->setChecked(m_c.showCurvatureComb());
-  }
-  if (m_c.showCurvatureComb() && !m_combFields->isVisible()) {
-    m_combFields->reload();
-  }
-  m_combFields->setVisible(m_c.showCurvatureComb());
   m_status->setText(statusText());
   m_details->setText(detailLines(model).join(QLatin1Char('\n')));
   const QStringList selected = m_c.selectionTexts();
@@ -514,6 +579,21 @@ void Sketch3dPalette::refresh() {
   }
   refreshTool();
   refreshEdit();
+}
+
+void Sketch3dPalette::showPair(const QString& row, bool waiting) {
+  if (row != m_pair->text()) {
+    m_pair->setText(row);
+    m_pair->setVisible(!row.isEmpty());
+  }
+  if (waiting) {
+    return; // the row's room alone: logged once the answer is there
+  }
+  const QString line = row.isEmpty() ? QStringLiteral("none") : QTextDocumentFragment::fromHtml(row).toPlainText();
+  if (line != m_loggedPair) {
+    m_loggedPair = line;
+    qDebug().noquote() << QStringLiteral("3D Sketch Palette pair: %1").arg(line);
+  }
 }
 
 void Sketch3dPalette::refreshKind() {
@@ -564,17 +644,17 @@ void Sketch3dPalette::refreshTool() {
   }
   if (!active) {
     m_toolShown = false;
-    m_toolHint->clear(); // the next tool's hint is logged again
+    m_loggedHint.clear(); // the next tool's hint is logged again
     m_toolFieldsShown.clear();
     m_revealToolFields = false;
     return;
   }
-  m_toolTitle->setText(QStringLiteral("<b>%1</b>").arg(m_c.toolName().toHtmlEscaped()));
-  // The hint, with how Esc steps back and leaves the tool (mitcad#2721);
-  // logged as it changes, for UI tests.
-  if (const QString hint = m_c.toolHint(); hint != m_toolHint->text()) {
-    m_toolHint->setText(hint);
-    qDebug().noquote() << QStringLiteral("3D Sketch Palette hint: %1").arg(hint);
+  // The hint, with how Esc steps back and leaves the tool (mitcad#2721),
+  // shown on the hint line only (mitcad#5804); logged as it changes, for
+  // UI tests.
+  if (const QString hint = m_c.toolHint(); hint != m_loggedHint) {
+    m_loggedHint = hint;
+    qDebug().noquote() << QStringLiteral("3D Sketch tool hint: %1").arg(logname::text(hint));
   }
   const Placement& placement = m_c.placement();
   const auto check = [this](const QString& name, bool on) {
@@ -591,15 +671,16 @@ void Sketch3dPalette::refreshTool() {
   check(QStringLiteral("Axis Z"), placement.mode == Placement::Mode::Axis && placement.axis == Axis3::Z);
   check(QStringLiteral("Normal"), placement.mode == Placement::Mode::Normal);
   refreshKeyTips();
-  // Fillet places no point (mitcad#1548): no plane, no placement.
-  const bool fillet = m_c.tool() == Sketch3dTool::Fillet;
-  m_planeRow->setVisible(!fillet);
-  m_placeRow->setVisible(!fillet);
+  // Fillet (mitcad#1548) and the tools that pick curves (mitcad#6979) place
+  // no point: no plane, no placement.
+  const bool places = placesPoints(m_c.tool());
+  m_planeRow->setVisible(places);
+  m_placeRow->setVisible(places);
   // The plane's free rotation (mitcad#1661): the point tools'; a handle's
   // drag shows its angle in its axis' field.
   const bool rotation = m_c.offersRotation();
   m_rotateRow->setVisible(rotation);
-  m_showRow->setVisible(!fillet);
+  m_showRow->setVisible(places);
   m_showHandles->setVisible(rotation);
   m_showPlane->setChecked(m_c.showPlane());
   m_showHandles->setChecked(m_c.showHandles());
@@ -616,12 +697,24 @@ void Sketch3dPalette::refreshTool() {
     m_normalText->setText(m_c.pickingNormal() ? tr("click a line or a planar face") : m_c.arcNormalText());
     check(QStringLiteral("Pick Normal"), m_c.pickingNormal());
   }
+  const bool offset = m_c.tool() == Sketch3dTool::Offset;
+  m_extendRow->setVisible(m_c.tool() == Sketch3dTool::Extend);
+  check(QStringLiteral("Extend to Next Curve"), !m_c.extendsToPlane());
+  check(QStringLiteral("Extend to Plane or Face"), m_c.extendsToPlane());
+  m_cornersRow->setVisible(offset);
+  check(QStringLiteral("Sharp Corners"), !m_c.roundCorners());
+  check(QStringLiteral("Round Corners"), m_c.roundCorners());
+  m_chainSelection->setVisible(offset);
+  m_chainSelection->setChecked(m_c.chainSelection());
   m_keepAxis->setVisible(m_c.offersKeepAxis());
   m_keepAxis->setChecked(m_c.keepAxis());
   m_keepPlane->setVisible(m_c.offersKeepPlane());
   m_keepPlane->setChecked(m_c.keepPlane());
-  m_construction->setVisible(m_c.tool() != Sketch3dTool::Point && m_c.tool() != Sketch3dTool::Text && !fillet);
+  m_construction->setVisible(followsConstruction(m_c.tool()));
   m_construction->setChecked(m_c.construction());
+  m_limitRow->setVisible(m_c.offersFaceLimit());
+  m_limitToFace->setChecked(m_c.limitedToFace() || m_c.pickingFaceLimit());
+  m_limitText->setText(m_c.faceLimitText());
   const SegmentInput& input = m_c.input();
   const QStringList shown = m_c.fieldIds();
   // Other fields than before (a Line's Delta X, Y and Z once its start is
@@ -646,6 +739,12 @@ void Sketch3dPalette::refreshTool() {
     const QString& id = it.key();
     QLineEdit* edit = it.value();
     const bool visible = shown.contains(id);
+    if (shown.isEmpty() && edit->hasFocus()) {
+      // The last fields go (an undo drops the start of a chain): the view
+      // has the keyboard again, as after a 2D tool's fields, not the next
+      // field of the card, which would keep the next Undo (mitcad#7294).
+      m_c.focusView();
+    }
     edit->setVisible(visible);
     m_fieldRows.value(id)->setVisible(visible);
     if (!visible) {
@@ -656,7 +755,9 @@ void Sketch3dPalette::refreshTool() {
     // its text (not changed while it is typed in).
     if (!value.edited) {
       if (!edit->text().isEmpty()) {
-        edit->clear(); // taken back, or the segment it typed committed
+        // Taken back, or the segment it typed committed: with no undo step
+        // of the field's own, as clear() would leave (mitcad#7294).
+        edit->setText(QString());
       }
       edit->setPlaceholderText(m_c.measured(id));
     } else if (!edit->hasFocus() && edit->text() != value.text) {
@@ -671,7 +772,7 @@ void Sketch3dPalette::refreshTool() {
     }
     const QString tip = value.edited && !value.valid
                             ? value.problem
-                            : tr("Type a value or an expression to make it driving; empty, it shows the measurement");
+                            : Sketch3dController::fieldTip(id);
     if (edit->toolTip() != tip) {
       edit->setToolTip(tip);
     }
@@ -687,7 +788,7 @@ void Sketch3dPalette::refreshTool() {
   // with the snap moved Text's fields up a row without a new log, and a
   // click on the field's old place hit the row below it). The snap and
   // problem lines under the fields move only Release from Plane.
-  QString layout = shown.join(QLatin1Char(',')) + QLatin1Char('|') + m_toolHint->text();
+  QString layout = shown.join(QLatin1Char(',')) + QLatin1Char('|') + m_loggedHint;
   // The placement too (mitcad#1661): a switch by the buttons or by the
   // manipulator's keys (Tab, Shift+Tab, Up Arrow) logs the places again,
   // so a test clicks where the controls are after it.
@@ -696,10 +797,12 @@ void Sketch3dPalette::refreshTool() {
                 .arg(static_cast<int>(placement.mode))
                 .arg(static_cast<int>(placement.axis));
   const QWidget* const rows[] = {m_planeRow, m_placeRow,  m_rotateRow,    m_showRow, m_showHandles, m_normalRow,
-                                 m_modeRow,  m_axisRow,   m_keepAxis,     m_keepPlane, m_construction, m_release};
+                                 m_modeRow,  m_axisRow,   m_keepAxis,     m_keepPlane, m_construction, m_release,
+                                 m_extendRow, m_cornersRow, m_chainSelection, m_limitRow};
   for (const QWidget* row : rows) {
     layout += row->isVisibleTo(m_toolBox) ? QLatin1Char('1') : QLatin1Char('0');
   }
+  layout += m_limitText->text(); // it may wrap
   if (m_release->isVisibleTo(m_toolBox)) {
     layout += m_snap->isVisibleTo(m_toolBox) ? QStringLiteral("|snap") : QString();
     layout += m_problem->isVisibleTo(m_toolBox) ? QStringLiteral("|problem ") + m_problem->text() : QString();
@@ -719,13 +822,16 @@ void Sketch3dPalette::logToolLayout() {
     m_revealToolFields = false;
     revealToolFields();
   }
+  if (!uiPlacesLogged()) {
+    return;
+  }
   for (auto it = m_controls.cbegin(); it != m_controls.cend(); ++it) {
     if (it.value()->isVisible()) {
       const QPoint at = GlassCard::mapToHost(it.value(), it.value()->rect().center());
       qDebug().noquote() << QStringLiteral("3D sketch control %1 at %2,%3").arg(it.key()).arg(at.x()).arg(at.y());
     }
   }
-  for (QCheckBox* box : {m_keepAxis, m_keepPlane, m_construction}) {
+  for (QCheckBox* box : {m_keepAxis, m_keepPlane, m_construction, m_chainSelection, m_limitToFace}) {
     if (box->isVisible()) {
       const QPoint at = GlassCard::mapToHost(box, box->rect().center());
       qDebug().noquote() << QStringLiteral("3D sketch control %1 at %2,%3").arg(box->text()).arg(at.x()).arg(at.y());
@@ -752,6 +858,34 @@ void Sketch3dPalette::logToolLayout() {
       qDebug().noquote() << QStringLiteral("3D sketch control %1 at %2,%3").arg(name).arg(at.x()).arg(at.y());
     }
   }
+  // What the card shows of them (mitcad#7618): a place outside it is
+  // scrolled away, where a click hits something else; a wheel over the bar
+  // scrolls it, which logs the places again.
+  QScrollArea* scroll = cardScroll();
+  watchCardScroll(scroll);
+  if (scroll != nullptr) {
+    const QPoint top = GlassCard::mapToHost(scroll->viewport(), QPoint(0, 0));
+    const QScrollBar* bar = scroll->verticalScrollBar();
+    QString line = QStringLiteral("3D sketch palette view y %1 to %2, scrolled %3 of %4")
+                       .arg(top.y())
+                       .arg(top.y() + scroll->viewport()->height())
+                       .arg(bar->value())
+                       .arg(bar->maximum());
+    if (bar->isVisible()) {
+      const QPoint at = GlassCard::mapToHost(bar, bar->rect().center());
+      line += QStringLiteral(", bar at %1,%2").arg(at.x()).arg(at.y());
+    }
+    qDebug().noquote() << line;
+  }
+}
+
+QScrollArea* Sketch3dPalette::cardScroll() const {
+  for (QWidget* up = parentWidget(); up != nullptr; up = up->parentWidget()) {
+    if (auto* scroll = qobject_cast<QScrollArea*>(up)) {
+      return scroll;
+    }
+  }
+  return nullptr;
 }
 
 void Sketch3dPalette::revealToolFields() {
@@ -761,10 +895,7 @@ void Sketch3dPalette::revealToolFields() {
   // placed (mitcad#3026). They are scrolled into sight vertically, as
   // little as it takes, their top first where the card cannot show them
   // all.
-  QScrollArea* scroll = nullptr;
-  for (QWidget* up = parentWidget(); up != nullptr && scroll == nullptr; up = up->parentWidget()) {
-    scroll = qobject_cast<QScrollArea*>(up);
-  }
+  QScrollArea* scroll = cardScroll();
   watchCardScroll(scroll);
   if (scroll == nullptr || scroll->widget() == nullptr) {
     return;
@@ -899,6 +1030,10 @@ bool Sketch3dPalette::eventFilter(QObject* watched, QEvent* event) {
       event->accept();
       return true;
     }
+    if (leavesHistoryKey(edit, m_c.field(id).edited, press)) {
+      event->ignore();
+      return true;
+    }
     if (m_construction->isVisible() && !m_c.field(id).edited) {
       const QAction* action = m_registry.action(QStringLiteral("sketch.construction"));
       const QKeySequence pressed(press->keyCombination());
@@ -956,6 +1091,11 @@ bool Sketch3dPalette::eventFilter(QObject* watched, QEvent* event) {
   return QWidget::eventFilter(watched, event);
 }
 
+bool Sketch3dPalette::leavesHistoryKey(const QLineEdit* edit, bool typed, const QKeyEvent* key) const {
+  return fieldLeavesHistoryKey(*edit, typed, *key, m_registry.action(QStringLiteral("edit.undo")),
+                               m_registry.action(QStringLiteral("edit.redo")));
+}
+
 bool Sketch3dPalette::rotateFieldEvent(QLineEdit* edit, const QString& axis, QEvent* event) {
   const QString id = QStringLiteral("rotate_") + axis;
   const auto showProblem = [edit](const QString& problem) {
@@ -978,9 +1118,14 @@ bool Sketch3dPalette::rotateFieldEvent(QLineEdit* edit, const QString& axis, QEv
     break;
   case QEvent::ShortcutOverride: {
     // Enter and Esc are the field's, not the window's OK and Cancel.
-    const int key = static_cast<QKeyEvent*>(event)->key();
+    const auto* press = static_cast<const QKeyEvent*>(event);
+    const int key = press->key();
     if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape) {
       event->accept();
+      return true;
+    }
+    if (leavesHistoryKey(edit, edit->isModified(), press)) {
+      event->ignore();
       return true;
     }
     break;
@@ -995,13 +1140,13 @@ bool Sketch3dPalette::rotateFieldEvent(QLineEdit* edit, const QString& axis, QEv
                                                         : Axis3::Z;
       const QString problem = m_c.rotatePlaneBy(about, edit->text());
       if (problem.isEmpty()) {
-        edit->clear();
+        edit->setText(QString()); // not a step of the field's own undo (mitcad#7294)
       }
       showProblem(problem);
       return true;
     }
     if (key == Qt::Key_Escape) {
-      edit->clear();
+      edit->setText(QString());
       showProblem(QString());
       m_c.setFocusField(QString());
       qDebug().noquote() << QStringLiteral("3D sketch Esc: field %1 cleared").arg(id);
@@ -1047,7 +1192,10 @@ void Sketch3dPalette::buildEdit() {
       button(QStringLiteral("delete dependents"), tr("Delete with Dependents"),
              tr("Deletes the selected points with the curves, relations and dimensions that use them"));
   connect(dependents, &QToolButton::clicked, this, [this] { m_c.deleteWithDependents(); });
-  QToolButton* endPick = button(QStringLiteral("end pick"), tr("End Pick"), tr("Ends picking a source (Esc)"));
+  QToolButton* endPick = button(QStringLiteral("end pick"), tr("End Pick"),
+                                //: %1 a key's name, such as Esc.
+                                tr("Ends picking a source (%1)")
+                                    .arg(QKeySequence(Qt::Key_Escape).toString(QKeySequence::NativeText)));
   connect(endPick, &QToolButton::clicked, this, [this] { m_c.cancelSourcePick(); });
   actionRow->addWidget(dependents);
   actionRow->addWidget(endPick);
@@ -1191,8 +1339,12 @@ void Sketch3dPalette::buildEdit() {
   m_designAxesCaption->setText(tr("Design axes"));
   m_editBox->hide();
 
-  // Every relation and dimension, and every linked reference.
-  const auto list = [](const QString& name, const QString& caption, QGridLayout** layout) {
+  // Every relation and dimension, and every linked reference. In the
+  // Floating layout each list folds under its heading (mitcad#5526), as the
+  // 2D Sketch Palette's sections do (PaletteSections); the title label then
+  // holds only a note under the heading (a failed reference's).
+  const auto list = [this](const QString& name, const QString& caption, const QString& section,
+                           QGridLayout** layout) {
     auto* box = new QWidget;
     box->setObjectName(name);
     auto* inner = new QVBoxLayout(box);
@@ -1206,11 +1358,25 @@ void Sketch3dPalette::buildEdit() {
     (*layout)->setContentsMargins(0, 0, 0, 0);
     (*layout)->setColumnStretch(3, 1);
     inner->addWidget(area);
+    if (chromeStyle() == ChromeStyle::Floating) {
+      QToolButton* heading =
+          makeFoldingHeading(QTextDocumentFragment::fromHtml(caption).toPlainText(), section, area);
+      inner->insertWidget(0, heading, 0, Qt::AlignLeft);
+      title->clear();
+      title->hide();
+      m_sectionHeadings.append(heading);
+      connect(heading, &QToolButton::toggled, this, [this] {
+        emit sectionFolded();
+        scheduleEditLayout();
+      });
+    }
     box->hide();
     return box;
   };
-  m_itemsBox = list(QStringLiteral("sketch3dItems"), tr("<b>Relations and dimensions</b>"), &m_itemsGrid);
-  m_refsBox = list(QStringLiteral("sketch3dReferences"), tr("<b>Linked references</b>"), &m_refsGrid);
+  m_itemsBox = list(QStringLiteral("sketch3dItems"), tr("<b>Relations and dimensions</b>"),
+                    QStringLiteral("sketch3dRelations"), &m_itemsGrid);
+  m_refsBox = list(QStringLiteral("sketch3dReferences"), tr("<b>Linked references</b>"),
+                   QStringLiteral("sketch3dReferences"), &m_refsGrid);
 }
 
 void Sketch3dPalette::refreshEdit() {
@@ -1404,7 +1570,7 @@ void Sketch3dPalette::buildItems() {
       if (item.driven) {
         field->setPlaceholderText(value);
         if (!typed && !field->text().isEmpty()) {
-          field->clear();
+          field->setText(QString());
         }
         field->setToolTip(tr("Driven: it measures %1 %2; type a value to make it driving").arg(value, unit));
       } else {
@@ -1507,10 +1673,20 @@ void Sketch3dPalette::buildReferences() {
   }
   m_refsShown = signature;
   if (auto* title = m_refsBox->findChild<QLabel*>(QStringLiteral("sketch3dReferencesTitle"))) {
-    title->setText(failed ? tr("<b>Linked references</b><br>A source was not found: the sketch keeps its "
-                               "definition and nothing was detached. Replace or Detach the failed reference to "
-                               "recover, or put its source back.")
-                          : tr("<b>Linked references</b>"));
+    if (!m_sectionHeadings.isEmpty()) {
+      // Under the Floating layout's folding heading (mitcad#5526): the note
+      // alone, shown also while the list is folded.
+      title->setText(failed ? tr("A source was not found: the sketch keeps its definition and nothing was "
+                                 "detached. Replace or Detach the failed reference to recover, or put its "
+                                 "source back.")
+                            : QString());
+      title->setVisible(failed);
+    } else {
+      title->setText(failed ? tr("<b>Linked references</b><br>A source was not found: the sketch keeps its "
+                                 "definition and nothing was detached. Replace or Detach the failed reference to "
+                                 "recover, or put its source back.")
+                            : tr("<b>Linked references</b>"));
+    }
   }
   clearGrid(m_refsGrid);
   for (auto it = m_editPlaces.begin(); it != m_editPlaces.end();) {
@@ -1573,9 +1749,14 @@ bool Sketch3dPalette::itemFieldEvent(QLineEdit* edit, QEvent* event) {
   case QEvent::ShortcutOverride: {
     // Enter and Esc are the field's: the window's OK and Cancel would
     // otherwise take them first.
-    const int key = static_cast<QKeyEvent*>(event)->key();
+    const auto* press = static_cast<const QKeyEvent*>(event);
+    const int key = press->key();
     if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape) {
       event->accept();
+      return true;
+    }
+    if (leavesHistoryKey(edit, edit->isModified(), press)) {
+      event->ignore();
       return true;
     }
     return false;
@@ -1657,11 +1838,7 @@ void Sketch3dPalette::logEditLayout() {
   if (!m_c.isActive() || m_c.toolActive() || !m_editBox->isVisible()) {
     return;
   }
-  // The card's scroll area, when the palette is in one.
-  QScrollArea* scroll = nullptr;
-  for (QWidget* up = parentWidget(); up != nullptr && scroll == nullptr; up = up->parentWidget()) {
-    scroll = qobject_cast<QScrollArea*>(up);
-  }
+  QScrollArea* scroll = cardScroll();
   watchCardScroll(scroll);
   // The palette's own scroll of the card.
   const auto scrollCard = [this](QScrollBar* bar, int value) {
@@ -1704,7 +1881,10 @@ void Sketch3dPalette::logEditLayout() {
     QScrollBar* bar = scroll->verticalScrollBar();
     const int height = scroll->viewport()->height();
     const int top = m_selection->mapTo(scroll->widget(), QPoint(0, 0)).y();
-    const int bottom = top + std::min(m_selection->height(), std::max(height, 1));
+    // With the two points' Distance right under it (mitcad#8214).
+    const QWidget* last = m_pair->isVisible() ? m_pair : m_selection;
+    const int end = last->mapTo(scroll->widget(), QPoint(0, 0)).y() + last->height();
+    const int bottom = std::min(end, top + std::max(height, 1));
     if (top < bar->value()) {
       scrollCard(bar, top);
     } else if (bottom > bar->value() + height) {
@@ -1733,6 +1913,10 @@ void Sketch3dPalette::logEditLayout() {
   }
   if (scroll != nullptr) {
     scroll->horizontalScrollBar()->setValue(0); // the card never shows a sideways part
+  }
+  // The card is scrolled for every user; the rest only makes the places.
+  if (!uiPlacesLogged()) {
+    return;
   }
   QStringList lines;
   const auto place = [scroll](const QWidget* widget) {
@@ -1763,6 +1947,15 @@ void Sketch3dPalette::logEditLayout() {
   // The selection's description (mitcad#1592).
   if (m_selection->isVisible()) {
     lines << QStringLiteral("3D sketch selection description %1").arg(place(m_selection));
+  }
+  // The Floating layout's folding headings of the lists (mitcad#5526):
+  // "3D sketch heading Linked references at x,y (folded)".
+  for (const QToolButton* heading : m_sectionHeadings) {
+    if (heading->isVisible()) {
+      lines << QStringLiteral("3D sketch heading %1 %2 (%3)")
+                   .arg(heading->text(), place(heading),
+                        heading->isChecked() ? QStringLiteral("shown") : QStringLiteral("folded"));
+    }
   }
   // Whether every relation and dimension button is whole across the card
   // (mitcad#1592: the third column was cut at its right edge).
@@ -1815,7 +2008,29 @@ QJsonArray Sketch3dPalette::listState() const {
   return rows;
 }
 
+void Sketch3dPalette::refreshName() {
+  if (!m_c.isActive()) {
+    return;
+  }
+  const FeatureName name = m_naming.name ? m_naming.name() : FeatureName();
+  // One line beside the field; with the name in it the title wraps.
+  m_title->setWordWrap(!name.shown);
+  m_title->setText(name.shown ? tr("<b>3D Sketch</b>")
+                              : tr("<b>3D Sketch</b> %1").arg(m_c.model().name.toHtmlEscaped()));
+  m_nameField->showName(name);
+  m_namePlace->place();
+  if (const QString shown = name.shown ? name.name : QString(); shown != m_loggedName) {
+    m_loggedName = shown;
+    if (!shown.isEmpty()) {
+      qDebug().noquote() << QStringLiteral("3D Sketch Palette sketch name: %1").arg(shown);
+    }
+  }
+}
+
 void Sketch3dPalette::logLayout() const {
+  if (!uiPlacesLogged()) {
+    return;
+  }
   if (m_finish != nullptr && m_finish->isVisible()) {
     const QPoint center = GlassCard::mapToHost(m_finish, m_finish->rect().center());
     qDebug().noquote() << QStringLiteral("3D Sketch Palette Finish Sketch at %1,%2").arg(center.x()).arg(center.y());
@@ -1840,6 +2055,22 @@ void Sketch3dPalette::logLayout() const {
                               .arg(m_kind->isChecked() ? QStringLiteral("yes") : QStringLiteral("no"))
                               .arg(m_kind->isEnabled() ? QStringLiteral("yes") : QStringLiteral("no"))
                               .arg(m_kind->toolTip());
+  }
+  // The sketch's name field (mitcad#6699) and the settings button at the
+  // title row's right end (mitcad#5804), for UI tests that click them.
+  if (m_nameField != nullptr && m_nameField->isVisible()) {
+    const QPoint center = GlassCard::mapToHost(m_nameField, m_nameField->rect().center());
+    qDebug().noquote() << QStringLiteral("3D Sketch Palette %1 at %2,%3")
+                              .arg(m_nameField->objectName())
+                              .arg(center.x())
+                              .arg(center.y());
+  }
+  if (m_settingsButton != nullptr && m_settingsButton->isVisible()) {
+    const QPoint center = GlassCard::mapToHost(m_settingsButton, m_settingsButton->rect().center());
+    qDebug().noquote() << QStringLiteral("3D Sketch Palette %1 at %2,%3")
+                              .arg(m_settingsButton->objectName())
+                              .arg(center.x())
+                              .arg(center.y());
   }
 }
 

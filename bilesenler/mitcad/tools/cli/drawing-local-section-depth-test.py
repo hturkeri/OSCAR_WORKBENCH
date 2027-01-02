@@ -53,7 +53,9 @@ import subprocess
 import sys
 import threading
 
-TIMEOUT = 600
+import test_time_scale
+
+TIMEOUT = test_time_scale.limit(600)
 PROTOCOL = "2025-11-25"
 BODY = "F1.b0"
 DRAWING = "D1"
@@ -181,7 +183,7 @@ class Design:
         return self.query({"query": "drawing", "drawing": DRAWING})["sheets"][0]
 
     def edges(self):
-        items = self.query({"query": "edges", "body": BODY, "geometry": True})
+        items = self.query({"query": "edges", "body": BODY, "geometry": True, "most": 100000})
         if isinstance(items, dict):
             items = items["edges"]
         return [e for e in items if e.get("name") and "start" in e]

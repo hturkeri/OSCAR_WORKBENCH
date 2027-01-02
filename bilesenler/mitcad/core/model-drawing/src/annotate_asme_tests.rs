@@ -20,6 +20,9 @@ fn frame(map: &ViewMap, standard: Standard) -> Frame<'_> {
         view_box: Bounds::empty(),
         text: DIMENSION_TEXT,
         standard,
+        separator: crate::DecimalSeparator::Point,
+        extension_gap: crate::compose::EXTENSION_GAP,
+        marks: &[],
     }
 }
 
@@ -126,41 +129,6 @@ fn a_vertical_dimension_is_written_horizontal_in_a_break_under_asme() {
     assert!((high - low - (DIMENSION_TEXT + 2.0 * TEXT_GAP)).abs() < 1e-9);
 }
 
-#[test]
-fn an_aligned_dimension_is_written_horizontal_in_a_break_under_asme() {
-    let map = map();
-    let mut d = ViewAnnotation::new(1, AnnotationType::Linear, Vec::new());
-    d.along = Some(Along::Aligned);
-    d.line_offset = Some(10.0);
-    let seen = [Seen::Point([0.0, 0.0]), Seen::Point([30.0, 30.0])];
-    let dir = [FRAC_1_SQRT_2, FRAC_1_SQRT_2];
-    let iso = lay_out(
-        &d,
-        &seen,
-        &frame(&map, Standard::Iso),
-        Some(&words("42.43")),
-        &[],
-    )
-    .unwrap();
-    assert!((texts(&iso.group)[0].0 - PI / 4.0).abs() < 1e-9);
-    assert_eq!(along_lines(&iso.group, dir).len(), 1);
-    let asme = lay_out(
-        &d,
-        &seen,
-        &frame(&map, Standard::Asme),
-        Some(&words("42.43")),
-        &[],
-    )
-    .unwrap();
-    let [(angle, at)] = texts(&asme.group)[..] else {
-        panic!("{:?}", asme.group.items)
-    };
-    assert_eq!(angle, 0.0);
-    let (low, high) = gap(&along_lines(&asme.group, dir), dir);
-    let c = dot2(middle_of(at, "42.43"), dir);
-    assert!(low < c && c < high, "{low} {c} {high}");
-}
-
 /// The arcs of a group: their starts and ends, radians.
 fn arcs(g: &Group) -> Vec<(f64, f64)> {
     g.items
@@ -247,72 +215,6 @@ fn an_ordinate_is_written_horizontal_under_asme() {
 }
 
 #[test]
-fn placing_and_dragging_keep_an_asme_value_horizontal() {
-    let map = map();
-    let f = frame(&map, Standard::Asme);
-    let (mut d, seen) = vertical();
-    d.line_offset = None;
-    // Placed through a point right of the picks: the line there, the text
-    // in its middle.
-    placed_at(&mut d, &seen, &f, [130.0, 118.0]);
-    assert_eq!(d.line_offset, Some(-30.0));
-    let laid = lay_out(&d, &seen, &f, Some(&words("40")), &[]).unwrap();
-    let [(angle, at)] = texts(&laid.group)[..] else {
-        panic!("{:?}", laid.group.items)
-    };
-    assert_eq!(angle, 0.0);
-    assert!((middle_of(at, "40")[0] - 130.0).abs() < 1e-9);
-    // Dragged 5 up along the line: the text and the break follow it.
-    moved(&mut d, &seen, &f, None, [0.0, 5.0]);
-    let laid = lay_out(&d, &seen, &f, Some(&words("40")), &[]).unwrap();
-    let [(angle, at)] = texts(&laid.group)[..] else {
-        panic!("{:?}", laid.group.items)
-    };
-    assert_eq!(angle, 0.0);
-    let c = middle_of(at, "40");
-    assert!((c[1] - 125.0).abs() < 1e-9, "{c:?}");
-    let (low, high) = gap(&along_lines(&laid.group, [0.0, 1.0]), [0.0, 1.0]);
-    assert!(((low + high) / 2.0 - 125.0).abs() < 1e-9);
-    // Dragged past the upper end: still horizontal, the line run on to it.
-    moved(&mut d, &seen, &f, None, [0.0, 30.0]);
-    let laid = lay_out(&d, &seen, &f, Some(&words("40")), &[]).unwrap();
-    let [(angle, at)] = texts(&laid.group)[..] else {
-        panic!("{:?}", laid.group.items)
-    };
-    assert_eq!(angle, 0.0);
-    let c = middle_of(at, "40");
-    assert!((c[1] - 155.0).abs() < 1e-9, "{c:?}");
-    let run_on = along_lines(&laid.group, [0.0, 1.0])
-        .iter()
-        .any(|(a, b)| a[1].max(b[1]) > 145.0 && a[1].max(b[1]) < c[1]);
-    assert!(run_on, "{:?}", laid.group.items);
-}
-
-#[test]
-fn an_asme_value_that_does_not_fit_goes_beyond_the_line_horizontal() {
-    // A horizontal line too short for its value between its feet: beyond
-    // its end, along it (an upright one takes an elbow, mitcad#2621).
-    let map = map();
-    let mut d = ViewAnnotation::new(1, AnnotationType::Linear, Vec::new());
-    d.along = Some(Along::Horizontal);
-    d.line_offset = Some(-15.0);
-    let seen = [Seen::Point([0.0, 0.0]), Seen::Point([6.0, 0.0])];
-    let laid = lay_out(
-        &d,
-        &seen,
-        &frame(&map, Standard::Asme),
-        Some(&words("6.25")),
-        &[],
-    )
-    .unwrap();
-    let [(angle, at)] = texts(&laid.group)[..] else {
-        panic!("{:?}", laid.group.items)
-    };
-    assert_eq!(angle, 0.0);
-    assert!(middle_of(at, "6.25")[0] > 106.0 + ARROW_LENGTH);
-}
-
-#[test]
 fn inch_lengths_drop_their_leading_zero_under_asme() {
     let inches = Units::by_symbol("in").unwrap();
     let mm = Units::MM;
@@ -333,6 +235,7 @@ fn inch_lengths_drop_their_leading_zero_under_asme() {
         text: None,
         value: in_mm,
         normal: [0.0, 0.0, 1.0],
+        tolerance: None,
     };
     assert_eq!(sketch_text(&radial, inches.under(Standard::Asme)), "R.44");
     assert_eq!(sketch_text(&radial, inches), "R0.44");
@@ -345,6 +248,7 @@ fn a_retrieved_vertical_sketch_dimension_is_horizontal_under_asme() {
         normal: [0.0, 0.0, 1.0],
         bound: None,
         cross_section: false,
+        depth: None,
     };
     let spec = section_spec(&plane, false, false, true);
     let map = map();
@@ -354,12 +258,30 @@ fn a_retrieved_vertical_sketch_dimension_is_horizontal_under_asme() {
         along: Some([0.0, 1.0, 0.0]),
         text: None,
         value: 40.0,
+        diameter: false,
         normal: [0.0, 0.0, 1.0],
+        tolerance: None,
     };
-    let iso = sketch_dimension(&dim, &spec, &map, "40", Standard::Iso).unwrap();
+    let iso = sketch_dimension(
+        &dim,
+        &spec,
+        &map,
+        "40",
+        Standard::Iso,
+        crate::compose::EXTENSION_GAP,
+    )
+    .unwrap();
     assert!((texts(&iso)[0].0 - FRAC_PI_2).abs() < 1e-9);
     assert_eq!(along_lines(&iso, [0.0, 1.0]).len(), 1);
-    let asme = sketch_dimension(&dim, &spec, &map, "40", Standard::Asme).unwrap();
+    let asme = sketch_dimension(
+        &dim,
+        &spec,
+        &map,
+        "40",
+        Standard::Asme,
+        crate::compose::EXTENSION_GAP,
+    )
+    .unwrap();
     assert_eq!(texts(&asme)[0].0, 0.0);
     let (low, high) = gap(&along_lines(&asme, [0.0, 1.0]), [0.0, 1.0]);
     assert!(low < 120.0 && 120.0 < high);

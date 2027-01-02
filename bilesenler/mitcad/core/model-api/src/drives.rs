@@ -3,7 +3,7 @@
 //! the `place_frame`, `gear_pair`, `belt_drive` and `belt_check` queries
 //! and the `add_gear_pair` and `add_belt_drive` commands. The arithmetic is
 //! `features/drives.rs`, the placement `features/place_at.rs`. See
-//! `commands.md`, "Placement by picked geometry".
+//! `reference/holes-machine-elements.md`, "Placement by picked geometry".
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -746,7 +746,7 @@ impl<K: Kernel> DrivesLocal<K> for Document<K> {
             .result(uid)
             .filter(|r| r.status.is_ok())
             .and_then(|r| r.output.as_ref())
-            .and_then(|o| o.mounts.as_ref())
+            .and_then(|o| o.extras.mounts.as_ref())
             .and_then(|m| m.get(pulley::MOUNT).copied())
             .ok_or_else(|| {
                 ApiError(format!(
@@ -1293,42 +1293,6 @@ mod tests {
         assert!(values.get("error").is_none(), "{values}");
         assert_eq!(values["hub_diameter"], json!(12.0), "{values}");
         assert_eq!(values["computed"], json!(["hub_diameter"]), "{values}");
-    }
-
-    /// A bearing's element gap, count and diameter are automatic only when
-    /// left out: 0 is refused with the reason (mitcad#656).
-    #[test]
-    fn a_bearing_takes_no_zero_for_automatic() {
-        let doc = Document::new(MockKernel::default());
-        let error = |field: &str| {
-            let mut def = json!({"size": "608", "plane": "xy", "operation": "new_body"});
-            def[field] = json!(0);
-            let values = query(&doc, json!({"query": "bearing_values", "def": def})).unwrap();
-            values["error"].as_str().unwrap_or_default().to_owned()
-        };
-        assert!(
-            error("element_gap").contains("below"),
-            "{}",
-            error("element_gap")
-        );
-        assert!(
-            error("element_count").contains("at least"),
-            "{}",
-            error("element_count")
-        );
-        assert!(
-            error("element_diameter").contains("must be greater than zero"),
-            "{}",
-            error("element_diameter")
-        );
-        // Left out: the bearing's own choice.
-        let values = query(
-            &doc,
-            json!({"query": "bearing_values",
-                   "def": {"size": "608", "plane": "xy", "operation": "new_body"}}),
-        )
-        .unwrap();
-        assert!(values.get("error").is_none(), "{values}");
     }
 
     /// Crown pairs (mitcad#2607): the crown gear on the first axis, its

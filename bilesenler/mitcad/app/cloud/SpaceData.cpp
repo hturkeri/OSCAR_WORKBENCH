@@ -7,11 +7,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QJsonValue>
 #include <QUrl>
 
+#include "../files/CloudAddress.hpp"
+#include "../mcp/LogNames.hpp"
 #include "../projects/ProjectRowText.hpp"
 #include "../projects/ProjectsTree.hpp"
 
@@ -440,11 +443,24 @@ QJsonObject moveToCloudCommand(const QString& service, const QString& parentId, 
 
 QJsonObject publishDesignCommand(const QString& service, const QString& parentId, const QString& name,
                                  const QString& dir, const QString& licence, bool makePrivate, const QString& design,
-                                 const QString& client) {
+                                 const QString& client, const QJsonObject& instructions) {
   QJsonObject cmd = createCommand(service, parentId, name, dir, licence, makePrivate);
   cmd.insert(QStringLiteral("design"), design);
   if (!client.isEmpty()) {
     cmd.insert(QStringLiteral("client"), client);
+  }
+  // The instructions for AI assistants the publisher chose (mitcad#5776):
+  // "design_instructions" true, "project_instructions" the text; none else.
+  if (instructions.value(QStringLiteral("design_instructions")).toBool()) {
+    cmd.insert(QStringLiteral("design_instructions"), true);
+  }
+  // Its Notebook, when the publisher chose it (mitcad#8137).
+  if (instructions.value(QStringLiteral("notebook")).toBool()) {
+    cmd.insert(QStringLiteral("notebook"), true);
+  }
+  const QString project = instructions.value(QStringLiteral("project_instructions")).toString();
+  if (!project.isEmpty()) {
+    cmd.insert(QStringLiteral("project_instructions"), project);
   }
   return cmd;
 }
@@ -463,6 +479,9 @@ QVector<Space> readSpaces(const QJsonObject& answer, QString* plan) {
     space.id = object.value(QStringLiteral("id")).toString();
     space.kind = object.value(QStringLiteral("kind")).toString();
     space.name = object.value(QStringLiteral("name")).toString();
+    // The Start page and the pickers log their rows by these names: a report
+    // masks them (mitcad#6885).
+    logname::remember(logname::Kind::Project, space.name);
     space.rootId = object.value(QStringLiteral("root_id")).toString(space.id);
     space.role = object.value(QStringLiteral("role")).toString();
     space.usage = readUsage(object.value(QStringLiteral("usage")));
@@ -481,6 +500,7 @@ Item readItem(const QJsonObject& resource) {
   item.kind = resource.value(QStringLiteral("kind")).toString() == QLatin1String("folder") ? Item::Kind::Folder
                                                                                             : Item::Kind::Project;
   item.name = resource.value(QStringLiteral("name")).toString();
+  logname::remember(logname::Kind::Project, item.name);
   item.parentId = resource.value(QStringLiteral("parent_id")).toString();
   item.spaceId = resource.value(QStringLiteral("space_id")).toString();
   item.access = resource.value(QStringLiteral("access")).toString();
@@ -798,6 +818,30 @@ QString groupsLine(const QVector<Group>& groups) {
 QString groupLine(const Group& group, const QStringList& rows) {
   return QStringLiteral("Start page group %1: %2")
       .arg(group.key, rows.isEmpty() ? QStringLiteral("none") : rows.join(QStringLiteral(" | ")));
+}
+
+QString projectName(const ProjectRow& row) {
+  if (!row.displayName.trimmed().isEmpty()) {
+    return row.displayName.trimmed();
+  }
+  const QString folder = !row.folderName.isEmpty() ? row.folderName : QFileInfo(QDir::cleanPath(row.root)).fileName();
+  return folder.isEmpty() ? row.name : folder;
+}
+
+QVector<ProjectRow> withStartNames(QVector<ProjectRow> rows) {
+  for (ProjectRow& row : rows) {
+    row.name = projectName(row);
+  }
+  return rows;
+}
+
+QString remoteText(const ProjectRow& row) {
+  if (row.kind != ProjectRow::Kind::Cloud || row.remoteUrl.trimmed().isEmpty()) {
+    return {};
+  }
+  // As the Projects panel names it: without the scheme, the user and ".git".
+  const QString address = repositoryAddressOf(row.remoteUrl);
+  return address.isEmpty() ? QString() : tr("Remote: %1").arg(address);
 }
 
 } // namespace mitcad::spaces

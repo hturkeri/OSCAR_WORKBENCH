@@ -15,7 +15,8 @@
 #      build machine (mitcad#2358); every ELF file finds its libraries
 #      inside it or in the system's library folders (ldd with an empty
 #      environment), none in the build's, Qt's or vcpkg's folders, and its
-#      RUNPATHs stay inside it. Each OCCT library calls its own copies of
+#      RUNPATHs stay inside it. No ELF file has debug information
+#      (mitcad#7769). Each OCCT library calls its own copies of
 #      the functions it defines (tools/occt-own-functions-test.sh,
 #      mitcad#2881). Static checks of what a user's system must
 #      have (mitcad#789), in seconds: no ELF file (nor the AppImage's
@@ -33,7 +34,9 @@
 #      (mitcad#1654, mitcad#1089, mitcad#2031): none of them in usr/lib.
 #   2. Copied into a folder of its own and started with an empty
 #      environment (env -i; PATH /usr/bin:/bin, and update checks off):
-#      --version, then the demo block's screenshot (--screenshot), while
+#      --version, --chat-references (it reads WebP and PDF files: Qt's
+#      WebP plugin and Qt PDF deployed, mitcad#5480), then the demo
+#      block's screenshot (--screenshot), while
 #      every library the running Mitcad has loaded (/proc/<pid>/maps) is
 #      the AppImage's or the system's, and its desktop file (Exec the
 #      AppImage) and icons are in the user's data folder.
@@ -42,8 +45,10 @@
 #      renders the demo block with them (on the GPU, with the AppImage's
 #      kernels, when the worker has a CUDA device; mitcad#50). A release
 #      build (mitcad#202: configured with MITCAD_RENDER_REQUIRED_DEVICES
-#      naming CUDA, or --require-cuda) fails without the CUDA kernels and
-#      cuew's licence, whether or not this machine has a GPU.
+#      naming CUDA, or --require-cuda) fails without the CUDA and HIP
+#      kernels, the libraries of the oneAPI device and their licences, and
+#      unless the worker lists CUDA, HIP and ONEAPI among its GPU types
+#      (mitcad#7165), whether or not this machine has a GPU.
 #   2c. The bundled mitcad-cli as an AI assistant starts it (mitcad#1170):
 #      the AppImage's AppRun runs it for `MitCad.AppImage cli ...`
 #      (`cli --version` prints the CLI's version, the AppImage's), and with
@@ -101,11 +106,20 @@
 #      request to the test's server.
 # Without a working FUSE the AppImage runs with APPIMAGE_EXTRACT_AND_RUN=1.
 #
-# Usage: tools/appimage-test.sh [--skip-stale] [--require-cuda] [--browser <component>] <AppImage> [<built mitcad>] [<mitcad-release>]
+# A trial version's AppImage (mitcad#5973: an identity file beside its
+# programs) is recognised by its --version: its desktop file is its own, and
+# in the place of the update (3) it is checked to ignore the update tests'
+# variables, whatever the build (tools/ui-trial-test.sh tests its updates).
+#
+# Usage: tools/appimage-test.sh [--skip-stale] [--require-cuda] [--host-floors] [--browser <component>] <AppImage> [<built mitcad>] [<mitcad-release>]
 #   --skip-stale (the ctest app.appimage): exit 77, skipped, when there is
 #   no AppImage newer than the built mitcad.
-#   --require-cuda: the AppImage must have the CUDA kernels; implied when
-#   the built mitcad's build folder (its CMakeCache.txt) requires CUDA.
+#   --require-cuda: the AppImage must have a release's GPU devices (CUDA,
+#   HIP and oneAPI); implied when the built mitcad's build folder (its
+#   CMakeCache.txt) requires CUDA.
+#   --host-floors: the newest glibc, GLIBCXX and CXXABI the AppImage may
+#   need are this system's, not the oldest supported system's: for a trial
+#   version, which runs on systems as new as the one it was packaged on.
 #   --browser: the web browser component's package (its zip) or folder for
 #   2d; by default the built mitcad's build folder's browser-component,
 #   when it has one (a build with MITCAD_BROWSER_COMPONENT).
@@ -113,11 +127,13 @@
 
 SKIP_STALE=0
 REQUIRE_CUDA=0
+HOST_FLOORS=0
 BROWSER=""
 while [ $# -gt 0 ]; do
   case $1 in
     --skip-stale) SKIP_STALE=1 ;;
     --require-cuda) REQUIRE_CUDA=1 ;;
+    --host-floors) HOST_FLOORS=1 ;;
     --browser)
       BROWSER=${2:?--browser needs a component package or folder}
       shift
@@ -145,6 +161,23 @@ GLIBC_FLOOR=2.39
 # provides, so a build with g++-14 there is fine.
 GLIBCXX_FLOOR=3.4.33
 CXXABI_FLOOR=1.3.15
+FLOOR_ADVICE="build the release on Ubuntu 24.04"
+if [ "$HOST_FLOORS" = 1 ]; then
+  # This system's own: its glibc, and the newest symbol versions its
+  # libstdc++ defines.
+  # newest_defined prefix file: the newest <prefix>_<version> in the file.
+  newest_defined() { grep -aoE "\b${1}_[0-9]+(\.[0-9]+)*" "$2" | sed "s/^${1}_//" | sort -V | tail -1; }
+  host_stdcxx=$(ldconfig -p | awk -v arch="$(uname -m)" \
+    '$1 == "libstdc++.so.6" && (arch != "x86_64" || /x86-64/) { print $NF; exit }')
+  [ -f "$host_stdcxx" ] || { echo "FAIL: --host-floors: this system's libstdc++.so.6 was not found"; exit 1; }
+  GLIBC_FLOOR=$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')
+  GLIBCXX_FLOOR=$(newest_defined GLIBCXX "$host_stdcxx")
+  CXXABI_FLOOR=$(newest_defined CXXABI "$host_stdcxx")
+  [ -n "$GLIBC_FLOOR" ] && [ -n "$GLIBCXX_FLOOR" ] && [ -n "$CXXABI_FLOOR" ] ||
+    { echo "FAIL: --host-floors: this system's glibc and libstdc++ versions could not be read"; exit 1; }
+  FLOOR_ADVICE="it was not made on this system"
+  echo "Floors of this system: glibc $GLIBC_FLOOR, GLIBCXX_$GLIBCXX_FLOOR, CXXABI_$CXXABI_FLOOR"
+fi
 # The AppImage is tested on the architecture it was built for: its release
 # asset's name (cmake/AppImage.cmake) and the platform the automatic
 # updates name it by (app/update/UpdateSettings.cpp).
@@ -266,7 +299,16 @@ for file in AppRun mitcad.desktop mitcad.png .DirIcon usr/bin/mitcad usr/bin/mit
   usr/plugins/imageformats/libqsvg.so usr/plugins/iconengines/libqsvgicon.so \
   usr/plugins/tls/libqopensslbackend.so usr/plugins/printsupport/libcupsprintersupport.so \
   usr/share/doc/mitcad/LICENSE usr/share/doc/mitcad/THIRD-PARTY-NOTICES.txt \
-  usr/share/doc/mitcad/licenses/droid-sans/LICENSE.txt usr/share/doc/mitcad/licenses/qtkeychain/COPYING; do
+  usr/share/doc/mitcad/licenses/droid-sans/LICENSE.txt \
+  usr/share/doc/mitcad/licenses/relief-singleline/OFL.txt usr/share/doc/mitcad/licenses/qtkeychain/COPYING; do
+  [ -e "$DIR/$file" ] || ui_fail "the AppImage has no $file"
+done
+# The chat's WebP and PDF references (mitcad#5480, mitcad#5589): Qt's image
+# plugins of the qtimageformats and qtpdf modules and Qt PDF itself, which
+# --chat-references below needs to say both readable.
+for file in usr/plugins/imageformats/libqwebp.so usr/plugins/imageformats/libqpdf.so \
+  usr/plugins/imageformats/libqtiff.so usr/plugins/imageformats/libqtga.so \
+  usr/plugins/imageformats/libqwbmp.so usr/plugins/imageformats/libqicns.so usr/lib/libQt6Pdf.so.6; do
   [ -e "$DIR/$file" ] || ui_fail "the AppImage has no $file"
 done
 # The annotations' lettering (mitcad#902) and its licence, when the source
@@ -282,7 +324,7 @@ while read -r code _; do
   [ -s "$DIR/usr/share/mitcad/translations/mitcad_$code.qm" ] ||
     ui_fail "the AppImage has no usr/share/mitcad/translations/mitcad_$code.qm"
 done < "$ROOT/app/translations/languages.txt"
-for code in fi it ja zh_CN uk pt_BR es de fr pl hu cs ko pt_PT bg ro hr el nl ga lv mt lt sv sk sl da et; do
+for code in fi it ja zh_CN uk pt_BR es de fr pl hu cs ko pt_PT bg ro hr el nl ga lv mt lt sv sk sl da et tr vi; do
   [ -s "$DIR/usr/share/mitcad/translations/qtbase_$code.qm" ] ||
     ui_fail "the AppImage has no usr/share/mitcad/translations/qtbase_$code.qm"
 done
@@ -349,7 +391,9 @@ entry=$DIR/AppRun
 echo "ok   the entry point runs mitcad-cli for 'cli', else mitcad"
 # The HEIF decoder of image references (mitcad#850) when mitcad links it
 # (MITCAD_HEIF): shared libraries of their own, and their licence texts.
-if readelf -d "$DIR/usr/bin/mitcad" | grep -q 'NEEDED.*libheif'; then
+# readelf's output is read whole before it is searched (mitcad#7769).
+dynamic=$(readelf -d "$DIR/usr/bin/mitcad") || ui_fail "readelf could not read usr/bin/mitcad"
+if grep -q 'NEEDED.*libheif' <<< "$dynamic"; then
   for library in libheif libde265; do
     compgen -G "$DIR/usr/lib/$library.so*" > /dev/null || ui_fail "the AppImage has no $library"
     [ -e "$DIR/usr/share/doc/mitcad/licenses/vcpkg/$library/copyright" ] ||
@@ -463,6 +507,33 @@ elif [ "$REQUIRE_CUDA" = 1 ]; then
 else
   echo "note no CUDA kernels (a renderer without its CUDA device)"
 fi
+# The HIP kernels with hipew's licence, and the oneAPI device's libraries
+# (its kernels, the SYCL runtime and the Level Zero adapters it opens by
+# name) with theirs (mitcad#7165).
+FATBINS=$(compgen -G "$DIR/usr/lib/mitcad/cycles/lib/kernel_gfx*.fatbin.zst" | wc -l)
+if [ "$FATBINS" -gt 0 ]; then
+  [ -e "$DIR/usr/share/doc/mitcad/licenses/cycles/hipew-license.txt" ] || ui_fail "the AppImage has HIP kernels but no hipew licence"
+  echo "ok   $FATBINS HIP kernels ($(du -ch "$DIR"/usr/lib/mitcad/cycles/lib/kernel_gfx* | tail -1 | cut -f1)) and hipew's licence"
+elif [ "$REQUIRE_CUDA" = 1 ]; then
+  ui_fail "a release AppImage without HIP kernels (usr/lib/mitcad/cycles/lib/kernel_gfx*.fatbin.zst)"
+else
+  echo "note no HIP kernels (a renderer without its HIP device)"
+fi
+if [ -e "$DIR/usr/lib/libcycles_kernel_oneapi_jit.so" ]; then
+  for library in libsycl libur_loader libur_adapter_level_zero libur_adapter_level_zero_v2 libumf; do
+    compgen -G "$DIR/usr/lib/$library.so.*" > /dev/null || ui_fail "the AppImage has oneAPI kernels but no $library"
+  done
+  for name in sycl unified-runtime unified-memory-framework unified-memory-framework-hwloc level-zero; do
+    [ -e "$DIR/usr/share/doc/mitcad/licenses/cycles/$name-license.txt" ] ||
+      ui_fail "the AppImage has the SYCL runtime but no $name-license.txt"
+  done
+  compgen -G "$DIR/usr/lib/libze_loader.so*" > /dev/null && ui_fail "the AppImage bundles libze_loader, which comes with the GPU's driver"
+  echo "ok   the oneAPI kernels ($(du -h "$DIR/usr/lib/libcycles_kernel_oneapi_jit.so" | cut -f1)), the SYCL runtime and their licences"
+elif [ "$REQUIRE_CUDA" = 1 ]; then
+  ui_fail "a release AppImage without oneAPI kernels (usr/lib/libcycles_kernel_oneapi_jit.so)"
+else
+  echo "note no oneAPI kernels (a renderer without its oneAPI device)"
+fi
 
 elves=0
 glibc=2.0
@@ -483,7 +554,7 @@ check_versions() {
     newest=$(grep -oE "\b${prefix}_[0-9]+(\.[0-9]+)*" <<< "$symbols" | sed "s/^${prefix}_//" | sort -V | tail -1)
     [ -n "$newest" ] || continue
     newer "$newest" "$floor" &&
-      ui_fail "$1 needs ${prefix}_$newest, newer than ${prefix}_FLOOR $floor; build the release on Ubuntu 24.04"
+      ui_fail "$1 needs ${prefix}_$newest, newer than ${prefix}_FLOOR $floor; $FLOOR_ADVICE"
     [ "$prefix" = GLIBC ] && newer "$newest" "$glibc" && glibc=$newest
   done
   return 0
@@ -494,6 +565,9 @@ while IFS= read -r -d '' file; do
   [ "$(head -c 4 "$file" | od -An -c | tr -d ' ')" = '177ELF' ] || continue
   elves=$((elves + 1))
   relative=${file#"$DIR"/}
+  sections=$(readelf -SW "$file") || ui_fail "$relative: readelf could not read its sections"
+  [[ $sections != *" .debug_info "* ]] ||
+    ui_fail "$relative has debug information (.debug_info), which packaging/linux/strip-elf-files.sh strips"
   dynamic=$(readelf -d "$file" 2> /dev/null)
   runpath=$(sed -n 's/.*(R*U*N*PATH).*\[\(.*\)\]$/\1/p' <<< "$dynamic")
   runpaths=$(tr ':' '\n' <<< "$runpath")
@@ -540,6 +614,7 @@ done < <(find "$DIR" -type f -print0)
 [ "$elves" -gt 50 ] || ui_fail "only $elves ELF files"
 [ "$qt_users" -gt 0 ] || ui_fail "no ELF file links Qt"
 echo "ok   $elves ELF files: libraries inside the AppImage or the system's, RUNPATHs inside it, Qt only the AppImage's"
+echo "ok   no ELF file has debug information"
 echo "ok   the AppImage needs glibc $glibc or newer (at most $GLIBC_FLOOR), libstdc++ at most GLIBCXX_$GLIBCXX_FLOOR and CXXABI_$CXXABI_FLOOR"
 # Where the programs find the texture images (mitcad#2358): the model
 # looks beside the running program first (usr/bin/../share/mitcad/textures
@@ -579,16 +654,29 @@ if ! output=$(cd "$WORK" && plain "$COPY" --version 2>&1); then
 fi
 VERSION=$(echo "$output" | sed -n 's/^MitCad //p')
 [ -n "$VERSION" ] || ui_fail "no version: $output"
-if [ -n "$BUILT" ]; then
+# A trial's channel (mitcad#5973); empty: a release.
+TRIAL=$(echo "$output" | sed -n 's/^trial: channel \([^,]*\),.*/\1/p')
+grep -q "^trial identity: not valid" <<< "$output" && ui_fail "the AppImage's identity file is not valid: $output"
+if [ -n "$TRIAL" ]; then
+  grep -qx "update test hooks: ignored" <<< "$output" || ui_fail "the trial does not say that it ignores the update tests' variables: $output"
+  echo "ok   a trial version of the channel $TRIAL"
+elif [ -n "$BUILT" ]; then
   [ "$("$BUILT" --version | sed -n 's/^MitCad //p')" = "$VERSION" ] || ui_fail "the AppImage is not the build's version"
 fi
 echo "ok   --version: MitCad $VERSION"
+# The chat's WebP and PDF references (mitcad#5480): every package reads
+# both (Qt's WebP plugin and Qt PDF deployed in it), whatever the build was
+# configured with.
+references=$(cd "$WORK" && plain "$COPY" --chat-references 2>&1) || ui_fail "--chat-references failed: $references"
+grep -q "^Chat references: WebP readable, PDF readable;" <<< "$references" ||
+  ui_fail "the AppImage does not read both WebP and PDF files: $references"
+echo "ok   $references"
 
 (cd "$WORK" && plain "$COPY" --demo --screenshot "$WORK/demo.png" > "$WORK/plain.log" 2>&1) &
 starter=$!
 window=""
 for _ in $(seq 1 150); do
-  window=$(xdotool search --onlyvisible --name ' - MitCad [^ ]+$' 2> /dev/null | head -1)
+  window=$(xdotool search --onlyvisible --name "$UI_TITLE_PATTERN" 2> /dev/null | head -1)
   [ -n "$window" ] && break
   sleep 0.1
 done
@@ -610,15 +698,45 @@ read -r width height <<< "$(ui_png_size "$WORK/demo.png")"
 [ "${width:-0}" -gt 0 ] && [ "${height:-0}" -gt 0 ] || ui_fail "no screenshot"
 echo "ok   the demo block's screenshot ($(stat -c %s "$WORK/demo.png") bytes)"
 entry=$WORK/home/.local/share/applications/mitcad.desktop
+entry_name=MitCad
+if [ -n "$TRIAL" ]; then
+  [ -e "$entry" ] && ui_fail "the trial wrote the release's desktop file $entry"
+  entry=$WORK/home/.local/share/applications/mitcad-trial-$TRIAL.desktop
+  entry_name="MitCad Trial — $TRIAL"
+  grep -qE "^MimeType=|x-scheme-handler" "$entry" && ui_fail "the trial's desktop file takes files or links: $entry"
+  for file in mime/packages/mitcad.xml thumbnailers/mitcad.thumbnailer; do
+    [ -e "$WORK/home/.local/share/$file" ] && ui_fail "the trial wrote $file in the user's data folder"
+  done
+fi
 # Exec="<the AppImage>", with the arguments the packaged entry carries
 # (Exec=mitcad -- %u becomes Exec="<the AppImage>" -- %u).
 grep -qxF "Exec=\"$COPY\" -- %u" "$entry" || ui_fail "no desktop file running the AppImage in $entry"
 # The keys AppImage managers list programs by (mitcad#2413).
 grep -qxF "TryExec=$COPY" "$entry" || ui_fail "no TryExec naming the AppImage in $entry"
-grep -qx "X-AppImage-Name=MitCad" "$entry" || ui_fail "no X-AppImage-Name in $entry"
+grep -qxF "X-AppImage-Name=$entry_name" "$entry" || ui_fail "no X-AppImage-Name in $entry"
 grep -qxF "X-AppImage-Version=$VERSION" "$entry" || ui_fail "no X-AppImage-Version=$VERSION in $entry"
 [ -f "$WORK/home/.local/share/icons/hicolor/256x256/apps/mitcad.png" ] || ui_fail "no icon in the user's data folder"
 echo "ok   the desktop file and the icons in the user's data folder"
+# The saved interface language (mitcad#7064): in a start as it is, and in one
+# that the graphics check begins again in the same process, which found no
+# catalogue folder and opened in English.
+stored=Mitcad
+[ -z "$TRIAL" ] || stored="MitCad Trial $TRIAL"
+for failure in none start; do
+  mkdir -p "$WORK/language-$failure/$stored"
+  printf '[interface]\nlanguage=es\n' > "$WORK/language-$failure/$stored/$stored.conf"
+  log=$WORK/language-$failure.log
+  (cd "$WORK" && plain XDG_CONFIG_HOME="$WORK/language-$failure" MITCAD_TEST_GL_FAILURE=$failure \
+    timeout 120 "$COPY" --demo --screenshot "$WORK/language.png" > "$log" 2>&1) ||
+    { cat "$log"; ui_fail "the run with a saved language failed (MITCAD_TEST_GL_FAILURE=$failure)"; }
+  restarts=$(grep -c '^Graphics check: starting again on ' "$log")
+  if [ "$failure" = start ]; then
+    [ "$restarts" -gt 0 ] || ui_fail "MITCAD_TEST_GL_FAILURE=start did not start MitCad again"
+  fi
+  grep -qxF 'Language: es (preference)' "$log" ||
+    ui_fail "the saved language es is not used (starts again: $restarts): $(grep '^Language: ' "$log")"
+  echo "ok   the saved interface language, with $restarts start(s) again after the graphics check"
+done
 
 echo "--- 2b. View > Rendered with the AppImage's render worker"
 export MITCAD_RENDER_SAMPLES=4
@@ -648,19 +766,35 @@ echo "ok   rendered ($(grep -oE "Render view [0-9]+: $MITCAD_RENDER_SAMPLES samp
 # GPU, the automatic choice renders on it with the AppImage's kernels.
 device=$(grep -o "Render device: .*" "$UI_LOG" | tail -1)
 # The running AppImage's worker (section 1's extracted copy is gone).
-if env -i PATH=/usr/bin:/bin "$appdir/usr/bin/mitcad-render" --list-devices 2> /dev/null | grep -q '"type":"CUDA"'; then
+# Only its "devices" count: "gpu_types" names CUDA in every CUDA build,
+# also where the driver is missing (mitcad#5527).
+worker_devices=$(env -i PATH=/usr/bin:/bin "$appdir/usr/bin/mitcad-render" --list-devices 2> /dev/null) || worker_devices='{}'
+if python3 -c 'import json, sys; sys.exit(0 if any(d.get("type") == "CUDA" for d in json.loads(sys.argv[1]).get("devices", [])) else 1)' \
+     "$worker_devices" 2> /dev/null; then
   [ "$CUBINS" -gt 0 ] || ui_fail "the worker has a CUDA device but the AppImage no kernels"
   grep -q "(CUDA) (asked for auto)" <<< "$device" || ui_fail "the AppImage's worker did not render on the GPU: $device"
 fi
 echo "ok   ${device:-no render device logged}"
+# The GPU types a release renders on, listed on a machine without such a
+# GPU too (mitcad#7165).
+gpu_types=$(python3 -c 'import json, sys; print(" ".join(t["type"] for t in json.loads(sys.argv[1]).get("gpu_types", [])))' \
+  "$worker_devices" 2> /dev/null) || gpu_types=""
+if [ "$REQUIRE_CUDA" = 1 ]; then
+  for type in CUDA HIP ONEAPI; do
+    [[ " $gpu_types " == *" $type "* ]] || ui_fail "a release's worker does not list $type among its GPU types: $worker_devices"
+  done
+fi
+echo "ok   the worker's GPU types: ${gpu_types:-none}"
 ui_stop_app
 unset MITCAD_RENDER_SAMPLES
 
 echo "--- 2c. The bundled mitcad-cli for AI assistants (mitcad#1170)"
 cli_version=$(cd "$WORK" && plain "$COPY" cli --version 2>&1) || ui_fail "MitCad.AppImage cli --version failed: $cli_version"
-[ "$cli_version" = "mitcad-cli $VERSION" ] ||
+[ "$(head -1 <<< "$cli_version")" = "mitcad-cli $VERSION" ] ||
   ui_fail "MitCad.AppImage cli --version printed '$cli_version', not 'mitcad-cli $VERSION'"
-echo "ok   cli --version: $cli_version"
+[ "$(sed -n 's/^trial: channel \([^,]*\),.*/\1/p' <<< "$cli_version")" = "$TRIAL" ] ||
+  ui_fail "mitcad-cli is not the same trial as MitCad: $cli_version"
+echo "ok   cli --version: $(head -1 <<< "$cli_version")"
 UI_GDB=0 UI_APP=$COPY ui_start_app --demo
 ui_expect_log "MCP live instance:" "the AppImage's listener for assistants is up"
 instance=$(grep -o "MCP live instance: [^ ]*" "$UI_LOG" | tail -1)
@@ -849,6 +983,20 @@ echo "ok   the AppImage signed as $PLATFORM with a key made for the test"
 export MITCAD_UPDATE_URL=$BASE/release/update-manifest.json
 export MITCAD_UPDATE_TEST_KEY=$PUBLIC MITCAD_UPDATE_TEST_CA=$WORK/cert.pem MITCAD_TEST_VERSION=0.0.0
 unset MITCAD_NO_UPDATE_CHECK
+if [ -n "$TRIAL" ]; then
+  # A trial's updates come from its channel in MitCad Cloud, never from the
+  # tests' server; checks off, as it would ask the service.
+  MITCAD_NO_UPDATE_CHECK=1 UI_GDB=0 UI_APP=$COPY ui_start_app
+  ui_expect_log "Updates: MitCad $VERSION for $PLATFORM, the AppImage $COPY" "its own version, not MITCAD_TEST_VERSION"
+  ui_expect_log "Update source: the trial channel $TRIAL, " "its channel"
+  ui_expect_log "Update source: a trial version ignores MITCAD_UPDATE_URL, MITCAD_UPDATE_TEST_KEY, MITCAD_UPDATE_TEST_CA, MITCAD_TEST_VERSION" \
+    "a trial ignores the update tests' variables"
+  [ -s "$WORK/requests.log" ] && ui_fail "requests to the test's server: $(cat "$WORK/requests.log")"
+  echo "ok   no request to the test's server"
+  ui_stop_app
+  ui_finish "AppImage test (a trial version)"
+  exit 0
+fi
 if [ -z "$HOOKS" ]; then
   # No build folder: the AppImage's log says whether it reads the variables
   # (checks off, its source is logged anyway).

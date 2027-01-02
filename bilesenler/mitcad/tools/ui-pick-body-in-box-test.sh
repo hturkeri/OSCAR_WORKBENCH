@@ -21,14 +21,15 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-pick-body-in-box.XXXXXX") || exit 1
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-pick-body-in-box.XXXXXX") || exit 1
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/pick-body-in-box.mitcad-ui
 "$cli" run "$here/ui-scripts/pick-body-in-box.json" --save "$work/pick-body-in-box.mitcad" > "$work/setup.log" 2>&1 ||
   { cat "$work/setup.log" >&2; exit 1; }
 ui_start_display
 for chrome in floating docked; do
+  ui_layout_pass "$chrome" || continue
   echo "--- $chrome"
   export MITCAD_TEST_CHROME=$chrome
   ui_start_app --ui=qt --no-mcp --chrome="$chrome" --open "$work/pick-body-in-box.mitcad"

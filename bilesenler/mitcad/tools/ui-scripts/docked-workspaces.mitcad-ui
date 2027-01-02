@@ -48,10 +48,8 @@
 #      drawing opens with the same docks hidden; Close Drawing shows the
 #      docks shown before the Start page.
 #   7. The selector disabled while a sketch is edited, enabled after it.
-# Run by tools/ui-docked-workspaces-test.sh (Linux),
-# tools/ui-windows-docked-workspaces-test.ps1 (Windows) and
-# tools/ui-macos-docked-workspaces-test.sh (macOS, whose shared Qt UI has
-# the same top bar; the system's menu bar holds the menus), all Docked.
+# Run by tools/ui-docked-workspaces-test.sh (Linux) (macOS, whose shared Qt UI
+# has the same top bar; the system's menu bar holds the menus), all Docked.
 expect-ever 'View area' 30
 window-resize 1280 800
 wait-idle
@@ -60,7 +58,7 @@ wait-idle
 expect-ever '^Menu bar hidden: Docked$' 30
 expect-ever '^Menu bar button at ' 30
 expect-ever '^Projects panel at the start: hidden [(]no choice yet in this layout[)]$' 30
-expect-ever '^Ribbon workspace: DESIGN [(]tabs SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MANAGE[)]$' 30
+expect-ever '^Ribbon workspace: DESIGN [(]tabs SOLID, SURFACE, MESH, SHEET PARTS, ASSEMBLY, BUILD, MANAGE[)]$' 30
 expect-ever '^Ribbon workspace at ' 30
 expect-ever '^Ribbon tab START at ' 30
 expect-ever '^Ribbon tab SOLID at ' 30
@@ -100,12 +98,13 @@ wait-idle
 sleep 300
 mark
 click-logged '^Ribbon workspace at '
-wait-log '^Ribbon workspace menu: Design [(]current[)] [|] Make [|] Render [|] Drawing$'
+wait-log '^Ribbon workspace menu: Design [(]current[)] [|] Simulate [|] Make [|] Render [|] Drawing$'
 wait-log '^Ribbon workspace entry MAKE at '
+key Down
 key Down
 key Return
 wait-log '^Ribbon workspace chosen: MAKE$'
-wait-log '^Ribbon workspace: MAKE [(]tabs MAKE_PRINT, MAKE_LASER, MAKE_CNC[)]$'
+wait-log '^Ribbon workspace: MAKE [(]tabs MAKE_PRINT, MAKE_LASER, MAKE_SAW, MAKE_CNC[)]$'
 wait-log '^Ribbon tab shown: MAKE_PRINT$'
 wait-idle
 wait-log '^Ribbon tab MAKE_PRINT at '
@@ -122,7 +121,7 @@ wait-idle
 sleep 300
 mark
 click-logged '^Ribbon workspace at '
-wait-log '^Ribbon workspace menu: Design [|] Make [(]current[)] [|] Render [|] Drawing$'
+wait-log '^Ribbon workspace menu: Design [|] Simulate [|] Make [(]current[)] [|] Render [|] Drawing$'
 wait-log '^Ribbon workspace entry RENDER at '
 key Down
 key Return
@@ -150,15 +149,16 @@ wait-idle
 sleep 300
 mark
 click-logged '^Ribbon workspace at '
-wait-log '^Ribbon workspace menu: Design [|] Make [|] Render [(]current[)] [|] Drawing$'
+wait-log '^Ribbon workspace menu: Design [|] Simulate [|] Make [|] Render [(]current[)] [|] Drawing$'
 wait-log '^Ribbon workspace entry DESIGN at '
+key Up
 key Up
 key Up
 key Return
 wait-log '^Ribbon workspace chosen: DESIGN$'
 wait-log '^Workspace RENDER left: the rendered view off$'
 wait-log '^Render workspace closed$' 30
-wait-log '^Ribbon workspace: DESIGN [(]tabs SOLID, SURFACE, SHEET PARTS, ASSEMBLY, BUILD, MANAGE[)]$'
+wait-log '^Ribbon workspace: DESIGN [(]tabs SOLID, SURFACE, MESH, SHEET PARTS, ASSEMBLY, BUILD, MANAGE[)]$'
 wait-idle
 wait-log '^Ribbon tab SOLID at '
 wait-log '^Ribbon tab MAKE_PRINT out of sight$'
@@ -175,6 +175,8 @@ sleep 300
 mark
 click-logged '^Ribbon workspace at '
 wait-log '^Ribbon workspace entry MAKE at '
+# Past Simulate, right after Design since mitcad#5712.
+key Down
 key Down
 key Return
 wait-log '^Ribbon workspace chosen: MAKE$'
@@ -184,6 +186,7 @@ sleep 300
 mark
 click-logged '^Ribbon workspace at '
 wait-log '^Ribbon workspace entry DESIGN at '
+key Up
 key Up
 key Return
 wait-log '^Ribbon workspace chosen: DESIGN$'
@@ -206,10 +209,11 @@ wait-log '^Ribbon workspace entry DRAWING at '
 key Down
 key Down
 key Down
+key Down
 key Return
 wait-log '^Ribbon workspace chosen: DRAWING$'
 wait-log '^Workspace DRAWING: opened D1$'
-wait-log '^Ribbon tabs: DRAWING [(]shown DRAWING[)]$'
+wait-log '^Ribbon tabs: DRAWING, DRAFTING [(]shown DRAWING[)]$'
 wait-log '^Drawing docks hidden: commandDock, projectsDock$'
 wait-idle
 expect-dock browserDock shown

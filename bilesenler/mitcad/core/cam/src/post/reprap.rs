@@ -19,6 +19,7 @@
 use super::grbl::work_offset;
 use super::{CommentStyle, CycleStyle, Job, Output, PostProcessor, ToolChange, change_message};
 use crate::CamError;
+use crate::gcode::ToolWord;
 use crate::program::{Coolant, SpindleDirection};
 use crate::toolpath::P3;
 
@@ -53,8 +54,17 @@ fn select(out: &mut Output, change: &ToolChange, manual_pause: bool) {
 }
 
 impl PostProcessor for RepRapFirmware {
+    /// A pattern's work offset per copy (PT1).
+    fn work_offset_change(&self, n: u8) -> Option<String> {
+        Some(work_offset(n))
+    }
     fn id(&self) -> &'static str {
         "reprapfirmware"
+    }
+    /// Manual G-code (PT4): its header holds only the modes and the work
+    /// offset, written again after a block.
+    fn manual_control(&self) -> Option<crate::turning::Control> {
+        Some(crate::turning::Control::Fanuc)
     }
     fn label(&self) -> &'static str {
         "RepRapFirmware"
@@ -101,6 +111,10 @@ impl PostProcessor for RepRapFirmware {
     }
     fn dwell(&self, out: &mut Output, seconds: f64) {
         out.line(format!("G4 S{}", out.seconds(seconds)));
+    }
+    /// T runs the tool change macros.
+    fn tool_word(&self) -> ToolWord {
+        ToolWord::RunsMacros
     }
 }
 
@@ -192,6 +206,10 @@ impl PostProcessor for MillenniumOs {
     }
     fn dwell(&self, out: &mut Output, seconds: f64) {
         out.line(format!("G4 S{}", out.seconds(seconds)));
+    }
+    /// T runs the tool change macros.
+    fn tool_word(&self) -> ToolWord {
+        ToolWord::RunsMacros
     }
     /// The machine parks itself at the end (G27 in the footer).
     fn park(&self, _out: &mut Output, _at: P3) {}

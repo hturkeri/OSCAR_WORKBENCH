@@ -9,13 +9,15 @@
 # check-all sources: app/print/PrintValueChoices.cpp app/print/PrintValuePicker.cpp app/MainWindowSelectionCreate.cpp
 # check-all sources: app/framework/PickerComboBox.cpp app/browser/LibraryPicker.cpp app/print/ProfilePickerRows.cpp
 # check-all sources: app/print/SlicerMaterialRows.cpp app/print/MaterialsDialog.cpp app/print/MaterialMenuChoices.cpp
+# check-all sources: app/print/SettingField.cpp app/print/PrintKeys.cpp app/print/PatternIcons.cpp core/print-keys/src/full_infill.rs
+# check-all sources: tools/ui-scripts/make-card-values.mitcad-ui tools/ui-scripts/make-card-values.json
 # The Make workspace's tabs (mitcad#1049; 3D Print, Laser and CNC since
 # the owner's split of 18.11.2026) through the real UI, in the Floating layout,
 # then in the Docked one, on a design mitcad-cli makes: a sheet-metal
 # plate with its flat pattern (Body1) and a 40 x 30 x 10 block with a
 # counterbored hole (Body2) that sets Walls 5 of its own; the design prints
 # with the printer Bench and the process Standard:
-#   - The tabs Solid, Surface, Sheet Parts, Assembly (mitcad#2690), Build
+#   - The tabs Solid, Surface, Mesh, Sheet Parts, Assembly (mitcad#2690), Build
 #     and Manage (mitcad#1975), 3D Print, Laser and CNC in the Make
 #     workspace; the Solid tab's groups without the moved commands
 #     (Modify without Edit Materials…, Assemble (again since mitcad#2859)
@@ -31,13 +33,18 @@
 #     › Materials), Printers… and Processes… (mitcad#1135), Print Analysis,
 #     Send to Slicer (once 3D Print) and Export Flat Pattern… (its DXF
 #     written, from the Laser tab); Export Face as DXF… on Body2's top face
-#     from the Laser tab's Export group and from the face's context menu.
-#   - The Annotate group places each kind: Dimension (the counterbore's
-#     diameter), Note (its text typed; its preview before Add, the note
-#     added where the preview was, mitcad#1097), Datum Label (A), Feature Control
-#     Frame (its tolerance from Tolerance…), Hole Callout, Material Note
-#     and Process Note (Printer: Bench / Process: Standard / Walls: 5). The
-#     Measure panel measures: no Keep as Dimension any more.
+#     from the face's context menu, opening its panel with the face for its
+#     Outline (mitcad#5281) and writing the body's outline along it (Body
+#     along the face); from the Laser tab's Export group:
+#     tools/ui-export-face-panel-test.sh.
+#   - The Annotate group places its kinds: Dimension (the counterbore's
+#     diameter), Add Annotation… (mitcad#5780, was Note: its text typed, Ctrl+Enter its Add as Enter
+#     starts a new line there since mitcad#6044; its preview before Add, the note
+#     added where the preview was, mitcad#1097), Material Note
+#     and Process Note (Printer: Bench / Process: Standard / Walls: 5).
+#     Datum Label, Feature Control Frame and Hole Callout from the same
+#     menu: tools/ui-annotations-test.sh; the Measure panel without Keep as
+#     Dimension: tools/ui-measurement-objects-test.sh.
 #   - Body2 selected on the Make tab: the card shows its material and its
 #     print settings with Walls 5 set on the body; Walls typed 3 in the
 #     card is set on the body, and one Undo puts 5 back. On the Solid tab
@@ -53,7 +60,8 @@
 #   - The Browser marks Body2 (its own Walls) on the Make tab, not Body1,
 #     and nothing on the Solid tab.
 #   - The card's Printer and Process pickers (mitcad#1239), on a second
-#     design with the printer Bench but no printer or process chosen, and
+#     design, a box in a project, with the printer Bench but no printer or
+#     process chosen, and
 #     My library with the processes Coarse @Alpha and Fine @Bench: the
 #     rows Printer, Process, Material; the Printer picker lists Bench,
 #     "Bench" typed and Enter make it the design's printer (the root's)
@@ -61,16 +69,26 @@
 #     picker lists Bench's library process first, and choosing it sets it
 #     on the body (copied into the design, one undo step); the Printer
 #     picker's last row, Printers…, opens the Printers manager on Bench.
-#   - The card's Material picker (mitcad#1411), on a box in a project
-#     whose library has Project PETG, and My library with Shop TPU: the
-#     picker on the design's default lists both under their headings (This
+#   - The card's Material picker (mitcad#1411), on the same design, a box in
+#     a project whose library has Project PETG, and My library with Shop TPU:
+#     the picker on the design's default lists both under their headings (This
 #     project, My library); Shop TPU chosen is the body's, copied into the
 #     design (under This design then, the picker on it); one Undo takes both
 #     back; Edit materials…, the picker's last row, opens the Materials
 #     window for the body and changes nothing.
+#   - The card's values in their real fields (mitcad#7719), on a third
+#     design, two boxes without a printer or a process, by the test driver's
+#     script tools/ui-scripts/make-card-values.mitcad-ui (it says what it
+#     does): the patterns in a list that opens as the row is added, Yes and
+#     No, and 100 % infill, which brings Rectilinear in the same undo step.
+#     In the Floating run only: the card is the same in both.
 #   - Docked: the 3D Print, Laser and CNC tabs in the Make workspace of
 #     the tab row's selector (mitcad#2082), 3D Print's groups.
-# tools/ui-windows-make-tab-test.ps1 does the same in the Windows VM.
+#
+# The time (mitcad#7192; a median of 139 s before): about 200 short steps,
+# each with its frames. So the frames are drawn without multisampling, only
+# the two faces the test clicks have their pick places searched, and the
+# card's pickers share one design and one start of MitCad.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-make-tab-test.sh [screenshot.png]
@@ -78,6 +96,16 @@
 source "$(dirname "$0")/ui-test-lib.sh"
 
 SHOT=${1:-}
+# No multisampling (mitcad#7192, as mitcad#5989): the test reads logged
+# places and states and the files it writes, never the view's pixels, and
+# four samples on the software renderer make every frame, and with it every
+# step's sync, several times dearer. The samples are drawn by the UI tests
+# that read pixels.
+export MITCAD_VIEWPORT_AA=off
+# The pick places of the two faces the test clicks only, the block's top and
+# its counterbore's wall, not of every face, edge and vertex each time a
+# command's input takes them.
+export MITCAD_LOG_PICKS_ONLY='^Pick face F5[.]b0/(F5:end[(]r[{]c1|F6:hole0[.]cbore_wall)'
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 WORK=$(mktemp -d /tmp/mitcad-ui-make-tab.XXXXXX)
 trap 'ui_cleanup; rm -rf "$WORK"' EXIT
@@ -108,16 +136,6 @@ cat > "$WORK/make.json" << EOF
 EOF
 "$CLI" run "$WORK/make.json" --save "$WORK/make.mitcad" > "$WORK/cli.log" 2>&1 ||
   { cat "$WORK/cli.log"; ui_fail "mitcad-cli"; }
-# The card's pickers (mitcad#1239): a box with the printer Bench in the
-# design, none chosen, no process.
-cat > "$WORK/pickers.json" << EOF
-[
-  {"cmd":"add_feature","def":{"type":"box","plane":"xy","corner":[-10,-10],"length":20,"width":20,"height":20,"operation":"new_body"}},
-  {"cmd":"create_print_profile","kind":"printer","name":"Bench","values":{"nozzle_diameter":0.4}}
-]
-EOF
-"$CLI" run "$WORK/pickers.json" --save "$WORK/pickers.mitcad" > "$WORK/cli-pickers.log" 2>&1 ||
-  { cat "$WORK/cli-pickers.log"; ui_fail "mitcad-cli (pickers)"; }
 # My library in the test's own folder: a process for Bench and one for
 # another printer, by their names' @.
 export MITCAD_PRINT_LIBRARY_DIR=$WORK/print-library
@@ -127,9 +145,10 @@ for process in "fine-bench:Fine @Bench:0.12" "coarse-alpha:Coarse @Alpha:0.28"; 
   printf '{"format": "mitcad-print-item", "version": 1, "profile": {"id": "%s", "name": "%s", "kind": "process", "values": {"layer_height": %s}, "version": 1}}\n' \
     "$id" "$name" "$layer" > "$MITCAD_PRINT_LIBRARY_DIR/print/processes/$id.json"
 done
-# The card's Material picker (mitcad#1411): a box in a project whose
-# library has the material Project PETG; My library gets Shop TPU before
-# that part starts (material_item writes an item file as Save to does).
+# The card's pickers (mitcad#1239, mitcad#1411): a box with the printer
+# Bench in the design, none chosen, no process, in a project whose library
+# has the material Project PETG; My library gets Shop TPU before that part
+# starts (material_item writes an item file as Save to does).
 PROJECT=$WORK/project
 mkdir -p "$PROJECT/.mitcad" "$PROJECT/print-library/materials"
 printf '{"format": "mitcad-project", "version": 1}\n' > "$PROJECT/.mitcad/project.json"
@@ -138,13 +157,14 @@ material_item() {
     "$2" "$3" "$4" > "$1/$2.json"
 }
 material_item "$PROJECT/print-library/materials" project_petg "Project PETG" PETG
-cat > "$WORK/material.json" << EOF
+cat > "$WORK/pickers.json" << EOF
 [
-  {"cmd":"add_feature","def":{"type":"box","plane":"xy","corner":[-10,-10],"length":20,"width":20,"height":20,"operation":"new_body"}}
+  {"cmd":"add_feature","def":{"type":"box","plane":"xy","corner":[-10,-10],"length":20,"width":20,"height":20,"operation":"new_body"}},
+  {"cmd":"create_print_profile","kind":"printer","name":"Bench","values":{"nozzle_diameter":0.4}}
 ]
 EOF
-"$CLI" run "$WORK/material.json" --save "$PROJECT/material.mitcad" > "$WORK/cli-material.log" 2>&1 ||
-  { cat "$WORK/cli-material.log"; ui_fail "mitcad-cli (material)"; }
+"$CLI" run "$WORK/pickers.json" --save "$PROJECT/pickers.mitcad" > "$WORK/cli-pickers.log" 2>&1 ||
+  { cat "$WORK/cli-pickers.log"; ui_fail "mitcad-cli (pickers)"; }
 
 # menu_line "TAB/GROUP": the entries of that group's menu as last logged.
 menu_line() { grep -F "Ribbon menu $1: " "$UI_LOG" | tail -1 | sed "s|.*Ribbon menu $1: ||"; }
@@ -197,6 +217,10 @@ ui_start_display
 # toolbar panel shows by default (mitcad#1990) and which fold the groups at
 # the right in a narrower window.
 ui_icons_only
+# Not in the Docked twin, whose pass uses nothing these steps leave (mitcad#7779).
+# The steps up to the values' part keep their indent: a block this long
+# indented anew would collide with every other change to it.
+if ui_layout_pass floating; then
 ui_start_app --open "$WORK/make.mitcad" --no-native-dialogs --chrome=floating
 ui_expect_log "Opened $WORK/make.mitcad" "the design opened"
 ui_step "fit (F6)"                         ui_key F6
@@ -205,10 +229,10 @@ ui_expect_log "Browser Make markers: none" "no markers on the Solid tab"
 echo "--- The tabs, and the Solid tab without the moved commands"
 # The toolbar panel shows the Design workspace's tabs; Make is a workspace
 # of its own, chosen from the selector (mitcad#1990, ui_click_tab).
-for tab in SOLID SURFACE "SHEET PARTS" ASSEMBLY BUILD MANAGE; do
+for tab in SOLID SURFACE MESH "SHEET PARTS" ASSEMBLY BUILD MANAGE; do
   ui_expect_log "Ribbon tab $tab at" "the $tab tab"
 done
-for tab in MAKE_PRINT MAKE_LASER MAKE_CNC; do
+for tab in MAKE_PRINT MAKE_LASER MAKE_SAW MAKE_CNC; do
   ui_expect_log "Ribbon tab $tab out of sight" "the $tab tab in the Make workspace"
 done
 ui_expect_log "Ribbon workspace at" "the workspace selector"
@@ -240,7 +264,7 @@ echo "--- The Make workspace's tabs and their groups"
 ui_mark
 ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
 ui_expect_new "Ribbon tab shown: MAKE_PRINT" "the 3D Print tab shown"
-ui_expect_new "Ribbon workspace: MAKE (tabs MAKE_PRINT, MAKE_LASER, MAKE_CNC)" "the Make workspace's three tabs"
+ui_expect_new "Ribbon workspace: MAKE (tabs MAKE_PRINT, MAKE_LASER, MAKE_SAW, MAKE_CNC)" "the Make workspace's four tabs"
 for group in SLICE PRINTERS PREPARE MATERIALS ANNOTATE INSPECT; do
   ui_expect_new "Ribbon MAKE_PRINT/$group at" "its $group group"
 done
@@ -248,17 +272,18 @@ ui_expect_new "Browser Make markers: Root/Bodies/Body2: Own print settings: Wall
   "the Browser marks Body2, which sets Walls of its own"
 grep -F "Browser Make markers: " "$UI_LOG" | tail -1 | grep -qF "Body1" && ui_fail "Body1 marked"
 echo "ok   Body1 not marked"
-annotate="Dimension | Note | Datum Label | Feature Control Frame | Hole Callout | Material Note | Process Note | - | Annotations…"
-inspect="Measure | Interference | Section Analysis | Physical Properties | Center of Mass | Add Comment"
-group_menu "MAKE_PRINT/SLICE" "Send to Slicer"
+annotate="Dimension | Add Annotation… | Datum Label | Feature Control Frame | Hole Callout | Material Note | Process Note | - | Annotations…"
+inspect="Measure | Interference | Tolerance Stack | Manufacturing Check | Section Analysis | Physical Properties | Center of Mass | Add To-do"
+# Groups of one command: a plain caption, no menu (mitcad#5947).
+ui_expect_log "Ribbon group MAKE_PRINT/SLICE caption plain: one command" "the Slice caption plain"
 group_menu "MAKE_PRINT/PRINTERS" "Printers… | Processes… | Plates…"
-group_menu "MAKE_PRINT/PREPARE" "Print Analysis | Split for Print Bed | Print Regions"
-group_menu "MAKE_PRINT/MATERIALS" "Material"
+group_menu "MAKE_PRINT/PREPARE" "Print Analysis | Split for Print Bed | Print Regions | Support Regions | Print Appearance"
+ui_expect_log "Ribbon group MAKE_PRINT/MATERIALS caption plain: one command" "the Materials caption plain"
 group_menu "MAKE_PRINT/ANNOTATE" "$annotate"
 group_menu "MAKE_PRINT/INSPECT" "$inspect"
 # Every command of 3D Print's own groups a button of its own (the owner,
 # 18.11.2026).
-for id in make.printers make.processes make.plates inspect.print_analysis make.split_for_bed make.print_regions make.print3d; do
+for id in make.printers make.processes make.plates inspect.print_analysis make.split_for_bed make.print_regions make.support_regions make.print_appearance make.print3d; do
   ui_expect_log "Ribbon button $id at" "$id a button on the 3D Print tab"
 done
 ui_mark
@@ -275,10 +300,10 @@ ui_expect_new "Ribbon tab shown: MAKE_CNC" "the CNC tab shown"
 for group in SETUP "2D MILLING" "3D MILLING" TURNING TOOLPATH MATERIALS ANNOTATE INSPECT; do
   ui_expect_new "Ribbon MAKE_CNC/$group at" "its $group group"
 done
-group_menu "MAKE_CNC/SETUP" "New Setup | Machines and Tools… | Tool Library… | Nest Parts… | Export Nest PDF…"
-group_menu "MAKE_CNC/2D MILLING" "Facing | Contour | 2D Chamfer | Pocket | Adaptive Clearing | Rest Machining | Drill | Router Edge Milling"
-group_menu "MAKE_CNC/3D MILLING" "3D Roughing | Raster Finishing | Waterline Finishing"
-group_menu "MAKE_CNC/TURNING" "Turn Facing | Turn Roughing | Turn Finishing | Grooving | Parting Off | Threading | Points Profile"
+group_menu "MAKE_CNC/SETUP" "New Setup | New Pattern | Machines and Tools… | Tool Library… | Nest Parts… | Export Nest PDF… | - | Send to JLCCNC…"
+group_menu "MAKE_CNC/2D MILLING" "Facing | Contour | Trace | 2D Chamfer | V-Carve | Inlay | Texture… | Pocket | Adaptive Clearing | Rest Machining | Drill | Helical Bore | Thread Milling | Router Edge Milling"
+group_menu "MAKE_CNC/3D MILLING" "3D Adaptive Clearing | 3D Roughing | Raster Finishing | Waterline Finishing | Horizontal Finishing | Round Finishing | Slope Finishing | Deburr"
+group_menu "MAKE_CNC/TURNING" "Turn Facing | Turn Roughing | Turn Finishing | Turn Drill | Grooving | Parting Off | Threading | Points Profile"
 group_menu "MAKE_CNC/TOOLPATH" "Generate | Simulate | Post Process…"
 group_menu "MAKE_CNC/INSPECT" "$inspect"
 
@@ -330,10 +355,13 @@ ui_mark
 ui_step "Export Flat Pattern…"             ui_click_logged "Ribbon button sheet.export_dxf"
 ui_type_path "Export Flat Pattern" "$WORK/flat.dxf"
 ui_focus_main
+# The design's file name with the body's (mitcad#5484): the extrude after
+# SheetRules1 is a sheet-metal body too (Body2), so the design has two.
+ui_expect_new "Export Flat Pattern suggests make - Body1.dxf" "the design's and the body's name suggested"
 ui_expect_new "Exported $WORK/flat.dxf: dxf flat pattern of Body1" "the flat pattern written from the Laser tab" 30
 [ -s "$WORK/flat.dxf" ] || ui_fail "no flat pattern DXF"
 
-echo "--- Export Face as DXF… (Laser and the face's context menu)"
+echo "--- Export Face as DXF… from the face's context menu"
 # The faces' pick places are logged while a command's input takes faces:
 # Dimension started and cancelled.
 ui_mark
@@ -347,20 +375,20 @@ ui_expect_new "Context menu: " "its context menu"
 grep -F "Context menu: " "$UI_LOG" | tail -1 | sed 's/…/.../g' | grep -qF "Export Face as DXF..." ||
   ui_fail "no Export Face as DXF… in the face's context menu"
 ui_step "Export Face as DXF…"              ui_menu_choose "Export Face as DXF…"
-ui_type_path "Export Face as DXF" "$WORK/face2.dxf"
-ui_focus_main
-ui_expect_new "Exported $WORK/face2.dxf: dxf outline of Body2 along F5:end(" "written from the context menu" 30
-ui_expect_log "Selected: 1 face" "the top face selected by the right click"
-# The face still selected: the Laser tab's button.
-ui_mark
-ui_step "Export Face as DXF…"              ui_click_logged "Ribbon button make.export_face_dxf"
+# A planar face: the panel opens with it in Face, Outline at Body along the
+# face (mitcad#5281).
+ui_expect_new "Export Face as DXF: a planar face selected, the panel opens with it" "the panel from the context menu"
+ui_expect_new "Command Export Face as DXF... started" "the panel opened with the face"
+ui_step "Export (Enter)"                   ui_key Return
 ui_type_path "Export Face as DXF" "$WORK/face.dxf"
 ui_focus_main
-ui_expect_new "Exported $WORK/face.dxf: dxf outline of Body2 along F5:end(" "written from the Laser tab" 30
+ui_expect_new "Exported $WORK/face.dxf: dxf outline of Body2 along F5:end(" "written from the context menu" 30
+ui_expect_new "Done Export Face as DXF..." "the panel closed"
 [ -s "$WORK/face.dxf" ] || ui_fail "no face DXF"
+ui_expect_log "Selected: 1 face" "the top face selected by the right click"
 ui_step "clear the selection (Esc)"        ui_key Escape
 
-echo "--- The Annotate group places each kind"
+echo "--- The Annotate group places its kinds"
 ui_mark
 ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
 ui_expect_new "Ribbon tab shown: MAKE_PRINT" "the 3D Print tab shown for Annotate"
@@ -374,17 +402,18 @@ ui_expect_new "Annotation kept: Diameter1" "kept as the counterbore's diameter"
 ui_expect_new "Done Dimension" "the panel closed"
 
 ui_mark
-ui_step "Note"                             ui_click_logged "Ribbon button make.note"
-ui_expect_new "Command Note started" "Note started"
+ui_step "Add Annotation…"                  ui_click_logged "Ribbon button make.note"
+ui_expect_new "Command Add Annotation… started" "Add Annotation… started"
 ui_step "pick the top face"                ui_click_pick "face F5.b0/F5:end(r{c1"
-ui_expect_new "Note Pick: 1 face" "the top face picked"
+ui_expect_new "Add Annotation… Pick: 1 face" "the top face picked"
 # The text still blank (mitcad#2796): the panel asks for it as a hint, not
-# as a failure, and previews no note; Enter is refused, the panel and its
-# pick stay, and no note is added.
+# as a failure, and previews no note; Add (Ctrl+Enter in its Text box, a
+# box of several lines since mitcad#6044, where Enter starts a new line)
+# is refused, the panel and its pick stay, and no note is added.
 note_text_asked() { # $1: what was done
-  ui_expect_new "Preview Note: not built: Type the note's text." "$1: the text asked for"
+  ui_expect_new "Preview Add Annotation…: not built: Type the note's text." "$1: the text asked for"
   ui_sync
-  grep -qF "Panel Note error: " < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") &&
+  grep -qF "Panel Add Annotation… error: " < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") &&
     ui_fail "$1: a failure shown for the blank text"
   grep -qF -e "Annotation preview: Note" -e "Annotation preview drawn: Note" \
     < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") && ui_fail "$1: a note previewed without text"
@@ -392,73 +421,50 @@ note_text_asked() { # $1: what was done
 }
 note_add_refused() { # $1: what the text is
   ui_mark
-  ui_step "add (Enter) with $1"              ui_key Return
-  ui_expect_new "Note: OK refused" "Add refused with $1"
-  note_text_asked "Enter with $1"
-  grep -qF -e "Annotation kept: " -e "Done Note" -e "Command Note cancelled" \
-    < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") && ui_fail "Enter with $1 added a note or closed the panel"
+  ui_step "add (Ctrl+Enter in the Text box) with $1" \
+    eval 'ui_click_logged "Panel Add Annotation… input text"; ui_sync; ui_key ctrl+Return'
+  ui_expect_new "Panel Add Annotation…: Ctrl+Enter in a text box is OK" "Ctrl+Enter asks for Add with $1"
+  ui_expect_new "Add Annotation…: OK refused" "Add refused with $1"
+  note_text_asked "Ctrl+Enter with $1"
+  grep -qF -e "Annotation kept: " -e "Done Add Annotation…" -e "Command Add Annotation… cancelled" \
+    < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") && ui_fail "Ctrl+Enter with $1 added a note or closed the panel"
   echo "ok   the panel open, nothing added with $1"
 }
 note_text_asked "the pick with the text blank"
 note_add_refused "the text blank"
 ui_mark
-ui_type_in "Panel Note input text" "   "
+ui_type_in "Panel Add Annotation… input text" "   "
 note_text_asked "only spaces typed"
 note_add_refused "only spaces"
 # Text typed: the note is previewed on the pick kept; cleared back to
 # blank, its preview goes without a failure.
 ui_mark
-ui_type_in "Panel Note input text" "Deburr"
+ui_type_in "Panel Add Annotation… input text" "Deburr"
 ui_expect_new "Annotation preview drawn: Note1 = Deburr" "the note previewed on the pick kept"
 ui_mark
-ui_step "clear the text"                   eval 'ui_click_logged "Panel Note input text"; ui_sync; ui_key ctrl+a BackSpace'
+ui_step "a new line (Enter)"               ui_key Return
+ui_step "type the second line"             xdotool type --delay 40 -- "all edges"
+ui_expect_new "Annotation preview drawn: Note1 = Deburr / all edges" "the preview shows both lines"
+grep -qF -e "Annotation kept: " -e "Done Add Annotation…" < <(tail -n +$((UI_MARK + 1)) "$UI_LOG") &&
+  ui_fail "Enter in the Text box added the note"
+ui_mark
+ui_step "clear the text"                   eval 'ui_click_logged "Panel Add Annotation… input text"; ui_sync; ui_key ctrl+a BackSpace'
 ui_expect_new "Annotation preview drawn: none" "the preview gone with the text"
 note_text_asked "the text cleared"
 ui_mark
-ui_type_in "Panel Note input text" "Deburr"
+ui_type_in "Panel Add Annotation… input text" "Deburr"
 # Its preview before Add (mitcad#1097): the note the model places in the
 # view, drawn dimmed; added, the note is where its preview was.
 ui_expect_new "Annotation preview: Note1 note" "the note previewed before Add"
 ui_expect_new "Annotation preview drawn: Note1 = Deburr" "the preview drawn with its text"
 read -r px py <<< "$(ui_logged_at "Annotation preview label Note1")"
 ui_mark
-ui_step "add (Enter)"                      ui_key Return
+ui_step "add (Ctrl+Enter)"                 ui_key ctrl+Return
 ui_expect_new "Annotation kept: Note1" "the note added"
 ui_expect_new "Annotation preview drawn: none" "the preview gone with the panel"
 read -r nx ny <<< "$(ui_logged_at "Annotation label Note1")"
 [ "$px,$py" = "$nx,$ny" ] || ui_fail "Note1's text at $nx,$ny, its preview's at $px,$py"
 echo "ok   the note added where its preview was ($nx,$ny)"
-
-ui_mark
-annotate_entry 3
-ui_expect_new "Command Datum Label started" "Datum Label from the Annotate menu"
-ui_step "pick the top face"                ui_click_pick "face F5.b0/F5:end(r{c1"
-ui_expect_new "Datum Label Pick: 1 face" "the top face picked"
-ui_step "add (Enter)"                      ui_key Return
-ui_expect_new "Annotation kept: DatumA" "the datum label, its first free letter"
-
-ui_mark
-annotate_entry 4
-ui_expect_new "Command Feature Control Frame started" "Feature Control Frame from the Annotate menu"
-ui_step "pick the top face"                ui_click_pick "face F5.b0/F5:end(r{c1"
-ui_expect_new "Feature Control Frame Pick: 1 face" "the top face picked"
-ui_expect_new "Panel Feature Control Frame action tolerance.0 at" "Tolerance… placed"
-ui_step "Tolerance…"                       ui_click_logged "Panel Feature Control Frame action tolerance.0"
-ui_expect_new "Feature Control Frame dialog opened: " "the frame's dialog"
-ui_focus_dialog '^Feature Control Frame$'
-ui_step "OK (Enter)"                       ui_key Return
-ui_focus_main
-ui_expect_new "Feature Control Frame tolerance chosen: " "its tolerance chosen"
-ui_step "add (Enter)"                      ui_key Return
-ui_expect_new "Annotation kept: Frame1" "the frame added"
-
-ui_mark
-annotate_entry 5
-ui_expect_new "Command Hole Callout started" "Hole Callout from the Annotate menu"
-ui_step "pick the counterbore"             ui_click_pick "face F5.b0/F6:hole0.cbore_wall"
-ui_step "add (Enter)"                      ui_key Return
-ui_expect_new "Annotation kept: HoleCallout1" "the hole callout added"
-ui_expect_new "HoleCallout1 = Ø6.6 THRU / ⌴ Ø11 ↧ 4" "written from the hole"
 
 ui_mark
 annotate_entry 6
@@ -476,17 +482,6 @@ ui_expect_new "Annotation kept: ProcessNote1" "the process note added"
 ui_expect_new "ProcessNote1 = Printer: Bench / Process: Standard / Walls: 5" \
   "written from the body's print settings"
 [ -n "$SHOT" ] && ui_capture "$SHOT"
-
-echo "--- Measure measures"
-ui_mark
-ui_step "measure (I)"                      ui_key i
-ui_expect_new "Command Measure started" "Measure started"
-ui_expect_new "Measure history at" "its panel laid out"
-tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qF "Measure Keep as Dimension" &&
-  ui_fail "the Measure panel still has Keep as Dimension"
-echo "ok   no Keep as Dimension in the Measure panel"
-ui_step "close (Enter)"                    ui_key Return
-ui_expect_new "Closed Measure" "Measure closed"
 
 echo "--- The selected body's card"
 ui_mark
@@ -578,15 +573,17 @@ printer_choose() {
   ui_expect_new "printer Bench (component Root); process Slicer default (default)" \
     "the card shows it at once, chosen on the root"
 }
+mkdir -p "$MITCAD_PRINT_LIBRARY_DIR/materials"
+material_item "$MITCAD_PRINT_LIBRARY_DIR/materials" shop_tpu "Shop TPU" TPU
 ui_stop_app
-ui_start_app --open "$WORK/pickers.mitcad" --no-native-dialogs --chrome=floating
-ui_expect_log "Opened $WORK/pickers.mitcad" "the design without a printer opened"
+ui_start_app --open "$PROJECT/pickers.mitcad" --no-native-dialogs --chrome=floating
+ui_expect_log "Opened $PROJECT/pickers.mitcad" "the design without a printer opened, in the project"
 ui_mark
 ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
 ui_expect_new "Ribbon tab shown: MAKE_PRINT" "the 3D Print tab shown"
 ui_mark
 ui_step "select Body1 in the Browser"      ui_click_logged "Browser Root/Bodies/Body1"
-ui_expect_new "Make card: Body1: material " "Body1's card"
+ui_expect_new "Make card: Body1: material Steel (default)" "Body1's card, of the design's default material"
 ui_expect_new "printer Slicer default (default); process Slicer default (default)" "no printer and no process chosen"
 ui_expect_new "Make card rows: Printer, Process, Material" "the rows from the widest choice: Printer, Process, Material"
 printers=$(grep -F "Make card printers: " "$UI_LOG" | tail -1)
@@ -645,18 +642,8 @@ fi
 echo "ok   Printers… keeps the printer"
 
 echo "--- The card's Material picker (mitcad#1411)"
-mkdir -p "$MITCAD_PRINT_LIBRARY_DIR/materials"
-material_item "$MITCAD_PRINT_LIBRARY_DIR/materials" shop_tpu "Shop TPU" TPU
-ui_stop_app
-ui_start_app --open "$PROJECT/material.mitcad" --no-native-dialogs --chrome=floating
-ui_expect_log "Opened $PROJECT/material.mitcad" "the box in the project opened"
-ui_mark
-ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
-ui_expect_new "Ribbon tab shown: MAKE_PRINT" "the 3D Print tab shown"
-ui_mark
-ui_step "select Body1 in the Browser"      ui_click_logged "Browser Root/Bodies/Body1"
-ui_expect_new "Make card: Body1: material Steel (default)" "Body1 of the design's default"
-ui_expect_new "Make card material at" "the Material row's place"
+# On the same design, Body1 still selected.
+ui_expect_log "Make card material at" "the Material row's place"
 ui_mark
 ui_step "open the Material picker"         ui_click_logged "Make card material"
 ui_expect_new "Material picker opened: " "the card's Material picker opened"
@@ -700,7 +687,11 @@ ui_step "Edit materials… (Enter)"          ui_key Return
 ui_expect_new "Make card Edit materials… of Steel (Body1)" "for the body's material"
 ui_expect_new "Materials opened for bodies F1.b0" "the Materials window opened for Body1"
 ui_focus_dialog '^Materials$'
-ui_step "close"                            ui_click_logged "Materials close"
+# The keyboard to the main window with the click: with a material open the
+# window is taller than the main one and its Close lies below it, so once
+# it has closed no window of MitCad is under the pointer to take the step's
+# sync key, which was then sent again only after a second.
+ui_step "close"                            eval 'ui_click_logged "Materials close"; xdotool windowfocus --sync "$UI_WINDOW"'
 ui_focus_main
 ui_sync
 if tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qF "Make card material of "; then
@@ -708,26 +699,43 @@ if tail -n +$((UI_MARK + 1)) "$UI_LOG" | grep -qF "Make card material of "; then
 fi
 echo "ok   Edit materials… keeps the material"
 
-echo "--- Docked: the Make workspace's tabs and their groups"
 ui_stop_app
-ui_start_app --open "$WORK/make.mitcad" --no-native-dialogs --chrome=docked
-# The Docked tab row's selector (mitcad#2082): Design's tabs at first,
-# Make's out of sight until Make is chosen (ui_click_tab chooses it).
-ui_expect_log "Ribbon workspace at" "the workspace selector in the Docked layout"
-ui_expect_log "Ribbon tab MANAGE at" "the MANAGE tab in the Docked layout"
-for tab in MAKE_PRINT MAKE_LASER MAKE_CNC; do
-  ui_expect_log "Ribbon tab $tab out of sight" "the $tab tab in the Make workspace, Docked"
-done
-ui_mark
-ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
-ui_expect_new "Ribbon workspace: MAKE (tabs MAKE_PRINT, MAKE_LASER, MAKE_CNC)" "the Make workspace's three tabs, Docked"
-for group in SLICE PRINTERS PREPARE MATERIALS ANNOTATE INSPECT; do
-  ui_expect_new "Ribbon MAKE_PRINT/$group at" "its $group group, Docked"
-done
-ui_mark
-ui_step "Dimension (Docked)"               ui_click_logged "Ribbon button make.dimension"
-ui_expect_new "Command Dimension started" "Dimension started from the Docked toolbar"
-ui_step "cancel (Esc)"                     ui_key Escape
-ui_expect_new "Command Dimension cancelled" "cancelled"
+  echo "--- The card's values in their real fields (mitcad#7719)"
+  VALUES=$(cd "$(dirname "$0")" && pwd)/ui-scripts/make-card-values
+  "$CLI" run "$VALUES.json" --save "$WORK/values.mitcad" > "$WORK/cli-values.log" 2>&1 ||
+    { cat "$WORK/cli-values.log"; ui_fail "mitcad-cli (values)"; }
+  MITCAD_TEST_INPUT=$VALUES.mitcad-ui \
+    ui_start_app --ui=qt --no-mcp --no-native-dialogs --chrome=floating --open "$WORK/values.mitcad"
+  for _ in $(seq 1 300); do
+    kill -0 "$UI_RUNNER" 2> /dev/null || break
+    sleep 0.2
+  done
+  kill -0 "$UI_RUNNER" 2> /dev/null && ui_fail "the Make card's values driver timed out"
+  wait "$UI_RUNNER" || { cat "$UI_LOG" >&2; ui_fail "the Make card's values"; }
+  ui_expect_log 'TestDriver: done' "the patterns in a list, Yes and No, and 100 % infill with Rectilinear"
+fi
+
+echo "--- Docked: the Make workspace's tabs and their groups"
+if ui_layout_part docked; then
+  ui_start_app --open "$WORK/make.mitcad" --no-native-dialogs --chrome=docked
+  # The Docked tab row's selector (mitcad#2082): Design's tabs at first,
+  # Make's out of sight until Make is chosen (ui_click_tab chooses it).
+  ui_expect_log "Ribbon workspace at" "the workspace selector in the Docked layout"
+  ui_expect_log "Ribbon tab MANAGE at" "the MANAGE tab in the Docked layout"
+  for tab in MAKE_PRINT MAKE_LASER MAKE_SAW MAKE_CNC; do
+    ui_expect_log "Ribbon tab $tab out of sight" "the $tab tab in the Make workspace, Docked"
+  done
+  ui_mark
+  ui_step "the 3D Print tab"                 ui_click_tab "MAKE_PRINT"
+  ui_expect_new "Ribbon workspace: MAKE (tabs MAKE_PRINT, MAKE_LASER, MAKE_SAW, MAKE_CNC)" "the Make workspace's four tabs, Docked"
+  for group in SLICE PRINTERS PREPARE MATERIALS ANNOTATE INSPECT; do
+    ui_expect_new "Ribbon MAKE_PRINT/$group at" "its $group group, Docked"
+  done
+  ui_mark
+  ui_step "Dimension (Docked)"               ui_click_logged "Ribbon button make.dimension"
+  ui_expect_new "Command Dimension started" "Dimension started from the Docked toolbar"
+  ui_step "cancel (Esc)"                     ui_key Escape
+  ui_expect_new "Command Dimension cancelled" "cancelled"
+fi
 
 ui_finish "the Make workspace's tabs"

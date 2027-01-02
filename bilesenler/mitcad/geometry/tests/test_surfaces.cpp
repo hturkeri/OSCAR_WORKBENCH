@@ -3,19 +3,25 @@
 // surface bodies, an open box of five patches stitched into one surface,
 // its opening patched and the lid stitched on into a solid, a loop of a
 // solid's named edges patched, a fill through a point, faces sewn only
-// within the tolerance, and surfaces thickened to one side, the other and
+// within the tolerance (and refused where nothing is sewn and a solid is
+// among the bodies, mitcad#4246), and surfaces thickened to one side, the other and
 // both, with the names of every face; the opening also as its free edges;
 // a surface of two parts no edge joins thickened part by part (mitcad#2600).
 // Every operation leaves its inputs as they are (the input check is on).
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
@@ -169,6 +175,23 @@ void test_an_open_box_is_stitched_patched_and_closed() {
       CHECK(std::abs(curve.Value(curve.LastParameter()).Z() - 20) < 1e-6);
     }
   }
+  // The openings by edge, worked out once and kept with the body: a pick
+  // names each free edge under the pointer by them (mitcad#8048). The four
+  // walls alone have two openings along the same faces, told apart by their
+  // place among those.
+  const g::ShapePtr walls = g::stitch({sides[1].get(), sides[2].get(), sides[3].get(), sides[4].get()}, 0.0);
+  const std::shared_ptr<const g::OpenBoundaryIndex> index = g::open_boundary_index(*walls);
+  CHECK(g::open_boundary_index(*walls) == index);
+  CHECK(index->boundaries.size() == 2 && index->among_same_faces == std::vector<int>({0, 1}));
+  CHECK(index->of_edge.size() == static_cast<std::size_t>(walls->edge_count()));
+  for (int e = 0; e < walls->edge_count(); ++e) {
+    const int at = index->of_edge[static_cast<std::size_t>(e)];
+    CHECK((at >= 0) == walls->edge_name(e).empty()); // the corners between the walls are no opening's
+    for (int k = 0; k < static_cast<int>(index->boundaries.size()); ++k) {
+      const std::vector<int>& edges = index->boundaries[static_cast<std::size_t>(k)].edges;
+      CHECK((std::find(edges.begin(), edges.end(), e) != edges.end()) == (at == k));
+    }
+  }
   g::PatchLoop opening;
   opening.opening = 0;
   const g::ShapePtr lid = g::patch_loop("F7", *tray, opening);
@@ -223,14 +246,88 @@ void test_a_fill_passes_through_its_points() {
   CHECK(low > 20 - 1e-3 && high > 23.5);
 }
 
+// mitcad#4172: a 40 x 40 plate in z = 0 with a 20 x 20 square hole; the
+// hole patched at G0, G1 and G2. Meeting the plate with any continuity
+// keeps the patch in the plate's plane: one valid face of 400. G2 was
+// refused (the filling was given an order it does not take).
+void test_a_hole_is_patched_at_every_continuity() {
+  g::Region plate = region("plate", 0, 0, 40, 40);
+  plate.loops.push_back(g::rectangle_region(10, 10, 20, 20).loops.at(0));
+  const std::vector<g::ShapePtr> plates = g::patch_regions("F2", g::Frame{}, {plate});
+  CHECK(plates.size() == 1);
+  if (plates.empty()) {
+    return;
+  }
+  const g::ShapePtr sheet = plates.front();
+  CHECK_NEAR(area(*sheet), 1200.0);
+  // The hole is the opening whose points all lie inside the outline.
+  const std::vector<g::OpenBoundary> openings = g::open_boundaries(*sheet);
+  CHECK(openings.size() == 2);
+  int hole = -1;
+  for (std::size_t i = 0; i < openings.size(); ++i) {
+    bool inside = !openings[i].points.empty();
+    for (const gp_Pnt& p : openings[i].points) {
+      inside = inside && p.X() > 5 && p.X() < 35 && p.Y() > 5 && p.Y() < 35;
+    }
+    if (inside) {
+      hole = static_cast<int>(i);
+    }
+  }
+  CHECK(hole >= 0);
+  if (hole < 0) {
+    return;
+  }
+  for (const g::Continuity c : {g::Continuity::G0, g::Continuity::G1, g::Continuity::G2}) {
+    g::PatchLoop loop;
+    loop.opening = hole;
+    loop.continuity = c;
+    const g::ShapePtr lid = g::patch_loop("F7", *sheet, loop);
+    CHECK(!solid(*lid));
+    CHECK(named(*lid, "F7:patch") == 1);
+    int faces = 0;
+    for (TopExp_Explorer it(lid->occt(), TopAbs_FACE); it.More(); it.Next()) {
+      ++faces;
+    }
+    CHECK(faces == 1);
+    CHECK(BRepCheck_Analyzer(lid->occt()).IsValid());
+    CHECK_NEAR_TOL(area(*lid), 400.0, 1e-3);
+    const auto [low, high] = z_range(*lid);
+    CHECK(std::abs(low) < 1e-3 && std::abs(high) < 1e-3);
+  }
+}
+
 void test_faces_are_sewn_within_the_tolerance() {
   // Two plates 0.01 apart.
   const g::ShapePtr a = patch("a", g::Frame{}, 10, 10);
   const g::ShapePtr b = patch("b", frame(gp_Pnt(10.01, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), 10, 10);
+  // Too far apart for the tolerance, nothing is sewn: surface bodies, so
+  // one body of both pieces, with an opening each (not refused as solids
+  // are, mitcad#4246: a design gathers surfaces this way before sewing
+  // them to others).
   CHECK(g::open_boundaries(*g::stitch({a.get(), b.get()}, 0.001)).size() == 2);
   const g::ShapePtr sewn = g::stitch({a.get(), b.get()}, 0.05);
   CHECK(g::open_boundaries(*sewn).size() == 1);
   CHECK(named(*sewn, "F2:patch(a)") == 1 && named(*sewn, "F2:patch(b)") == 1);
+}
+
+void test_solids_are_not_stitched() {
+  // mitcad#4246: a solid has no open edges, so two solids that touch or
+  // overlap share none to sew. Stitch refuses them and names Combine
+  // instead of giving the two solids as one body; a single solid stays
+  // what it is.
+  const g::Shape lower(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 10, 10, 10).Shape());
+  const g::Shape touching(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 10), 10, 10, 10).Shape());
+  const g::Shape overlapping(BRepPrimAPI_MakeBox(gp_Pnt(5, 5, 5), 10, 10, 10).Shape());
+  for (const g::Shape* other : {&touching, &overlapping}) {
+    CHECK(throws_with([&] { g::stitch({&lower, other}, 0.01); }, "to join solids use Combine"));
+  }
+  // A solid and a surface body that meet nowhere: the solid would be a
+  // piece of the body the plate does not touch, refused the same way.
+  const g::ShapePtr plate = patch("p", frame(gp_Pnt(30, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), 10, 10);
+  CHECK(throws_with([&] { g::stitch({plate.get(), &lower}, 0.01); }, "to join solids use Combine"));
+  const g::ShapePtr alone = g::stitch({&lower}, 0.0);
+  CHECK(solid(*alone));
+  CHECK_NEAR(shape_volume(*alone), 1000.0);
 }
 
 void test_surfaces_are_thickened() {
@@ -261,12 +358,16 @@ void test_surfaces_are_thickened() {
       CHECK(std::abs(props.CentreOfMass().Z() - c.high) < 1e-6);
     }
   }
-  // The open box's surface (five faces) thickened outwards... or inwards:
-  // its faces' normals are their sketches', so only the volume is fixed.
+  // The open box's surface (five faces) thickened half to each side, so
+  // whichever way its faces' normals point: 21 x 21 x 20.5 outside less
+  // 19 x 19 x 19.5 inside, its corners sharp and its walls level with the
+  // sheet's rim.
   const g::ShapePtr tray = g::stitch(pointers(open_box()), 0.0);
   const g::ShapePtr walls = g::thicken("F4", *tray, 1.0, true);
   CHECK(solid(*walls));
-  CHECK(shape_volume(*walls) > 5 * 400.0 * 0.9);
+  CHECK_NEAR(shape_volume(*walls), 2001.0);
+  const auto [bottom, rim] = z_range(*walls);
+  CHECK(std::abs(bottom + 0.5) < 1e-6 && std::abs(rim - 20.0) < 1e-6);
   CHECK(throws_with([&] { g::thicken("F3", *plate, 0.0, false); }, "must not be zero"));
 }
 
@@ -275,6 +376,8 @@ void test_a_surface_of_unjoined_parts_is_thickened_part_by_part() {
   // which the kernel's offset refuses as a whole (mitcad#2600).
   const g::ShapePtr a = patch("a", g::Frame{}, 10, 10);
   const g::ShapePtr b = patch("b", frame(gp_Pnt(15, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 1, 0)), 10, 10);
+  // Stitch gathers surface bodies it sews nowhere into one body
+  // (mitcad#4246 refuses only where a solid is among them).
   const g::ShapePtr sheet = g::stitch({a.get(), b.get()}, 0.0);
   CHECK(g::open_boundaries(*sheet).size() == 2);
   for (const auto& [thickness, symmetric] : {std::pair<double, bool>{2, false}, {-2, false}, {3, true}}) {
@@ -302,9 +405,11 @@ MITCAD_BUNDLED_TEST(surfaces) {
                 test::test_an_open_box_is_stitched_patched_and_closed);
   test::guarded("test_a_fill_passes_through_its_points", test::test_a_fill_passes_through_its_points);
   test::guarded("test_faces_are_sewn_within_the_tolerance", test::test_faces_are_sewn_within_the_tolerance);
+  test::guarded("test_solids_are_not_stitched", test::test_solids_are_not_stitched);
   test::guarded("test_surfaces_are_thickened", test::test_surfaces_are_thickened);
   test::guarded("test_a_surface_of_unjoined_parts_is_thickened_part_by_part",
                 test::test_a_surface_of_unjoined_parts_is_thickened_part_by_part);
+  test::guarded("test_a_hole_is_patched_at_every_continuity", test::test_a_hole_is_patched_at_every_continuity);
   for (const std::string& change : mitcad::geometry::input_changes()) {
     std::fprintf(stderr, "an input changed: %s\n", change.c_str());
     ++test::failures;

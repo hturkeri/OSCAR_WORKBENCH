@@ -127,11 +127,17 @@ const TestDriver::StepSpec kStepSpecs[] = {
     {"expect-shown-body", 3, 9, TestDriver::kIdle},
     {"capture-shown-body", 3, 3, TestDriver::kIdle},
     {"expect-shown-body-meshes", 3, 3, TestDriver::kIdle},
+    // Whether the body as the view shows it, an open command's preview
+    // included, has a face of a name (mitcad#6672).
+    {"expect-shown-face", 4, 4, TestDriver::kIdle},
     {"expect-body-edges-unmeshed", 1, 1, TestDriver::kIdle},
     {"expect-view-own-shapes", 0, 0, TestDriver::kIdle},
     {"expect-view-origin", 1, 1, TestDriver::kIdle},
     {"expect-view-edges", 2, 3, TestDriver::kIdle},
     {"expect-view-seams", 3, 3, TestDriver::kIdle},
+    // How many bodies the view draws, see-through previews counted apart
+    // (mitcad#5893).
+    {"expect-shown-bodies", 1, 2, TestDriver::kIdle},
 };
 
 } // namespace
@@ -252,6 +258,35 @@ void TestDriver::runViewShapeStep(const QString& name, const QStringList& a, int
       m_waitDetail = QStringLiteral("no displayed shape for %1").arg(where);
       return false;
     }, 6, QStringLiteral("display meshes differ for %1").arg(where));
+  } else if (name == QLatin1String("expect-shown-face")) {
+    const QRegularExpression re(a.at(2));
+    const bool wanted = a.at(3) == QLatin1String("yes");
+    if (!re.isValid() || (!wanted && a.at(3) != QLatin1String("no"))) {
+      fail(line, QStringLiteral("expect-shown-face <uid> <occurrence|-> <face name regex> yes|no"));
+      return;
+    }
+    const QString uid = a.at(0);
+    const QString occurrence = a.at(1) == QLatin1String("-") ? QString() : a.at(1);
+    whenReady([this, uid, occurrence, re, wanted] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      for (const BodyDisplay& body : window->viewer().shownBodies()) {
+        if (QString::fromStdString(body.uid) != uid || QString::fromStdString(body.occurrence) != occurrence) continue;
+        if (!body.shape) break;
+        QStringList names;
+        for (int i = 0; i < body.shape->face_count(); ++i) {
+          for (const std::string& faceName : body.shape->face_names(i)) names << QString::fromStdString(faceName);
+        }
+        const bool found =
+            std::any_of(names.cbegin(), names.cend(), [&re](const QString& face) { return re.match(face).hasMatch(); });
+        m_waitDetail = QStringLiteral("shown %1 has the faces %2").arg(uid, names.mid(0, 12).join(QStringLiteral(", ")));
+        // (A shape without names would pass every "no".)
+        return !names.isEmpty() && found == wanted;
+      }
+      m_waitDetail = QStringLiteral("no displayed shape for %1 at %2").arg(uid, occurrence);
+      return false;
+    }, 6, wanted ? QStringLiteral("the shown %1 has no face like %2").arg(uid, a.at(2))
+                 : QStringLiteral("the shown %1 has a face like %2").arg(uid, a.at(2)));
   } else if (name == QLatin1String("expect-body-edges-unmeshed")) {
     // The body's own edges (not a stand-in's) without a 3D polygon: a job's
     // display meshing gives a solid's edges polygons on their faces' meshes
@@ -351,7 +386,7 @@ void TestDriver::runViewShapeStep(const QString& name, const QStringList& a, int
           OcctViewer& view = window->viewer();
           const OcctViewer::OriginDrawing drawing = view.originDrawing();
           view.settleCamera();
-          const QImage frame = view.grabFramebuffer();
+          const QImage frame = view.grabInFull();
           if (frame.isNull()) {
             m_waitDetail = QStringLiteral("no frame");
             return false;
@@ -535,6 +570,33 @@ void TestDriver::runViewShapeStep(const QString& name, const QStringList& a, int
       return;
     }
     view->setSeeThroughCulling(a.at(0) == QLatin1String("cull"));
+  } else if (name == QLatin1String("expect-shown-bodies")) {
+    // expect-shown-bodies <count> [<previews>]: the view draws that many of
+    // the design's bodies (shownBodies) and, when given, that many
+    // see-through bodies of a command's preview besides them (mitcad#5893:
+    // no profile of a deleted frame left drawn, a canceled preview gone).
+    bool ok = false;
+    const int count = a.at(0).toInt(&ok);
+    bool newOk = true;
+    const int seeThrough = a.size() > 1 ? a.at(1).toInt(&newOk) : -1;
+    if (!ok || count < 0 || !newOk) {
+      fail(line, QStringLiteral("expect-shown-bodies <count> [<preview count>]"));
+      return;
+    }
+    whenReady([this, count, seeThrough] {
+      auto* window = qobject_cast<MainWindow*>(m_main.data());
+      if (!window || window->modelBusy()) return false;
+      const std::size_t bodies = window->viewer().shownBodies().size();
+      const int previews = window->viewer().previewBodyCount();
+      m_waitDetail = QStringLiteral("the view draws %1 design bodies and %2 see-through preview bodies")
+                         .arg(static_cast<qlonglong>(bodies))
+                         .arg(previews);
+      if (static_cast<int>(bodies) != count || (seeThrough >= 0 && previews != seeThrough)) {
+        return false;
+      }
+      qInfo().noquote() << QStringLiteral("TestDriver: %1").arg(m_waitDetail);
+      return true;
+    }, 6, QStringLiteral("the view does not draw the expected bodies"));
   }
 }
 

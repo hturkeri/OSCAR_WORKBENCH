@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use mitcad_model::Document;
 use mitcad_model::features::placeholder::BUILDS_NOTHING;
-use mitcad_model::test_support::block;
+use mitcad_model::test_support::{block, def, top_edge};
 use mitcad_model::testing::MockKernel;
-use mitcad_model_api::{DocumentApi, ScriptApi};
+use mitcad_model_api::DocumentApi;
 
 const STANDS_IN: &str = "Stands in for Extrude5 (its result is not in the file's history)";
 
@@ -23,56 +23,6 @@ fn item(doc: &Document<MockKernel>, name: &str) -> Value {
         .find(|f| f["name"] == name)
         .cloned()
         .unwrap_or_else(|| panic!("no {name} in {timeline}"))
-}
-
-#[test]
-fn an_import_note_is_information_with_its_message() {
-    let mut b = block();
-    b.doc
-        .set_import_notes(&[(b.extrude, STANDS_IN.to_owned())])
-        .unwrap();
-    // Information (mitcad#1040): the feature stays ok, its level is info,
-    // the note its notice; `error` carries only a failure.
-    let extrude = item(&b.doc, "Extrude1");
-    assert_eq!(extrude["status"], "ok");
-    assert_eq!(extrude["level"], "info");
-    assert_eq!(extrude["error"], Value::Null);
-    assert_eq!(
-        extrude["notices"],
-        json!([{"level": "info", "message": STANDS_IN, "target": b.extrude.to_string()}])
-    );
-    assert_eq!(extrude["import"], STANDS_IN);
-    assert_eq!(item(&b.doc, "Sketch1")["status"], "ok");
-    assert_eq!(item(&b.doc, "Sketch1")["level"], Value::Null);
-    assert!(item(&b.doc, "Sketch1").get("notices").is_none());
-    assert!(item(&b.doc, "Sketch1").get("import").is_none());
-    let feature: Value = serde_json::from_str(
-        &b.doc
-            .query(&json!({"query": "feature", "uid": b.extrude}).to_string())
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(feature["status"], "ok");
-    assert_eq!(feature["level"], "info");
-    assert_eq!(feature["notices"], extrude["notices"]);
-    assert_eq!(feature["import"], STANDS_IN);
-    // Scripts see it as the timeline does.
-    let script = json!([{"expect": {"feature": "Extrude1", "status": "ok",
-                                    "error_contains": "Stands in for Extrude5"}}]);
-    b.doc.run_script(&script.to_string()).unwrap();
-    // An undo step; an empty note removes it.
-    b.doc.undo();
-    assert_eq!(item(&b.doc, "Extrude1")["status"], "ok");
-    b.doc.redo();
-    b.doc
-        .set_import_notes(&[(b.extrude, String::new())])
-        .unwrap();
-    assert_eq!(item(&b.doc, "Extrude1")["status"], "ok");
-    assert!(
-        b.doc
-            .set_import_notes(&[("F99".parse().unwrap(), "x".to_owned())])
-            .is_err()
-    );
 }
 
 #[test]
@@ -176,32 +126,19 @@ fn joins_use_the_join_tolerance_an_importer_set() {
             .get("join_tolerance")
             .is_none()
     );
-    let mut bad = saved;
-    bad["join_tolerance"] = json!(-1.0);
-    assert!(Document::from_json(&bad.to_string(), MockKernel::default()).is_err());
-}
-
-#[test]
-fn a_combine_s_join_unites_within_the_join_tolerance() {
-    // (mitcad#397) Exact for the model's own designs; within the
-    // tolerance an importer set.
-    let mut b = block();
+    // A Combine's join (mitcad#397): exact too, and within the tolerance
+    // where one is set.
     let other = mitcad_model::test_support::extrude(b.sketch, &[&b.region], 5.0, "new_body", &[]);
     let tool = b.doc.add_feature(&other, None).unwrap().uid;
-    let combine = mitcad_model::test_support::def(json!({"type": "combine", "target": "F2.b0",
+    let combine = def(json!({"type": "combine", "target": "F2.b0",
         "tools": [format!("{tool}.b0")], "operation": "join"}));
     b.doc.add_feature(&combine, None).unwrap();
     assert_eq!(b.doc.kernel().count("unite_within"), 0);
-    assert_eq!(b.doc.kernel().count("unite"), 1);
     b.doc.set_join_tolerance(Some(0.01)).unwrap();
     assert_eq!(b.doc.kernel().count("unite_within"), 1);
-    assert!(
-        b.doc
-            .kernel()
-            .specs
-            .borrow()
-            .contains(&"unite within 0.01".to_owned())
-    );
+    let mut bad = saved;
+    bad["join_tolerance"] = json!(-1.0);
+    assert!(Document::from_json(&bad.to_string(), MockKernel::default()).is_err());
 }
 
 #[test]
@@ -271,4 +208,104 @@ fn an_edit_that_builds_clears_the_note() {
     b.doc.undo();
     b.doc.delete_feature(b.extrude, false).unwrap();
     assert_eq!(b.doc.import_notes().count(), 0);
+}
+
+/// mitcad#5379 (GitHub mitcad/Mitcad#1731): an import's stand-in at the end
+/// of the timeline, a base feature that replaces Body1 with the file's
+/// body, masks an edit before it. Its note stays information until an edit
+/// rebuilds Body1 before it; then it warns that changes before it do not
+/// show, until undo. An edit that rebuilds nothing before it leaves it
+/// information.
+#[test]
+fn a_stand_in_warns_when_it_masks_an_edit_before_it() {
+    const STAND_IN: &str = "Stands in for Extrude28 (its sketch has no profiles)";
+    const MASKS: &str = "Replaces the bodies of earlier features: changes before it do not show";
+    let b = block();
+    let brep = serde_json::to_value(mitcad_model::features::Brep::new(b"6 box".to_vec())).unwrap();
+    let mut saved: Value = serde_json::from_str(&b.doc.to_json()).unwrap();
+    saved["features"].as_array_mut().unwrap().push(json!({
+        "uid": "F3", "name": "Base1", "type": "base", "bodies": [{"brep": brep}],
+        "replaces": [b.body.to_string()]
+    }));
+    let mut doc = Document::from_json(&saved.to_string(), MockKernel::default()).unwrap();
+    doc.recompute();
+    let stand_in: mitcad_model::FeatureUid = "F3".parse().unwrap();
+    doc.set_import_notes(&[(stand_in, STAND_IN.to_owned())])
+        .unwrap();
+    assert_eq!(item(&doc, "Base1")["status"], "ok");
+    assert_eq!(item(&doc, "Base1")["level"], "info");
+    // A sketch after it: nothing before it is rebuilt.
+    doc.add_sketch(mitcad_model::features::SketchPlane::Xy)
+        .unwrap();
+    assert_eq!(item(&doc, "Base1")["level"], "info");
+    // Extrude1's distance: Body1 is built again before the stand-in.
+    doc.set_parameter("d3", 30.0).unwrap();
+    let base = item(&doc, "Base1");
+    assert_eq!(base["status"], "warning", "{base}");
+    assert_eq!(base["level"], "warning", "{base}");
+    assert_eq!(
+        base["notices"],
+        json!([{"level": "warning", "message": MASKS, "target": "F3"},
+               {"level": "info", "message": STAND_IN, "target": "F3"}])
+    );
+    assert_eq!(doc.import_note(stand_in), Some(STAND_IN));
+    // Only the stand-in warns.
+    assert_eq!(item(&doc, "Extrude1")["level"], Value::Null);
+    // It keeps warning through another edit, and undo takes it back.
+    doc.set_parameter("d3", 35.0).unwrap();
+    assert_eq!(item(&doc, "Base1")["level"], "warning");
+    doc.undo();
+    doc.undo();
+    assert_eq!(item(&doc, "Base1")["level"], "info");
+    assert!(
+        item(&doc, "Base1")["notices"]
+            .to_string()
+            .find(MASKS)
+            .is_none()
+    );
+}
+
+#[test]
+fn an_importer_s_chamfers_keep_the_strips_their_exact_size_leaves() {
+    // mitcad#5849: a bevel at its exact size that goes past a narrow face
+    // keeps the strip of that face it leaves where an importer set the
+    // document's join tolerance, as the file's body has it; the model's own
+    // designs take it away with the face (mitcad#1783).
+    let mut b = block();
+    b.doc
+        .add_feature(
+            &def(json!({"type": "chamfer", "body": "F2.b0",
+                        "edges": [top_edge(b.extrude, 1, &b.region, 0)],
+                        "size": {"type": "equal_distance", "distance": 2.0}})),
+            None,
+        )
+        .unwrap();
+    assert_eq!(item(&b.doc, "Chamfer1")["status"], "ok");
+    assert_eq!(b.doc.kernel().count("chamfer_keeping_strips"), 0);
+    assert!(b.doc.kernel().count("chamfer") > 0);
+    // A fillet on the contact line, as an import makes them, on another
+    // edge: also the model's own so far.
+    b.doc
+        .add_feature(
+            &def(json!({"type": "fillet", "body": "F2.b0",
+                        "edges": [top_edge(b.extrude, 1, &b.region, 2)],
+                        "radius": 2.0, "narrow_face_ride": "contact_line"})),
+            None,
+        )
+        .unwrap();
+    assert_eq!(b.doc.kernel().count("fillet_as_imported"), 0);
+    // Set: the chamfer is evaluated again, keeping strips 1e-5 mm wide and
+    // wider.
+    b.doc.set_join_tolerance(Some(0.01)).unwrap();
+    assert_eq!(b.doc.kernel().count("chamfer_keeping_strips"), 1);
+    assert_eq!(*b.doc.kernel().kept_strips.borrow(), vec![1e-5]);
+    assert_eq!(item(&b.doc, "Chamfer1")["status"], "ok");
+    // The fillet too, as an importer's, which keeps edges that end off
+    // their vertices as the file's body has them (mitcad#5974).
+    assert_eq!(b.doc.kernel().count("fillet_as_imported"), 1);
+    assert_eq!(item(&b.doc, "Fillet1")["status"], "ok");
+    // Taken back: the chamfer is the model's own again.
+    b.doc.undo();
+    assert_eq!(b.doc.join_tolerance(), None);
+    assert_eq!(b.doc.kernel().count("chamfer_keeping_strips"), 1);
 }

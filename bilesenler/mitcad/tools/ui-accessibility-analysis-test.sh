@@ -3,23 +3,20 @@
 # check-all sources: app/commands/AccessibilityAnalysis.cpp app/commands/AccessibilityAnalysis.hpp app/commands/InspectCommands.cpp
 # check-all sources: app/commands/PrintAnalysis.cpp app/commands/PrintAnalysis.hpp app/MainWindowPrintAnalysis.cpp
 # check-all sources: app/framework/ResultRows.cpp app/framework/CommandSession.cpp app/view/PrintOverlay.cpp app/browser
-# check-all sources: core/model/src/accessibility.rs core/model/src/document/accessibility_analyses.rs
+# check-all sources: core/model-leaves/src/accessibility.rs core/model/src/document/accessibility_analyses.rs
 # check-all sources: core/model-api/src/accessibility.rs
 # check-all sources: tools/ui-scripts/accessibility-analysis.mitcad-ui tools/ui-scripts/accessibility-analysis.json tools/cli
 # Accessibility Analysis (mitcad#2638) through the real UI, the shared input
-# script tools/ui-scripts/accessibility-analysis.mitcad-ui (also run by
-# tools/ui-windows-accessibility-analysis-test.ps1 and
-# tools/ui-macos-accessibility-analysis-test.sh) on the block with a pocket
-# cut from its bottom that mitcad-cli makes of
+# script tools/ui-scripts/accessibility-analysis.mitcad-ui on the block with a
+# pocket cut from its bottom that mitcad-cli makes of
 # tools/ui-scripts/accessibility-analysis.json. Inspect > Accessibility
-# Analysis reaches only the top from +Z, the bottom and the pocket's closed
-# end from -Z, the sides too and the pocket partly with a 5 mm tool, the
-# same from the XY plane; the result rows paint their faces and show them;
-# OK keeps it as Accessibility1, which is computed again when the pocket's
-# parameter changes, hidden, shown, edited, saved (checked in the file
-# here), deleted and undone. The view's pictures stay in the work folder
-# (build/ui-accessibility-analysis, overwritten by the next run; a picture
-# is copied to the path given).
+# Analysis reaches only the top from +Z, the bottom and the pocket's closed end
+# from -Z, the sides too and the pocket partly with a 5 mm tool, the same from
+# the XY plane; the result rows paint their faces and show them; OK keeps it as
+# Accessibility1, which is computed again when the pocket's parameter changes,
+# hidden, shown, edited, saved (checked in the file here), deleted and undone.
+# The view's pictures stay in the work folder (build/ui-accessibility-analysis,
+# overwritten by the next run; a picture is copied to the path given).
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-accessibility-analysis-test.sh [screenshot.png]
@@ -29,13 +26,16 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 shot=${1:-}
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
+# Work folder in the build tree, read after the run: its pictures are for a person
+# to look at.
 work=$root/build/ui-accessibility-analysis
 mkdir -p "$work"
+# Without the design locks of a run stopped while its design was open (mitcad#6030).
+ui_clear_design_locks "$work"
 trap 'ui_cleanup' EXIT
 file=$work/pocket-block.mitcad
 "$cli" run "$here/ui-scripts/accessibility-analysis.json" --save "$file" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; echo "FAIL: mitcad-cli: the block with a pocket"; exit 1; }
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/accessibility-analysis.mitcad-ui
 export MITCAD_TEST_WORK=$work
 ui_start_display

@@ -4,13 +4,12 @@
 # check-all sources: core/model/src/features/edge_frame.rs core/model-build core/model-api/src tools/cli
 # check-all sources: tools/ui-timber-lib.sh tools/ui-scripts/timber-edge.mitcad-ui tools/ui-scripts/timber-edge.json
 # Timber's Along an edge (mitcad#1814) through the real panel: the shared
-# input script tools/ui-scripts/timber-edge.mitcad-ui (also run by
-# tools/ui-windows-timber-edge-test.ps1 and tools/ui-macos-timber-edge-test.sh)
-# on a plate that mitcad-cli makes (tools/ui-scripts/timber-edge.json), with
-# the timber library of tools/ui-timber-lib.sh (a 98 x 48 member): a member
-# along the plate's long edge, flush and then moved by Inset, Start, End and
-# Lift; the plate made shorter, the member follows with its offsets kept; a
-# round edge is refused in words.
+# input script tools/ui-scripts/timber-edge.mitcad-ui on a plate that
+# mitcad-cli makes (tools/ui-scripts/timber-edge.json), with the timber library
+# of tools/ui-timber-lib.sh (a 98 x 48 member): a member along the plate's long
+# edge, flush and then moved by Inset, Start, End and Lift; the plate made
+# shorter, the member follows with its offsets kept; a round edge is refused in
+# words.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-timber-edge-test.sh
@@ -20,7 +19,7 @@ source "$here/ui-test-lib.sh"
 source "$here/ui-timber-lib.sh"
 
 timber_library ui-timber-edge
-export MITCAD_TEST_WORK=$WORK MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$WORK
 export MITCAD_TEST_INPUT=$here/ui-scripts/timber-edge.mitcad-ui
 "$CLI" run "$here/ui-scripts/timber-edge.json" --save "$WORK/timber-edge.mitcad" > /dev/null ||
   ui_fail "mitcad-cli run timber-edge.json failed"

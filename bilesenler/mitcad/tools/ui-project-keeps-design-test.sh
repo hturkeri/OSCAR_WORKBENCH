@@ -4,11 +4,9 @@
 # check-all sources: app/cloud/MainWindowCloud.cpp app/cloud/MainWindowCloudLinks.cpp tools/cli
 # check-all sources: tools/ui-scripts/project-keeps-design.mitcad-ui tools/ui-scripts/panel-message-top.json
 # Making a project keeps the open design (mitcad#2461) through the real UI,
-# by the shared driver script tools/ui-scripts/project-keeps-design.mitcad-ui
-# (the Windows counterpart is tools/ui-windows-project-keeps-design-test.ps1,
-# the macOS one tools/ui-macos-project-keeps-design-test.sh): a loose design
-# open, New Project makes a project that opens in a new tab, and the design's
-# tab stays.
+# by the shared driver script tools/ui-scripts/project-keeps-design.mitcad-ui:
+# a loose design open, New Project makes a project that opens in a new tab, and
+# the design's tab stays.
 #
 # git's configuration and HOME are the test's own. Runs headless on Xvfb
 # (see ui-test-lib.sh).
@@ -39,7 +37,7 @@ cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 }
 echo "ok   part.mitcad is made"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/project-keeps-design.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/part.mitcad"

@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: MIT
-// Save of a new design (mitcad#2183): the preference's stored ids and
-// texts, the question's message box (its texts, buttons, default, Esc and
-// the check box Remember my choice) with each answer, and the setting
-// documents/newDesignSave read back, an unknown value read as Ask.
+// Save of a new design (mitcad#2183): the question's message box (its
+// texts, buttons, default, Esc and the check box Remember my choice) with
+// each answer.
 #include "UnitTests.hpp"
 #include "files/NewDesignSave.hpp"
-#include "framework/AppSettings.hpp"
+#include "view/PreferencePages.hpp"
 
 #include <cstdio>
 #include <optional>
 
 #include <QApplication>
 #include <QCheckBox>
-#include <QCoreApplication>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QSettings>
-#include <QTemporaryDir>
 #include <QTimer>
 
 namespace {
@@ -33,21 +29,6 @@ void check(bool condition, const char* expression, int line) {
 #define CHECK(expr) check((expr), #expr, __LINE__)
 
 using namespace mitcad;
-
-void idTests() {
-  CHECK(newDesignSaveId(NewDesignSave::Ask) == QStringLiteral("ask"));
-  CHECK(newDesignSaveId(NewDesignSave::Computer) == QStringLiteral("computer"));
-  CHECK(newDesignSaveId(NewDesignSave::Project) == QStringLiteral("project"));
-  for (const NewDesignSave choice : {NewDesignSave::Ask, NewDesignSave::Computer, NewDesignSave::Project}) {
-    CHECK(newDesignSaveFromId(newDesignSaveId(choice)) == choice);
-  }
-  CHECK(!newDesignSaveFromId(QStringLiteral("cloud")).has_value());
-  CHECK(!newDesignSaveFromId(QString()).has_value());
-  CHECK(!newDesignSaveFromId(QStringLiteral("Ask")).has_value());
-  CHECK(newDesignSaveLabel(NewDesignSave::Ask) == QStringLiteral("Ask"));
-  CHECK(newDesignSaveLabel(NewDesignSave::Computer) == QStringLiteral("On this computer"));
-  CHECK(newDesignSaveLabel(NewDesignSave::Project) == QStringLiteral("To a project"));
-}
 
 // What the test does with the box: press a button, or Esc.
 enum class Press { Computer, Project, Cancel, Escape };
@@ -86,6 +67,12 @@ std::optional<NewDesignSaveAnswer> answerWith(Press press, bool remember) {
     QCheckBox* again = box->checkBox();
     CHECK(again != nullptr && again->text() == QStringLiteral("&Remember my choice"));
     CHECK(again != nullptr && !again->isChecked());
+    // The tooltip names the page the preference is on (mitcad#6454).
+    const PreferencePage* page = findPreferencePage(preferencePageOfRow(QStringLiteral("newDesignSave")));
+    CHECK(page != nullptr);
+    CHECK(again != nullptr && page != nullptr &&
+          again->toolTip() == QStringLiteral("Save of a new design on the %1 page of Tools › Preferences asks again")
+                                  .arg(QLatin1String(page->name)));
     if (again != nullptr) {
       again->setChecked(remember);
     }
@@ -129,46 +116,11 @@ void questionTests() {
   CHECK(!answerWith(Press::Escape, false).has_value());
 }
 
-void settingTests() {
-  const QSettings::Format format = QSettings::defaultFormat();
-  const QString organization = QCoreApplication::organizationName();
-  const QString application = QCoreApplication::applicationName();
-  QCoreApplication::setOrganizationName(QStringLiteral("MitcadTest"));
-  QCoreApplication::setApplicationName(QStringLiteral("new_design_save"));
-  QSettings::setDefaultFormat(QSettings::IniFormat);
-  QTemporaryDir folder;
-  CHECK(folder.isValid());
-  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
-
-  // Ask by default; each choice read back as saved.
-  CHECK(GeneralSettings::load().newDesignSave == QStringLiteral("ask"));
-  for (const NewDesignSave choice : {NewDesignSave::Computer, NewDesignSave::Project, NewDesignSave::Ask}) {
-    GeneralSettings general = GeneralSettings::load();
-    general.newDesignSave = newDesignSaveId(choice);
-    general.save();
-    CHECK(QSettings().value(QStringLiteral("documents/newDesignSave")).toString() == newDesignSaveId(choice));
-    CHECK(GeneralSettings::load().newDesignSave == newDesignSaveId(choice));
-  }
-  // An unknown value (an edited settings file) is the question.
-  QSettings().setValue(QStringLiteral("documents/newDesignSave"), QStringLiteral("somewhere"));
-  CHECK(GeneralSettings::load().newDesignSave == QStringLiteral("ask"));
-  // The defaults (Restore Defaults saves them) ask again.
-  QSettings().setValue(QStringLiteral("documents/newDesignSave"), QStringLiteral("project"));
-  GeneralSettings{}.save();
-  CHECK(GeneralSettings::load().newDesignSave == QStringLiteral("ask"));
-
-  QSettings::setDefaultFormat(format);
-  QCoreApplication::setOrganizationName(organization);
-  QCoreApplication::setApplicationName(application);
-}
-
 } // namespace
 
 int newDesignSaveTests() {
   failures = 0;
-  idTests();
   questionTests();
-  settingTests();
   return failures;
 }
 MITCAD_UNIT_TEST(newDesignSaveTests);

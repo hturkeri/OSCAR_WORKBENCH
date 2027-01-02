@@ -8,6 +8,11 @@
 #include <windows.h>
 
 #include <dbghelp.h> // after windows.h
+#include <intrin.h>
+#include <werapi.h>
+
+#include "CrashMemory.hpp"
+#include "FailFastReport.hpp"
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -24,6 +29,7 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -54,7 +60,6 @@ char g_header[kTextSize];  // the report's first lines (process, version, ...)
 char g_process[64];        // "app", "import-worker", ...
 char g_directory[kPathSize];
 #ifdef _WIN32
-constexpr DWORD kCxxException = 0xE06D7363; // MSVC's C++ exception ("msc")
 wchar_t g_directoryWide[kPathSize];
 wchar_t g_dumpDirectoryWide[kPathSize]; // where minidumps go (mitcad#1896)
 wchar_t g_symbolPath[kPathSize]; // the executable's folder, where its PDB file is
@@ -62,7 +67,20 @@ wchar_t g_symbolPath[kPathSize]; // the executable's folder, where its PDB file 
 char g_actions[kActions][kActionSize];
 std::atomic<unsigned> g_actionCount{0};
 char g_message[kMessageSize];
+char g_display[kTextSize / 4]; // the run's display platform (setDisplay); empty: no line
+char g_browser[kTextSize];     // the web browser component's state (setBrowser); empty: no line
 std::atomic<int> g_entered{0}; // a report is being written (once per process)
+#ifdef _WIN32
+// Written whole: the crash module writes what is missing (mitcad#7060).
+std::atomic<int> g_reportWritten{0};
+std::atomic<int> g_dumpWritten{0};
+static_assert(sizeof(std::atomic<int>) == sizeof(std::uint32_t) &&
+                  sizeof(std::atomic<unsigned>) == sizeof(std::uint32_t),
+              "the crash module reads them as 32 bits");
+// What the crash module reads of this process (CrashMemory.hpp).
+CrashMemory g_memory{};
+bool g_moduleRegistered = false; // Windows knows the crash module for this process
+#endif
 
 // Bounded string copy that always terminates.
 void copy(char* target, std::size_t size, const char* source) {
@@ -307,6 +325,12 @@ void writeReport(const char* signal, const char* address, void* const* frames, i
   }
   char digits[32];
   put(file, g_header);
+  if (g_display[0] != '\0') {
+    putLine(file, "display", g_display);
+  }
+  if (g_browser[0] != '\0') {
+    putLine(file, "browser", g_browser);
+  }
   putLine(file, "time", number(static_cast<unsigned long long>(std::time(nullptr)), digits));
   putLine(file, "signal", signal);
   putLine(file, "address", address);
@@ -319,7 +343,9 @@ void writeReport(const char* signal, const char* address, void* const* frames, i
   put(file, "end\n");
   if (file != kNoFile) {
     CloseHandle(file);
-    MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING);
+    if (MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING) != FALSE) {
+      g_reportWritten = 1;
+    }
   }
 }
 
@@ -352,11 +378,12 @@ void writeDump(EXCEPTION_POINTERS* pointers, DWORD thread) {
   fault.ThreadId = thread;
   fault.ExceptionPointers = pointers;
   fault.ClientPointers = FALSE;
-  const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory |
-                                               MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules);
-  MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, type, pointers != nullptr ? &fault : nullptr,
-                    nullptr, nullptr);
+  const BOOL written = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, kCrashDumpType,
+                                         pointers != nullptr ? &fault : nullptr, nullptr, nullptr);
   CloseHandle(file);
+  if (written != FALSE) {
+    g_dumpWritten = 1;
+  }
 }
 
 DWORD WINAPI dumpAbort(void*) {
@@ -365,30 +392,8 @@ DWORD WINAPI dumpAbort(void*) {
 }
 
 const char* exceptionName(DWORD code) {
-  switch (code) {
-  case EXCEPTION_ACCESS_VIOLATION:
-    return "EXCEPTION_ACCESS_VIOLATION";
-  case EXCEPTION_STACK_OVERFLOW:
-    return "EXCEPTION_STACK_OVERFLOW";
-  case EXCEPTION_ILLEGAL_INSTRUCTION:
-    return "EXCEPTION_ILLEGAL_INSTRUCTION";
-  case EXCEPTION_INT_DIVIDE_BY_ZERO:
-    return "EXCEPTION_INT_DIVIDE_BY_ZERO";
-  case EXCEPTION_IN_PAGE_ERROR:
-    return "EXCEPTION_IN_PAGE_ERROR";
-  case EXCEPTION_PRIV_INSTRUCTION:
-    return "EXCEPTION_PRIV_INSTRUCTION";
-  case EXCEPTION_DATATYPE_MISALIGNMENT:
-    return "EXCEPTION_DATATYPE_MISALIGNMENT";
-  // A fatal check of a library's own (Chromium's CHECK and NOTREACHED end
-  // with int3; mitcad#2802 was reported as a plain EXCEPTION).
-  case EXCEPTION_BREAKPOINT:
-    return "EXCEPTION_BREAKPOINT";
-  case kCxxException:
-    return "CXX_EXCEPTION";
-  default:
-    return "EXCEPTION";
-  }
+  const char* name = exceptionSignal(code);
+  return name != nullptr ? name : "EXCEPTION";
 }
 
 // An unhandled C++ exception (mitcad#773). MSVC throws it as the SEH
@@ -524,41 +529,9 @@ void noteCxxException(const EXCEPTION_RECORD& record) {
 
 // The crashed thread's stack from the faulting instruction on, walked from
 // the exception's context, so that the handler's own frames are not in it.
-// StackWalk64 reads the stack with ReadProcessMemory: a broken stack ends
-// the walk instead of faulting again.
-int walkStack(const CONTEXT& start, HANDLE thread, void** frames, int capacity) {
-  CONTEXT context = start; // StackWalk64 changes it
-  STACKFRAME64 frame{};
-  DWORD machine = IMAGE_FILE_MACHINE_UNKNOWN;
-#if defined(_M_X64)
-  machine = IMAGE_FILE_MACHINE_AMD64;
-  frame.AddrPC.Offset = context.Rip;
-  frame.AddrFrame.Offset = context.Rbp;
-  frame.AddrStack.Offset = context.Rsp;
-#elif defined(_M_ARM64)
-  machine = IMAGE_FILE_MACHINE_ARM64;
-  frame.AddrPC.Offset = context.Pc;
-  frame.AddrFrame.Offset = context.Fp;
-  frame.AddrStack.Offset = context.Sp;
-#elif defined(_M_IX86)
-  machine = IMAGE_FILE_MACHINE_I386;
-  frame.AddrPC.Offset = context.Eip;
-  frame.AddrFrame.Offset = context.Ebp;
-  frame.AddrStack.Offset = context.Esp;
-#endif
-  frame.AddrPC.Mode = AddrModeFlat;
-  frame.AddrFrame.Mode = AddrModeFlat;
-  frame.AddrStack.Mode = AddrModeFlat;
-  loadSymbols(); // the modules' function tables, which StackWalk64 unwinds with
-  int count = 0;
-  while (count < capacity && StackWalk64(machine, GetCurrentProcess(), thread, &frame, &context, nullptr,
-                                         SymFunctionTableAccess64, SymGetModuleBase64, nullptr) != FALSE) {
-    if (frame.AddrPC.Offset == 0) {
-      break;
-    }
-    frames[count++] = reinterpret_cast<void*>(static_cast<std::uintptr_t>(frame.AddrPC.Offset));
-  }
-  return count;
+int walkCrashedStack(const CONTEXT& start, HANDLE thread, void** frames, int capacity) {
+  loadSymbols(); // the modules' function tables, which the walk unwinds with
+  return walkStack(GetCurrentProcess(), thread, start, frames, capacity);
 }
 
 struct Crash {
@@ -573,10 +546,54 @@ struct Crash {
 DWORD WINAPI reportCrash(void* parameter) {
   const Crash& crash = *static_cast<const Crash*>(parameter);
   void* frames[kFrames];
-  const int count = crash.context != nullptr ? walkStack(*crash.context, crash.thread, frames, kFrames) : 0;
-  writeReport(crash.signal, crash.address, frames, count);
+  const int count = crash.context != nullptr ? walkCrashedStack(*crash.context, crash.thread, frames, kFrames) : 0;
+  // From where it was raised on: a fault's own first frame; for a failure of
+  // the C runtime (reportRuntimeFailure) this handler's frames come before.
+  int first = 0;
+  while (first < count && crash.pointers != nullptr && crash.pointers->ExceptionRecord != nullptr &&
+         frames[first] != crash.pointers->ExceptionRecord->ExceptionAddress) {
+    ++first;
+  }
+  if (first == count) {
+    first = 0; // not in the stack: all of it
+  }
+  writeReport(crash.signal, crash.address, frames + first, count - first);
   writeDump(crash.pointers, crash.threadId);
   return 0;
+}
+
+// Takes the heap's lock and gives it back. A thread that starts needs the
+// heap itself too, before it comes here.
+DWORD WINAPI askHeap(void*) {
+  const HANDLE heap = GetProcessHeap();
+  if (HeapLock(heap) != FALSE) {
+    HeapUnlock(heap);
+  }
+  return 0;
+}
+
+// Whether another thread of this process can write the report: not when the
+// crashed thread holds the heap's lock, as after a fault inside the heap's
+// own code on a damaged block (mitcad#7667). The lock is not given back, so
+// the reporting thread would wait for it until its time is up.
+bool canReportHere() {
+  const HANDLE asking = CreateThread(nullptr, 64 * 1024, askHeap, nullptr, 0, nullptr);
+  if (asking == nullptr) {
+    return true; // not known
+  }
+  const bool answered = WaitForSingleObject(asking, 3000) == WAIT_OBJECT_0;
+  CloseHandle(asking);
+  return answered;
+}
+
+// Ends the process and leaves its report and minidump to the crash module,
+// which needs nothing of this process but its memory: RaiseFailFastException
+// gives the exception as it is to Windows Error Reporting, past every
+// handler. Comes back only without the module.
+void leaveToModule(EXCEPTION_POINTERS* info) {
+  if (g_moduleRegistered && info != nullptr && info->ExceptionRecord != nullptr) {
+    RaiseFailFastException(info->ExceptionRecord, info->ContextRecord, 0);
+  }
 }
 
 LONG WINAPI onException(EXCEPTION_POINTERS* info) {
@@ -586,6 +603,9 @@ LONG WINAPI onException(EXCEPTION_POINTERS* info) {
     crash.signal = exceptionName(record != nullptr ? record->ExceptionCode : 0);
     if (record != nullptr && record->ExceptionCode == kCxxException) {
       noteCxxException(*record);
+    }
+    if (!canReportHere()) {
+      leaveToModule(info);
     }
     char digits[32];
     copy(crash.address, sizeof crash.address, "0x");
@@ -598,10 +618,13 @@ LONG WINAPI onException(EXCEPTION_POINTERS* info) {
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &crash.thread, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);
     // On a thread of its own: little may be left of this one's stack (a
-    // stack overflow). A report that does not finish in time is left out.
+    // stack overflow). A report that does not finish in time is left to the
+    // crash module.
     HANDLE reporter = CreateThread(nullptr, 256 * 1024, reportCrash, &crash, 0, nullptr);
     if (reporter != nullptr) {
-      WaitForSingleObject(reporter, 60000);
+      if (WaitForSingleObject(reporter, 60000) != WAIT_OBJECT_0 && g_reportWritten == 0) {
+        leaveToModule(info);
+      }
       CloseHandle(reporter);
     } else {
       reportCrash(&crash);
@@ -635,7 +658,101 @@ void onAbort(int) {
       CloseHandle(dumper);
     }
   }
-  // abort() goes on to end the process.
+  // abort() goes on to end the process: by a fail-fast exit, for which the
+  // crash module finds the report and the dump written.
+}
+
+// A failure the C runtime would end the process for by __fastfail(reason),
+// which no filter is called for (mitcad#7060): reported from here as an
+// exception with `code` is. The heap and its locks are as they were, so
+// this process can write it, with all that it knows.
+[[noreturn]] void reportRuntimeFailure(DWORD code, unsigned reason, void* address) {
+  CONTEXT context{};
+  RtlCaptureContext(&context);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = code;
+  record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+  record.ExceptionAddress = address;
+  EXCEPTION_POINTERS pointers{&record, &context};
+  onException(&pointers); // ends the process, unless a report is being written
+  __fastfail(reason);
+}
+
+// An invalid argument in a call of the C runtime. A release build's runtime
+// gives no names; a debug build's says where.
+void onInvalidParameter(const wchar_t* expression, const wchar_t* function, const wchar_t*, unsigned, uintptr_t) {
+  char text[512] = "invalid parameter in a call of the C runtime";
+  char part[256] = "";
+  if (function != nullptr && WideCharToMultiByte(CP_UTF8, 0, function, -1, part, sizeof part, nullptr, nullptr) > 1) {
+    append(text, sizeof text, ": ");
+    append(text, sizeof text, part);
+  }
+  if (expression != nullptr &&
+      WideCharToMultiByte(CP_UTF8, 0, expression, -1, part, sizeof part, nullptr, nullptr) > 1) {
+    append(text, sizeof text, ": ");
+    append(text, sizeof text, part);
+  }
+  noteMessage(text, std::strlen(text));
+  reportRuntimeFailure(kInvalidParameter, 5 /* FAST_FAIL_INVALID_ARG */, _ReturnAddress());
+}
+
+void onPureCall() {
+  const char text[] = "a pure virtual function was called";
+  noteMessage(text, sizeof text - 1);
+  reportRuntimeFailure(kFatalAppExit, 7 /* FAST_FAIL_FATAL_APP_EXIT */, _ReturnAddress());
+}
+
+// The heap found itself corrupt. Windows raises this exception where only a
+// vectored handler sees it, and may hold the heap's lock: nothing may be
+// written from this process. RaiseFailFastException gives the exception as
+// it is to Windows Error Reporting, and so to the crash module; no handler
+// comes between.
+LONG CALLBACK onFirstChance(EXCEPTION_POINTERS* info) {
+  if (info != nullptr && info->ExceptionRecord != nullptr && info->ExceptionRecord->ExceptionCode == kHeapCorruption) {
+    RaiseFailFastException(info->ExceptionRecord, info->ContextRecord, 0);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The ends no handler of this process is called for go to the crash module
+// beside the executable (CrashModule.cpp): entered for this user where
+// Windows looks it up, which an installation for all users has done too,
+// and registered for this process until it ends. A build without the module
+// goes without.
+void registerCrashModule() {
+  constexpr std::size_t kWide = kPathSize + 32;
+  static wchar_t path[kWide] = L"";
+  if (g_symbolPath[0] == L'\0') {
+    return;
+  }
+  wcscpy_s(path, g_symbolPath);
+  wcscat_s(path, L"\\");
+  wcscat_s(path, kCrashModule);
+  if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+    return;
+  }
+  g_memory.magic = kCrashMemoryMagic;
+  g_memory.size = static_cast<std::uint32_t>(sizeof g_memory);
+  g_memory.header = g_header;
+  g_memory.headerSize = static_cast<std::uint32_t>(sizeof g_header);
+  g_memory.display = g_display;
+  g_memory.displaySize = static_cast<std::uint32_t>(sizeof g_display);
+  g_memory.browser = g_browser;
+  g_memory.browserSize = static_cast<std::uint32_t>(sizeof g_browser);
+  g_memory.message = g_message;
+  g_memory.messageSize = static_cast<std::uint32_t>(sizeof g_message);
+  g_memory.actions = g_actions[0];
+  g_memory.actionSlots = static_cast<std::uint32_t>(kActions);
+  g_memory.actionSize = static_cast<std::uint32_t>(kActionSize);
+  g_memory.actionCount = &g_actionCount;
+  g_memory.directory = g_directoryWide;
+  g_memory.dumpDirectory = g_dumpDirectoryWide;
+  g_memory.directorySize = static_cast<std::uint32_t>(kPathSize);
+  g_memory.reportWritten = &g_reportWritten;
+  g_memory.dumpWritten = &g_dumpWritten;
+  const DWORD ignored = 0; // the value's name is what counts
+  RegSetKeyValueW(HKEY_CURRENT_USER, kCrashModuleKey, path, REG_DWORD, &ignored, sizeof ignored);
+  g_moduleRegistered = SUCCEEDED(WerRegisterRuntimeExceptionModule(path, &g_memory));
 }
 
 #else // POSIX
@@ -659,7 +776,26 @@ const char* signalName(int number) {
 
 constexpr int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
 
-void writeReport(int signal, const void* address) {
+// Whether another process sent the signal, not a fault or an abort() of
+// this one (mitcad#6836: a hang ended from outside read as a crash). Only
+// getpid() is called, as in a signal handler.
+bool sentFromOutside(const siginfo_t* info) {
+  if (info == nullptr) {
+    return false;
+  }
+#ifdef __APPLE__
+  // The kernel gives a sent signal the code 0, not SI_USER, and always its
+  // sender; a fault can have the code 0 too, and then no sender.
+  const bool sent = (info->si_code == 0 || info->si_code == SI_USER || info->si_code == SI_QUEUE) && info->si_pid > 0;
+#else
+  // raise() and abort() come as SI_TKILL. A sender outside this process's
+  // container has the process id 0 here.
+  const bool sent = info->si_code == SI_USER || info->si_code == SI_QUEUE;
+#endif
+  return sent && info->si_pid != getpid();
+}
+
+void writeReport(int signal, const void* address, bool outside) {
   ReportName name;
   reportName(name, static_cast<unsigned long long>(getpid()));
   char path[kPathSize + 80] = "";
@@ -680,9 +816,18 @@ void writeReport(int signal, const void* address) {
     put(file, "MitCad crashed; no crash report written:\n");
   }
   put(file, g_header);
+  if (g_display[0] != '\0') {
+    putLine(file, "display", g_display);
+  }
+  if (g_browser[0] != '\0') {
+    putLine(file, "browser", g_browser);
+  }
   putLine(file, "time", number(static_cast<unsigned long long>(std::time(nullptr)), digits));
   putLine(file, "signal", signalName(signal));
   putLine(file, "address", at);
+  if (outside) {
+    putLine(file, "sent-by", "another process"); // which one is not written
+  }
   putLine(file, "message", g_message);
   put(file, "stack:\n");
 #ifdef MITCAD_HAS_BACKTRACE
@@ -705,7 +850,9 @@ void writeReport(int signal, const void* address) {
 
 void onSignal(int number, siginfo_t* info, void*) {
   if (g_entered.exchange(1) == 0) {
-    writeReport(number, info != nullptr && number != SIGABRT ? info->si_addr : nullptr);
+    // A sent signal has no address: its place holds the sender's ids.
+    const bool outside = sentFromOutside(info);
+    writeReport(number, info != nullptr && number != SIGABRT && !outside ? info->si_addr : nullptr, outside);
   }
   // As without this handler: the default action, once this returns (the
   // signal is blocked meanwhile; a fault also comes again by itself).
@@ -789,6 +936,14 @@ void install(const char* process, const char* version) {
   }
   SetUnhandledExceptionFilter(onException);
   std::signal(SIGABRT, onAbort);
+  _set_invalid_parameter_handler(onInvalidParameter);
+  _set_purecall_handler(onPureCall);
+  AddVectoredExceptionHandler(1, onFirstChance);
+  // The filter runs on the crashed thread's stack: after a stack overflow of
+  // this (main) thread that much is left for it.
+  ULONG kept = 64 * 1024;
+  SetThreadStackGuarantee(&kept);
+  registerCrashModule();
 #else
 #ifdef MITCAD_HAS_BACKTRACE
   // The first backtrace() loads the unwinder, which allocates: not in a
@@ -853,6 +1008,29 @@ void noteMessage(const char* message, std::size_t length) {
   g_message[used] = '\0';
 }
 
+void setDisplay(const char* display) {
+  std::size_t i = 0;
+  for (; display != nullptr && display[i] != '\0' && i + 1 < sizeof g_display; ++i) {
+    g_display[i] = display[i] == '\n' || display[i] == '\r' ? ' ' : display[i];
+  }
+  g_display[i] = '\0';
+}
+
+void setBrowser(const char* state) {
+  // The new text is put together beside the old one and then copied over
+  // it in one pass, so that a crash while it changes reads one or the
+  // other's start, always ended.
+  char text[sizeof g_browser];
+  std::size_t i = 0;
+  for (; state != nullptr && state[i] != '\0' && i + 1 < sizeof text; ++i) {
+    text[i] = state[i] == '\n' || state[i] == '\r' ? ' ' : state[i];
+  }
+  text[i] = '\0';
+  g_browser[0] = '\0';
+  std::memcpy(g_browser + 1, text + 1, i); // the rest and its end first
+  g_browser[0] = text[0];
+}
+
 bool testCrashRequested(const char* where) { return environment("MITCAD_TEST_CRASH") == where; }
 
 void crashNow() {
@@ -875,5 +1053,114 @@ void throwNow() {
 #endif
   throw std::range_error("thrown for a test (MITCAD_TEST_CRASH=app-exception)");
 }
+
+#ifdef _WIN32
+namespace {
+
+struct TestEnd {
+  const char* name;
+  void (*run)();
+};
+
+void endByFastFail() { __fastfail(7 /* FAST_FAIL_FATAL_APP_EXIT */); }
+
+// A block's own header, which the heap checks when the block is freed.
+void endByHeapCorruption() {
+  const HANDLE heap = GetProcessHeap();
+  auto* block = static_cast<unsigned char*>(HeapAlloc(heap, 0, 32 * 1024));
+  if (block != nullptr) {
+    volatile unsigned char* header = block - 16;
+    for (int i = 0; i < 16; ++i) {
+      header[i] = static_cast<unsigned char>(header[i] ^ 0x5A);
+    }
+    HeapFree(heap, 0, block);
+  }
+}
+
+// A fault while this thread holds the heap's lock, as inside the heap's own
+// code on a damaged block it does not find damaged first (mitcad#7667).
+void endByHeapFault() {
+  HeapLock(GetProcessHeap());
+  volatile int* volatile nowhere = nullptr;
+  *nowhere = 0;
+}
+
+void endByInvalidParameter() {
+  std::FILE* volatile none = nullptr;
+  static_cast<void>(_fileno(none));
+}
+
+class PureCaller {
+public:
+  PureCaller() { call(this); } // before a derived class's function is there
+  virtual ~PureCaller() = default;
+  virtual void missing() = 0;
+
+private:
+  __declspec(noinline) static void call(PureCaller* volatile self) { self->missing(); }
+};
+
+class PureCalled : public PureCaller {
+public:
+  void missing() override {}
+};
+
+void endByPureCall() {
+  PureCalled called;
+  called.missing();
+}
+
+__declspec(noinline) int deeper(int depth) {
+  volatile char block[4096];
+  block[0] = static_cast<char>(depth);
+  return depth < 0 ? 0 : deeper(depth + 1) + block[0];
+}
+
+void endByStackOverflow() {
+  volatile int depth = 0;
+  depth = deeper(depth);
+}
+
+void endByAbort() { std::abort(); }
+
+constexpr TestEnd kTestEnds[] = {
+    {"fast-fail", endByFastFail},
+    {"heap-corruption", endByHeapCorruption},
+    {"invalid-parameter", endByInvalidParameter},
+    {"pure-call", endByPureCall},
+    {"stack-overflow", endByStackOverflow},
+    {"abort", endByAbort},
+    {"heap-fault", endByHeapFault},
+};
+
+} // namespace
+
+const char* testEndRequested(const char* where) {
+  const std::string wanted = environment("MITCAD_TEST_CRASH");
+  for (const TestEnd& end : kTestEnds) {
+    if (wanted == std::string(where) + "-" + end.name) {
+      return end.name;
+    }
+  }
+  return nullptr;
+}
+
+void endNow(const char* name) {
+  // No window of Windows' own that waits for somebody to close it.
+  WerSetFlags(WER_FAULT_REPORTING_NO_UI);
+  for (const TestEnd& end : kTestEnds) {
+    if (std::strcmp(end.name, name) == 0) {
+      end.run();
+    }
+  }
+  // Still here: the test sees neither a report nor a dump.
+  TerminateProcess(GetCurrentProcess(), 1);
+  std::abort();
+}
+#else
+const char* testEndRequested(const char*) { return nullptr; }
+
+void endNow(const char*) { std::abort(); }
+#endif
 
 } // namespace mitcad::crash

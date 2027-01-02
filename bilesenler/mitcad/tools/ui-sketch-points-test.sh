@@ -52,12 +52,12 @@ EOF
 "$CLI" run "$WORK/model.json" --save "$FILE" > "$WORK/cli.log" 2>&1 || { cat "$WORK/cli.log"; ui_fail "mitcad-cli"; }
 
 # zoom_to_show x1 y1 x2 y2: zooms out (the wheel at the view's middle)
-# until the sketch rectangle from (x1, y1) to (x2, y2) mm is in the view.
+# until the sketch rectangle from (x1, y1) to (x2, y2) mm is in the room
+# of the view no card covers (ui_free_area, mitcad#5991).
 zoom_to_show() {
-  local area vx vy vw vh ax ay bx by
+  local vx vy vw vh ax ay bx by
   for _ in $(seq 1 20); do
-    area=$(grep -o "View area [0-9]* [0-9]* [0-9]* [0-9]*" "$UI_LOG" | tail -1)
-    read -r _ _ vx vy vw vh <<< "$area"
+    read -r vx vy vw vh <<< "$(ui_free_area)"
     read -r ax ay <<< "$(ui_sketch_at "$1" "$2")"
     read -r bx by <<< "$(ui_sketch_at "$3" "$4")"
     if [ "$ax" -gt $((X + vx + 20)) ] && [ "$bx" -lt $((X + vx + vw - 20)) ] &&
@@ -248,7 +248,8 @@ ui_step "pick the projected line's end"  ui_sketch_click 60 0
 ui_expect_new "Removed constraint horizontal k12: implied by the new coincident k" \
   "the Horizontal the coincident implies is removed"
 ui_expect_new " on p5, p2" "the coincident is added"
-ui_expect_new "Sketch notice: Horizontal removed: implied by the new Coincident." "the hint says so"
+ui_expect_new "Sketch notice: Horizontal removed: implied by the new Coincident." "the message says so"
+ui_expect_new "Status info: Horizontal removed: implied by the new Coincident." "as information (mitcad#6322)"
 expect_dof $((before - 1)) "the corner on the line's end"
 ui_step "end the tool (Esc)"             ui_key Escape
 ui_mark

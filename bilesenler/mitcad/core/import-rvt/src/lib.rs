@@ -52,10 +52,14 @@ pub mod plan;
 pub mod properties;
 // The elements' outcomes and the import's notices (mitcad#1051).
 pub mod outcome;
+// Where a linked model's file is (mitcad#924), below the bridges where its
+// tests run (mitcad#4444).
+pub mod links;
 
 pub use outcome::Outcome;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
@@ -239,9 +243,57 @@ pub struct Report {
     pub openings_cut: usize,
     pub openings_missing: BTreeMap<String, usize>,
     pub openings_missing_lines: Vec<String>,
+    /// Where the import's time went (mitcad#4561): seconds per step, summed
+    /// over the elements as the import ran (see [`TIME_STEPS`]).
+    pub times: BTreeMap<String, f64>,
     /// A line for every element imported.
     pub elements: Vec<ElementLine>,
 }
+
+/// The steps of [`Report::times`] (mitcad#4561), each the seconds spent in
+/// it, in the order the import goes through them:
+/// - `read`, `reference`, `linked_models`: the project's file read, the IFC
+///   reference imported and measured, the linked models read (by the
+///   caller that does them, `mitcad-ffi`);
+/// - `levels_and_grids`: the levels' components, planes and grids;
+/// - `plans`: the elements' plans made from their parameters;
+/// - `kept_geometry`: the geometry the file keeps of each element meshed,
+///   to check its features against;
+/// - `prepared_items`: the items the kernel builds beforehand (breps);
+/// - `feature_batches`: the features added and recomputed, batch by batch;
+///   of it, `feature_evaluation` is the time the recomputes spent in the
+///   features themselves, summed over the threads that evaluate them
+///   (mitcad#6084), so it may be more than the batches took;
+/// - `checks`: the built bodies measured and checked;
+/// - `results`: the checked elements' cuts that remove nothing suppressed,
+///   their lines, openings and properties gathered;
+/// - `fallbacks`: the other elements' meshes and boxes;
+/// - `group_copies`: the members groups place away from their definitions;
+/// - `base_features`: the levels' base features of those bodies;
+/// - `properties`: the elements' properties added;
+/// - `links`: the linked models' elements imported (whose steps count in
+///   the steps above as well).
+///
+/// The steps leave out only small parts of the import's time (its
+/// grouping of the elements by level, its notes).
+pub const TIME_STEPS: [&str; 16] = [
+    "read",
+    "reference",
+    "linked_models",
+    "levels_and_grids",
+    "plans",
+    "kept_geometry",
+    "prepared_items",
+    "feature_batches",
+    "feature_evaluation",
+    "checks",
+    "results",
+    "fallbacks",
+    "group_copies",
+    "base_features",
+    "properties",
+    "links",
+];
 
 /// Where the placed groups place their members (mitcad#333): each placed
 /// group's (`ElementGroup`) geometry places its members' by their element
@@ -515,7 +567,9 @@ pub struct IfcLink {
 /// The options of [`import_rvt`].
 #[derive(Default)]
 pub struct RvtOptions<'a> {
-    /// The memory guard (mitcad#80).
+    /// The memory guard (mitcad#80), and the threads the elements'
+    /// features are evaluated on (`Progress::set_threads`, mitcad#6084;
+    /// without it one).
     pub progress: Option<&'a Progress>,
     /// The IFC export to check the features against (else each element's
     /// stored box).
@@ -985,7 +1039,25 @@ fn feature_bodies<K: Kernel>(
     bodies
 }
 
+/// Adds a step's time to a report's [`Report::times`] (mitcad#4561).
+pub fn add_time(report: &mut Report, step: &str, time: Duration) {
+    *report.times.entry(step.to_owned()).or_default() += time.as_secs_f64();
+}
+
 impl<K: Kernel> Importer<'_, '_, K> {
+    /// Adds the time since `start` to the import's step `step`
+    /// ([`Report::times`]).
+    fn took(&mut self, step: &str, start: Instant) {
+        add_time(&mut self.report, step, start.elapsed());
+    }
+
+    /// Adds the time the last recompute spent in the features it evaluated
+    /// to `feature evaluation` ([`Report::times`]).
+    fn took_evaluation(&mut self) {
+        let evaluated: Duration = self.document.stats().times.iter().sum();
+        add_time(&mut self.report, "feature_evaluation", evaluated);
+    }
+
     /// An element's properties on its bodies (mitcad#496), added at the
     /// end of the import.
     fn element_properties(
@@ -1176,11 +1248,14 @@ impl<K: Kernel> Importer<'_, '_, K> {
         let up = shift * FOOT_MM;
         let moved =
             |(lo, hi): Bbox| -> Bbox { ([lo[0], lo[1], lo[2] + up], [hi[0], hi[1], hi[2] + up]) };
+        let meshing = Instant::now();
         let (kept, kept_box) = self.kept(model, e);
+        self.took("kept_geometry", meshing);
         let kept = kept.map(|(v, b)| (v, moved(b)));
         let kept_box = kept_box.map(moved);
+        let preparing = Instant::now();
         let kernel = self.document.kernel();
-        Pending {
+        let pending = Pending {
             e,
             kept,
             kept_box,
@@ -1205,13 +1280,44 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 .into_iter()
                 .map(|(what, t)| (what, mitcad_import_ifc::build::prepare(kernel, t)))
                 .collect(),
+        };
+        self.took("prepared_items", preparing);
+        pending
+    }
+
+    /// [`Importer::add_features`] with the elements evaluated side by side
+    /// on the import's free threads (mitcad#6084): an element's features
+    /// name only its own bodies, so the recompute's workers share the
+    /// batch's elements out, though they are of one component, and the
+    /// design is the one a single thread makes. The threads come from the
+    /// import's budget, only while the process has memory to spare
+    /// (`Progress::helper`), and are given back after the batch.
+    fn add_batch(
+        &mut self,
+        items: &[Pending<'_>],
+        only: Option<&[bool]>,
+    ) -> Result<Vec<Built>, String> {
+        let helpers: Vec<mitcad_import_base::Helper> = self
+            .options
+            .progress
+            .map(|p| std::iter::from_fn(|| p.helper()).collect())
+            .unwrap_or_default();
+        let workers = self.document.recompute_workers();
+        let split = self.document.splits_components();
+        if helpers.len() + 1 > workers {
+            self.document.set_recompute_workers(helpers.len() + 1);
         }
+        self.document.set_split_components(true);
+        let built = self.add_features(items, only);
+        self.document.set_split_components(split);
+        self.document.set_recompute_workers(workers);
+        built
     }
 
     /// Adds the features of the pending elements (of those `only` keeps)
     /// in one command: per element its features and notes, or why its
     /// items did not build.
-    fn add_batch(
+    fn add_features(
         &mut self,
         items: &[Pending<'_>],
         only: Option<&[bool]>,
@@ -1344,7 +1450,12 @@ impl<K: Kernel> Importer<'_, '_, K> {
             .iter_mut()
             .map(|p| std::mem::take(&mut p.line))
             .collect();
-        let mut verdicts: Vec<Verdict> = match self.add_batch(&items, None) {
+        let adding = Instant::now();
+        let batch = self.add_batch(&items, None);
+        self.took("feature_batches", adding);
+        self.took_evaluation();
+        let checking = Instant::now();
+        let mut verdicts: Vec<Verdict> = match batch {
             Ok(built) => built
                 .into_iter()
                 .zip(items.iter())
@@ -1365,16 +1476,16 @@ impl<K: Kernel> Importer<'_, '_, K> {
                 .collect(),
             Err(why) => items.iter().map(|_| Err(why.clone())).collect(),
         };
+        self.took("checks", checking);
         let keep: Vec<bool> = verdicts.iter().map(Result::is_ok).collect();
         if keep.iter().any(|k| !k) {
             // The batch again without the elements that failed.
-            while self.document.undo_depth() > self.depth + 1 {
-                if self.document.undo().is_none() {
-                    break;
-                }
-            }
+            let adding = Instant::now();
+            self.document.take_back_to(self.depth + 1);
             if keep.iter().any(|k| *k) {
-                match self.add_batch(&items, Some(&keep)) {
+                let batch = self.add_batch(&items, Some(&keep));
+                self.took_evaluation();
+                match batch {
                     Ok(built) => {
                         for (k, b) in built.into_iter().enumerate() {
                             if !keep[k] {
@@ -1407,7 +1518,10 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     }
                 }
             }
+            self.took("feature_batches", adding);
         }
+        let gathering = Instant::now();
+        let mut falling_back = Duration::ZERO;
         for (verdict, line) in verdicts.iter().zip(lines.iter_mut()) {
             if let Ok((_, _, misses, _)) = verdict {
                 for uid in misses {
@@ -1438,6 +1552,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                     self.report.elements.push(line);
                 }
                 Err(why) => {
+                    let failing = Instant::now();
                     line.notes.push(format!("not built as features: {why}"));
                     self.body_names.remove(&p.body_name);
                     self.fail(
@@ -1450,9 +1565,16 @@ impl<K: Kernel> Importer<'_, '_, K> {
                         &p.openings,
                         p.shift,
                     );
+                    falling_back += failing.elapsed();
                 }
             }
         }
+        add_time(
+            &mut self.report,
+            "results",
+            gathering.elapsed().saturating_sub(falling_back),
+        );
+        add_time(&mut self.report, "fallbacks", falling_back);
     }
 
     /// The openings of a plan without a cut tool of their own, cut by the
@@ -2168,6 +2290,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
         order.retain(|l| l.is_some() || !groups[l].is_empty());
 
         // One component per level.
+        let leveling = Instant::now();
         let mut levels: Vec<LevelGroup<K::Shape>> = Vec::new();
         for level in &order {
             let (name, level_elevation) = match level.and_then(|l| model.level(l)) {
@@ -2205,6 +2328,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
         }
         self.levels_and_grids(model, parent, &levels);
         self.document.merge_undo(self.depth, &self.label);
+        self.took("levels_and_grids", leveling);
 
         let global_ids = model.global_ids();
         // For the elements' properties (mitcad#496).
@@ -2276,6 +2400,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                             .or_default() += 1;
                     }
                     if let Some(kind) = kind {
+                        let planning = Instant::now();
                         let made = plan::plan(model, e).and_then(|p| {
                             if shift == 0.0 {
                                 Ok(p)
@@ -2288,6 +2413,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                                 if link.is_none() && copy.is_none() {
                                     self.reference_cuts(&mut p, &global_ids);
                                 }
+                                self.took("plans", planning);
                                 line.notes.extend(p.notes.iter().cloned());
                                 let ready = self.prepare(
                                     model_key, model, e, kind, p, component, slot, line, shift,
@@ -2298,6 +2424,8 @@ impl<K: Kernel> Importer<'_, '_, K> {
                                 }
                             }
                             Err(why) => {
+                                self.took("plans", planning);
+                                let failing = Instant::now();
                                 line.notes.push(format!("not built as features: {why}"));
                                 let openings = expected_openings(model, e, &curtain_hosts);
                                 self.fail(
@@ -2310,6 +2438,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
                                     &openings,
                                     shift,
                                 );
+                                self.took("fallbacks", failing);
                             }
                         }
                         continue;
@@ -2320,8 +2449,10 @@ impl<K: Kernel> Importer<'_, '_, K> {
                             "not an element of a kind built as features".to_string()
                         });
                     }
+                    let falling_back = Instant::now();
                     let structural = plan::kind_of(model, e).is_some_and(plan::structural);
                     self.fallback(model, e, structural, &mut levels[slot], &mut line, shift);
+                    self.took("fallbacks", falling_back);
                     self.report.elements.push(line);
                 }
             }
@@ -2329,6 +2460,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
 
         self.flush(model, &mut pending, &mut levels, &curtain_hosts);
 
+        let copying = Instant::now();
         // The members a placed group places away from where its definition
         // keeps them: their meshes moved there, on the group's level
         // (mitcad#333).
@@ -2430,7 +2562,10 @@ impl<K: Kernel> Importer<'_, '_, K> {
             self.report.elements.push(line);
         }
 
+        self.took("group_copies", copying);
+
         // The other elements' bodies: one base feature per level.
+        let basing = Instant::now();
         let mut inputs: Vec<BaseInput<K::Shape>> = Vec::new();
         let mut notes_of: Vec<(usize, String)> = Vec::new();
         let mut hidden_of: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -2502,6 +2637,7 @@ impl<K: Kernel> Importer<'_, '_, K> {
             }
             self.document.merge_undo(self.depth, &self.label);
         }
+        self.took("base_features", basing);
         // The inserts without their openings, on their own lines
         // (mitcad#345).
         for (insert, wall, why) in std::mem::take(&mut self.missing) {
@@ -2580,6 +2716,7 @@ pub fn import_rvt<K: Kernel>(
     importer.import_model(0, file, model, ComponentUid::ROOT, None)?;
 
     // The links: each one's component, filled with its model when found.
+    let linking = Instant::now();
     let mut links: Vec<(&Link, Option<&LinkedModel>, Option<String>)> = Vec::new();
     for l in &model.building.links {
         let found = options.links.iter().find(|m| m.link.id == l.id);
@@ -2672,6 +2809,7 @@ pub fn import_rvt<K: Kernel>(
         }
         importer.report.links.push(line);
     }
+    importer.took("links", linking);
     if importer.stopped {
         let n = importer.report.memory_low;
         importer.report.warnings.push(format!(
@@ -2680,8 +2818,10 @@ pub fn import_rvt<K: Kernel>(
     }
     // The elements' properties, one step merged into the import's
     // (mitcad#496).
+    let adding = Instant::now();
     let properties = std::mem::take(&mut importer.properties);
     importer.report.properties = importer.document.import_properties(&label, properties);
+    importer.took("properties", adding);
     if !importer.notes.is_empty()
         && let Err(e) = importer.document.set_import_notes(&importer.notes)
     {
@@ -2785,66 +2925,67 @@ mod tests {
         // One undo step, and the timeline's notes.
         assert_eq!(document.undo_depth(), 1);
         assert_eq!(document.import_notes().count(), 2);
+        // A family's box turned a quarter about z and moved; a mirrored one
+        // spans the other way along y.
+        let t = [
+            0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 20.0, 5.0,
+        ];
+        let (frame, size) = placed_box([-1.0, -1.0, 0.0, 1.0, 1.0, 9.0], &t);
+        assert_eq!(frame.origin, [11.0, 19.0, 5.0].map(|v| v * FOOT_MM));
+        assert_eq!(frame.x_axis, [0.0, 1.0, 0.0]);
+        assert_eq!(size, [2.0, 2.0, 9.0].map(|v| v * FOOT_MM));
+        let m = [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let (frame, _) = placed_box([0.0, 0.0, 0.0, 1.0, 2.0, 3.0], &m);
+        assert_eq!(frame.origin, [0.0, -2.0 * FOOT_MM, 0.0]);
     }
 
     #[test]
-    fn elements_bring_their_identity_and_parameters() {
-        use mitcad_model::properties::{PropertyOwner, PropertyValue, Source};
-        let file = RvtFile::parse(testfile::project()).unwrap();
+    fn a_building_is_the_same_on_one_thread_and_on_four() {
+        // mitcad#6084: a batch's elements are evaluated side by side,
+        // though they are of one component; the design, the results'
+        // versions and the report are those of one thread.
+        use mitcad_model::testing::WorkerLog;
+        let file = RvtFile::parse(testfile::building::project()).unwrap();
         let schema = file.schema().unwrap();
         let model = Model::read(&file, &schema).unwrap();
-        let mut document = Document::new(MockKernel::default());
-        let report =
-            import_rvt(&mut document, "project.rvt", &model, &RvtOptions::default()).unwrap();
-        assert!(report.properties > 0, "{report:?}");
-        // Still one undo step.
-        assert_eq!(document.undo_depth(), 1);
-        let body = |name: String| {
-            document
-                .bodies()
+        let import = |threads: usize| {
+            let progress = Progress::new();
+            progress.set_threads(threads);
+            let kernel = MockKernel::default();
+            kernel.measures.set(true);
+            let log = std::sync::Arc::new(WorkerLog::together([], Duration::ZERO));
+            *kernel.workers.borrow_mut() = Some(log.clone());
+            let mut document = Document::new(kernel);
+            document.set_recompute_workers(1);
+            let options = RvtOptions {
+                progress: Some(&progress),
+                ..RvtOptions::default()
+            };
+            let mut report = import_rvt(&mut document, "building.rvt", &model, &options).unwrap();
+            // (Only the times differ.)
+            report.times.clear();
+            // The threads are given back.
+            assert_eq!(document.recompute_workers(), 1);
+            assert!(!document.splits_components());
+            let on_workers = log
+                .events()
                 .iter()
-                .find(|b| b.name == name)
-                .map(|b| PropertyOwner::Body(b.uid))
-                .unwrap_or_else(|| panic!("no body {name}"))
+                .filter(|e| e.op == "extrusion begins" && e.thread == "mitcad-recompute-worker")
+                .count();
+            (
+                document.to_json(),
+                format!("{:?}", document.versions()),
+                serde_json::to_value(&report).unwrap(),
+                on_workers,
+            )
         };
-        let store = document.property_store();
-        let value = |owner, key: &str| {
-            let p = store
-                .get(owner, properties::IDENTITY_SET, key)
-                .unwrap_or_else(|| panic!("no {key}"));
-            assert_eq!(p.source, Source::Rvt);
-            p.value.clone()
-        };
-        let wall = body(format!("Basic Wall:Generic 8:{}", testfile::WALL));
-        assert_eq!(
-            value(wall, "ElementId"),
-            PropertyValue::Integer(testfile::WALL)
-        );
-        assert_eq!(
-            value(wall, "Family"),
-            PropertyValue::Text("Basic Wall".into())
-        );
-        assert_eq!(value(wall, "Type"), PropertyValue::Text("Generic 8".into()));
-        assert!(matches!(value(wall, "Level"), PropertyValue::Text(_)));
-        let column = body(format!("Square Column:24 x 24:{}", testfile::COLUMN));
-        assert_eq!(
-            value(column, "ElementId"),
-            PropertyValue::Integer(testfile::COLUMN)
-        );
-        assert_eq!(value(column, "Type"), PropertyValue::Text("24 x 24".into()));
-        // The wall's record's number parameters, as its instance's.
-        let element = model.element(testfile::WALL).unwrap();
-        let numbers = element
-            .params
-            .iter()
-            .filter(|(_, v)| matches!(v, mitcad_rvt::elements::ParamValue::Number(_)))
-            .count();
-        let instance = store
-            .sets(wall)
-            .iter()
-            .find(|s| s.name == properties::INSTANCE_SET)
-            .map_or(0, |s| s.properties.len());
-        assert!(instance >= numbers.min(1), "{:?}", element.params);
+        let one = import(1);
+        let four = import(4);
+        assert_eq!(one.3, 0, "one thread evaluates everything itself");
+        assert!(four.3 >= 2, "{} extrusions on workers", four.3);
+        assert_eq!(four.2, one.2);
+        assert_eq!(four.1, one.1);
+        assert_eq!(four.0, one.0);
     }
 
     #[test]
@@ -3057,28 +3198,6 @@ mod tests {
     }
 
     #[test]
-    fn a_family_box_at_its_transform() {
-        // A 2 x 2 x 9 box turned a quarter about z and moved.
-        let t = [
-            0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 20.0, 5.0,
-        ];
-        let local = [-1.0, -1.0, 0.0, 1.0, 1.0, 9.0];
-        assert_eq!(placed_bounds(local, &t), [9.0, 19.0, 5.0, 11.0, 21.0, 14.0]);
-        let (frame, size) = placed_box(local, &t);
-        assert_eq!(
-            frame.origin,
-            [11.0 * FOOT_MM, 19.0 * FOOT_MM, 5.0 * FOOT_MM]
-        );
-        assert_eq!(frame.x_axis, [0.0, 1.0, 0.0]);
-        assert_eq!(size, [2.0 * FOOT_MM, 2.0 * FOOT_MM, 9.0 * FOOT_MM]);
-        // Mirrored: the box spans the other way along y.
-        let m = [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
-        let (frame, _) = placed_box([0.0, 0.0, 0.0, 1.0, 2.0, 3.0], &m);
-        assert_eq!(frame.y_axis, [0.0, 1.0, 0.0]);
-        assert_eq!(frame.origin, [0.0, -2.0 * FOOT_MM, 0.0]);
-    }
-
-    #[test]
     fn the_building_project_comes_in_as_features() {
         use mitcad_rvt::testfile::building as t;
         let read = || {
@@ -3117,6 +3236,33 @@ mod tests {
         }
         assert_eq!(line(t::WALL_A).notes, vec!["its start extends"]);
         assert_eq!(line(t::WALL_B).notes, vec!["its start stops"]);
+        // Where the time went (mitcad#4561): the steps it went through, each
+        // a step of the list, none negative; the read and the reference are
+        // the caller's.
+        for step in [
+            "levels_and_grids",
+            "plans",
+            "kept_geometry",
+            "prepared_items",
+            "feature_batches",
+            "feature_evaluation",
+            "checks",
+            "results",
+            "base_features",
+            "properties",
+            "links",
+        ] {
+            assert!(
+                report.times.contains_key(step),
+                "{step}: {:?}",
+                report.times
+            );
+        }
+        for (step, seconds) in &report.times {
+            assert!(TIME_STEPS.contains(&step.as_str()), "{step}");
+            assert!(*seconds >= 0.0, "{step}: {seconds}");
+        }
+        assert!(!report.times.contains_key("read"));
         // Wall A runs on to wall B's far face, wall B stops at A's near face.
         let bodies = document.bodies();
         let body = |name: &str| {

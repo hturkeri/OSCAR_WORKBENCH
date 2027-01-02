@@ -16,6 +16,8 @@
 #   - Ordinary solid features picked on the timeline as before: a cylinder
 #     joined to a body (no body of its own) highlights the faces it made;
 #     a cylinder that made a body selects its body.
+#   - A plane and a sketch of a component that Remove Component took out
+#     (mitcad#8216) are not drawn at the design's origin.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-curve-feature-selection-test.sh
@@ -72,13 +74,14 @@ expect_cleared() {
   ui_fail "$1: the newest highlight places are '$line'"
 }
 
-# Spring:1 (O1, C1) placed at x = 60: Cylinder1 (F1, Body1) 20 mm diameter,
-# 20 high about the component's Z axis; HelixCurve1 (F2) on its side, 4
-# turns of 5 from (10, 0, 0) up to (10, 0, 20) in the component.
-# The root: Cylinder2 (F3, Body2) the same about the design's Z axis,
+# Spring:1 (O1, C1) placed at x = 60: Cylinder1 (F1, the body Spring) 20
+# mm diameter, 20 high about the component's Z axis; HelixCurve1 (F2) on
+# its side, 4 turns of 5 from (10, 0, 0) up to (10, 0, 20) in the
+# component.
+# The root: Cylinder2 (F3, Body1) the same about the design's Z axis,
 # HelixCurve2 (F4) on its side the same; IsoparametricCurve1 (F5) the circle
 # a quarter of the way up its side (radius 10 at z = 5); Cylinder3 (F6) a
-# 10 mm boss 10 high on Cylinder2's top, joined to Body2: its side and top.
+# 10 mm boss 10 high on Cylinder2's top, joined to Body1: its side and top.
 cat > "$WORK/model.json" << 'EOF'
 [
   {"cmd": "create_component", "name": "Spring", "transform": {"translation": [60, 0, 0]}},
@@ -94,7 +97,14 @@ cat > "$WORK/model.json" << 'EOF'
   {"cmd": "add_feature", "def": {"type": "isoparametric_curve", "face": {"body": "F3.b0", "face": "F3:side0"},
     "direction": "v", "position": 0.25}},
   {"cmd": "add_feature", "def": {"type": "cylinder", "plane": {"body": "F3.b0", "face": "F3:top"},
-    "center": [0, 0], "diameter": 10, "height": 10, "operation": "join", "participants": ["F3.b0"]}}
+    "center": [0, 0], "diameter": 10, "height": 10, "operation": "join", "participants": ["F3.b0"]}},
+  {"cmd": "create_component", "name": "Gone", "transform": {"translation": [0, 90, 0]}},
+  {"cmd": "add_feature", "def": {"type": "construction_plane",
+    "definition": {"type": "offset", "plane": "xz", "distance": 30}}},
+  {"cmd": "sketch.create"},
+  {"cmd": "sketch.add_rectangle", "sketch": "F8", "corner": [30, 30], "width": 10, "height": 10},
+  {"cmd": "activate_component", "component": "Root"},
+  {"cmd": "remove_component", "occurrence": "Gone:1"}
 ]
 EOF
 "$CLI" run "$WORK/model.json" --save "$FILE" > "$WORK/cli.log" 2>&1 || { cat "$WORK/cli.log"; ui_fail "mitcad-cli"; }
@@ -106,6 +116,10 @@ ui_expect_log "Construction shown: " "the curves drawn"
 grep "Construction shown: " "$UI_LOG" | tail -1 | grep -qF "HelixCurve1 in O1" ||
   ui_fail "HelixCurve1 is not drawn in Spring:1"
 echo "ok   HelixCurve1 drawn in Spring:1"
+grep "Construction shown: " "$UI_LOG" | tail -1 | grep -q "Plane" &&
+  ui_fail "the removed component's plane is drawn"
+grep -q "Sketches shown: F" "$UI_LOG" && ui_fail "the removed component's sketch is drawn"
+echo "ok   nothing of the removed component is drawn"
 ui_step "fit (F6)"                         ui_key F6
 
 echo "--- The placed component's Helix Curve, picked on its Browser row"
@@ -165,7 +179,7 @@ ui_step "clear (Escape)"                   ui_key Escape
 ui_expect_new "Feature faces highlighted: none" "the faces' highlight cleared"
 ui_mark
 ui_step "click Cylinder2"                  ui_click_logged "Timeline Cylinder2"
-ui_expect_new "Selected: 1 body [body F3.b0]" "the cylinder that made Body2 selects its body"
+ui_expect_new "Selected: 1 body [body F3.b0]" "the cylinder that made Body1 selects its body"
 ui_mark
 ui_step "clear (Escape)"                   ui_key Escape
 ui_expect_new "Selected: nothing" "the selection cleared"

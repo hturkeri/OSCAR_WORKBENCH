@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+//! A drawing's Line Widths (mitcad#4683) on the mock kernel: ISO 128 by
+//! default (0.18, 0.35, 0.7 mm, the widths drawn before), ASME Y14.2 (0.3,
+//! 0.6, 1.2 mm) and Custom's own widths, for every pen of a width class on
+//! the sheet (the drawing query's `pens`) and in the SVG (and so print),
+//! PDF, DXF and DWG exports; hatching and the frame keep theirs; Standard
+//! leaves them alone; refusals in words; one undo step; kept in the file.
+
+use serde_json::{Value, json};
+
+use mitcad_model::Document;
+use mitcad_model::drawing::def::{DrawingDefaults, LineWidthSet};
+use mitcad_model::testing::MockKernel;
+use mitcad_model_api::DocumentApi;
+
+const R: &str = "r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}";
+
+fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
+    let result = doc
+        .command(&command.to_string())
+        .unwrap_or_else(|e| panic!("{command}: {e}"));
+    serde_json::from_str(&result).unwrap()
+}
+
+fn refused(doc: &mut Document<MockKernel>, command: Value) -> String {
+    match doc.command(&command.to_string()) {
+        Ok(result) => panic!("{command} was accepted: {result}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn query(doc: &Document<MockKernel>, query: Value) -> Value {
+    let answer = doc
+        .query(&query.to_string())
+        .unwrap_or_else(|e| panic!("{query}: {e}"));
+    serde_json::from_str(&answer).unwrap()
+}
+
+fn drawing(doc: &Document<MockKernel>) -> Value {
+    query(doc, json!({"query": "drawing", "drawing": "D1"}))
+}
+
+/// The width of a pen of the sheet's table (`pens`), mm.
+fn width(doc: &Document<MockKernel>, pen: &str) -> f64 {
+    let pens = drawing(doc)["sheets"][0]["pens"].clone();
+    pens[pen]["width"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no pen {pen}: {pens}"))
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// The widths of the narrow, wide and extra wide pens and of their
+/// patterned forms, as the sheet's table gives them.
+fn classes(doc: &Document<MockKernel>) -> [f64; 3] {
+    let thin = width(doc, "thin");
+    let thick = width(doc, "thick");
+    let extra = width(doc, "extra_thick");
+    for pen in ["hidden", "chain", "phantom", "dotted", "dash_dot"] {
+        assert!(near(width(doc, pen), thin), "{pen}");
+    }
+    for pen in [
+        "dashed_thick",
+        "chain_thick",
+        "phantom_thick",
+        "dotted_thick",
+        "dash_dot_thick",
+    ] {
+        assert!(near(width(doc, pen), thick), "{pen}");
+    }
+    for pen in [
+        "dashed_extra_thick",
+        "chain_extra_thick",
+        "phantom_extra_thick",
+        "dotted_extra_thick",
+        "dash_dot_extra_thick",
+    ] {
+        assert!(near(width(doc, pen), extra), "{pen}");
+    }
+    // Hatching and the frame keep theirs whatever the set.
+    assert!(near(width(doc, "hatch"), 0.13));
+    assert!(near(width(doc, "frame"), 0.5));
+    [thin, thick, extra]
+}
+
+fn same(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| near(*x, y))
+}
+
+/// A 40 x 30 x 20 block (F2.b0) and a drawing with its front view at 1:1.
+fn block() -> Document<MockKernel> {
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "sketch.create"},
+            {"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 40, "height": 30},
+            {"cmd": "add_feature", "def": {"type": "extrude", "profiles": [{"sketch": "F1", "region": R}],
+              "extent": {"type": "distance", "distance": 20}, "operation": "new_body"}},
+            {"cmd": "add_drawing", "size": "A3"},
+            {"cmd": "add_drawing_view", "drawing": "D1", "type": "base", "direction": "front",
+             "at": [100, 120], "scale": "1:1"},
+        ]),
+    );
+    doc
+}
+
+fn edit(doc: &mut Document<MockKernel>, fields: Value) {
+    let mut c = json!({"cmd": "edit_drawing", "drawing": "D1"});
+    for (k, v) in fields.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    command(doc, c);
+}
+
+#[test]
+fn asme_y14_2_and_custom_widths_change_every_pen_of_their_class_in_one_undo_step() {
+    let mut doc = block();
+    edit(&mut doc, json!({"line_widths": "asme_y14_2"}));
+    let answer = drawing(&doc);
+    assert_eq!(answer["line_widths"], "asme_y14_2", "{answer}");
+    assert_eq!(answer["widths"], json!([0.3, 0.6, 1.2]), "{answer}");
+    assert!(same(classes(&doc), [0.3, 0.6, 1.2]));
+    // One undo step back to ISO 128.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(same(classes(&doc), [0.18, 0.35, 0.7]));
+    // Custom: its widths in one edit, one undo step; a width left out is
+    // ISO 128's.
+    edit(
+        &mut doc,
+        json!({"line_widths": "custom", "thin_width": 0.25, "thick_width": 0.5}),
+    );
+    assert!(same(classes(&doc), [0.25, 0.5, 0.7]));
+    edit(&mut doc, json!({"extra_thick_width": 1.0}));
+    assert!(same(classes(&doc), [0.25, 0.5, 1.0]));
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert!(same(classes(&doc), [0.25, 0.5, 0.7]));
+    // Kept while another set is chosen, used again by Custom.
+    edit(&mut doc, json!({"line_widths": "iso_128"}));
+    assert!(same(classes(&doc), [0.18, 0.35, 0.7]));
+    assert_eq!(drawing(&doc)["thick_width"], 0.5);
+    edit(
+        &mut doc,
+        json!({"line_widths": "custom", "thick_width": null}),
+    );
+    assert!(same(classes(&doc), [0.25, 0.35, 0.7]));
+    // Outside 0.05 to 2 mm, or a set not known: refused in words, nothing
+    // changed.
+    for wrong in [json!(0.01), json!(2.5), json!(-1.0)] {
+        let why = refused(
+            &mut doc,
+            json!({"cmd": "edit_drawing", "drawing": "D1", "thin_width": wrong}),
+        );
+        assert!(why.contains("a line's width is 0.05 to 2 mm"), "{why}");
+    }
+    let why = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing", "drawing": "D1", "line_widths": "asme"}),
+    );
+    assert!(why.contains("asme"), "{why}");
+    assert!(same(classes(&doc), [0.25, 0.35, 0.7]));
+    // Kept in the file as the set and the widths given.
+    let saved = serde_json::to_value(DrawingDefaults {
+        line_widths: LineWidthSet::Custom,
+        thin_width: Some(0.25),
+        ..DrawingDefaults::default()
+    })
+    .unwrap();
+    assert_eq!(saved["line_widths"], "custom", "{saved}");
+    assert_eq!(saved["thin_width"], 0.25, "{saved}");
+    let read: DrawingDefaults = serde_json::from_value(saved).unwrap();
+    assert_eq!(read.line_widths(), [0.25, 0.35, 0.7]);
+    let asme: DrawingDefaults =
+        serde_json::from_value(json!({"line_widths": "asme_y14_2"})).unwrap();
+    assert_eq!(asme.line_widths(), [0.3, 0.6, 1.2]);
+}

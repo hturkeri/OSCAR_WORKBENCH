@@ -13,7 +13,8 @@
 //!   rectangle cuts holes in it and the letters' counters are islands. The
 //!   contour is a composite curve: its pieces (lines and Bézier curves)
 //!   become the edges of profile faces, so an extruded letter has a face
-//!   per piece (`side(t5.g0.c0)#k`).
+//!   per piece (`side(t5.g0.c0)#k`), or per edge where its stored glyphs
+//!   take several pieces as one edge (`StoredGlyph::edges`, mitcad#2930).
 //! - A glyph whose contours overlap (strokes drawn over each other, as some
 //!   fonts draw a T or an R) is first merged into the outline of the area
 //!   the font fills (`text_overlap`, mitcad#3465): no edges inside a letter,
@@ -42,6 +43,51 @@ use crate::topo::CurveId;
 pub struct PlacedContour {
     pub id: CurveId,
     pub parts: Vec<Curve2>,
+    /// How many of its pieces make each edge of a profile face, in order
+    /// (the text's stored edges, [`crate::StoredGlyph::edges`],
+    /// mitcad#2930); empty: an edge per piece.
+    pub edges: Vec<usize>,
+    /// A single-line font's stroke, drawn once from end to end: a line that
+    /// bounds nothing (`strokes_of`).
+    pub stroke: bool,
+}
+
+/// The strokes of a contour that runs out and back along itself, as a
+/// single-line font draws them: each piece once, in runs that join end to
+/// end (a T's bar, then its stem). None for a contour that encloses
+/// anything.
+fn strokes_of(parts: &[Curve2]) -> Option<Vec<Vec<Curve2>>> {
+    let ends = |part: &Curve2| {
+        let control = bezier(part);
+        Some((*control.first()?, *control.last()?))
+    };
+    let back = |out: &Curve2, part: &Curve2| {
+        let (a, b) = (bezier(out), bezier(part));
+        a.len() == b.len()
+            && a.iter()
+                .zip(b.iter().rev())
+                .all(|(p, q)| dist(*p, *q) <= 1e-9 * (1.0 + p[0].abs() + p[1].abs()))
+    };
+    // The pieces gone out along and not come back yet: a walk round a tree
+    // comes back along each before the ones before it.
+    let mut out: Vec<&Curve2> = Vec::new();
+    let mut runs: Vec<Vec<Curve2>> = Vec::new();
+    let mut goes_on = false;
+    for part in parts {
+        ends(part)?;
+        if out.last().is_some_and(|last| back(last, part)) {
+            out.pop();
+            goes_on = false;
+            continue;
+        }
+        out.push(part);
+        match runs.last_mut() {
+            Some(run) if goes_on => run.push(part.clone()),
+            _ => runs.push(vec![part.clone()]),
+        }
+        goes_on = true;
+    }
+    (out.is_empty() && !runs.is_empty()).then_some(runs)
 }
 
 /// A text laid out: the font its outlines come from and its contours.
@@ -68,6 +114,28 @@ pub struct TextOutline {
     /// profile reference picked while the strokes cut the letters into
     /// pieces finds its region by them ([`crate::def::OwnRegions`]).
     pub unmerged: Option<Vec<PlacedContour>>,
+    /// The height the text was laid out at where Fit to Frame made it
+    /// smaller than its `height` to fit its frame (mitcad#5708), mm; None
+    /// at its own height.
+    pub fitted: Option<f64>,
+    /// The characters it laid out, by glyph number (a contour's
+    /// `CurveId::Glyph::glyph` is the index here), and its height (mm, the
+    /// text's own; see `fitted`): what a V-Carve names a letter by when
+    /// its strokes are too narrow (mitcad#5836). Empty for a QR code.
+    pub characters: Vec<char>,
+    pub height: f64,
+}
+
+impl TextOutline {
+    /// The character of glyph number `glyph`, when it has one.
+    pub fn character(&self, glyph: u32) -> Option<char> {
+        self.characters.get(usize::try_from(glyph).ok()?).copied()
+    }
+
+    /// The height it was laid out at (mm): Fit to Frame's, else its own.
+    pub fn laid_height(&self) -> f64 {
+        self.fitted.unwrap_or(self.height)
+    }
 }
 
 /// A glyph contour that bounds no profile ([`TextOutline::dropped`]): the
@@ -87,14 +155,38 @@ impl TextOutline {
     pub fn region_curves(&self) -> Vec<RegionCurve> {
         self.contours
             .iter()
+            .filter(|c| !c.stroke)
             .filter_map(|c| {
+                let (parts, edges) = single_pieces(&c.parts, &c.edges);
                 Some(RegionCurve {
                     uid: c.id.clone(),
-                    curve: composite(&c.parts)?,
-                    parts: c.parts.clone(),
+                    curve: composite(&parts)?,
+                    parts,
+                    edges,
                 })
             })
             .collect()
+    }
+
+    /// Takes the stored edges of the text's glyphs (`stored`, the outlines
+    /// it was laid out from, [`crate::StoredGlyph::edges`], mitcad#2930):
+    /// each contour's where they add up to its pieces.
+    pub fn take_edges(&mut self, stored: &StoredGlyphs) {
+        for c in &mut self.contours {
+            let CurveId::Glyph { glyph, contour, .. } = &c.id else {
+                continue;
+            };
+            let Some(edges) = stored
+                .glyphs
+                .get(*glyph as usize)
+                .and_then(|g| g.edges.get(*contour as usize))
+            else {
+                continue;
+            };
+            if edges.iter().all(|&n| n > 0) && edges.iter().sum::<usize>() == c.parts.len() {
+                c.edges = edges.clone();
+            }
+        }
     }
 
     /// The text as laid out before the overlapping strokes of its glyphs
@@ -132,12 +224,14 @@ pub fn request(text: &SketchText) -> FontRequest<'_> {
 ///
 /// Outlines that are the design's own ([`StoredGlyphs::own`], mitcad#3875:
 /// a `.f3d` file's letters drawn by another version of the installed
-/// font) are used whether the font is installed or not.
+/// font) are used whether the font is installed or not. So are outlines
+/// the file drew the text with (`as_drawn`, mitcad#2930: the `.sldprt`
+/// import): they take the font's place where it is installed too.
 pub fn stored_glyphs(text: &SketchText, font: &FontGlyphs) -> Option<FontGlyphs> {
     let stored = text
         .glyphs
         .as_ref()
-        .filter(|g| (font.fallback || g.own) && g.fit(text))?;
+        .filter(|g| (font.fallback || g.own || g.as_drawn) && g.fit(text))?;
     let unit = if text.cap_height && font.cap_height > 0.0 {
         1.0 / font.cap_height
     } else {
@@ -294,12 +388,14 @@ pub fn to_stored(text: &SketchText, font: &FontGlyphs) -> StoredGlyphs {
                     })
                     .collect(),
                 runs: Vec::new(),
+                edges: Vec::new(),
             })
             .collect(),
         ascender: font.ascender * unit,
         descender: font.descender * unit,
         line_spacing: font.line_spacing * unit,
         own: false,
+        as_drawn: false,
     }
 }
 
@@ -416,6 +512,84 @@ pub(crate) fn bezier(part: &Curve2) -> Vec<P2> {
     }
 }
 
+/// A contour's pieces as profile curves take them (mitcad#5497): each one
+/// line or Bézier curve on [0, 1]. A piece that is several Bézier curves
+/// joined end to end ([`join_runs`]: one curve where the file has one
+/// edge) is those curves again, and the edge they make stays one edge
+/// (`edges`, as many pieces as each edge takes). Taken whole, a joined
+/// piece's seven or more control points were read as one curve of a higher
+/// degree, which lies off the letter by up to a tenth of a millimetre:
+/// where another curve crosses the letter, the profile's pieces of the two
+/// did not meet.
+pub(crate) fn single_pieces(parts: &[Curve2], edges: &[usize]) -> (Vec<Curve2>, Vec<usize>) {
+    let split: Vec<Option<Vec<Curve2>>> = parts.iter().map(bezier_spans).collect();
+    if split.iter().all(Option::is_none) {
+        return (parts.to_vec(), edges.to_vec());
+    }
+    let counts: Vec<usize> = split
+        .iter()
+        .map(|s| s.as_ref().map_or(1, Vec::len))
+        .collect();
+    let edges = if !edges.is_empty() && edges.iter().sum::<usize>() == parts.len() {
+        let mut at = 0;
+        edges
+            .iter()
+            .map(|&n| {
+                let pieces = counts[at..at + n].iter().sum();
+                at += n;
+                pieces
+            })
+            .collect()
+    } else {
+        counts
+    };
+    let pieces = split
+        .into_iter()
+        .zip(parts)
+        .flat_map(|(s, part)| s.unwrap_or_else(|| vec![part.clone()]))
+        .collect();
+    (pieces, edges)
+}
+
+/// The Bézier curves of a B-spline that is several of them joined end to
+/// end (each knot inside it as many times as its degree, as [`joined`]
+/// makes them), each on [0, 1]; None for a curve of one piece or another
+/// kind of curve.
+fn bezier_spans(part: &Curve2) -> Option<Vec<Curve2>> {
+    let Curve2::Nurbs(n) = part else {
+        return None;
+    };
+    let d = n.degree;
+    if d == 0 || !n.weights.is_empty() || n.knots.len() != n.control.len() + d + 1 {
+        return None;
+    }
+    let (_, multiplicities) = n.distinct_knots();
+    let spans = multiplicities.len().checked_sub(1)?;
+    let full = (d + 1) as u32;
+    if spans < 2
+        || multiplicities.first() != Some(&full)
+        || multiplicities.last() != Some(&full)
+        || multiplicities[1..spans].iter().any(|&m| m as usize != d)
+        || n.control.len() != spans * d + 1
+    {
+        return None;
+    }
+    let mut knots = vec![0.0; d + 1];
+    knots.extend(std::iter::repeat_n(1.0, d + 1));
+    Some(
+        (0..spans)
+            .map(|i| {
+                Curve2::Nurbs(Nurbs {
+                    degree: d,
+                    control: n.control[i * d..=(i + 1) * d].to_vec(),
+                    weights: Vec::new(),
+                    knots: knots.clone(),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// One B-spline of the pieces end to end, piece k on parameters [k, k + 1]
 /// (C0 where they meet). None for fewer than two pieces or a gap.
 pub fn composite(parts: &[Curve2]) -> Option<Curve2> {
@@ -443,6 +617,69 @@ pub fn composite(parts: &[Curve2]) -> Option<Curve2> {
         }
     }
     knots.extend(std::iter::repeat_n(controls.len() as f64, degree + 1));
+    Some(Curve2::Nurbs(Nurbs {
+        degree,
+        control,
+        weights: Vec::new(),
+        knots,
+    }))
+}
+
+/// One edge made of several pieces end to end (a text's stored edges,
+/// [`crate::StoredGlyph::edges`], mitcad#2930): one clamped B-spline of
+/// their highest degree. Where two quadratic pieces meet tangentially (the
+/// control points on either side of their joint on one line with it,
+/// within `1e-9` of their distances) the spline runs on smoothly (C1, one
+/// knot, the joint no control point); elsewhere it turns there (the knot
+/// repeated, the joint a control point). The same points as the pieces'.
+/// None for no pieces, a piece that is no line or Bézier curve, or a gap.
+pub fn edge_curve(parts: &[Curve2]) -> Option<Curve2> {
+    let controls: Vec<Vec<P2>> = parts.iter().map(bezier).collect();
+    if controls.is_empty() || controls.iter().any(|c| c.len() < 2) {
+        return None;
+    }
+    let degree = controls.iter().map(|c| c.len() - 1).max()?;
+    let raised: Vec<Vec<P2>> = controls.iter().map(|c| elevate(c, degree)).collect();
+    let mut control = raised[0].clone();
+    let mut knots = vec![0.0; degree + 1];
+    // The parameter at the joint, and the length of the last span.
+    let (mut u, mut span) = (0.0, 1.0);
+    for pair in raised.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let joint = b[0];
+        let size = 1.0 + joint[0].abs() + joint[1].abs();
+        if dist(a[degree], joint) > 1e-9 * size {
+            return None;
+        }
+        u += span;
+        let (before, after) = (sub(joint, a[degree - 1]), sub(b[1], joint));
+        let (lb, la) = (dist(joint, a[degree - 1]), dist(b[1], joint));
+        let tangent = degree == 2
+            && lb > 1e-12 * size
+            && la > 1e-12 * size
+            && (before[0] * after[1] - before[1] * after[0]).abs() <= 1e-9 * lb * la
+            && before[0] * after[0] + before[1] * after[1] > 0.0;
+        if tangent {
+            // The joint divides the control points beside it as the spans'
+            // lengths do.
+            control.pop();
+            control.extend_from_slice(&b[1..]);
+            knots.push(u);
+            span *= la / lb;
+        } else {
+            control.extend_from_slice(&b[1..]);
+            knots.extend(std::iter::repeat_n(u, degree));
+            span = 1.0;
+        }
+    }
+    u += span;
+    knots.extend(std::iter::repeat_n(u, degree + 1));
+    if degree == 1 && control.len() == 2 {
+        return Some(Curve2::Line {
+            a: control[0],
+            b: control[1],
+        });
+    }
     Some(Curve2::Nurbs(Nurbs {
         degree,
         control,
@@ -515,6 +752,10 @@ impl ArcLength {
 
 /// How a glyph's outline (em units) maps into the sketch.
 type Placement = Box<dyn Fn(P2) -> P2>;
+
+/// A text laid out ([`placements`]): where each character goes, the number
+/// of lines, and the height Fit to Frame made it (mitcad#5708).
+type Placed = (Vec<(usize, Placement)>, usize, Option<f64>);
 
 /// The highest point of a Bézier piece given by its control points: its
 /// ends, and where a quadratic's or a cubic's height stops rising (higher
@@ -763,8 +1004,10 @@ pub fn layout(
     curves: &BTreeMap<EntityUid, Curve2>,
 ) -> Result<TextOutline, String> {
     let chars: Vec<char> = text.text.chars().collect();
-    let (placements, line_count) = placements(text, glyphs, points, curves)?;
-    placed_outline(text, glyphs, &chars, placements, line_count)
+    let (placements, line_count, fitted) = placements(text, glyphs, points, curves)?;
+    let mut outline = placed_outline(text, glyphs, &chars, placements, line_count)?;
+    outline.fitted = fitted;
+    Ok(outline)
 }
 
 /// How each character's glyph of a laid out text maps into the sketch
@@ -779,7 +1022,7 @@ pub fn glyph_frames(
     points: &BTreeMap<EntityUid, P2>,
     curves: &BTreeMap<EntityUid, Curve2>,
 ) -> Result<Vec<(usize, [f64; 6])>, String> {
-    let (placements, _) = placements(text, glyphs, points, curves)?;
+    let (placements, _, _) = placements(text, glyphs, points, curves)?;
     Ok(placements
         .into_iter()
         .map(|(k, place)| {
@@ -801,31 +1044,164 @@ pub fn glyph_frames(
         .collect())
 }
 
-/// Where each character of a text goes ([`layout`]): its placement, and
-/// the number of lines the text was laid out in.
-fn placements(
+/// The scales a text is laid out at: `h` mm to the em up the glyphs (from
+/// the capital height when `height` is that), `hx` along the baseline (the
+/// em times the width scale, mitcad#5708), and the advances' stretch by
+/// the character spacing.
+struct Em {
+    cap: bool,
+    h: f64,
+    hx: f64,
+    stretch: f64,
+}
+
+impl Em {
+    fn of(text: &SketchText, glyphs: &FontGlyphs) -> Self {
+        let cap = text.cap_height && glyphs.cap_height > 0.0;
+        let h = if cap {
+            text.height / glyphs.cap_height
+        } else {
+            text.height
+        };
+        Self {
+            cap,
+            h,
+            hx: h * text.width_scale / 100.0,
+            stretch: 1.0 + text.spacing / 100.0,
+        }
+    }
+
+    /// From character `k`'s pen to the next one's, mm.
+    fn advance(&self, glyphs: &FontGlyphs, k: usize) -> f64 {
+        glyphs.glyphs[k].advance * self.stretch * self.hx
+    }
+
+    /// From one baseline to the next: the text's own, the font's own
+    /// spacing, or with `cap_height` the ascender and descender without a
+    /// line gap.
+    fn line_spacing(&self, text: &SketchText, glyphs: &FontGlyphs) -> f64 {
+        if text.line_spacing > 0.0 {
+            text.line_spacing
+        } else if self.cap {
+            (glyphs.ascender - glyphs.descender) * self.h
+        } else {
+            glyphs.line_spacing * self.h
+        }
+    }
+
+    /// One row's top and bottom above its baseline: the capitals' top and
+    /// the baseline with `cap_height`, else the ascender and the descender
+    /// (a path text's one row, mitcad#5231, and a block's first and last
+    /// line).
+    fn row(&self, text: &SketchText, glyphs: &FontGlyphs) -> (f64, f64) {
+        if self.cap {
+            (text.height, 0.0)
+        } else {
+            (glyphs.ascender * self.h, glyphs.descender * self.h)
+        }
+    }
+
+    /// The top and the bottom of a block of `lines` above its first
+    /// baseline, for the vertical alignment: its first row's top (with
+    /// `ink_top` the first line's highest outline point) and its last
+    /// row's bottom.
+    fn block(&self, text: &SketchText, glyphs: &FontGlyphs, lines: &[Vec<usize>]) -> (f64, f64) {
+        let (row_top, row_bottom) = self.row(text, glyphs);
+        let ink_top = || -> Option<f64> {
+            lines
+                .first()?
+                .iter()
+                .flat_map(|&k| glyphs.glyphs[k].contours.iter().flatten())
+                .map(|points| highest(points))
+                .reduce(f64::max)
+                .map(|top| top * self.h)
+        };
+        let top = text.ink_top.then(ink_top).flatten().unwrap_or(row_top);
+        let last_baseline = -self.line_spacing(text, glyphs) * lines.len().saturating_sub(1) as f64;
+        (top, last_baseline + row_bottom)
+    }
+
+    /// How wide a line counts where it is fitted to a frame (the wrap, Fit
+    /// to Frame). A text whose lines align by their outlines (`cap_height`
+    /// without `pen_align`) fits a line to the frame by its outlines,
+    /// which may overrun the frame by [`FRAME_OVERRUN`] of the em
+    /// (mitcad#3554: the `.f3d` file keeps "8 mm", outlines 6.69 mm and
+    /// advances 6.99 mm wide, on one line in a frame 6.65 mm wide, and "or
+    /// not to", outlines 25.14 mm wide, in one of 25 mm). Otherwise by the
+    /// characters' advances.
+    fn fitted_width(&self, text: &SketchText, glyphs: &FontGlyphs, part: &[usize]) -> f64 {
+        let advance = |k: usize| self.advance(glyphs, k);
+        if self.cap && !text.pen_align {
+            ink_extent(part, glyphs, &advance, self.hx)
+                .map_or(0.0, |(l, r)| r - l - FRAME_OVERRUN * self.h)
+        } else {
+            part.iter().map(|k| advance(*k)).sum::<f64>()
+        }
+    }
+}
+
+/// The inside of a text's frame (mitcad#5708): the frame less its margin on
+/// all four sides, its corner, its x and y directions and its size.
+struct Inner {
+    origin: P2,
+    u: P2,
+    v: P2,
+    size: (f64, f64),
+}
+
+/// The inside of the frame of a text in a frame ([`Inner`]); None for a
+/// text without one. Refused when the frame has no size or its margin
+/// leaves no room.
+fn inner_frame(
     text: &SketchText,
-    glyphs: &FontGlyphs,
     points: &BTreeMap<EntityUid, P2>,
-    curves: &BTreeMap<EntityUid, Curve2>,
-) -> Result<(Vec<(usize, Placement)>, usize), String> {
+) -> Result<Option<Inner>, String> {
+    if text.frame.is_empty() {
+        return Ok(None);
+    }
     let what = format!("t{}", text.id.0);
-    let chars: Vec<char> = text.text.chars().collect();
-    if glyphs.glyphs.len() != chars.len() {
-        return Err(format!(
-            "{what}: the font gave no glyph for some characters"
+    let corner = |i: usize| {
+        let p = text
+            .frame
+            .get(i)
+            .ok_or_else(|| format!("{what}: a frame has three corner points"))?;
+        points
+            .get(p)
+            .copied()
+            .ok_or_else(|| format!("{what}: the frame point p{} is gone", p.0))
+    };
+    let (o, a, b) = (corner(0)?, corner(1)?, corner(2)?);
+    let (w, hh) = (dist(o, a), dist(o, b));
+    if w <= 0.0 || hh <= 0.0 {
+        return Err(format!("{what}: the frame has no size"));
+    }
+    let (u, v) = (unit(sub(a, o)), unit(sub(b, o)));
+    let m = text.frame_margin;
+    let size = (w - 2.0 * m, hh - 2.0 * m);
+    if size.0 <= 0.0 || size.1 <= 0.0 {
+        return Err(crate::said(
+            "the frame margin leaves no room for the text in its frame",
+            format!("{what}: a margin of {m} mm in a frame of {w} × {hh} mm"),
         ));
     }
-    // The em, from the capital height when `height` is that.
-    let cap = text.cap_height && glyphs.cap_height > 0.0;
-    let h = if cap {
-        text.height / glyphs.cap_height
-    } else {
-        text.height
-    };
-    let stretch = 1.0 + text.spacing / 100.0;
-    let advance = |k: usize| glyphs.glyphs[k].advance * stretch * h;
-    // Lines of character indices.
+    Ok(Some(Inner {
+        origin: add(o, add(scale(u, m), scale(v, m))),
+        u,
+        v,
+        size: (size.0, size.1),
+    }))
+}
+
+/// A text's lines of character indices in the order they are seen: its
+/// line breaks', and with `wrap` in a frame `width` wide ([`wrap_line`]),
+/// the wrap's.
+fn text_lines(
+    text: &SketchText,
+    glyphs: &FontGlyphs,
+    chars: &[char],
+    em: &Em,
+    width: Option<f64>,
+) -> Vec<Vec<usize>> {
     let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
     for (k, c) in chars.iter().enumerate() {
         if *c == '\n' {
@@ -834,52 +1210,116 @@ fn placements(
             lines.last_mut().expect("a line").push(k);
         }
     }
-    let width = |line: &[usize]| line.iter().map(|k| advance(*k)).sum::<f64>();
     if text.wrap
-        && text.path.is_none()
-        && let [o, a, ..] = text.frame[..]
-        && let (Some(o), Some(a)) = (points.get(&o), points.get(&a))
-        && dist(*o, *a) > 0.0
+        && let Some(limit) = width
     {
-        // A text whose lines align by their outlines (`cap_height` without
-        // `pen_align`) fits a line to the frame by its outlines too, which
-        // may overrun the frame by [`FRAME_OVERRUN`] of the em (mitcad#3554:
-        // the `.f3d` file keeps "8 mm", outlines 6.69 mm and advances
-        // 6.99 mm wide, on one line in a frame 6.65 mm wide, and "or not
-        // to", outlines 25.14 mm wide, in one of 25 mm). Otherwise by the
-        // characters' advances.
-        let by_ink = cap && !text.pen_align;
-        let fits = |part: &[usize]| -> f64 {
-            if by_ink {
-                ink_extent(part, glyphs, &advance, h)
-                    .map_or(0.0, |(l, r)| r - l - FRAME_OVERRUN * h)
-            } else {
-                width(part)
-            }
-        };
-        let limit = dist(*o, *a);
+        let fits = |part: &[usize]| em.fitted_width(text, glyphs, part);
         lines = lines
             .iter()
-            .flat_map(|line| wrap_line(line, &chars, &fits, limit))
+            .flat_map(|line| wrap_line(line, chars, &fits, limit))
             .collect();
     }
     // Each line's characters in the order they are seen (mitcad#473): a
     // right-to-left run reads from right to left.
-    let lines: Vec<Vec<usize>> = visual_lines(&text.text, &lines);
-    let line_count = lines.len();
-    let (ascender, descender, spacing) = (
-        glyphs.ascender * h,
-        glyphs.descender * h,
-        // One line to the next: the text's own, the font's own spacing, or
-        // with `cap_height` the ascender and descender without a line gap.
-        if text.line_spacing > 0.0 {
-            text.line_spacing
-        } else if cap {
-            (glyphs.ascender - glyphs.descender) * h
+    visual_lines(&text.text, &lines)
+}
+
+/// A text at `factor` of its height and line spacing (Fit to Frame).
+fn shrunk(text: &SketchText, factor: f64) -> SketchText {
+    let mut t = text.clone();
+    t.height *= factor;
+    t.line_spacing *= factor;
+    t
+}
+
+/// Fit to Frame (mitcad#5708): the part of its height a text in a frame
+/// with `fit_frame` is laid out at so that it fits the inside of its frame
+/// ([`Inner`]): its block no taller and its lines no wider (as the wrap
+/// measures them) than that. None where it fits at its own height, or
+/// does not fit to a frame. The largest such part, to 2^-48: smaller text
+/// wraps into fewer or as many lines, each narrower.
+fn fit_factor(
+    text: &SketchText,
+    glyphs: &FontGlyphs,
+    chars: &[char],
+    inner: Option<&Inner>,
+) -> Result<Option<f64>, String> {
+    let Some(inner) = inner.filter(|_| text.fit_frame && text.path.is_none()) else {
+        return Ok(None);
+    };
+    let (bw, bh) = inner.size;
+    let fits = |factor: f64| -> bool {
+        let t = shrunk(text, factor);
+        let em = Em::of(&t, glyphs);
+        let lines = text_lines(&t, glyphs, chars, &em, Some(bw));
+        let (top, bottom) = em.block(&t, glyphs, &lines);
+        top - bottom <= bh + 1e-9
+            && lines
+                .iter()
+                .all(|line| em.fitted_width(&t, glyphs, line) <= bw + 1e-9)
+    };
+    if fits(1.0) {
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..48 {
+        let mid = 0.5 * (lo + hi);
+        if fits(mid) {
+            lo = mid;
         } else {
-            glyphs.line_spacing * h
-        },
-    );
+            hi = mid;
+        }
+    }
+    if lo <= 0.0 {
+        return Err(crate::said(
+            "the text does not fit its frame at any height",
+            format!("t{}: nothing fits the frame", text.id.0),
+        ));
+    }
+    Ok(Some(lo))
+}
+
+/// Where each character of a text goes ([`layout`]): its placement, the
+/// number of lines the text was laid out in, and the height it was laid
+/// out at where Fit to Frame made it smaller (mitcad#5708).
+fn placements(
+    text: &SketchText,
+    glyphs: &FontGlyphs,
+    points: &BTreeMap<EntityUid, P2>,
+    curves: &BTreeMap<EntityUid, Curve2>,
+) -> Result<Placed, String> {
+    let what = format!("t{}", text.id.0);
+    let chars: Vec<char> = text.text.chars().collect();
+    if glyphs.glyphs.len() != chars.len() {
+        return Err(format!(
+            "{what}: the font gave no glyph for some characters"
+        ));
+    }
+    // The inside of its frame (less its margin, mitcad#5708); a text on a
+    // path has none.
+    let inner = if text.path.is_none() {
+        inner_frame(text, points)?
+    } else {
+        None
+    };
+    // Smaller where Fit to Frame needs it (mitcad#5708).
+    let fitted = fit_factor(text, glyphs, &chars, inner.as_ref())?;
+    let smaller;
+    let text = match fitted {
+        Some(factor) => {
+            smaller = shrunk(text, factor);
+            &smaller
+        }
+        None => text,
+    };
+    let em = Em::of(text, glyphs);
+    let (cap, h, hx) = (em.cap, em.h, em.hx);
+    let advance = |k: usize| em.advance(glyphs, k);
+    let width = |line: &[usize]| line.iter().map(|k| advance(*k)).sum::<f64>();
+    let lines = text_lines(text, glyphs, &chars, &em, inner.as_ref().map(|i| i.size.0));
+    let line_count = lines.len();
+    let spacing = em.line_spacing(text, glyphs);
+    let (row_top, row_bottom) = em.row(text, glyphs);
     // Where each character's pen starts and how its outline maps into the
     // sketch: a point p of the glyph (em units) goes to `place(k, p)`.
     let mut placements: Vec<(usize, Placement)> = Vec::new();
@@ -927,12 +1367,19 @@ fn placements(
         let middle = start + w * scale_fit / 2.0;
         let along = if text.flip_x { -1.0 } else { 1.0 };
         let across = if text.flip_y { -1.0 } else { 1.0 };
-        // Below the path the text hangs from its top: the capitals' top
-        // when `height` is theirs (mitcad#1177), else the ascender.
-        let lift = match (path.above, cap) {
-            (true, _) => 0.0,
-            (false, true) => -text.height,
-            (false, false) => -ascender,
+        // Which height of the one row the text lays out is on the path
+        // (mitcad#5231): its baseline (above the path), its top (hanging
+        // from the capitals' top when `height` is theirs, mitcad#1177, else
+        // from the ascender; never `ink_top`, so that imported texts stay
+        // where they were), the middle between its top and its bottom, or
+        // its bottom (the baseline with `cap_height`, else the descender).
+        // A flip across the path mirrors the row about the path, so a
+        // middle text stays centered on it.
+        let lift = match path.on_curve() {
+            TextVAlign::Baseline => 0.0,
+            TextVAlign::Top => -row_top,
+            TextVAlign::Middle => -(row_top + row_bottom) / 2.0,
+            TextVAlign::Bottom => -row_bottom,
         };
         let mut x = 0.0;
         for k in order {
@@ -952,7 +1399,7 @@ fn placements(
             placements.push((
                 k,
                 Box::new(move |g: P2| {
-                    let along_path = along * (g[0] * h - a / 2.0);
+                    let along_path = along * (g[0] * hx - a / 2.0);
                     let off_path = across * (g[1] * h + lift);
                     add(p, add(scale(t, along_path), scale(n, off_path)))
                 }),
@@ -961,49 +1408,20 @@ fn placements(
         }
     } else {
         // The block of lines in its own axes: x along the baseline, y up,
-        // the first baseline at y = 0.
-        let count = lines.len();
-        let last_baseline = -spacing * (count - 1) as f64;
-        let (origin, u, v, box_size) = if text.frame.is_empty() {
-            let (s, c) = text.angle.sin_cos();
-            (text.at, [c, s], [-s, c], None)
-        } else {
-            let corner = |i: usize| {
-                points
-                    .get(&text.frame[i])
-                    .copied()
-                    .ok_or_else(|| format!("{what}: the frame point p{} is gone", text.frame[i].0))
-            };
-            let (o, a, b) = (corner(0)?, corner(1)?, corner(2)?);
-            let (w, hh) = (dist(o, a), dist(o, b));
-            if w <= 0.0 || hh <= 0.0 {
-                return Err(format!("{what}: the frame has no size"));
+        // the first baseline at y = 0. In a frame, the frame's inside less
+        // its margin (mitcad#5708).
+        let (origin, u, v, box_size) = match &inner {
+            None => {
+                let (s, c) = text.angle.sin_cos();
+                (text.at, [c, s], [-s, c], None)
             }
-            (o, unit(sub(a, o)), unit(sub(b, o)), Some((w, hh)))
+            Some(inner) => (inner.origin, inner.u, inner.v, Some(inner.size)),
         };
         // The block's extent for the vertical alignment: the font's
         // ascender down to its descender, or the capitals' top down to the
         // last baseline.
         // With `ink_top`, the first line's highest outline point instead.
-        let ink_top = || -> Option<f64> {
-            lines
-                .first()?
-                .iter()
-                .flat_map(|&k| glyphs.glyphs[k].contours.iter().flatten())
-                .map(|points| highest(points))
-                .reduce(f64::max)
-                .map(|top| top * h)
-        };
-        let block_top = text.ink_top.then(ink_top).flatten().unwrap_or(if cap {
-            text.height
-        } else {
-            ascender
-        });
-        let block_bottom = if cap {
-            last_baseline
-        } else {
-            last_baseline + descender
-        };
+        let (block_top, block_bottom) = em.block(text, glyphs, &lines);
         // The first baseline's height above the origin.
         let first = match (box_size, text.valign) {
             (None, TextVAlign::Baseline) => 0.0,
@@ -1021,7 +1439,7 @@ fn placements(
             if !cap || text.pen_align {
                 return (0.0, width(line));
             }
-            ink_extent(line, glyphs, &advance, h).unwrap_or((0.0, width(line)))
+            ink_extent(line, glyphs, &advance, hx).unwrap_or((0.0, width(line)))
         };
         let line_start = |(l, r): (f64, f64)| match (box_size, text.align) {
             (_, TextAlign::Left) => -l,
@@ -1040,7 +1458,7 @@ fn placements(
         let starts: Vec<f64> = match box_size {
             Some((bw, _)) if cap && !text.pen_align && lines.len() > 1 => {
                 block_starts(&lines, text.align, bw, &|line| width(line), &|line| {
-                    ink_extent(line, glyphs, &advance, h)
+                    ink_extent(line, glyphs, &advance, hx)
                 })
             }
             _ => extents.iter().map(|e| line_start(*e)).collect(),
@@ -1069,7 +1487,7 @@ fn placements(
                 placements.push((
                     k,
                     Box::new(move |g: P2| {
-                        let mut q = [pen[0] + g[0] * h, pen[1] + g[1] * h];
+                        let mut q = [pen[0] + g[0] * hx, pen[1] + g[1] * h];
                         if flip_x {
                             q[0] = 2.0 * x_mid - q[0];
                         }
@@ -1083,7 +1501,7 @@ fn placements(
             }
         }
     }
-    Ok((placements, line_count))
+    Ok((placements, line_count, fitted.map(|_| text.height)))
 }
 
 /// The contours of a text's characters where [`placements`] put them.
@@ -1118,6 +1536,8 @@ fn placed_outline(
                         contour: j as u32,
                     },
                     parts,
+                    edges: Vec::new(),
+                    stroke: false,
                 });
                 continue;
             }
@@ -1145,12 +1565,54 @@ fn placed_outline(
         // Overlapping strokes of the glyph merged into the outline of the
         // area the font fills (mitcad#3465, `text_overlap`).
         let count = u32::try_from(glyphs.glyphs[k].contours.len()).unwrap_or(u32::MAX);
-        match super::text_overlap::merge(&glyph_contours, count) {
-            Some(merged) => {
-                merged_any = true;
-                contours.extend(merged);
+        // A single-line font's strokes enclose no area: the merging would
+        // leave nothing of them.
+        let strokes: Vec<Option<Vec<Vec<Curve2>>>> = glyph_contours
+            .iter()
+            .map(|c| strokes_of(&c.parts))
+            .collect();
+        if strokes.iter().any(Option::is_some) {
+            merged_any = true;
+            let (mut own, mut lines) = (Vec::new(), Vec::new());
+            for (contour, runs) in glyph_contours.iter().zip(strokes) {
+                match runs {
+                    Some(runs) => lines.push((contour, runs)),
+                    None => own.push(contour.clone()),
+                }
             }
-            None => contours.extend(glyph_contours.iter().cloned()),
+            let own = super::text_overlap::merge(&own, count).unwrap_or(own);
+            // The first run keeps its contour's name, the others are named
+            // after every contour of the glyph.
+            let mut next = own
+                .iter()
+                .filter_map(|c| super::text_overlap::contour_index(&c.id))
+                .map(|j| j.saturating_add(1))
+                .fold(count, u32::max);
+            contours.extend(own);
+            for (contour, runs) in lines {
+                for (r, parts) in runs.into_iter().enumerate() {
+                    let id = if r == 0 {
+                        contour.id.clone()
+                    } else {
+                        next = next.saturating_add(1);
+                        super::text_overlap::renumbered(&contour.id, next - 1)
+                    };
+                    contours.push(PlacedContour {
+                        id,
+                        parts,
+                        edges: Vec::new(),
+                        stroke: true,
+                    });
+                }
+            }
+        } else {
+            match super::text_overlap::merge(&glyph_contours, count) {
+                Some(merged) => {
+                    merged_any = true;
+                    contours.extend(merged);
+                }
+                None => contours.extend(glyph_contours.iter().cloned()),
+            }
         }
         unmerged.extend(glyph_contours);
     }
@@ -1163,6 +1625,9 @@ fn placed_outline(
         dropped,
         lines: line_count,
         unmerged: merged_any.then_some(unmerged),
+        fitted: None,
+        characters: chars.to_vec(),
+        height: text.height,
     })
 }
 
@@ -1178,6 +1643,19 @@ pub fn check(text: &SketchText, index: &EntityIndex<'_>) -> Result<(), String> {
         || !(text.spacing.is_finite() && text.spacing > -100.0)
     {
         return Err(format!("{what}: invalid placement"));
+    }
+    // Width Scale and Frame Margin (mitcad#5708).
+    if !(text.width_scale.is_finite() && text.width_scale > 0.0) {
+        return Err(crate::said(
+            "the width scale of a text must be more than 0 %",
+            format!("{what}: width scale {} percent", text.width_scale),
+        ));
+    }
+    if !(text.frame_margin.is_finite() && text.frame_margin >= 0.0) {
+        return Err(crate::said(
+            "the frame margin of a text cannot be negative",
+            format!("{what}: frame margin {} mm", text.frame_margin),
+        ));
     }
     if text.code.is_some() && (!text.frame.is_empty() || text.path.is_some()) {
         return Err(format!(
@@ -1210,6 +1688,21 @@ pub fn check(text: &SketchText, index: &EntityIndex<'_>) -> Result<(), String> {
         if !pieces_ok {
             return Err(format!(
                 "{what}: its stored glyphs are not finite Bézier pieces of two to four points"
+            ));
+        }
+        // Each contour's edges, where given, take its pieces one or more at
+        // a time (mitcad#2930).
+        let edges_ok = stored.glyphs.iter().all(|g| {
+            g.edges.is_empty()
+                || (g.edges.len() == g.contours.len()
+                    && g.edges.iter().zip(&g.contours).all(|(e, c)| {
+                        e.is_empty()
+                            || (e.iter().all(|&n| n > 0) && e.iter().sum::<usize>() == c.len())
+                    }))
+        });
+        if !edges_ok {
+            return Err(format!(
+                "{what}: its stored glyphs' edges do not take each contour's pieces"
             ));
         }
     }
@@ -1302,6 +1795,82 @@ impl SketchEdit<'_> {
         let d = sub(a, o);
         Some((o, d[1].atan2(d[0])))
     }
+
+    /// Lets the frames of texts turn (mitcad#5708): a frame among whose
+    /// sides one of `lines` is (an angle dimension's lines) and whose
+    /// rectangle the Horizontal and Vertical constraints hold (the Text
+    /// tool's frame) keeps its corners square by Perpendicular constraints
+    /// instead, so that the dimension turns the frame and its text with it.
+    /// Returns whether a frame was changed.
+    pub fn free_text_frame_turn(&mut self, lines: &[EntityUid]) -> bool {
+        let frames: Vec<Vec<EntityUid>> = self
+            .def
+            .texts
+            .iter()
+            .filter(|t| t.frame.len() == 3)
+            .map(|t| t.frame.clone())
+            .collect();
+        let mut changed = false;
+        for frame in frames {
+            let sides: Vec<EntityUid> = self
+                .frame_rectangle(&frame)
+                .into_iter()
+                .filter_map(|r| match r {
+                    super::Ref::Curve(c) => Some(c),
+                    _ => None,
+                })
+                .collect();
+            if sides.len() != 4 || !lines.iter().any(|l| sides.contains(l)) {
+                continue;
+            }
+            let held: Vec<super::ConstraintUid> = self
+                .def
+                .constraints
+                .iter()
+                .filter(|c| match c.kind {
+                    super::ConstraintKind::Horizontal { line }
+                    | super::ConstraintKind::Vertical { line } => sides.contains(&line),
+                    _ => false,
+                })
+                .map(|c| c.id)
+                .collect();
+            if held.is_empty() {
+                continue;
+            }
+            // The sides in order round the rectangle, each sharing a corner
+            // with the one before it.
+            let ends = |edit: &Self, l: EntityUid| match edit.def.entity(l).map(|e| &e.kind) {
+                Some(EntityKind::Line { start, end, .. }) => Some([*start, *end]),
+                _ => None,
+            };
+            let mut order = vec![sides[0]];
+            while order.len() < 4 {
+                let last = *order.last().expect("a side");
+                let Some(last_ends) = ends(self, last) else {
+                    break;
+                };
+                let next = sides.iter().copied().find(|s| {
+                    !order.contains(s)
+                        && ends(self, *s).is_some_and(|e| e.iter().any(|p| last_ends.contains(p)))
+                });
+                match next {
+                    Some(s) => order.push(s),
+                    None => break,
+                }
+            }
+            if order.len() != 4 {
+                continue;
+            }
+            self.def.constraints.retain(|c| !held.contains(&c.id));
+            // Square corners: three sides each perpendicular to the next
+            // (the fourth corner follows).
+            for pair in order.windows(2) {
+                self.add_constraint(super::ConstraintKind::perpendicular(pair[0], pair[1]));
+            }
+            changed = true;
+        }
+        changed
+    }
 }
 
 /// The contours that bound a letter's material rather than a counter:
@@ -1314,6 +1883,7 @@ pub fn letter_contours(outline: &TextOutline) -> std::collections::BTreeSet<Curv
     let polygons: Vec<(CurveId, Vec<P2>, P2)> = outline
         .contours
         .iter()
+        .filter(|c| !c.stroke)
         .filter_map(|c| {
             let curve = composite(&c.parts)?;
             let (lo, hi) = curve.domain();

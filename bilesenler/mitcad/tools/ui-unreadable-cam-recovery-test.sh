@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/files app/MainWindowMcp.cpp app/framework/TestDriverCommands.cpp app/framework/TestDriverModel.cpp
-# check-all sources: core/model/src/file core/model/src/cam core/model-api/src/lib.rs core/model-api/src/classes.rs tools/cli
+# check-all sources: core/model/src/file core/model-leaves/src/file core/model/src/cam core/model-cam/src/cam core/model-api/src/lib.rs core/model-api/src/classes.rs tools/cli
 # check-all sources: tools/ui-scripts/unreadable-cam-recovery-change.mitcad-ui tools/ui-scripts/unreadable-cam-recovery.mitcad-ui
 # check-all sources: tools/ui-scripts/unreadable-cam-file.py tools/ui-scripts/edit-in-place-part.json
 # A design whose CAM section this MitCad cannot read and with a field a
 # newer MitCad wrote, recovered from an autosave (mitcad#2587, after
 # mitcad#2581 and mitcad#1132): the autosaved text has neither, so the
 # recovered design keeps them from its file and Save over it asks first,
-# as for the design opened from it. The shared input scripts (also run by
-# tools/ui-macos-unreadable-cam-recovery-test.sh and
-# tools/ui-windows-unreadable-cam-recovery-test.ps1):
+# as for the design opened from it. The shared input scripts:
 #   1. tools/ui-scripts/unreadable-cam-recovery-change.mitcad-ui: opened
 #      with both warnings, changed, autosaved, the session killed.
 #   2. tools/ui-scripts/unreadable-cam-recovery.mitcad-ui: recovered, it
@@ -27,9 +25,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-unreadable-cam-recovery.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-unreadable-cam-recovery.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 # Autosave every 2 s for the test.
 export MITCAD_TEST_AUTOSAVE_SECONDS=2
 files=$here/ui-scripts/unreadable-cam-file.py

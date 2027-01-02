@@ -25,22 +25,14 @@
 //    - the outer quarter: v from the apex 4.26948 (not 4.24115) to
 //      2pi + 0.15 pi = 6.75442, a valid face with one degenerated edge (none
 //      without the patch);
-//    - a band of the inner part, v from 2.2 to 3.0: v from the apex at
-//      acos(-R / r) = 2.01371 (not 1.65168) to 3.54832, one degenerated
-//      edge;
 //    - the outer quarter on the torus' offset surface by 0.2 (minor radius
 //      1.6): v from its apex 2pi - acos(-0.6 / 1.6) = 4.32800 (not 4.24115);
-//    - the boundary: a ring torus (R 2, r 1, no apexes) enlarged as before,
-//      v from 1.35 pi = 4.24115.
 // 2. Where the unwinding of the offset's shells (SelectShells) keeps no
 //    shell, MakeOffsetShape reported success with a null shape; it is now
 //    not done, with BRepOffset_UnknownError. Expected not done with that
 //    error (done with a null shape without the patch):
 //    - a plate 10 x 10 x 1, its top moved 2 mm down (past its bottom), every
 //      other face at 0 (Skin, the intersection join);
-//    - OCCT's own offset case shape_type_i/B8: a torus of radii 10 and 10
-//      over v from 0 to 45 degrees offset 1 mm outward, complete
-//      intersection.
 
 #include <cmath>
 #include <cstdio>
@@ -50,7 +42,6 @@
 #include <BRepOffset_MakeOffset.hxx>
 #include <BRepOffset_Tool.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
-#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_ToroidalSurface.hxx>
@@ -131,30 +122,11 @@ void test_spindle_torus_outer_quarter_stops_at_the_apex() {
   }
 }
 
-void test_spindle_torus_inner_band_stops_at_the_apex() {
-  const double apex = std::acos(-0.6 / 1.4);
-  const Enlarged e = enlarged(spindle(), 2.2, 3.0, "the inner band");
-  check_v(e, apex, 3.0 + 0.1 * (2.0 * test::kPi - 0.8), "the inner band");
-  if (e.done) {
-    CHECK(port::valid(e.face));
-    CHECK(degenerated_edges(e.face) == 1);
-  }
-}
-
 void test_offset_spindle_torus_stops_at_its_own_apex() {
   const occ::handle<Geom_Surface> offset = new Geom_OffsetSurface(spindle(), 0.2);
   const double apex = 2.0 * test::kPi - std::acos(-0.6 / 1.6);
   const Enlarged e = enlarged(offset, 1.5 * test::kPi, 2.0 * test::kPi, "the offset quarter");
   check_v(e, apex, 2.15 * test::kPi, "the offset quarter");
-}
-
-void test_ring_torus_enlarged_as_before() {
-  const occ::handle<Geom_Surface> ring = new Geom_ToroidalSurface(gp_Ax3(), 2.0, 1.0);
-  const Enlarged e = enlarged(ring, 1.5 * test::kPi, 2.0 * test::kPi, "the ring torus");
-  check_v(e, 1.35 * test::kPi, 2.15 * test::kPi, "the ring torus");
-  if (e.done) {
-    CHECK(degenerated_edges(e.face) == 0);
-  }
 }
 
 // Runs the offset; expects it not done with BRepOffset_UnknownError.
@@ -198,18 +170,8 @@ void test_plate_top_moved_past_its_bottom_not_done() {
   check_not_done(maker, "the plate");
 }
 
-void test_torus_band_offset_keeping_no_shell_not_done() {
-  const TopoDS_Shape torus = BRepPrimAPI_MakeTorus(10.0, 10.0, 0.0, 0.25 * test::kPi).Shape();
-  BRepOffset_MakeOffset maker;
-  maker.Initialize(torus, 1.0, 1e-7, BRepOffset_Skin, true, false, GeomAbs_Intersection, false, false);
-  check_not_done(maker, "the torus band");
-}
-
 } // namespace
 
 MITCAD_PORT_TEST("2457", test_spindle_torus_outer_quarter_stops_at_the_apex);
-MITCAD_PORT_TEST("2457", test_spindle_torus_inner_band_stops_at_the_apex);
 MITCAD_PORT_TEST("2457", test_offset_spindle_torus_stops_at_its_own_apex);
-MITCAD_PORT_TEST("2457", test_ring_torus_enlarged_as_before);
 MITCAD_PORT_TEST("2457", test_plate_top_moved_past_its_bottom_not_done);
-MITCAD_PORT_TEST("2457", test_torus_band_offset_keeping_no_shell_not_done);

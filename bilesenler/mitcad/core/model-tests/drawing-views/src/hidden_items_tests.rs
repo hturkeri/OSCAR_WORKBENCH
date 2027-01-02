@@ -249,30 +249,15 @@ fn a_hidden_view_keeps_its_items_and_links_and_is_not_drawn() {
         "{}",
         file["drawings"]
     );
-}
 
-#[test]
-fn a_hidden_section_takes_its_line_off_its_parent() {
-    let mut doc = drawing();
+    // The section hidden: its line goes off its parent, which stays drawn.
     command(
         &mut doc,
         json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 2, "hidden": true}),
     );
-    assert_eq!(undo_label(&doc), "Hide view 2 of Drawing1");
     assert!(view(&doc, 2)["box"].is_null());
     assert!(!has_class(&doc, "section-line"));
-    // Its parent and the parent's dimension stay drawn.
-    assert!(!view(&doc, 1)["box"].is_null());
     assert!(group_ids(&doc).contains(&"A1".to_owned()));
-    // Hidden with another change: one edit of the view.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_view", "drawing": "D1", "view": 2, "hidden": false,
-               "label": "CUT"}),
-    );
-    assert_eq!(undo_label(&doc), "Edit view 2 of Drawing1");
-    assert!(has_class(&doc, "section-line"));
-    assert_eq!(view(&doc, 2)["label"], "CUT");
 }
 
 #[test]
@@ -376,4 +361,68 @@ fn the_drawings_query_lists_each_sheets_contents() {
     let sheet = &query(&doc, json!({"query": "drawings"}))[0]["sheets"][0];
     assert_eq!(sheet["frame"], false, "{sheet}");
     assert_eq!(sheet["title_block"], false, "{sheet}");
+}
+
+/// A sheet's own items, on no view, and what is drawn in a view
+/// (mitcad#7451): in the order they were made, a rectangle one item while
+/// it has its four sides.
+#[test]
+fn the_drawings_query_lists_each_sheets_own_items() {
+    let mut doc = drawing();
+    let mut add = |fields: Value| -> u64 {
+        let mut c = json!({"cmd": "add_drawing_annotation", "drawing": "D1"});
+        for (key, value) in fields.as_object().unwrap() {
+            c[key] = value.clone();
+        }
+        command(&mut doc, c)["annotation"].as_u64().unwrap()
+    };
+    let line = add(json!({"type": "line", "points": [[10, 10], [60, 10]]}));
+    let text = add(json!({"type": "text", "at": [20, 30], "text": "Break sharp edges"}));
+    let rectangle = add(json!({"type": "rectangle", "points": [[10, 40], [60, 60]]}));
+    let circle = add(json!({"type": "arc", "points": [[90, 20], [95, 20], [95, 20]]}));
+    let length = add(json!({"type": "dimension", "picks": [{"item": line}], "at": [35, 5]}));
+    let finish = add(json!({"type": "finish", "at": [30, 250],
+                            "finish": {"process": "removal", "text": "Ra 6.3"}}));
+    let table = add(json!({"type": "custom_table", "at": [250, 100]}));
+    // Drawn in the front view; a hatch goes nowhere else.
+    let in_view = add(json!({"view": 1, "type": "line", "points": [[90, 115], [110, 115]]}));
+    let hatch = add(json!({"view": 1, "type": "hatch", "at": [100, 120]}));
+    let items = |doc: &Document<MockKernel>| {
+        query(doc, json!({"query": "drawings"}))[0]["sheets"][0]["items"].clone()
+    };
+    let sides: Vec<u64> = (rectangle..rectangle + 4).collect();
+    assert_eq!(
+        items(&doc),
+        json!([
+            {"annotation": line, "type": "line"},
+            {"annotation": text, "type": "text"},
+            {"annotation": rectangle, "type": "rectangle", "sides": sides},
+            {"annotation": circle, "type": "arc", "circle": true},
+            {"annotation": length, "type": "linear"},
+            {"annotation": finish, "type": "finish"},
+            {"annotation": table, "type": "custom_table"},
+        ])
+    );
+    let drawings = query(&doc, json!({"query": "drawings"}));
+    assert_eq!(
+        drawings[0]["sheets"][0]["contents"][0]["items"],
+        json!([
+            {"annotation": in_view, "type": "line"},
+            {"annotation": hatch, "type": "hatch"},
+        ])
+    );
+    // A side deleted: three lines.
+    command(
+        &mut doc,
+        json!({"cmd": "delete_drawing_annotation", "drawing": "D1", "annotation": sides[1]}),
+    );
+    let left = items(&doc);
+    let lines: Vec<&Value> = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "line")
+        .map(|i| &i["annotation"])
+        .collect();
+    assert_eq!(json!(lines), json!([line, sides[0], sides[2], sides[3]]));
 }

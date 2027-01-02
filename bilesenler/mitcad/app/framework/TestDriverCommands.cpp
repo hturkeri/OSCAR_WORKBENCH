@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <unordered_set>
@@ -42,6 +43,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -62,6 +64,7 @@
 #include <QNativeGestureEvent>
 #include <QOpenGLWidget>
 #include <QPainter>
+#include <QPalette>
 #include <QPixmap>
 #include <QPointingDevice>
 #include <QRegion>
@@ -71,6 +74,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QStyleHints>
+#include <QTabWidget>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
@@ -137,6 +141,18 @@ const TestDriver::StepSpec kStepSpecs[] = {
     // Every row of a parameter shown under several headings of Edit
     // Parameters' grouped views (mitcad#3435).
     {"expect-parameter-rows", 4, 4, TestDriver::kIdle},
+    // A double-click on a parameter's cell, as click-parameter's click
+    // (mitcad#4719).
+    {"dblclick-parameter", 2, 2, TestDriver::kInputOfTarget},
+    // The tooltip of a parameter's cell in Edit Parameters (mitcad#4788: a
+    // model parameter's ★ cell).
+    {"expect-parameter-tooltip", 3, 3, TestDriver::kIdle},
+    // The commands' icons side by side in one picture, for the icon
+    // review's family comparison (mitcad#5503).
+    {"screenshot-command-icons", 2, -1, TestDriver::kIdle},
+    // A command's action's tooltip, matched as a regular expression
+    // (mitcad#5947: a disabled Simulate button's reason).
+    {"expect-command-tooltip", 2, 2, TestDriver::kIdle},
 };
 
 // The command search's window that is shown: Command Search (S) and Recent
@@ -312,6 +328,25 @@ void TestDriver::runCommandStep(const QString& name, const QStringList& a, int l
       return;
     }
     qDebug().noquote() << QStringLiteral("TestDriver: command %1 enabled %2").arg(a.at(0), a.at(1));
+  } else if (name == QLatin1String("expect-command-tooltip")) {
+    // The registry's action's tooltip, which its buttons and menu rows
+    // show: a disabled command's says what is missing (mitcad#5947,
+    // CommandDef::disabledReason). Matched as a regular expression.
+    const QList<QAction*> actions = m_main
+        ? m_main->findChildren<QAction*>(QStringLiteral("command_") + a.at(0), Qt::FindDirectChildrenOnly)
+        : QList<QAction*>();
+    if (actions.size() != 1) {
+      fail(line, QStringLiteral("expected one registered action for command '%1', found %2")
+                     .arg(a.at(0)).arg(actions.size()));
+      return;
+    }
+    const QString tip = actions.first()->toolTip();
+    const QRegularExpression pattern(a.at(1));
+    if (!pattern.isValid() || !pattern.match(tip).hasMatch()) {
+      fail(line, QStringLiteral("command %1's tooltip is '%2', not matching '%3'").arg(a.at(0), tip, a.at(1)));
+      return;
+    }
+    qDebug().noquote() << QStringLiteral("TestDriver: command %1 tooltip: %2").arg(a.at(0), tip);
   } else if (name == QLatin1String("expect-command-checked")) {
     if (a.at(1) != QLatin1String("true") && a.at(1) != QLatin1String("false")) {
       fail(line, QStringLiteral("expect-command-checked <id> true|false"));
@@ -389,7 +424,12 @@ void TestDriver::runCommandStep(const QString& name, const QStringList& a, int l
                               .arg(a.at(0), a.at(1))
                               .arg(buttons)
                               .arg(thin);
-  } else if (name == QLatin1String("click-parameter") || name == QLatin1String("expect-parameter-cell")) {
+  } else if (name == QLatin1String("click-parameter") || name == QLatin1String("dblclick-parameter") ||
+             name == QLatin1String("expect-parameter-cell")) {
+    // dblclick-parameter: the press, release, double-click press and
+    // release of a person's double-click, each its own event step
+    // (mitcad#4719).
+    const bool twice = name == QLatin1String("dblclick-parameter");
     QWidget* window = targetWindow();
     auto* table = window ? window->findChild<QTreeWidget*>(QStringLiteral("parametersTable")) : nullptr;
     bool validColumn = false;
@@ -425,13 +465,39 @@ void TestDriver::runCommandStep(const QString& name, const QStringList& a, int l
     if (!row || row->isHidden()) {
       fail(line, QStringLiteral("parameter %1 is not visible").arg(a.at(0))); return;
     }
+    // A row of the other parameter tab (mitcad#4492: User Parameters and
+    // Model Parameters share the table, the other tab's sections hidden):
+    // its tab shown first, as a click on the tab would.
+    const QTreeWidgetItem* section = row;
+    while (section->parent() != nullptr) {
+      section = section->parent();
+    }
+    if (section->isHidden()) {
+      const QString role = section->data(0, Qt::UserRole + 72).toString(); // the dialog's section role
+      const bool model = role == QStringLiteral("models") || role == QStringLiteral("grouped-models");
+      auto* tabs = window->findChild<QTabWidget*>(QStringLiteral("parametersTabs"));
+      QWidget* page = tabs != nullptr ? tabs->findChild<QWidget*>(model ? QStringLiteral("parametersModelPage")
+                                                                         : QStringLiteral("parametersUserPage"))
+                                      : nullptr;
+      if (page == nullptr || tabs->indexOf(page) < 0) {
+        fail(line, QStringLiteral("parameter %1 is on no parameter tab").arg(a.at(0))); return;
+      }
+      tabs->setCurrentWidget(page);
+      if (page->layout() != nullptr) {
+        page->layout()->activate();
+      }
+      qDebug().noquote() << QStringLiteral("TestDriver: parameter %1 on the %2 tab")
+                                .arg(a.at(0), model ? QStringLiteral("Model Parameters") : QStringLiteral("User Parameters"));
+    }
     if (mac::test::active()) {
       const QString identifier = QStringLiteral("parameter.%1.%2").arg(a.at(0)).arg(column);
       whenReady([identifier] { return mac::test::controlExists(identifier); }, 6,
-                QStringLiteral("no native parameter cell '%1'").arg(identifier), [this, identifier, line] {
-        queue([this, identifier, line] {
+                QStringLiteral("no native parameter cell '%1'").arg(identifier), [this, identifier, line, twice] {
+        queue([this, identifier, line, twice] {
           QString error;
-          if (!mac::test::click(identifier, error)) { fail(line, error); }
+          if (!(twice ? mac::test::pointerDoubleClick(identifier, error) : mac::test::click(identifier, error))) {
+            fail(line, error);
+          }
         });
       });
       return;
@@ -457,15 +523,19 @@ void TestDriver::runCommandStep(const QString& name, const QStringList& a, int l
     const QPointer<QTreeWidget> guardedTable(table);
     whenReady([guardedTable] { return guardedTable && guardedTable->hasFocus() &&
                                      guardedTable->window()->isActiveWindow(); }, 6,
-              QStringLiteral("parameter table did not receive mouse focus"), [this, guardedTable, local] {
+              QStringLiteral("parameter table did not receive mouse focus"), [this, guardedTable, local, twice] {
       const QPointer<QWidget> viewport(guardedTable->viewport());
-      for (const auto kind : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+      QList<QEvent::Type> kinds{QEvent::MouseButtonPress, QEvent::MouseButtonRelease};
+      if (twice) {
+        kinds << QEvent::MouseButtonDblClick << QEvent::MouseButtonRelease;
+      }
+      for (const QEvent::Type kind : kinds) {
         queue([viewport, local, kind] {
           if (!viewport) return;
           const QPoint global = viewport->mapToGlobal(local);
           QMouseEvent event(kind, QPointF(local), QPointF(viewport->window()->mapFromGlobal(global)),
                             QPointF(global), Qt::LeftButton,
-                            kind == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                            kind == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
           QCoreApplication::sendEvent(viewport, &event);
         });
       }
@@ -593,6 +663,117 @@ void TestDriver::runCommandStep(const QString& name, const QStringList& a, int l
     if (a.size() == 4) {
       fail(line, QStringLiteral("mcp-tool %1 was not refused").arg(a.at(0)));
     }
+  } else if (name == QLatin1String("expect-parameter-tooltip")) {
+    // expect-parameter-tooltip <name> <column> <regex>: the tooltip of the
+    // parameter's first row's cell in Edit Parameters, such as a model
+    // parameter's ★ cell saying why it has no star (mitcad#4788).
+    QWidget* window = targetWindow();
+    auto* table = window ? window->findChild<QTreeWidget*>(QStringLiteral("parametersTable")) : nullptr;
+    bool validColumn = false;
+    const int column = a.at(1).toInt(&validColumn);
+    if (!table || !validColumn || column < 0 || column >= table->columnCount()) {
+      fail(line, QStringLiteral("expect-parameter-tooltip <name> <column> <regex> requires the parameter table"));
+      return;
+    }
+    QRegularExpression re;
+    if (!regex(a.at(2), re)) return;
+    // `@header` as the name reads the column header's tooltip (mitcad#5678);
+    // no parameter name starts with @.
+    if (a.at(0) == QLatin1String("@header")) {
+      const QString tip = table->headerItem()->toolTip(column);
+      qDebug().noquote() << QStringLiteral("TestDriver: parameter header column %1 tooltip: %2").arg(column).arg(tip);
+      if (!re.match(tip).hasMatch()) {
+        fail(line, QStringLiteral("parameter header column %1 tooltip '%2' did not match '%3'")
+                       .arg(column).arg(tip, a.at(2)));
+      }
+      return;
+    }
+    for (QTreeWidgetItemIterator it(table); *it; ++it) {
+      if ((*it)->data(0, Qt::UserRole).toString() != a.at(0)) continue;
+      const QString tip = (*it)->toolTip(column);
+      qDebug().noquote() << QStringLiteral("TestDriver: parameter %1 column %2 tooltip: %3").arg(a.at(0)).arg(column).arg(tip);
+      if (!re.match(tip).hasMatch()) {
+        fail(line, QStringLiteral("parameter %1 column %2 tooltip '%3' did not match '%4'")
+                       .arg(a.at(0)).arg(column).arg(tip, a.at(2)));
+      }
+      return;
+    }
+    fail(line, QStringLiteral("no parameter %1 in the table").arg(a.at(0)));
+  } else if (name == QLatin1String("screenshot-command-icons")) {
+    // screenshot-command-icons <png> <command>... (mitcad#5503): the
+    // commands' icons side by side, for the icon review's family
+    // comparison (tools/ui-icon-review-look.sh, docs/ui-conventions.md
+    // "11. Icons"): a row per command with its name, then its icon as the
+    // menus and rows draw it (16), as the timeline and the toolbar panel
+    // draw it (24 and 30 with the thin outline) and muted (16, disabled),
+    // each enlarged four times pixel for pixel, on the window's colour of
+    // the theme shown.
+    QList<QAction*> actions;
+    for (int i = 1; i < a.size(); ++i) {
+      auto* action = m_main ? m_main->findChild<QAction*>(QStringLiteral("command_") + a.at(i)) : nullptr;
+      if (action == nullptr || action->icon().isNull()) {
+        fail(line, QStringLiteral("screenshot-command-icons needs the command '%1' with an icon").arg(a.at(i)));
+        return;
+      }
+      actions << action;
+    }
+    struct Column {
+      const char* title;
+      int size;
+      bool thin;
+      QIcon::Mode mode;
+    };
+    const Column columns[] = {{"16", 16, false, QIcon::Normal},
+                              {"24 thin", 24, true, QIcon::Normal},
+                              {"30 thin", 30, true, QIcon::Normal},
+                              {"16 muted", 16, false, QIcon::Disabled}};
+    constexpr int kZoom = 4;
+    constexpr int kCell = 30 * kZoom + 16;
+    const QPalette palette = m_main->palette();
+    const QFontMetrics metrics(m_main->font());
+    int nameWidth = 0;
+    QStringList names;
+    for (const QAction* action : std::as_const(actions)) {
+      const QString text = QString(action->text()).remove(QLatin1Char('&')); // without its mnemonic
+      names << text;
+      nameWidth = std::max(nameWidth, metrics.horizontalAdvance(text));
+    }
+    nameWidth += 24;
+    const int header = metrics.height() + 12;
+    const int columnCount = static_cast<int>(std::size(columns));
+    const int rowCount = static_cast<int>(actions.size());
+    QImage sheet(nameWidth + kCell * columnCount, header + kCell * rowCount, QImage::Format_ARGB32);
+    sheet.fill(palette.color(QPalette::Window));
+    QPainter painter(&sheet);
+    painter.setFont(m_main->font());
+    painter.setPen(palette.color(QPalette::WindowText));
+    for (int c = 0; c < columnCount; ++c) {
+      painter.drawText(QRect(nameWidth + c * kCell, 0, kCell, header), Qt::AlignCenter,
+                       QString::fromLatin1(columns[c].title));
+    }
+    for (int r = 0; r < rowCount; ++r) {
+      const int top = header + r * kCell;
+      painter.drawText(QRect(12, top, nameWidth - 12, kCell), Qt::AlignVCenter | Qt::AlignLeft, names.at(r));
+      for (int c = 0; c < columnCount; ++c) {
+        const Column& column = columns[c];
+        const QIcon icon = column.thin ? withOutlineWeight(actions.at(r)->icon(), kThinOutlineWeight)
+                                       : actions.at(r)->icon();
+        const QImage drawn = icon.pixmap(QSize(column.size, column.size), 1.0, column.mode)
+                                 .toImage()
+                                 .scaled(column.size * kZoom, column.size * kZoom, Qt::IgnoreAspectRatio,
+                                         Qt::FastTransformation);
+        const int side = column.size * kZoom;
+        painter.drawImage(QPoint(nameWidth + c * kCell + (kCell - side) / 2, top + (kCell - side) / 2), drawn);
+      }
+    }
+    painter.end();
+    QDir().mkpath(QFileInfo(a.at(0)).absolutePath());
+    if (!sheet.save(a.at(0))) {
+      fail(line, QStringLiteral("could not save the command icons %1").arg(a.at(0)));
+      return;
+    }
+    qDebug().noquote()
+        << QStringLiteral("TestDriver: command icons %1: %2").arg(a.at(0), a.mid(1).join(QStringLiteral(", ")));
   }
 }
 

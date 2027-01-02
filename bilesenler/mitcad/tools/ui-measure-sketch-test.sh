@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/InspectCommands.cpp app/commands/MeasureHistory.cpp app/MainWindowMeasureHistory.cpp
 # check-all sources: app/framework/MeasureCurves.cpp app/framework/MeasureReadout.cpp app/framework/ResultRows.cpp
-# check-all sources: app/framework/CommandSession.cpp core/model-api/src/curvature_comb.rs core/model/src/curvature_comb.rs
+# check-all sources: app/framework/CommandSession.cpp core/model-api/src/curvature_comb.rs core/model-leaves/src/curvature_comb.rs
 # check-all sources: tools/ui-scripts/measure-sketch.mitcad-ui tools/ui-scripts/measure-sketch.json tools/cli
 # Measure's sketch curves, chains and coordinates (mitcad#3702, GitHub
 # mitcad/Mitcad#1227) through the real UI: the input script
@@ -23,11 +23,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
-# The design and the log, written again by each run.
+# Work folder in the build tree, read after the run: its pictures are for a person
+# to look at.
 work=$root/build/ui-measure-sketch
 mkdir -p "$work"
+# Without the design locks of a run stopped while its design was open (mitcad#6030).
+ui_clear_design_locks "$work"
 trap 'ui_cleanup' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/measure-sketch.mitcad-ui
 "$cli" run "$here/ui-scripts/measure-sketch.json" --save "$work/sketches.mitcad" > "$work/cli.log" 2>&1 ||
   { cat "$work/cli.log"; ui_fail "mitcad-cli"; }

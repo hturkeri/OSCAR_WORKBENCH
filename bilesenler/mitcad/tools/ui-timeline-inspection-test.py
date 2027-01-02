@@ -9,12 +9,16 @@ import sys
 import tempfile
 
 from ui_macos_lock import run_gui
+from ui_design_locks import fresh_folder, leave_stopped_run_lock
+from ui_own_folders import own_folders
 
 
 def main():
     app, cli, output = sys.argv[1:4]
-    out = Path(output).resolve()
-    out.mkdir(parents=True, exist_ok=True)
+    # Every run is one after a run stopped while inspection.mitcad was open:
+    # its lock is cleared before the design is opened (mitcad#6030).
+    leave_stopped_run_lock(Path(output).resolve() / "inspection.mitcad")
+    out = fresh_folder(Path(output).resolve())
     commands = []
     for name, size in (("Inner", 10), ("Inner detail", 6), ("Outer", 40)):
         commands.append({"cmd": "add_feature", "name": name, "def": {
@@ -81,6 +85,7 @@ def main():
                     ("MITCAD_AUTOSAVE_DIR", "autosave"), ("MITCAD_PROJECTS_DIR", "projects"),
                     ("MITCAD_THUMBNAIL_DIR", "thumbnails"), ("MITCAD_CRASH_DIR", "crashes")):
                 case_env[variable] = str(work / name)
+            own_folders(case_env, work, out)
             case_env.update(MITCAD_TEST_INPUT=str(fixture), MITCAD_TEST_SHOTS=str(shots),
                 MITCAD_RESULT_STORE="off", MITCAD_START_PAGE="0", MITCAD_NEW_DESIGN_VIEW="0", MITCAD_LANGUAGE="en", MITCAD_NO_UPDATE_CHECK="1",
                 QT_FORCE_STDERR_LOGGING="1")

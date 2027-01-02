@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Edit Surface and Rebuild Surface: what the kernel is given to move the
+//! Edit Surface and Refit Surface: what the kernel is given to move the
 //! control points of a face or to refit it, and the control net it reads
 //! ([`crate::kernel::Kernel::surface_poles`],
 //! [`crate::kernel::Kernel::edit_surface`],
-//! [`crate::kernel::Kernel::rebuild_surface`]). The geometry is
+//! [`crate::kernel::Kernel::refit_surface`]). The geometry is
 //! `geometry/include/mitcad/geometry/surface_poles.hpp`.
 
 use serde::{Deserialize, Serialize};
@@ -207,9 +207,9 @@ pub struct SurfacePoles {
     pub deviation: f64,
 }
 
-/// What [`crate::kernel::Kernel::rebuild_surface`] made.
+/// What [`crate::kernel::Kernel::refit_surface`] made.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RebuiltSurface<S> {
+pub struct RefittedSurface<S> {
     pub shape: S,
     /// The largest distance of the rebuilt face, and of its edges, from
     /// the face's (mm).

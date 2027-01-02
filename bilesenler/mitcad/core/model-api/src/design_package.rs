@@ -2,16 +2,18 @@
 //! The `design_package` query (mitcad#1795): the open design and the files
 //! it refers to written into a zip for a report (Help › Send Feedback's
 //! Include the design), [`Document::write_design_package`]. See
-//! `commands.md`, "The design packed for a report".
+//! `reference/app-and-agents.md`, "The design packed for a report".
 
+use mitcad_model_commands::prelude::*;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ApiError;
+use mitcad_model::Document;
 use mitcad_model::kernel::Kernel;
-use mitcad_model::{Document, PackageExtra};
+use mitcad_model_commands::PackageExtra;
 
 /// The `design_package` query.
 #[derive(Debug, Deserialize)]

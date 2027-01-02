@@ -77,6 +77,8 @@ bool Appearance::sameLook(const Appearance& o) const {
          hasTexture == o.hasTexture && texture == o.texture && displayColor == o.displayColor;
 }
 
+double Appearance::visibleOpacity() const { return std::clamp(opacity * (1.0 - 0.9 * transmission), 0.0, 1.0); }
+
 namespace {
 
 // The file of one image of a texture (resolveTexture): sets `file`, or
@@ -137,7 +139,8 @@ void resolveImage(const QString& imagePath, bool embedded, const QString& sha256
 } // namespace
 
 const std::array<const char*, kTextureMapCount>& textureMapNames() {
-  static const std::array<const char*, kTextureMapCount> names = {"normal", "roughness", "metalness", "occlusion"};
+  static const std::array<const char*, kTextureMapCount> names = {"normal", "roughness", "metalness", "occlusion",
+                                                                  "displacement"};
   return names;
 }
 
@@ -155,13 +158,19 @@ void resolveTextureMaps(AppearanceTexture& texture, const QString& documentFolde
     }
     return [&embeddedImage, map] { return embeddedImage(map); };
   };
-  resolveImage(texture.path, texture.embedded, texture.imageSha256, documentFolder,
-               bytesOf(QStringLiteral("base_color")), texture.file, texture.missing);
+  // A set without a base colour image (mitcad#4093) misses none.
+  if (texture.hasBase()) {
+    resolveImage(texture.path, texture.embedded, texture.imageSha256, documentFolder,
+                 bytesOf(QStringLiteral("base_color")), texture.file, texture.missing);
+  } else {
+    texture.file.clear();
+    texture.missing.clear();
+  }
   for (std::size_t i = 0; i < texture.maps.size(); ++i) {
     AppearanceMap& map = texture.maps[i];
     map.file.clear();
     map.missing.clear();
-    if (map.present) {
+    if (map.present && map.drawn) {
       resolveImage(map.path, map.embedded, map.imageSha256, documentFolder,
                    bytesOf(QLatin1String(textureMapNames()[i])), map.file, map.missing);
     }
@@ -213,6 +222,7 @@ Appearance appearanceOf(const QJsonObject& value) {
     a.texture.planar = texture.value(QStringLiteral("projection")).toString() == QLatin1String("planar");
     a.texture.uv = texture.value(QStringLiteral("projection")).toString() == QLatin1String("uv");
     a.texture.grain = texture.value(QStringLiteral("projection")).toString() == QLatin1String("grain");
+    a.texture.rings = texture.value(QStringLiteral("projection")).toString() == QLatin1String("rings");
     a.texture.embedded = texture.value(QStringLiteral("embedded")).toBool();
     a.texture.imageSha256 = texture.value(QStringLiteral("image_sha256")).toString();
     // The other maps of the set (mitcad#313).
@@ -233,8 +243,17 @@ Appearance appearanceOf(const QJsonObject& value) {
                                                           : -1;
         // Its values scaled (mitcad#1874).
         map.factor = object.value(QStringLiteral("factor")).toDouble(1.0);
+        // The displacement's height (mitcad#4093).
+        map.amount = object.value(QStringLiteral("amount")).toDouble(kDefaultDisplacementAmount);
       }
     }
+    // A source's set with a normal map has its relief there (mitcad#6169);
+    // an image of the user's own in its place, by its name, is drawn.
+    const QString asset =
+        texture.value(QStringLiteral("source")).toObject().value(QStringLiteral("asset")).toString();
+    AppearanceMap& height = a.texture.maps[kDisplacementMap];
+    height.drawn = asset.isEmpty() || !a.texture.maps[0].present ||
+                   !QFileInfo(height.path).fileName().startsWith(asset, Qt::CaseInsensitive);
     // The image's colour multiplied by the tint (mitcad#3712).
     const QColor tint = colorOf(texture.value(QStringLiteral("tint")));
     a.texture.tint = tint.isValid() ? tint : QColor(Qt::white);
@@ -250,6 +269,8 @@ Appearance appearanceOf(const QJsonObject& value) {
     a.faces.append({face.toObject().value(QStringLiteral("body")).toString(),
                     face.toObject().value(QStringLiteral("face")).toString()});
   }
+  // A library look's texture set on the internet (mitcad#4092).
+  a.onlineTexture = value.value(QStringLiteral("online_texture")).toObject();
   return a;
 }
 
@@ -487,6 +508,13 @@ constexpr OwnMaterialName kBuiltInMaterials[] = {
     {"glass", QT_TRANSLATE_NOOP("MaterialName", "Glass")},
     {"water", QT_TRANSLATE_NOOP("MaterialName", "Water")},
     {"resin_standard", QT_TRANSLATE_NOOP("MaterialName", "Resin - Standard")},
+    // The alloys and the plastic CAM's cutting values are for (mitcad#7215).
+    {"steel_1040", QT_TRANSLATE_NOOP("MaterialName", "Steel 1040")},
+    {"steel_4140", QT_TRANSLATE_NOOP("MaterialName", "Alloy Steel 4140")},
+    {"stainless_316", QT_TRANSLATE_NOOP("MaterialName", "Stainless Steel 316")},
+    {"aluminum_7075", QT_TRANSLATE_NOOP("MaterialName", "Aluminum 7075")},
+    {"pom", QT_TRANSLATE_NOOP("MaterialName", "POM")},
+    {"carbon_fiber", QT_TRANSLATE_NOOP("MaterialName", "Carbon Fiber")},
 };
 
 // The same names as a command's choices give them (physicalMaterialSources,
@@ -500,12 +528,18 @@ constexpr OwnMaterialName kBuiltInMaterials[] = {
     QT_TRANSLATE_NOOP("Choice", "PLA Plastic"),   QT_TRANSLATE_NOOP("Choice", "Nylon"),
     QT_TRANSLATE_NOOP("Choice", "Polycarbonate"), QT_TRANSLATE_NOOP("Choice", "Glass"),
     QT_TRANSLATE_NOOP("Choice", "Water"),         QT_TRANSLATE_NOOP("Choice", "Resin - Standard"),
+    QT_TRANSLATE_NOOP("Choice", "Steel 1040"),    QT_TRANSLATE_NOOP("Choice", "Alloy Steel 4140"),
+    QT_TRANSLATE_NOOP("Choice", "Aluminum 7075"), QT_TRANSLATE_NOOP("Choice", "Stainless Steel 316"),
+    QT_TRANSLATE_NOOP("Choice", "POM"),           QT_TRANSLATE_NOOP("Choice", "Carbon Fiber"),
 };
 
-// The built-in woods and panels after them (mitcad#1706,
-// core/model/src/material.rs, BUILT_IN_WOODS): not printed, so not among
+// The built-in woods and panels after them (mitcad#1706; the last two of
+// MATERIALS, mitcad#7196, and core/model-leaves/src/material.rs,
+// BUILT_IN_WOODS): not printed, so not among
 // the print analysis' materials.
 constexpr OwnMaterialName kBuiltInWoods[] = {
+    {"wood_balsa", QT_TRANSLATE_NOOP("MaterialName", "Wood - Balsa")},
+    {"wood_spruce", QT_TRANSLATE_NOOP("MaterialName", "Wood - Spruce")},
     {"wood_pine", QT_TRANSLATE_NOOP("MaterialName", "Wood - Pine")},
     {"wood_oak", QT_TRANSLATE_NOOP("MaterialName", "Wood - Oak")},
     {"wood_birch", QT_TRANSLATE_NOOP("MaterialName", "Wood - Birch")},
@@ -515,6 +549,7 @@ constexpr OwnMaterialName kBuiltInWoods[] = {
 
 // Their names as choices give them (physicalMaterialSources, mitcad#2737).
 [[maybe_unused]] const char* const kBuiltInWoodChoices[] = {
+    QT_TRANSLATE_NOOP("Choice", "Wood - Balsa"),   QT_TRANSLATE_NOOP("Choice", "Wood - Spruce"),
     QT_TRANSLATE_NOOP("Choice", "Wood - Pine"),    QT_TRANSLATE_NOOP("Choice", "Wood - Oak"),
     QT_TRANSLATE_NOOP("Choice", "Wood - Birch"),   QT_TRANSLATE_NOOP("Choice", "Plywood - birch"),
     QT_TRANSLATE_NOOP("Choice", "MDF - raw"),

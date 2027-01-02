@@ -6,6 +6,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -17,7 +18,10 @@
 #include "../files/Libraries.hpp"
 #include "../framework/Command.hpp"
 #include "../framework/Json.hpp"
+#include "../library/JunctionParts.hpp"
 #include "../library/PartOptions.hpp"
+#include "../library/PartRegions.hpp"
+#include "../mcp/LogNames.hpp"
 
 // The labels of this file's fixed choices for the catalogues: the panel
 // looks them up in the context Choice (mitcad#2737).
@@ -139,9 +143,35 @@ QString keyOf(const Part& part) {
   return QStringLiteral("%1|%2|%3").arg(part.library, part.component, part.config);
 }
 
+// What a junction's candidates are asked once for: where it is, what the
+// profiles are and (mitcad#7472, `meets` has no id) how they meet.
 QString junctionKey(const QJsonObject& junction) {
+  QJsonArray fits{junction.value(QStringLiteral("kind")), junction.value(QStringLiteral("systems"))};
+  for (const char* side : {"a", "b"}) {
+    const QJsonObject profile = junction.value(QLatin1String(side)).toObject();
+    fits.append(profile.value(QStringLiteral("part")));
+    fits.append(profile.value(QStringLiteral("bores")));
+  }
   return text(junction, "id") + QLatin1Char('|') +
-         QString::fromUtf8(QJsonDocument(junction.value(QStringLiteral("systems")).toArray()).toJson(QJsonDocument::Compact));
+         QString::fromUtf8(QJsonDocument(fits).toJson(QJsonDocument::Compact));
+}
+
+// A connection of `library_build_candidates` (mitcad#7472).
+Part connectionPart(const QJsonObject& entry) {
+  Part part;
+  part.connection = true;
+  part.library = text(entry, "library");
+  part.url = text(entry, "url");
+  part.rev = text(entry, "rev");
+  part.version = text(entry, "version");
+  part.component = text(entry, "id");
+  part.name = text(entry, "name");
+  part.description = text(entry, "description");
+  part.supplier = text(entry, "supplier");
+  part.mountable = entry.value(QStringLiteral("mountable")).toBool();
+  part.flips = entry.value(QStringLiteral("flips")).toBool();
+  part.key = connectionKey(part.library, part.component);
+  return part;
 }
 
 // The part's ids by which a source of the design is found.
@@ -341,8 +371,35 @@ QString Part::label() const {
   return shown;
 }
 
+void nameByRegion(QJsonObject& fields) {
+  const QString region = placedStandardsRegion();
+  if (!region.isEmpty()) {
+    fields.insert(QStringLiteral("standards_region"), region);
+  }
+}
+
+QJsonObject Part::connectionRef() const {
+  QJsonObject way{{QStringLiteral("library"), library}, {QStringLiteral("id"), component}};
+  if (!url.isEmpty()) {
+    way.insert(QStringLiteral("url"), url);
+  }
+  if (!rev.isEmpty()) {
+    way.insert(QStringLiteral("rev"), rev);
+  }
+  nameByRegion(way);
+  return way;
+}
+
 QJsonObject Part::ref() const {
+  if (connection) {
+    return connectionRef();
+  }
   QJsonObject part;
+  // A sketch's region (mitcad#5762): the section alone.
+  if (!section.isEmpty()) {
+    part.insert(QStringLiteral("section"), section);
+    return part;
+  }
   if (!source.isEmpty()) {
     part.insert(QStringLiteral("source"), source);
   } else {
@@ -358,6 +415,7 @@ QJsonObject Part::ref() const {
   if (!parameters.isEmpty()) {
     part.insert(QStringLiteral("parameters"), parameters);
   }
+  nameByRegion(part);
   return part;
 }
 
@@ -426,7 +484,7 @@ void Catalog::refresh(const QString& role, const CommandContext& context) {
     }
     return true;
   };
-  // The design's sources (commands.md, "Sources"): placed again by their id.
+  // The design's sources (reference/build.md, "Sources"): placed again by their id.
   QHash<QString, QString> sources;
   QVector<Part> recorded;
   try {
@@ -447,12 +505,12 @@ void Catalog::refresh(const QString& role, const CommandContext& context) {
       }
     }
   } catch (const std::exception& error) {
-    qWarning().noquote() << QStringLiteral("BUILD parts: the design's sources not read: %1").arg(errorText(error));
+    qWarning().noquote() << QStringLiteral("BUILD parts: the design's sources not read: %1")
+                                .arg(logname::text(errorText(error)));
   }
 
   // The fetched libraries' parts of the role.
   QVector<Part> fetched;
-  QString problem;
   QJsonObject request{{QStringLiteral("cmd"), QStringLiteral("library_build_candidates")},
                       {QStringLiteral("role"), libraryRole}};
   if (timber) {
@@ -468,13 +526,14 @@ void Catalog::refresh(const QString& role, const CommandContext& context) {
     request.insert(QStringLiteral("cmd"), QStringLiteral("library_search"));
     answer = libraryCommand(request);
   }
-  if (answer.contains(QStringLiteral("error"))) {
-    problem = mitcad::modelMessage(answer.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString());
-  }
+  const QString problem = libraryProblems(answer).value(0);
   // Which clones the picker reads: one per repository, removed sources'
   // left out (mitcad#1436).
   logLibraryClones(answer);
   for (const QJsonValue& value : answer.value(QStringLiteral("components")).toArray()) {
+    if (value.toObject().value(QStringLiteral("needs_mitcad")).isObject()) {
+      continue; // its library needs a newer MitCad (mitcad#7272)
+    }
     for (Part part : partsOf(value.toObject())) {
       if (!part.build.isEmpty() && !keep(part)) {
         continue;
@@ -526,7 +585,69 @@ void Catalog::refresh(const QString& role, const CommandContext& context) {
   m_problems.insert(role, problem);
   m_sources = sources;
   m_byJunction.clear();
-  m_refused.clear();
+  m_notes.clear();
+  m_refusals.clear();
+}
+
+void Catalog::refreshScrews(const CommandContext& context) {
+  // The fasteners of a BUILD role and the design's sources, as before.
+  refresh(QStringLiteral("fastener"), context);
+  const QVector<Part> fasteners = parts(QStringLiteral("fastener"));
+  QHash<QString, QString> sources;
+  {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    sources = m_sources;
+  }
+  // Every fetched library's component held by a `shaft` mount frame, once
+  // (no rows: the mount sizes it), whatever its BUILD role: the component
+  // library's fastener screws have none.
+  const auto held = [](const Part& part) {
+    for (const QJsonValue& value : part.mounts.toArray()) {
+      if (text(value.toObject(), "kind") == QStringLiteral("shaft")) {
+        return true;
+      }
+    }
+    return false;
+  };
+  QVector<Part> out;
+  QSet<QString> seen;
+  const QJsonObject answer = libraryCommand({{QStringLiteral("cmd"), QStringLiteral("library_search")},
+                                             {QStringLiteral("unlicensed"), true}});
+  for (const QJsonValue& value : answer.value(QStringLiteral("components")).toArray()) {
+    if (value.toObject().value(QStringLiteral("needs_mitcad")).isObject()) {
+      continue; // its library needs a newer MitCad (mitcad#7272)
+    }
+    for (Part part : partsOf(value.toObject())) {
+      if (!held(part) || seen.contains(libraryComponent(part))) {
+        continue;
+      }
+      // A BUILD fastener's table (its rows of sizes and lengths), which
+      // library_search leaves out.
+      for (const Part& fastener : fasteners) {
+        if (libraryComponent(fastener) == libraryComponent(part)) {
+          part.table = fastener.table;
+          break;
+        }
+      }
+      part.source = sources.value(libraryComponent(part));
+      part.key = keyOf(part);
+      seen.insert(libraryComponent(part));
+      out.append(part);
+    }
+  }
+  // A BUILD fastener only the design has (its library not fetched here),
+  // once.
+  for (const Part& part : fasteners) {
+    const QString id = part.source.isEmpty() ? libraryComponent(part) : part.source;
+    if (held(part) && !seen.contains(libraryComponent(part)) && !seen.contains(id)) {
+      seen.insert(libraryComponent(part));
+      seen.insert(id);
+      out.append(part);
+    }
+  }
+  qInfo().noquote() << QStringLiteral("BUILD parts screw: %1 held by a shaft frame").arg(out.size());
+  const std::lock_guard<std::mutex> lock(m_mutex);
+  m_byRole.insert(QStringLiteral("screw"), out);
 }
 
 QVector<Part> Catalog::parts(const QString& role) const {
@@ -592,14 +713,14 @@ QString Catalog::problem(const QString& role) const {
   return m_problems.value(role);
 }
 
-QVector<Part> Catalog::forJunction(const QJsonObject& junction, QStringList* refused) {
+QVector<Part> Catalog::forJunction(const QJsonObject& junction, QStringList* notes) {
   const QString key = junctionKey(junction);
   {
     const std::lock_guard<std::mutex> lock(m_mutex);
     const auto found = m_byJunction.constFind(key);
     if (found != m_byJunction.cend()) {
-      if (refused != nullptr) {
-        *refused = m_refused.value(key);
+      if (notes != nullptr) {
+        *notes = m_notes.value(key);
       }
       return found.value();
     }
@@ -613,11 +734,8 @@ QVector<Part> Catalog::forJunction(const QJsonObject& junction, QStringList* ref
                                              {QStringLiteral("junction"), junction}});
   logLibraryClones(answer); // which clones it read (mitcad#1436)
   QVector<Part> parts;
-  QStringList nearly;
+  const QStringList told = junctionNotes(answer);
   QHash<QString, QStringList> rows;
-  if (answer.contains(QStringLiteral("error"))) {
-    nearly << mitcad::modelMessage(answer.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString());
-  }
   // A junction of two timber members (mitcad#478): member a's section.
   const QJsonArray section = junction.value(QStringLiteral("wood"))
                                  .toObject()
@@ -626,7 +744,19 @@ QVector<Part> Catalog::forJunction(const QJsonObject& junction, QStringList* ref
                                  .value(QStringLiteral("a"))
                                  .toArray();
   const bool wood = junction.value(QStringLiteral("wood")).isObject();
+  // The libraries' connections (mitcad#7472), and the connectors they place.
+  QSet<QString> placedBy;
+  for (const QJsonValue& value : answer.value(QStringLiteral("connections")).toArray()) {
+    const QJsonObject entry = value.toObject();
+    parts.append(connectionPart(entry));
+    const QJsonObject body = entry.value(QStringLiteral("part")).toObject();
+    placedBy.insert(text(body, "library") + QLatin1Char('|') + text(body, "component"));
+  }
   for (const QJsonValue& value : answer.value(QStringLiteral("components")).toArray()) {
+    const QJsonObject listed = value.toObject();
+    if (placedBy.contains(text(listed, "library") + QLatin1Char('|') + text(listed, "id"))) {
+      continue;
+    }
     QSet<QString> sized;
     for (Part part : partsOf(value.toObject())) {
       if (wood && part.isWoodFastener()) {
@@ -648,26 +778,42 @@ QVector<Part> Catalog::forJunction(const QJsonObject& junction, QStringList* ref
       parts.append(part);
     }
   }
-  for (const QJsonValue& value : answer.value(QStringLiteral("refused")).toArray()) {
+  QHash<QString, QString> refusals;
+  for (const QJsonValue& value : answer.value(QStringLiteral("refused_connections")).toArray()) {
     const QJsonObject entry = value.toObject();
-    // {id, name, library, reason}
-    const QString name = text(entry, "name").isEmpty() ? text(entry, "id") : text(entry, "name");
-    nearly << QStringLiteral("%1 (%2): %3").arg(name, text(entry, "library"), text(entry, "reason"));
+    refusals.insert(connectionPart(entry).key, QStringLiteral("%1: %2").arg(text(entry, "name"), mitcad::modelMessage(text(entry, "reason"))));
   }
-  qInfo().noquote() << QStringLiteral("BUILD connectors for junction %1 (%2): %3 fit, %4 nearly")
+  // What does not fit is only counted for the log (mitcad#8172).
+  const QJsonObject fitting = fittingAnswer(answer);
+  qsizetype unfitting = 0;
+  for (const QString& list : {QStringLiteral("refused_connections"), QStringLiteral("refused")}) {
+    unfitting += answer.value(list).toArray().size() - fitting.value(list).toArray().size();
+  }
+  qInfo().noquote() << QStringLiteral("BUILD connectors for junction %1 (%2): %3 fit, %4 left out")
                            .arg(text(junction, "id"), text(junction, "kind"))
                            .arg(parts.size())
-                           .arg(nearly.size());
+                           .arg(unfitting);
   const std::lock_guard<std::mutex> lock(m_mutex);
   m_byJunction.insert(key, parts);
-  m_refused.insert(key, nearly);
+  m_notes.insert(key, told);
+  m_refusals.insert(key, refusals);
   for (auto it = rows.cbegin(); it != rows.cend(); ++it) {
     m_rows.insert(it.key(), it.value());
   }
-  if (refused != nullptr) {
-    *refused = nearly;
+  if (notes != nullptr) {
+    *notes = told;
   }
   return parts;
+}
+
+QString Catalog::refusal(const QJsonObject& junction, const QString& key) {
+  forJunction(junction); // asked once
+  const std::lock_guard<std::mutex> lock(m_mutex);
+  return m_refusals.value(junctionKey(junction)).value(key);
+}
+
+QString connectionKey(const QString& library, const QString& id) {
+  return QStringLiteral("connection:%1|%2").arg(library, id);
 }
 
 QStringList Catalog::rowsOf(const QString& key) const {

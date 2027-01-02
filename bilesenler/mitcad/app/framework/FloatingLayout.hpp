@@ -19,6 +19,7 @@ namespace mitcad {
 class GlassCard;
 class MessageBand;
 class OcctViewer;
+class ViewPanes;
 
 // The central widget of the Floating chrome: the header (title bar and
 // ribbon, if any) on top, below it the 3D view filling the rest of the
@@ -86,23 +87,31 @@ public:
     // the rest).
     qreal maxHeightShare = 1.0;
     bool shown = true; // initially
-    // An upper left card's width for the view's width, asked on each
-    // layout (mitcad#1932: the Browser's card with the Rows background
-    // follows its rows); 0 or less, or null: `width`.
-    std::function<int(int viewWidth)> widthFor = nullptr;
+    // An upper left card's width for the view's width and the height its
+    // content gets in this layout (a collapsed card's: what it would get
+    // open, mitcad#7577), asked on each layout (mitcad#1932: the Browser's
+    // card with the Rows background follows its rows); 0 or less, or null:
+    // `width`. A right edge panel's too (mitcad#7743), for the height of its
+    // column.
+    std::function<int(int viewWidth, int contentHeight)> widthFor = nullptr;
+    // A right edge panel's: the width the panels there leave the view at
+    // least. In a view without that room the panel stands in the left column
+    // instead, as an upper left card (mitcad#7743: a tutorial's pane beside
+    // an open drawing). 0, or null: always at the right edge.
+    std::function<int()> leastBeside = nullptr;
   };
 
   static constexpr int kMargin = 12;
   static constexpr int kGap = 8;
-  // The message band's margins around its content, and the stub's opacity.
+  // The message band's margins around its content.
   static constexpr QMargins kBandMargins = QMargins(16, 6, 8, 6);
-  static constexpr qreal kStubOpacity = 0.8;
   // What a dragged boundary leaves of a left card's content at least (a
   // row; mitcad#1020).
   static constexpr int kSplitMinimumContent = 24;
 
-  // `header` is placed above the view (null: none).
-  FloatingLayout(OcctViewer* viewer, QWidget* header, QWidget* parent = nullptr);
+  // `panes`: the area the 3D view stands in (mitcad#7663). `header` is placed
+  // above it (null: none).
+  FloatingLayout(ViewPanes* panes, QWidget* header, QWidget* parent = nullptr);
 
   // The card becomes a child of this widget, over the view; the layout keeps
   // it where it is anchored while it is shown.
@@ -198,7 +207,7 @@ public:
   void watchContent(QWidget* content);
 
   // Only the anchored cards of these object names are shown (mitcad#1008:
-  // the browser while a drawing takes the view), the others hidden until
+  // a drawing's cards while it takes the view), the others hidden until
   // it is called with none, then shown or hidden as they were asked to be
   // meanwhile (GlassCard::setSuppressed). The rows at the top stay.
   void showOnlyCards(const QStringList& names);
@@ -229,7 +238,9 @@ public:
   // (mitcad#3799, GitHub mitcad/Mitcad#1310): from the press on the
   // History list's marker until the drag ends, so that the rows the drag
   // adds to or takes from the Browser do not move the list under the
-  // pointer. Layouts asked for meanwhile still place the other cards; the
+  // pointer; and from a click on one of its rows until the time for a
+  // double-click has passed, for the rows its selection adds (mitcad#7652).
+  // Layouts asked for meanwhile still place the other cards; the
   // left column's cards keep their slots (their contents scroll), unless
   // the view itself changes size. A hold while held and a release while
   // not held do nothing; the release lays the column out once for the
@@ -256,7 +267,14 @@ private:
     // the last layout: a split drag stops there (mitcad#1152).
     int want = -1;
     bool overlay = false; // setCardOverlay (mitcad#3663)
+    // A right edge panel in the left column in the last layout, for want of
+    // room beside it (Sizing::leastBeside).
+    bool inLeft = false;
+    // An upper right card up at the rows, beside the cube, in the last layout
+    // (cardBesideCube, mitcad#8158).
+    bool besideCube = false;
   };
+  static bool inLeftColumn(const Entry& entry) { return entry.anchor == Anchor::TopLeft || entry.inLeft; }
   struct Row {
     QPointer<QWidget> widget;
     RowCards cards;
@@ -301,6 +319,7 @@ private:
   void updateBand();
 
   OcctViewer* m_viewer;
+  ViewPanes* m_panes; // the area the view stands in (mitcad#7663)
   QWidget* m_header;
   std::vector<Entry> m_entries;
   QPointer<GlassCard> m_stackableLeft;

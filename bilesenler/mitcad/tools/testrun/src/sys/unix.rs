@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use super::{Exit, Spec, Usage};
 
@@ -30,6 +31,16 @@ pub struct Process {
     current: Option<u64>,
     oom: bool,
     rusage: Option<(f64, u64)>,
+    /// The scope's CPU time at the last sample (Linux scopes, cpu.stat).
+    cgroup_cpu: f64,
+    /// How long it waited for a processor at the last sample, seconds
+    /// (`sample_wait`), and whether its scope tells that.
+    waited: f64,
+    scope_waits: bool,
+    queue_wait: super::QueueWait,
+    wait_sampled: Instant,
+    /// The runner's own tests: the file with its made-up wait.
+    wait_file: Option<PathBuf>,
     exit: Option<Exit>,
     #[cfg(target_os = "macos")]
     tree: Option<super::macos_process::Tree>,
@@ -69,6 +80,25 @@ pub fn spawn(spec: &Spec) -> io::Result<Process> {
         .stdout(log)
         .stderr(errors)
         .process_group(0);
+    // A tagged test may dump core, for its crash's backtrace (mitcad#5742,
+    // `crash`): the limit is inherited by systemd-run's exec of the test
+    // and by every process of it.
+    #[cfg(target_os = "linux")]
+    if crate::crash::tag_of(&spec.env).is_some() {
+        // SAFETY: the hook runs between fork and exec and makes only the
+        // getrlimit and setrlimit system calls.
+        unsafe {
+            command.pre_exec(|| {
+                crate::crash::allow_cores();
+                Ok(())
+            });
+        }
+    }
+    // `systemd-run --scope` runs the test in its own process, so the
+    // test keeps this folder too.
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
     let child = command.spawn()?;
     let pid = child.id() as i32;
     Ok(Process {
@@ -80,6 +110,14 @@ pub fn spawn(spec: &Spec) -> io::Result<Process> {
         current: None,
         oom: false,
         rusage: None,
+        cgroup_cpu: 0.0,
+        waited: 0.0,
+        scope_waits: false,
+        queue_wait: super::QueueWait::default(),
+        wait_sampled: Instant::now(),
+        wait_file: std::env::var_os(super::WAIT_FILES)
+            .and_then(|dir| Some(Path::new(&dir).join(spec.log.file_name()?)))
+            .filter(|file| file.exists()),
         exit: None,
         #[cfg(target_os = "macos")]
         tree: super::macos_process::Tree::new(pid),
@@ -104,6 +142,46 @@ fn max_rss_bytes(value: libc::c_long) -> u64 {
 
 fn read_u64(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// How often the waits of a test's threads are read where it has no scope.
+const WAIT_SAMPLE: Duration = Duration::from_millis(500);
+
+/// A process and its descendants, itself first (Linux's /proc; elsewhere only
+/// itself).
+fn tree(pid: i32) -> Vec<i32> {
+    let mut all = vec![pid];
+    let mut next = 0;
+    while next < all.len() {
+        for tid in threads(all[next]) {
+            let file = format!("/proc/{}/task/{tid}/children", all[next]);
+            let children = fs::read_to_string(file).unwrap_or_default();
+            let children = children.split_whitespace();
+            all.extend(children.filter_map(|pid| pid.parse::<i32>().ok()));
+        }
+        next += 1;
+    }
+    all
+}
+
+/// A process's threads.
+fn threads(pid: i32) -> Vec<i32> {
+    let entries = fs::read_dir(format!("/proc/{pid}/task"));
+    let names = entries.into_iter().flatten().flatten();
+    names
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
+}
+
+/// Each thread of a process with its whole wait for a processor, seconds.
+fn thread_waits(pid: i32) -> Vec<(i32, f64)> {
+    threads(pid)
+        .into_iter()
+        .filter_map(|tid| {
+            let text = fs::read_to_string(format!("/proc/{pid}/task/{tid}/schedstat")).ok()?;
+            Some((tid, super::run_delay_seconds(&text)?))
+        })
+        .collect()
 }
 
 impl Process {
@@ -137,11 +215,56 @@ impl Process {
             self.peak = self.peak.max(working_set);
             self.current = Some(working_set);
         }
+        // The CPU of the whole scope, also of processes never waited for
+        // (a test ended at its timeout leaves its children unreaped:
+        // wait4's rusage then counts only ctest's own; mitcad#4837).
+        let cpu_stat = fs::read_to_string(dir.join("cpu.stat")).unwrap_or_default();
+        if let Some(cpu) = super::cgroup_cpu_seconds(&cpu_stat) {
+            self.cgroup_cpu = self.cgroup_cpu.max(cpu);
+        }
         let events = fs::read_to_string(dir.join("memory.events"));
         let events = events.unwrap_or_default();
         if super::oom_kills(&events) > 0 {
             self.oom = true;
         }
+    }
+
+    /// Linux: how long the test has waited for a processor: its scope's
+    /// cpu.pressure, else (no scope, or a kernel without pressure information)
+    /// its threads' waits, sampled every `WAIT_SAMPLE`.
+    fn sample_wait(&mut self) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        let told = |file: &Path| {
+            let text = fs::read_to_string(file).ok()?;
+            super::pressure_seconds(&text)
+        };
+        if let Some(file) = &self.wait_file {
+            self.waited = told(file).unwrap_or(self.waited);
+            return;
+        }
+        if let Some(waited) = self
+            .cgroup
+            .as_ref()
+            .and_then(|dir| told(&dir.join("cpu.pressure")))
+        {
+            self.scope_waits = true;
+            self.waited = self.waited.max(waited);
+        }
+        let passed = self.wait_sampled.elapsed();
+        if self.scope_waits || passed < WAIT_SAMPLE {
+            return;
+        }
+        self.wait_sampled = Instant::now();
+        let delays = tree(self.pid).into_iter().flat_map(thread_waits).collect();
+        self.waited = self.queue_wait.sample(delays, passed.as_secs_f64());
+    }
+
+    /// How long it had waited for a processor at the last poll, seconds; 0
+    /// where that is not known (macOS).
+    pub fn waited(&self) -> f64 {
+        self.waited
     }
 
     /// The exit once ctest has ended; never blocks.
@@ -150,6 +273,7 @@ impl Process {
             return self.exit;
         }
         self.sample_cgroup();
+        self.sample_wait();
         #[cfg(target_os = "macos")]
         {
             if self.tree.is_none() {
@@ -188,8 +312,17 @@ impl Process {
         if self.exit.is_some() {
             return;
         }
+        // Without a scope also what left the process group, as ctest does at
+        // its own time limit.
+        let left = match self.unit {
+            Some(_) => Vec::new(),
+            None => tree(self.pid),
+        };
         unsafe {
             libc::kill(-self.pid, libc::SIGKILL);
+            for pid in left {
+                libc::kill(pid, libc::SIGKILL);
+            }
         }
         if let Some(unit) = &self.unit {
             let _ = Command::new("systemctl")
@@ -201,14 +334,33 @@ impl Process {
         }
     }
 
+    /// Asks the process group to end (SIGTERM), as `timeout` does, so that a
+    /// test's script can clean up; `kill` ends what stays.
+    pub fn terminate(&mut self) {
+        if self.exit.is_some() {
+            return;
+        }
+        // SAFETY: only signals to the group that `spawn` made.
+        unsafe {
+            libc::kill(-self.pid, libc::SIGTERM);
+            // A stopped process takes the signal only when it goes on.
+            libc::kill(-self.pid, libc::SIGCONT);
+        }
+    }
+
     /// What the test used (after the exit).
     pub fn usage(&mut self) -> Usage {
-        let (cpu, rss) = self.rusage.unwrap_or((0.0, 0));
+        let (rusage_cpu, rss) = self.rusage.unwrap_or((0.0, 0));
+        // The larger of the two: the scope's counts the children a timeout
+        // left unreaped; rusage covers a test without a scope.
+        let cpu = rusage_cpu.max(self.cgroup_cpu);
         Usage {
             cpu,
             peak: self.peak.max(rss),
             over_memory: self.oom,
             tree: self.tree_measured(),
+            waited: self.waited,
+            late: false,
         }
     }
 
@@ -288,7 +440,7 @@ fn own_cgroup() -> Option<String> {
 /// the tests' scopes go: they then stay under that slice's memory ceiling
 /// (a job slice's, or a check's own slice), which a scope in the user's
 /// default slice would leave.
-fn own_slice() -> Option<&'static str> {
+pub fn own_slice() -> Option<&'static str> {
     use std::sync::OnceLock;
     static SLICE: OnceLock<Option<String>> = OnceLock::new();
     let slice = SLICE.get_or_init(|| {
@@ -408,5 +560,80 @@ pub fn method(cgroup: bool) -> &'static str {
         "libproc sampled process-tree RSS (shared pages may count twice; short-lived children may be missed; no hard limit), rusage CPU and largest-process peak fallback"
     } else {
         "rusage of ctest's children (CPU time; the peak of the largest process)"
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::Write;
+    use std::thread;
+
+    use super::*;
+
+    /// W-757: the wait comes from the system's own files, a scope's
+    /// cpu.pressure and without a scope the threads' schedstat.
+    #[test]
+    fn the_wait_beside_a_load_is_read_from_the_systems_files() {
+        // Two loops on one processor: one waits while the other runs.
+        let script = "cpu=$(cut -d' ' -f39 /proc/self/stat); for i in 1 2; do \
+                      taskset -c $cpu timeout 30 sh -c 'while :; do :; done' & done; wait";
+        for cgroup in [false, true] {
+            if cgroup && !cgroups_available() {
+                // Past the test harness, which keeps the output of a pass.
+                let _ = writeln!(
+                    io::stderr(),
+                    "no systemd scopes here: cpu.pressure not read"
+                );
+                continue;
+            }
+            let log = std::env::temp_dir().join(format!(
+                "mitcad-testrun-wait-{cgroup}-{}.log",
+                std::process::id()
+            ));
+            let spec = Spec {
+                program: "sh".to_owned(),
+                args: vec!["-c".to_owned(), script.to_owned()],
+                log: log.clone(),
+                limit: None,
+                seq: 757,
+                cgroup,
+                env: Vec::new(),
+                cwd: None,
+            };
+            let mut process = spawn(&spec).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            // In a scope what it waits from the time the scope is known:
+            // until then its threads' waits count.
+            let mut before = None;
+            let grown = loop {
+                let ended = process.poll();
+                let said = fs::read_to_string(&log).unwrap_or_default();
+                assert_eq!(ended, None, "scope {cgroup}: {said}");
+                if !cgroup || process.cgroup.is_some() {
+                    let grown = process.waited() - *before.get_or_insert(process.waited());
+                    if grown >= 0.1 || Instant::now() >= deadline {
+                        break grown;
+                    }
+                }
+                assert!(Instant::now() < deadline, "no scope: {said}");
+                thread::sleep(Duration::from_millis(20));
+            };
+            let from_scope = process.scope_waits;
+            process.kill();
+            while process.poll().is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            let _ = fs::remove_file(&log);
+            assert!(grown >= 0.1, "scope {cgroup}: waited {grown} s in 20 s");
+            // A kernel without pressure information has no such file.
+            let pressure = Path::new("/proc/pressure/cpu").exists();
+            assert_eq!(from_scope, cgroup && pressure);
+            if cgroup && !pressure {
+                let _ = writeln!(
+                    io::stderr(),
+                    "no pressure information here: cpu.pressure not read"
+                );
+            }
+        }
     }
 }

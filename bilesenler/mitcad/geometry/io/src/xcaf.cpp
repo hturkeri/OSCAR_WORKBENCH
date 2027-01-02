@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <map>
+#include <functional>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include <BRep_Builder.hxx>
@@ -16,6 +19,7 @@
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_PrinterOStream.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Sequence.hxx>
 #include <Quantity_Color.hxx>
@@ -42,6 +46,10 @@
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
+
+#include "mitcad/geometry/cancel.hpp"
+#include "mitcad/geometry/guard.hpp"
+#include "mitcad/geometry/user_error.hpp"
 
 namespace mitcad::io {
 
@@ -92,6 +100,24 @@ occ::handle<TDocStd_Document> new_document() {
   XCAFApp_Application::GetApplication()->InitDocument(document);
   XCAFDoc_DocumentTool::SetLengthUnit(document, 1.0, UnitsMethods_LengthUnit_Millimeter);
   return document;
+}
+
+void read_operation(const char* operation, const std::string& format, const std::string& path,
+                    const std::function<void()>& read) {
+  try {
+    geometry::run_operation(operation, read);
+  } catch (const Cancelled&) {
+    throw;
+  } catch (const geometry::Cancelled&) {
+    throw;
+  } catch (const std::runtime_error& failure) {
+    const std::string what = failure.what();
+    // An allocation that failed stays "out of memory" for the model
+    // (KernelError::OUT_OF_MEMORY).
+    const bool memory = what.size() >= 13 && what.compare(what.size() - 13, 13, "out of memory") == 0;
+    const std::string message = "the " + format + " file could not be read" + (memory ? ": out of memory" : "");
+    throw Error(geometry::placed_error(message, "cannot read " + format + " file " + path + ": " + what));
+  }
 }
 
 std::string utf8(const TCollection_ExtendedString& text) {
@@ -601,6 +627,22 @@ std::vector<ItemName> add_tree(const occ::handle<TDocStd_Document>& document, co
   return std::move(writer.names);
 }
 
+std::vector<TopoDS_Shape> written_shapes(const StepTree& tree, std::size_t definition, TopLoc_Location& moved) {
+  moved = TopLoc_Location();
+  std::vector<TopoDS_Shape> shapes;
+  const StepTree::Definition& of = tree.definitions.at(definition);
+  const bool in_part = definition == 0 && TreeWriter::is_top_part(of);
+  for (const Body& body : of.bodies) {
+    if (in_part && !unplaced(body)) {
+      moved = location(body.placements.front());
+      shapes.push_back(body.shape.Moved(moved));
+    } else {
+      shapes.push_back(body.shape);
+    }
+  }
+  return shapes;
+}
+
 namespace {
 
 std::optional<std::string> name_of(const TDF_Label& label) {
@@ -640,20 +682,44 @@ std::optional<Color> color_of(const TDF_Label& label) {
 
 struct Collector {
   occ::handle<XCAFDoc_ShapeTool> shapes;
-  occ::handle<XCAFDoc_ColorTool> colors;
   std::vector<Body> bodies;
 
+  // The colours of the faces of the part `label` that have one: the surface
+  // or generic colour of its face sub-shapes. Read from the part's own label,
+  // once for the part: the colour tool's search by a shape goes through every
+  // part of the document for each face, which made the read of an assembly
+  // quadratic in its parts.
+  using FaceColors = NCollection_DataMap<TopoDS_Shape, Color, TopTools_ShapeMapHasher>;
+  static FaceColors face_colors_of(const TDF_Label& label) {
+    FaceColors found;
+    NCollection_Sequence<TDF_Label> subs;
+    XCAFDoc_ShapeTool::GetSubShapes(label, subs);
+    for (const TDF_Label& sub : subs) {
+      const TopoDS_Shape face = XCAFDoc_ShapeTool::GetShape(sub);
+      Quantity_Color color;
+      if (!face.IsNull() && face.ShapeType() == TopAbs_FACE &&
+          (XCAFDoc_ColorTool::GetColor(sub, XCAFDoc_ColorSurf, color) ||
+           XCAFDoc_ColorTool::GetColor(sub, XCAFDoc_ColorGen, color))) {
+        found.Bind(face, *to_color(color));
+      }
+    }
+    return found;
+  }
+
   // The colour most faces of a part's shape have, for files that colour
-  // faces instead of solids (IGES, some STEP writers).
-  std::optional<Color> face_color(const TopoDS_Shape& shape) {
+  // faces instead of solids (IGES, some STEP writers); `colored`: the part's
+  // (face_colors_of).
+  static std::optional<Color> face_color(const FaceColors& colored, const TopoDS_Shape& shape) {
+    if (colored.IsEmpty()) {
+      return std::nullopt;
+    }
     std::vector<std::pair<Color, int>> counts;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
-      Quantity_Color color;
-      if (!colors->GetColor(it.Current(), XCAFDoc_ColorSurf, color) &&
-          !colors->GetColor(it.Current(), XCAFDoc_ColorGen, color)) {
+      const Color* const color = colored.Seek(it.Current());
+      if (color == nullptr) {
         continue;
       }
-      const Color c = *to_color(color);
+      const Color c = *color;
       auto found = std::find_if(counts.begin(), counts.end(),
                                 [&](const std::pair<Color, int>& entry) { return entry.first == c; });
       if (found == counts.end()) {
@@ -835,7 +901,7 @@ struct Collector {
     if (solids.size() + sheets.size() <= 1) {
       std::optional<Color> color = instance_color ? instance_color
                                    : part_color   ? part_color
-                                                  : face_color(shape);
+                                                  : face_color(face_colors_of(label), shape);
       add(out, name, shape.Moved(location), color, own_face_colors(label, shape, color),
           own_face_names(label, shape));
       return;
@@ -856,6 +922,7 @@ struct Collector {
       groups.push_back({i});
       keys.push_back(std::move(key));
     }
+    const FaceColors colored = part_color ? FaceColors() : face_colors_of(label);
     for (std::size_t g = 0; g < groups.size(); ++g) {
       const std::size_t i = groups[g].front();
       TopoDS_Shape piece = items[i];
@@ -885,7 +952,7 @@ struct Collector {
         solid_name = name;
       }
       if (!solid_color && !part_color) {
-        solid_color = face_color(piece);
+        solid_color = face_color(colored, piece);
       }
       if (!solid_name && name) {
         solid_name = g == 0 ? *name : *name + " (" + std::to_string(g + 1) + ")";
@@ -963,7 +1030,7 @@ struct StructureBuilder {
   }
 
   std::size_t new_node(std::string name) {
-    assembly.nodes.push_back(StepAssembly::Node{std::move(name), {}, {}});
+    assembly.nodes.push_back(StepAssembly::Node{std::move(name), {}, {}, {}});
     own_colors.emplace_back();
     path_colors.emplace_back();
     return assembly.nodes.size() - 1;
@@ -1127,7 +1194,6 @@ struct StructureBuilder {
 std::vector<Body> document_bodies(const occ::handle<TDocStd_Document>& document) {
   Collector collector;
   collector.shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-  collector.colors = XCAFDoc_DocumentTool::ColorTool(document->Main());
   NCollection_Sequence<TDF_Label> roots;
   collector.shapes->GetFreeShapes(roots);
   for (const TDF_Label& root : roots) {
@@ -1139,7 +1205,6 @@ std::vector<Body> document_bodies(const occ::handle<TDocStd_Document>& document)
 std::optional<StepAssembly> document_assembly(const occ::handle<TDocStd_Document>& document) {
   StructureBuilder builder;
   builder.collector.shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-  builder.collector.colors = XCAFDoc_DocumentTool::ColorTool(document->Main());
   NCollection_Sequence<TDF_Label> roots;
   builder.collector.shapes->GetFreeShapes(roots);
   bool any_assembly = false;

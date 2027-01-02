@@ -120,12 +120,12 @@ std::shared_ptr<geometry::Shape> edit_surface(const geometry::Shape& body, rust:
   return geometry::edit_surface(body, std::string(face), surface_edit(edit));
 }
 
-std::shared_ptr<geometry::Shape> rebuild_surface(const geometry::Shape& body, rust::Str face, const NetFitData& fit,
+std::shared_ptr<geometry::Shape> refit_surface(const geometry::Shape& body, rust::Str face, const NetFitData& fit,
                                                  std::uint8_t borders, rust::Slice<const double> tolerance,
-                                                 RebuiltData& measured) {
+                                                 RefittedData& measured) {
   const std::optional<double> within = tolerance.empty() ? std::nullopt : std::optional<double>(tolerance[0]);
-  geometry::RebuiltSurface rebuilt =
-      geometry::rebuild_surface(body, std::string(face), net_fit(fit), hold(borders), within);
+  geometry::RefittedSurface rebuilt =
+      geometry::refit_surface(body, std::string(face), net_fit(fit), hold(borders), within);
   measured.deviation = rebuilt.deviation;
   measured.exact = rebuilt.exact;
   measured.u_count = static_cast<std::uint32_t>(rebuilt.u_count);

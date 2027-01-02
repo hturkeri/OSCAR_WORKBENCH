@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # check-all sources: app/projects app/files app/framework/TestDriver.cpp app/framework/AppSettings.cpp
-# check-all sources: core/vcs core/model/src/file core/ffi/src/vcs.rs core/ffi/src/projects.rs tools/cli
+# check-all sources: core/vcs core/model/src/file core/model-leaves/src/file core/ffi/src/vcs.rs core/ffi/src/projects.rs tools/cli
 # Remove Project and New Project's Create in a New Subfolder (mitcad#1562)
 # through the real UI, by the shared driver script
-# tools/ui-scripts/remove-project.mitcad-ui (the Windows counterpart is
-# tools/ui-windows-remove-project-test.ps1). A folder of the projects folder
+# tools/ui-scripts/remove-project.mitcad-ui. A folder of the projects folder
 # with two designs, one in a subfolder, and another file (no project):
 #   1. New Project on it says that the folder and everything below it become
 #      the project, with its 2 designs, and offers Create in a New Subfolder.
@@ -59,7 +58,7 @@ echo "ok   the folder is made"
 mkdir -p "$UI_CONFIG/Mitcad"
 printf '[projects]\npanel=true\npanelTopBar=true\n' >> "$UI_CONFIG/Mitcad/Mitcad.conf"
 
-export MITCAD_TEST_WORKSHOP=$workshop MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORKSHOP=$workshop
 export MITCAD_TEST_INPUT=$here/ui-scripts/remove-project.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp

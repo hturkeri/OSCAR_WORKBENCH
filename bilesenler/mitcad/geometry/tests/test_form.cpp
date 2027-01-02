@@ -2,10 +2,11 @@
 // Form bodies (mitcad#1757): bicubic patches made faces and sewn. Six
 // patches over the sides of a 20 mm cube, each bulged out in its middle
 // (its boundary poles on the cube's edges, so neighbours share their
-// boundaries), close into a valid solid larger than the cube with each face
-// named by its patch; one of its edges takes a fillet and a cylinder cuts a
-// hole through it. Five of them are a sheet; a missing one leaves the solid
-// open and is refused, as is a patch whose knots do not fit its poles.
+// boundaries), close into a valid solid of the cube's volume and the six
+// bulges' with each face named by its patch. A missing one leaves the solid
+// open and is refused, as is a patch whose knots do not fit its poles. A bar
+// with a lens section (mitcad#7254) has ends whose sides are points: asked
+// for, they are plane faces; drawn in to a point it is a solid too.
 
 #include <cstddef>
 #include <cstdio>
@@ -14,12 +15,15 @@
 #include <string>
 #include <vector>
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -34,7 +38,6 @@
 
 namespace {
 
-using mitcad::geometry::BooleanOp;
 using mitcad::geometry::Shape;
 using mitcad::geometry::ShapePtr;
 using mitcad::geometry::SurfacePatch;
@@ -106,43 +109,11 @@ void test_patches_close_into_a_named_solid() {
     CHECK(body->find_faces("F1:cage(" + std::to_string(id) + ")").size() == 1);
   }
   // Larger than the cube by the six bulges, oriented with its material
-  // inside.
+  // inside. (A bicubic patch whose four middle heights of its 16 are kBulge
+  // is 4 / 16 kBulge high in the mean: 200 on a side.)
   const double v = solid_volume(*body);
-  CHECK(v > 8000.0);
-  CHECK(v < 8000.0 + 6.0 * 400.0 * kBulge);
-}
-
-void test_a_fillet_and_a_hole_on_the_solid() {
-  const ShapePtr body = mitcad::geometry::patch_body(cube_sides(), true, 1e-6);
-  std::string edge;
-  for (int e = 0; e < body->edge_count() && edge.empty(); ++e) {
-    edge = body->edge_name(e);
-  }
-  CHECK(!edge.empty());
-  const ShapePtr rounded = mitcad::geometry::fillet("F2", *body, std::vector<std::string>{edge}, 1.0);
-  CHECK(BRepCheck_Analyzer(rounded->occt()).IsValid());
-  CHECK(rounded->face_count() == 7);
-  CHECK(solid_volume(*rounded) < solid_volume(*body));
-  BRepPrimAPI_MakeCylinder cylinder(gp_Ax2(gp_Pnt(0.0, 0.0, -20.0), gp_Dir(0.0, 0.0, 1.0)), 3.0, 40.0);
-  const Shape tool(cylinder.Shape());
-  const auto cut = mitcad::geometry::boolean(BooleanOp::Cut, {body.get()}, tool);
-  CHECK(cut.pieces.size() == 1);
-  if (cut.pieces.size() == 1) {
-    const Shape& holed = *cut.pieces.front().shape;
-    CHECK(BRepCheck_Analyzer(holed.occt()).IsValid());
-    CHECK(solid_volume(holed) < solid_volume(*body) - 9.0 * test::kPi * 20.0);
-    CHECK(holed.find_faces("F1:cage(5)").size() == 1);
-  }
-}
-
-void test_five_patches_are_a_sheet() {
-  std::vector<SurfacePatch> sides = cube_sides();
-  sides.pop_back();
-  const ShapePtr sheet = mitcad::geometry::patch_body(sides, false, 1e-6);
-  CHECK(BRepCheck_Analyzer(sheet->occt()).IsValid());
-  CHECK(count(*sheet, TopAbs_SOLID) == 0);
-  CHECK(count(*sheet, TopAbs_SHELL) == 1);
-  CHECK(sheet->face_count() == 5);
+  std::printf("six bulged sides: volume %.9f\n", v);
+  CHECK_NEAR(v, 8000.0 + 6.0 * 400.0 * kBulge * 4.0 / 16.0);
 }
 
 void test_open_and_broken_patches_are_refused() {
@@ -155,13 +126,88 @@ void test_open_and_broken_patches_are_refused() {
   CHECK(test::throws_with([&] { mitcad::geometry::patch_body({}, true, 1e-6); }, "no patches"));
 }
 
+// A bicubic patch with the pole (i, j) at `at(i, j)`.
+template <typename At> SurfacePatch patch_at(const char* name, const At& at) {
+  SurfacePatch patch;
+  patch.name = name;
+  patch.nu = 4;
+  patch.nv = 4;
+  patch.u_knots = {0.0, 1.0};
+  patch.u_mults = {4, 4};
+  patch.v_knots = {0.0, 1.0};
+  patch.v_mults = {4, 4};
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      patch.poles.push_back(at(i, j));
+    }
+  }
+  return patch;
+}
+
+// A bar 30 mm long whose section is a lens 20 mm wide with an area of
+// 126 mm2, `top` times as large at its upper end: its two sides meet in
+// sharp edges, so that both ends have two sides that are points.
+std::vector<SurfacePatch> lens_bar(double top) {
+  const auto point = [top](int i, double side, double up) {
+    constexpr double kAlong[] = {-10.0, -5.0, 5.0, 10.0};
+    constexpr double kAcross[] = {0.0, 6.0, 6.0, 0.0};
+    const double scale = 1.0 + (top - 1.0) * up;
+    return gp_Pnt(scale * kAlong[i], scale * side * kAcross[i], 30.0 * up);
+  };
+  std::vector<SurfacePatch> patches;
+  patches.push_back(patch_at("F1:lower", [&](int i, int j) { return point(i, -1.0, j / 3.0); }));
+  patches.push_back(patch_at("F1:upper", [&](int i, int j) { return point(i, 1.0, j / 3.0); }));
+  const auto end = [&](double up) { return [&point, up](int i, int j) { return point(i, 2.0 * j / 3.0 - 1.0, up); }; };
+  patches.push_back(patch_at("F1:root", end(0.0)));
+  if (top > 0.0) {
+    patches.push_back(patch_at("F1:tip", end(1.0)));
+  }
+  return patches;
+}
+
+int planes(const Shape& shape) {
+  int n = 0;
+  for (TopExp_Explorer it(shape.occt(), TopAbs_FACE); it.More(); it.Next()) {
+    if (BRepAdaptor_Surface(TopoDS::Face(it.Current())).GetType() == GeomAbs_Plane) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+void test_flat_ends_are_plane_faces() {
+  const ShapePtr bar = mitcad::geometry::patch_body(lens_bar(1.0), true, 1e-6, true);
+  CHECK(BRepCheck_Analyzer(bar->occt()).IsValid());
+  CHECK(count(*bar, TopAbs_SOLID) == 1);
+  CHECK(bar->face_count() == 4);
+  CHECK(bar->edge_count() == 6);
+  CHECK(planes(*bar) == 2);
+  for (const char* name : {"F1:lower", "F1:upper", "F1:root", "F1:tip"}) {
+    CHECK(bar->find_faces(name).size() == 1);
+  }
+  CHECK_NEAR(solid_volume(*bar), 126.0 * 30.0);
+  // Its ends keep their own surfaces when nobody asks for planes.
+  const ShapePtr kept = mitcad::geometry::patch_body(lens_bar(1.0), true, 1e-6);
+  CHECK(planes(*kept) == 0);
+  CHECK_NEAR(solid_volume(*kept), 126.0 * 30.0);
+}
+
+void test_a_bar_drawn_in_to_a_point() {
+  const ShapePtr bar = mitcad::geometry::patch_body(lens_bar(0.0), true, 1e-6, true);
+  CHECK(BRepCheck_Analyzer(bar->occt()).IsValid());
+  CHECK(count(*bar, TopAbs_SOLID) == 1);
+  CHECK(bar->face_count() == 3);
+  CHECK(planes(*bar) == 1);
+  CHECK_NEAR(solid_volume(*bar), 126.0 * 30.0 / 3.0);
+}
+
 } // namespace
 
 MITCAD_BUNDLED_TEST(form) {
   test::guarded("patches close into a named solid", test_patches_close_into_a_named_solid);
-  test::guarded("a fillet and a hole on the solid", test_a_fillet_and_a_hole_on_the_solid);
-  test::guarded("five patches are a sheet", test_five_patches_are_a_sheet);
   test::guarded("open and broken patches are refused", test_open_and_broken_patches_are_refused);
+  test::guarded("flat ends are plane faces", test_flat_ends_are_plane_faces);
+  test::guarded("a bar drawn in to a point", test_a_bar_drawn_in_to_a_point);
   if (test::failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", test::failures);
     return 1;

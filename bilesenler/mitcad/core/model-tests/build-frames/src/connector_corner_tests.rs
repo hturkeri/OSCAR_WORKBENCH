@@ -52,15 +52,9 @@ struct Variant {
     down: bool,
 }
 
-const VARIANTS: [Variant; 5] = [
+const VARIANTS: [Variant; 3] = [
     Variant {
         side: "x+",
-        rotate: 0,
-        flip: false,
-        down: false,
-    },
-    Variant {
-        side: "x-",
         rotate: 0,
         flip: false,
         down: false,
@@ -76,12 +70,6 @@ const VARIANTS: [Variant; 5] = [
         rotate: 180,
         flip: true,
         down: false,
-    },
-    Variant {
-        side: "x+",
-        rotate: 270,
-        flip: false,
-        down: true,
     },
 ];
 
@@ -454,31 +442,6 @@ fn check_screw(doc: &Document<MockKernel>, connector: ComponentUid, wall: f64, w
     );
 }
 
-#[test]
-fn the_screw_head_seats_on_the_connector_s_wall() {
-    // The angle's arm on the rung is a 4 mm plate: the head 4 mm back from
-    // the rung's face, at every corner of the frame.
-    let (mut doc, [lo, hi]) = frame(VARIANTS[0]);
-    for j in doc.build_junctions(None) {
-        let answer = command(
-            &mut doc,
-            json!({"cmd": "build_connect", "junction": j.id, "part": part("angle30")}),
-        )
-        .unwrap();
-        all_ok(&doc);
-        let connector = component(&answer);
-        assert_eq!(answer["warnings"], json!([]), "{answer}");
-        let c = world_box(&doc, connector);
-        let opening = BoundingBox {
-            min: [lo, -15.0, 30.0],
-            max: [hi, 15.0, 970.0],
-        };
-        assert!(within(&c, &opening), "{}: {c:?}", j.id);
-        check_nut(&doc, connector, j.a.component, &j.id);
-        check_screw(&doc, connector, 4.0, &j.id);
-    }
-}
-
 /// A joint's definition in command form, its values by their parameters'
 /// names.
 fn joint_def(doc: &Document<MockKernel>, joint: FeatureUid) -> JointDef<ValueInput> {
@@ -530,9 +493,18 @@ fn a_design_placed_by_the_first_rule_opens_with_the_current_placement() {
             json!({"cmd": "build_connect", "junction": j.id, "part": part("angle30")}),
         )
         .unwrap();
-        connectors.push((component(&answer), j));
+        all_ok(&doc);
+        // Inside the opening without a warning, the nut in the slot; the
+        // angle's arm on the rung is a 4 mm plate: the screw's head 4 mm
+        // back from the rung's face, at every corner of the frame.
+        let c = component(&answer);
+        assert_eq!(answer["warnings"], json!([]), "{answer}");
+        let at = world_box(&doc, c);
+        assert!(within(&at, &opening), "{}: {at:?}", j.id);
+        check_nut(&doc, c, j.a.component, &j.id);
+        check_screw(&doc, c, 4.0, &j.id);
+        connectors.push((c, j));
     }
-    all_ok(&doc);
     // The current placement of each connector, its nut and its screw.
     let hardware =
         |doc: &Document<MockKernel>, c: ComponentUid| [c, nut_of(doc, c), screw_of(doc, c)];

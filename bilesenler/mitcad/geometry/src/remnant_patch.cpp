@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -47,6 +48,7 @@
 
 #include "mitcad/geometry/naming.hpp"
 
+#include "corner_filling.hpp"
 #include "face_select.hpp"
 #include "history.hpp"
 #include "util.hpp"
@@ -56,10 +58,8 @@ namespace {
 
 using Ancestors = NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>;
 
-// How closely a patch must meet the faces round it: position (mm) and the
-// angle between the normals (radians), as a setback corner's (corner.cpp).
-constexpr double kPatchGap = 1.0e-4;
-constexpr double kPatchAngle = 1.0e-2;
+// (How closely a patch must meet the faces round it, kPatchGap and
+// kPatchAngle, as a setback corner's: corner_filling.hpp.)
 
 // The images of a face of the body in the split shape: its pieces, or
 // itself when the split left it (or there was nothing to split).
@@ -302,7 +302,12 @@ struct Place {
 
 ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vector<int>& pieces,
                         const std::vector<char>& made, const std::string& feature, const char* role,
-                        double contact) {
+                        double contact, const std::function<void(const std::string&)>& step) {
+  const auto ended = [&step](const std::string& words) {
+    if (step) {
+      step(words);
+    }
+  };
   if (pieces.empty() || !(contact > 0.0)) {
     return nullptr;
   }
@@ -437,6 +442,8 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
           std::vector<int> found;
           try {
             found = of_edge ? input.find_edges(reference) : input.find_vertices(reference);
+          } catch (const std::bad_alloc&) {
+            throw;
           } catch (const std::exception&) {
             found.clear();
           }
@@ -523,6 +530,8 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
       place.name = face_name(feature, "corner", vertex);
     }
 
+    ended(std::to_string(places.size()) + " places, " + std::to_string(cuts.size()) + " sections");
+
     // The dressup's faces cut across.
     std::optional<BRepFeat_SplitShape> split;
     if (!cuts.empty()) {
@@ -537,6 +546,10 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
     }
     BRepFeat_SplitShape* const splitting = split ? &*split : nullptr;
     const TopoDS_Shape cut = split ? split->Shape() : body.occt();
+    // (mitcad#5052) The cut shape's faces with their edges' curves on them,
+    // before the patches and the sewing: a face whose curves they wrote
+    // anew in place is checked as a changed one (FaceCurves).
+    const FaceCurves curves_before(cut);
     Ancestors faces_of_cut_edge;
     TopExp::MapShapesAndAncestors(cut, TopAbs_EDGE, TopAbs_FACE, faces_of_cut_edge);
     // The body's face each face of the cut shape is (a piece of).
@@ -560,6 +573,8 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
       }
       return false;
     };
+
+    ended("split into " + std::to_string(origin.Extent()) + " faces");
 
     // Each place's hole: its pieces and the parts of the faces beside them
     // next to them; the patch through the hole's boundary.
@@ -602,8 +617,9 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
         area += area_of(hole(h));
       }
       // Tangent where the faces outside should run on into it, through the
-      // edges elsewhere.
-      BRepOffsetAPI_MakeFilling filling(3, 15, 2, false, 1.0e-5, kPatchGap, kPatchAngle, 0.1, 8, 9);
+      // edges elsewhere. The approximation keeps the tangency
+      // (corner_filling.hpp, mitcad#4222).
+      CornerFilling filling;
       int bounds = 0;
       bool tangent = false;
       for (int h = 1; h <= hole.Extent(); ++h) {
@@ -651,6 +667,7 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
         removed.Add(hole(h));
       }
       removed_area += area;
+      ended("a patch through " + std::to_string(bounds) + " edges");
     }
 
     // The faces left and the patches sewn into the solid.
@@ -666,6 +683,7 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
       sewing.Add(patch.first);
     }
     detail::interruptible([&](const Message_ProgressRange& range) { sewing.Perform(range); });
+    ended(std::to_string(kept.Extent()) + " faces and " + std::to_string(patches.size()) + " patches sewn");
     TopoDS_Shell shell;
     int shells = 0;
     for (TopExp_Explorer it(sewing.SewedShape(), TopAbs_SHELL); it.More(); it.Next(), ++shells) {
@@ -680,9 +698,19 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
     }
     TopoDS_Solid solid = make.Solid();
     BRepLib::OrientClosedSolid(solid);
-    if (!is_valid_where_changed(solid, kept)) {
+    // (The faces left whose edges' curves on them are as they were.)
+    ShapeMap unchanged;
+    curves_before.add_kept(unchanged);
+    ShapeMap unchanged_kept;
+    for (int k = 1; k <= kept.Extent(); ++k) {
+      if (unchanged.Contains(kept(k))) {
+        unchanged_kept.Add(kept(k));
+      }
+    }
+    if (!is_valid_where_changed(solid, unchanged_kept)) {
       return nullptr;
     }
+    ended("checked, " + std::to_string(unchanged_kept.Extent()) + " faces as they were");
     const double before = volume_of(result.occt());
     if (!(std::abs(volume_of(solid) - before) <= contact * removed_area)) {
       return nullptr;
@@ -713,6 +741,8 @@ ShapePtr patch_remnants(const Shape& result, const Shape& input, const std::vect
     throw;
   } catch (const Standard_Failure&) {
     return nullptr;
+  } catch (const std::bad_alloc&) {
+    throw;
   } catch (const std::exception&) {
     return nullptr;
   }

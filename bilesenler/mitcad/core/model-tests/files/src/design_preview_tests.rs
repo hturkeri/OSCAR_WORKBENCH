@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The preview a design file carries for file managers (mitcad#1539): the
-//! application's Save writes the 3D view's picture into the file's
-//! `preview`, which opening keeps beside the design like the statistics;
-//! a save that changes nothing keeps the one the file has, undo leaves
-//! it, other saves write it as it is; a file without one reads as before,
-//! and one that cannot be read is left out with a warning.
+//! application's Save writes the 3D view's picture into the file's `preview`,
+//! which opening keeps beside the design like the statistics; a save that
+//! changes nothing keeps the one the file has, undo leaves it, other saves
+//! write it as it is; one that cannot be read is left out with a warning. The
+//! command line tool's saves (mitcad#5009, `save_file_drawing_preview`) draw
+//! one with the model's software renderer when the design has none.
 
+use mitcad_model_commands::prelude::*;
 use serde_json::{Value, json};
 
 use mitcad_model::file::{DesignPreview, FileFormat, SaveStamp};
@@ -142,23 +144,6 @@ fn a_save_given_a_preview_writes_it_and_opening_keeps_it() {
 }
 
 #[test]
-fn a_file_without_a_preview_reads_and_saves_as_before() {
-    let dir = unique_temp_dir("design-preview-old");
-    let path = dir.join("old.mitcad");
-    let b = block();
-    b.doc.save_file(&path, FileFormat::Single).unwrap();
-    let text = file_text(&path);
-    assert!(!text.contains("\"preview\""));
-    let old = Document::load_design(&path, MockKernel::default()).unwrap();
-    assert_eq!(old.design_preview(), None);
-    assert!(old.load_warnings().is_empty(), "{:?}", old.load_warnings());
-    // Saved again without a picture: still none, the text as before.
-    old.save_file(&path, FileFormat::Single).unwrap();
-    assert_eq!(file_text(&path), text);
-    remove_temp(&dir);
-}
-
-#[test]
 fn a_preview_that_cannot_be_read_is_left_out_with_a_warning() {
     let mut value: Value = serde_json::from_str(&block().doc.to_json()).unwrap();
     value["preview"] = json!({"format": "png", "data": "not base64"});
@@ -174,4 +159,64 @@ fn a_preview_that_cannot_be_read_is_left_out_with_a_warning() {
     let doc = Document::from_json(&value.to_string(), MockKernel::default()).unwrap();
     assert_eq!(doc.design_preview(), None);
     assert!(doc.load_warnings().is_empty());
+}
+
+/// The drawn preview's checks: a PNG of at most 256 pixels a side, as the
+/// file stores it.
+fn assert_drawn(drawn: &DesignPreview, path: &std::path::Path) {
+    assert!(drawn.png().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(
+        drawn.width() > 0 && drawn.width() <= 256,
+        "{}",
+        drawn.width()
+    );
+    assert!(
+        drawn.height() > 0 && drawn.height() <= 256,
+        "{}",
+        drawn.height()
+    );
+    let value: Value = serde_json::from_str(&file_text(path)).unwrap();
+    assert_eq!(value["preview"]["format"], "png");
+    assert_eq!(value["preview"]["width"], drawn.width());
+    assert_eq!(value["preview"]["height"], drawn.height());
+}
+
+#[test]
+fn a_command_line_save_draws_a_preview_where_the_design_has_none() {
+    let dir = unique_temp_dir("design-preview-drawn");
+    // A design built here (a script's `run --save`, an import): drawn.
+    let path = dir.join("built.mitcad");
+    let mut b = block();
+    assert_eq!(b.doc.design_preview(), None);
+    let saved = b
+        .doc
+        .save_file_drawing_preview(&path, FileFormat::Single)
+        .unwrap();
+    assert_eq!(saved.warning, None);
+    assert_eq!(saved.text, file_text(&path));
+    let drawn = b.doc.design_preview().expect("a preview was drawn");
+    assert_drawn(&drawn, &path);
+    // Opened again: the drawn preview, no warning.
+    let opened = Document::load_design(&path, MockKernel::default()).unwrap();
+    assert_eq!(opened.design_preview(), Some(drawn.clone()));
+    assert!(
+        opened.load_warnings().is_empty(),
+        "{:?}",
+        opened.load_warnings()
+    );
+
+    // A file a plain save wrote without one, read and saved again without
+    // computing it first (`convert`): it is computed and gets one.
+    let plain = dir.join("plain.mitcad");
+    block().doc.save_file(&plain, FileFormat::Single).unwrap();
+    assert!(!file_text(&plain).contains("\"preview\""));
+    let mut read = Document::load_design(&plain, MockKernel::default()).unwrap();
+    assert_eq!(read.design_preview(), None);
+    let converted = dir.join("converted.mitcad");
+    let saved = read
+        .save_file_drawing_preview(&converted, FileFormat::Single)
+        .unwrap();
+    assert_eq!(saved.warning, None);
+    assert_drawn(&read.design_preview().unwrap(), &converted);
+    remove_temp(&dir);
 }

@@ -5,7 +5,7 @@
 // Aspect, opacity) with the live result drawn on the face and handles that
 // move, turn and scale it; the decals drawn in the view after each
 // refresh; and the decal under a right click on its face, for the view's
-// menu (core/model-api/src/commands.md, "Decals").
+// menu (core/model-api/src/reference/app-and-agents.md, "Decals").
 #include "MainWindow.hpp"
 
 #include <algorithm>
@@ -42,6 +42,7 @@
 #include "view/Decals.hpp"
 #include "view/HeifDecoder.hpp"
 #include "view/ImageFile.hpp"
+#include "mcp/LogNames.hpp"
 
 namespace mitcad {
 namespace {
@@ -68,10 +69,14 @@ constexpr qint64 kDecalImageLimit = qint64(32) << 20;
 // the model gives a HEIF file.
 constexpr double kDecalUnstatedPixelSize = 25.4 / 96.0;
 
-// The faces a decal goes on, as the view names their surfaces.
+// The faces a decal goes on, as the view names their surfaces: a free-form
+// face ("other") goes to the model, which lays the decal on a general cone
+// or cylinder and refuses other faces in words (mitcad#4312); a decal
+// loaded from the model names those `general_cone` and `general_cylinder`.
 bool takesDecal(const SelectionItem& face) {
   return face.geometry == QStringLiteral("plane") || face.geometry == QStringLiteral("cylinder") ||
-         face.geometry == QStringLiteral("cone");
+         face.geometry == QStringLiteral("cone") || face.geometry == QStringLiteral("other") ||
+         face.geometry == QStringLiteral("general_cone") || face.geometry == QStringLiteral("general_cylinder");
 }
 
 // A HEIF file as Insert › Decal embeds it (as Insert › Image Reference
@@ -378,9 +383,9 @@ CommandDef MainWindow::decalCommand() {
   // An edit logs "Editing decal Decal1 with Decal".
   def.editedKind = QStringLiteral("decal");
   def.inputs = {
-      textInput(QStringLiteral("file"), tr("Image")).withVisible([](const CommandState& state) {
-        return !editingDecal(state);
-      }),
+      textInput(QStringLiteral("file"), tr("Image"))
+          .withTooltip(tr("The image file's path: PNG, JPEG, BMP, WebP or HEIF"))
+          .withVisible([](const CommandState& state) { return !editingDecal(state); }),
       noteInput(
           QStringLiteral("choose"),
           [](const CommandState&) { return InputNote{QString(), {tr("Choose Image…")}, {}}; },
@@ -390,7 +395,8 @@ CommandDef MainWindow::decalCommand() {
                 dialogOpenFileName(this, tr("Insert Decal"), dialogFolder(DialogGroup::Import), filter);
             if (!path.isEmpty()) {
               rememberDialogFolder(DialogGroup::Import, path);
-              qDebug().noquote() << QStringLiteral("Decal file chosen: %1").arg(QFileInfo(path).fileName());
+              qDebug().noquote() << QStringLiteral("Decal file chosen: %1")
+                                        .arg(logname::file(QFileInfo(path).fileName()));
               // Into Image as if typed (mitcad#2474): the panel is evaluated
               // again at once, its message, preview and OK follow the file.
               if (!chooseInCommand(kDecalId, QStringLiteral("file"), QDir::toNativeSeparators(path))) {
@@ -402,7 +408,9 @@ CommandDef MainWindow::decalCommand() {
           .withVisible([](const CommandState& state) { return !editingDecal(state); }),
       // A new decal starts centred on the face picked (X and Y follow the
       // pick); X and Y then move it on the face.
-      selectionInput(QStringLiteral("face"), tr("Face"), SelectKind::Face, 0, 1).withOnChange(centreOnFace),
+      selectionInput(QStringLiteral("face"), tr("Face"), SelectKind::Face, 0, 1)
+          .withTooltip(tr("A planar, cylindrical or conical face; the decal is centered where you click it"))
+          .withOnChange(centreOnFace),
       // Handles in the view: arrows along the face at the decal's centre,
       // a ring round it, an arrow to each corner.
       valueInput(QStringLiteral("x"), tr("X"), ValueKind::Length, QStringLiteral("0 mm"))
@@ -458,6 +466,7 @@ CommandDef MainWindow::decalCommand() {
       checkInput(QStringLiteral("lock"), tr("Lock Aspect"), true)
           .withTooltip(tr("Keep the image's proportions: the width sets the height")),
       valueInput(QStringLiteral("angle"), tr("Angle"), ValueKind::Angle, QStringLiteral("0 deg"))
+          .withTooltip(tr("Turns the decal on the face about its center"))
           .withManipulator([](const CommandState& state, const CommandContext& context) -> std::optional<Manipulator> {
             const std::optional<DecalPlaced> placed = decalPlaced(state, context);
             if (!placed) {
@@ -473,7 +482,8 @@ CommandDef MainWindow::decalCommand() {
             return handle;
           }),
       flipInput(QStringLiteral("flip"), tr("Flip")).withTooltip(tr("Mirror the image left to right")),
-      valueInput(QStringLiteral("opacity"), tr("Opacity %"), ValueKind::Unitless, QStringLiteral("100")),
+      valueInput(QStringLiteral("opacity"), tr("Opacity %"), ValueKind::Unitless, QStringLiteral("100"))
+          .withTooltip(tr("How solid the decal is: 100 solid, 0 invisible")),
   };
   // Whether a panel is open: the decal it puts is drawn only then.
   auto open = std::make_shared<bool>(false);
@@ -510,7 +520,8 @@ CommandDef MainWindow::decalCommand() {
       return Built::failure(tr("X and Y: check the values."), std::isfinite(x) ? QStringLiteral("y") : QStringLiteral("x"));
     }
     if (!face.isEmpty() && !takesDecal(face.first())) {
-      return Built::failure(tr("A decal goes on a planar, cylindrical or conical face."), QStringLiteral("face"));
+      return Built::failure(tr("A decal goes on a planar, cylindrical or conical face, or one that unrolls flat."),
+                            QStringLiteral("face"));
     }
     QJsonObject command;
     addDecalSettings(command, state);
@@ -664,13 +675,14 @@ QImage MainWindow::decalPicture(const QString& name, const QString& sha256) {
                                           {QStringLiteral("name"), name}});
     picture = decodeImageFile(QByteArray::fromBase64(file.value(QStringLiteral("data")).toString().toLatin1()), &why);
   } catch (const std::exception& e) {
-    qWarning().noquote() << QStringLiteral("Decal %1 not read: %2").arg(name, errorText(e));
+    qWarning().noquote() << QStringLiteral("Decal %1 not read: %2")
+                                .arg(logname::file(name), logname::text(errorText(e)));
   }
   if (picture.isNull()) {
-    qWarning().noquote() << QStringLiteral("Decal %1 cannot be drawn: %2").arg(name, why);
+    qWarning().noquote() << QStringLiteral("Decal %1 cannot be drawn: %2").arg(logname::file(name), logname::text(why));
   } else {
     qDebug().noquote() << QStringLiteral("Decal %1 decoded: %2 x %3 pixels, %4")
-                              .arg(name)
+                              .arg(logname::file(name))
                               .arg(picture.width())
                               .arg(picture.height())
                               .arg(sha256.left(12));
@@ -720,7 +732,7 @@ void MainWindow::setDecalPanel(const std::optional<DecalPanel>& panel) {
       }
       if (m_decalPanelPicture.isNull()) {
         qDebug().noquote() << QStringLiteral("Decal panel image %1 not drawn: %2")
-                                  .arg(next.decal.name, why.isEmpty() ? QStringLiteral("not read") : why);
+                                  .arg(next.decal.name, why.isEmpty() ? QStringLiteral("not read") : logname::text(why));
       }
     }
   }

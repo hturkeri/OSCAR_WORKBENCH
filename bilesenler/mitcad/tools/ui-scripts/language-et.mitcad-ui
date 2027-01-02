@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Estonian ribbon, English command search, language preference and a model message.
-# Layouts: Docked and Floating
+# Layouts: Floating
 expect-ever '^Language: et [(]--language[)]$' 30
 wait-idle
-expect-ribbon-labels Avaleht Tahkised Pinnad Lehtdetailid Koost Ehitus 3D-print Laser CNC Haldus
+expect-ribbon-labels Avaleht Tahkised Pinnad Võrk Lehtdetailid Koost Ehitus Staatiline Omavõnkumine Nõtke Soojuslik Soojuspinged Mittelineaarne Väsimus Kukkumiskatse Vibratsioon Topoloogia 'Prindi tugevus' tr:Aircraft Propeller 'tr:Wind Turbine' tr:Fan Pump Välisvool 3D-print Laser tr:Saw CNC Haldus
 
 command tools.search
 focus-widget commandSearchInput
@@ -14,13 +14,14 @@ key Return
 expect-log '^Command search chose view.fit$'
 wait-idle
 
+# macOS uses the localized Settings window, other platforms use Preferences.
 command tools.preferences
-focus-dialog '^Sätted$'
+focus-dialog '^(Sätted|Seadistused)$'
 qt-choice preferencesLanguage 'Eesti'
 expect-widget-property preferencesLanguage currentText 'Eesti'
 expect-widget-whole preferencesLanguage
 key ${MITCAD_TEST_PREFERENCES_DONE}
-expect-dialog-gone '^Sätted$'
+expect-dialog-gone '^(Sätted|Seadistused)$'
 focus-main
 
 model-command-refused '{"cmd":"rename_feature","uid":"F999","name":"Renamed"}'

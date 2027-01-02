@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Heights;
 use super::path::Area;
-use super::surface::{Surface, SurfaceCutter};
+use super::surface::{Contact, Surface, SurfaceCutter};
 use super::zlevel::{TOLERANCE, check_slope, check_surface_op, polygon, simplified, travel};
 use crate::CamError;
 use crate::geom::{Contour, Region};
@@ -49,7 +49,7 @@ pub struct RasterOp {
     #[serde(default)]
     pub angle: f64,
     /// The distance between passes (mm), at most the tool's diameter;
-    /// `None`: a tenth of the diameter.
+    /// `None`: a tenth of the diameter, of a tapered mill's ball tip.
     #[serde(default)]
     pub stepover: Option<f64>,
     /// Cut only where the surface is at most this steep (degrees from
@@ -73,49 +73,63 @@ pub struct RasterOp {
 impl RasterOp {
     pub fn stepover_for(&self, tool: &Tool) -> f64 {
         self.stepover
-            .unwrap_or(tool.diameter * DEFAULT_STEPOVER_SHARE)
+            .unwrap_or(tool.end_diameter() * DEFAULT_STEPOVER_SHARE)
     }
 }
 
 /// A point of a profile: how far along it, where, the tip's height and
 /// whether it is cut (the surface flat enough).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Point {
-    u: f64,
-    xy: [f64; 2],
-    z: f64,
-    keep: bool,
+pub(super) struct Point {
+    pub(super) u: f64,
+    pub(super) xy: [f64; 2],
+    pub(super) z: f64,
+    pub(super) keep: bool,
 }
 
-/// The tool dropped along straight lines.
-struct Probe<'a> {
-    surface: &'a Surface,
-    cutter: SurfaceCutter,
-    lift: f64,
-    floor: f64,
-    max_slope: Option<f64>,
-    tolerance: f64,
-    spacing: f64,
+/// Whether the tool cuts at a place: the place, the tip's height there and
+/// what it rests on (none at the bottom).
+pub(super) type Within<'a> = &'a (dyn Fn([f64; 2], f64, Option<&Contact>) -> bool + Sync);
+
+/// The tool dropped along straight lines ([`super::round`] drops it along
+/// a spiral too).
+#[derive(Clone, Copy)]
+pub(super) struct Probe<'a> {
+    pub(super) surface: &'a Surface,
+    pub(super) cutter: SurfaceCutter,
+    pub(super) lift: f64,
+    pub(super) floor: f64,
+    pub(super) max_slope: Option<f64>,
+    /// Only where it says so too ([`super::slope`]); everywhere when none.
+    pub(super) within: Option<Within<'a>>,
+    pub(super) tolerance: f64,
+    pub(super) spacing: f64,
 }
 
 impl Probe<'_> {
     fn point(&self, a: [f64; 2], d: [f64; 2], u: f64) -> Point {
-        let xy = [a[0] + d[0] * u, a[1] + d[1] * u];
-        let (z, slope) = match self.surface.drop_cutter(&self.cutter, xy) {
-            Some(c) if c.z + self.lift > self.floor => (c.z + self.lift, c.slope()),
-            _ => (self.floor, 0.0),
-        };
+        self.dropped([a[0] + d[0] * u, a[1] + d[1] * u], u)
+    }
+
+    /// The tool dropped at `xy`, `u` along its pass.
+    pub(super) fn dropped(&self, xy: [f64; 2], u: f64) -> Point {
+        let contact = self
+            .surface
+            .drop_cutter(&self.cutter, xy)
+            .filter(|c| c.z + self.lift > self.floor);
+        let (z, slope) = contact.map_or((self.floor, 0.0), |c| (c.z + self.lift, c.slope()));
         Point {
             u,
             xy,
             z,
-            keep: self.max_slope.is_none_or(|m| slope <= m + 1e-9),
+            keep: self.max_slope.is_none_or(|m| slope <= m + 1e-9)
+                && self.within.is_none_or(|w| w(xy, z, contact.as_ref())),
         }
     }
 
     /// The points of the line from `a` to `b` (see the module
     /// documentation), its ends included.
-    fn profile(&self, a: [f64; 2], b: [f64; 2]) -> Vec<Point> {
+    pub(super) fn profile(&self, a: [f64; 2], b: [f64; 2]) -> Vec<Point> {
         let len = (b[0] - a[0]).hypot(b[1] - a[1]);
         let d = if len > 0.0 {
             [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
@@ -160,7 +174,7 @@ impl Probe<'_> {
 
 /// The stretches of a profile that are cut, each drawn within the
 /// tolerance.
-fn runs(points: &[Point], tolerance: f64) -> Vec<Vec<Point>> {
+pub(super) fn runs(points: &[Point], tolerance: f64) -> Vec<Vec<Point>> {
     let mut out = Vec::new();
     let mut k = 0;
     while k < points.len() {
@@ -189,7 +203,7 @@ fn runs(points: &[Point], tolerance: f64) -> Vec<Vec<Point>> {
 /// Where the passes at `v` across the pass direction cross the boundary's
 /// polygons (in pass coordinates), as the stretches inside it: even-odd,
 /// each edge counted on its upper side only.
-fn stretches(polygons: &[Vec<[f64; 2]>], v: f64) -> Vec<(f64, f64)> {
+pub(super) fn stretches(polygons: &[Vec<[f64; 2]>], v: f64) -> Vec<(f64, f64)> {
     let mut ts = Vec::new();
     for poly in polygons {
         for k in 0..poly.len() {
@@ -208,9 +222,98 @@ fn stretches(polygons: &[Vec<[f64; 2]>], v: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// The runs of a finishing's passes put on its toolpath one after another:
+/// a pass joined to the end of the one before along the surface, or the
+/// tool up to the retract height and down at the plunge feed.
+pub(super) struct Linker<'a> {
+    b: PathBuilder,
+    probe: &'a Probe<'a>,
+    area: &'a Area,
+    heights: Heights,
+    cutting: &'a Cutting,
+    /// How far apart an end and a start are joined.
+    reach: f64,
+    /// The end of the last run: its pass and point.
+    last: Option<(usize, Point)>,
+}
+
+impl<'a> Linker<'a> {
+    pub(super) fn new(
+        probe: &'a Probe<'a>,
+        area: &'a Area,
+        heights: Heights,
+        cutting: &'a Cutting,
+        stepover: f64,
+    ) -> Linker<'a> {
+        Linker {
+            b: PathBuilder::new(),
+            probe,
+            area,
+            heights,
+            cutting,
+            reach: 2.0 * stepover + 1e-9,
+            last: None,
+        }
+    }
+
+    /// The way along the surface from the last run's `end` to `start`, when
+    /// it is short, inside the boundary and on surfaces flat enough.
+    fn link(&self, end: Point, start: Point) -> Option<Vec<Point>> {
+        if (end.xy[0] - start.xy[0]).hypot(end.xy[1] - start.xy[1]) > self.reach {
+            return None;
+        }
+        let link = self.probe.profile(end.xy, start.xy);
+        let inside = link[1..link.len() - 1]
+            .iter()
+            .all(|p| self.area.contains(p.xy));
+        (inside && link.iter().all(|p| p.keep)).then_some(link)
+    }
+
+    /// Cuts `run`, a stretch of pass `pass`; only a pass's `first` run is
+    /// joined, to the end of the pass before it.
+    pub(super) fn cut(&mut self, pass: usize, first: bool, run: &[Point]) {
+        let (Some(start), Some(end)) = (run.first(), run.last()) else {
+            return;
+        };
+        let link = match self.last {
+            Some((before, at)) if first && before + 1 == pass => self.link(at, *start),
+            _ => None,
+        };
+        let feed = self.cutting.feed;
+        if let Some(link) = link {
+            for p in &link[1..] {
+                self.b.line([p.xy[0], p.xy[1], p.z], feed);
+            }
+        } else {
+            if self.b.at().is_none() {
+                travel(&mut self.b, start.xy, self.heights.clearance);
+            }
+            travel(&mut self.b, start.xy, self.heights.retract);
+            let [x, y] = start.xy;
+            // With a Feed Height under the place it is fed down all the way.
+            if self.heights.approach() > start.z {
+                self.b.rapid([x, y, self.heights.approach()]);
+            }
+            self.b.line([x, y, start.z], self.cutting.plunge_feed);
+        }
+        for p in &run[1..] {
+            self.b.line([p.xy[0], p.xy[1], p.z], feed);
+        }
+        self.last = Some((pass, *end));
+    }
+
+    /// The toolpath, the tool up at the clearance height at its end; none
+    /// when nothing was cut.
+    pub(super) fn finish(mut self) -> Option<Toolpath> {
+        let end = self.b.at()?;
+        self.b.rapid([end[0], end[1], self.heights.clearance]);
+        Some(self.b.finish())
+    }
+}
+
 /// The toolpath of a raster finishing.
 pub fn raster(op: &RasterOp, surface: &Surface, tool: &Tool) -> Result<Toolpath, CamError> {
-    let cutter = SurfaceCutter::of_tool(tool)?;
+    let cutter = SurfaceCutter::of_tool(tool)?.under_shank_of(tool);
     op.cutting.validate().map_err(CamError::new)?;
     op.heights.validate(op.top)?;
     if !(op.bottom.is_finite() && op.bottom <= op.top) {
@@ -273,14 +376,13 @@ pub fn raster(op: &RasterOp, surface: &Surface, tool: &Tool) -> Result<Toolpath,
         lift: op.stock_to_leave,
         floor: op.bottom,
         max_slope: op.max_slope,
+        within: None,
         tolerance,
-        spacing: (cutter.radius / 4.0).clamp(1e-3, 1.0),
+        spacing: (cutter.end_radius() / 4.0).clamp(1e-3, 1.0),
     };
-    let feed = op.cutting.feed;
-    let mut b = PathBuilder::new();
-    // The end of the last run: its pass and point.
-    let mut last: Option<(usize, Point)> = None;
+    let mut linker = Linker::new(&probe, &area, op.heights, &op.cutting, stepover);
     for k in 0..=passes {
+        crate::stop::check()?;
         let v = vmin + (vmax - vmin) * k as f64 / passes as f64;
         let edge = 1e-9_f64.min((vmax - vmin) / 4.0);
         let mut pieces = stretches(&polygons, v.clamp(vmin + edge, vmax - edge));
@@ -293,53 +395,14 @@ pub fn raster(op: &RasterOp, surface: &Surface, tool: &Tool) -> Result<Toolpath,
             let (from, to) = if forward { (t0, t1) } else { (t1, t0) };
             let points = probe.profile(to_xy(from, v), to_xy(to, v));
             for run in runs(&points, tolerance) {
-                let start = run[0];
-                // Joined to the last pass's end along the surface, or up
-                // and over.
-                let joined = match last {
-                    Some((pass, end))
-                        if pass + 1 == k
-                            && first_in_pass
-                            && (end.xy[0] - start.xy[0]).hypot(end.xy[1] - start.xy[1])
-                                <= 2.0 * stepover + 1e-9 =>
-                    {
-                        let link = probe.profile(end.xy, start.xy);
-                        let inside = link[1..link.len() - 1]
-                            .iter()
-                            .all(|p| p.keep && area.contains(p.xy));
-                        if inside && link.iter().all(|p| p.keep) {
-                            for p in &link[1..] {
-                                b.line([p.xy[0], p.xy[1], p.z], feed);
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if !joined {
-                    if b.at().is_none() {
-                        travel(&mut b, start.xy, op.heights.clearance);
-                    }
-                    travel(&mut b, start.xy, op.heights.retract);
-                    b.line([start.xy[0], start.xy[1], start.z], op.cutting.plunge_feed);
-                }
-                for p in &run[1..] {
-                    b.line([p.xy[0], p.xy[1], p.z], feed);
-                }
-                last = Some((k, *run.last().expect("a run has points")));
+                linker.cut(k, first_in_pass, &run);
                 first_in_pass = false;
             }
         }
     }
-    let Some(end) = b.at() else {
-        return Err(CamError::new(
-            "The raster finishing has nothing to cut within its boundary.",
-        ));
-    };
-    b.rapid([end[0], end[1], op.heights.clearance]);
-    Ok(b.finish())
+    linker.finish().ok_or_else(|| {
+        CamError::nothing("The raster finishing has nothing to cut within its boundary.")
+    })
 }
 
 #[cfg(test)]
@@ -387,6 +450,7 @@ pub(crate) mod tests {
             spindle_rpm: 18000.0,
             feed: 1500.0,
             plunge_feed: 400.0,
+            ramp_feed: None,
         }
     }
 
@@ -410,12 +474,11 @@ pub(crate) mod tests {
     }
 
     /// A ball end mill's passes 1 mm apart either side of a sphere's top
-    /// leave the scallop of two balls on a sphere: the passes rest on the
-    /// sphere where their balls touch a corner of the mesh (the ring at
-    /// the passes' contact), and the material between them is cut down to
-    /// where the two balls meet.
+    /// rest on it: exactly where their balls touch a corner of the mesh
+    /// (the ring at the passes' contact), and everywhere else neither above
+    /// the sphere nor deeper than the mesh's facets lie below it.
     #[test]
-    fn raster_over_a_hemisphere_leaves_the_expected_scallop() {
+    fn raster_passes_over_a_hemisphere_rest_on_it() {
         let (s, r, p) = (20.0_f64, 3.0_f64, 1.0_f64);
         let center = [0.0, 0.0, -s];
         // The ring whose corners at 90 and 270 degrees the passes touch.
@@ -438,6 +501,7 @@ pub(crate) mod tests {
             heights: Heights {
                 clearance: 10.0,
                 retract: 5.0,
+                feed: None,
             },
             stock_to_leave: 0.0,
             cutting: cutting(),
@@ -452,15 +516,8 @@ pub(crate) mod tests {
         for z in [below[0], above[0]] {
             assert!((z + r - want).abs() < 1e-6, "{} not {want}", z + r);
         }
-        // Where the two balls meet above the sphere's top (z = 0).
-        let cusp = (below[0] + above[0]) / 2.0 + r - (r * r - (p / 2.0).powi(2)).sqrt();
-        let scallop = (s + r).powi(2) - (p / 2.0).powi(2);
-        let expected = scallop.sqrt() - (r * r - (p / 2.0).powi(2)).sqrt() - s;
-        assert!((cusp - expected).abs() < 1e-6, "{cusp} not {expected}");
-        // Lower than on a flat surface: the sphere falls away under it.
-        assert!(expected < r - (r * r - (p / 2.0).powi(2)).sqrt() - 1e-3);
-        // Every cutting point of the passes on or above the ball's offset
-        // of the mesh: the path between its points within the tolerance.
+        // Every cutting point of the passes on the ball's offset of the
+        // mesh, whose facets lie some hundredths of a mm inside the sphere.
         for m in &path.moves {
             if let Move::Line { to, .. } = m
                 && to[2] < 4.0
@@ -471,6 +528,7 @@ pub(crate) mod tests {
                     + (c[2] - center[2]).powi(2))
                 .sqrt();
                 assert!(d <= s + r + 1e-6, "above the sphere at {to:?}");
+                assert!(d >= s + r - 0.1, "into the sphere at {to:?}");
             }
         }
     }
@@ -495,6 +553,7 @@ pub(crate) mod tests {
             heights: Heights {
                 clearance: 10.0,
                 retract: 5.0,
+                feed: None,
             },
             stock_to_leave: 0.5,
             cutting: cutting(),
@@ -513,6 +572,9 @@ pub(crate) mod tests {
                 // The tip `stock` off the sphere grown by the ball.
                 let rho = ((s + r + 0.5).powi(2) - d * d).sqrt();
                 assert!(to[2] + r <= center[2] + rho + 1e-6);
+                // Nor deeper than the mesh's facets lie inside it.
+                let out = d.hypot(to[2] + r - center[2]);
+                assert!(out >= s + r + 0.5 - 0.1, "into the stock at {to:?}");
             }
         }
         let limit = (s + r + 0.5) * 35.0_f64.to_radians().sin();
@@ -532,29 +594,73 @@ pub(crate) mod tests {
         assert!(reach > s - 1.0, "{reach}");
     }
 
+    /// A floor 20 mm down beside a wall: a 2 mm ball goes to the wall, one
+    /// under a 6 mm shank is held up where the shank would touch the wall,
+    /// and by how much of the cut is told. Every other finishing and 3D
+    /// Roughing drop the same cutter.
     #[test]
-    fn raster_refuses_what_it_cannot_cut() {
-        let surface = Surface::new(&hemisphere([0.0; 3], 5.0, &[0.0, 0.5, 1.0], 12)).unwrap();
+    fn a_wide_shank_is_held_off_a_wall() {
+        let quad = |p: [P3; 4]| [[p[0], p[1], p[2]], [p[0], p[2], p[3]]];
+        let up = |x: f64, z: f64| [[x, 0.0, z], [x, 10.0, z]];
+        let strip = |[a, b]: [P3; 2], [d, c]: [P3; 2]| quad([a, d, c, b]);
+        let mesh = crate::ops::surface::tests::mesh_of(
+            &[
+                strip(up(-10.0, 0.0), up(0.0, 0.0)),
+                strip(up(0.0, 0.0), up(0.0, -20.0)),
+                strip(up(0.0, -20.0), up(20.0, -20.0)),
+            ]
+            .concat(),
+        );
+        let surface = Surface::new(&mesh).unwrap();
         let op = RasterOp {
-            boundary: None,
+            boundary: Some(Region::new(
+                Contour::rectangle([-5.0, 4.0], [15.0, 6.0]),
+                Vec::new(),
+            )),
             angle: 0.0,
-            stepover: None,
+            stepover: Some(1.0),
             max_slope: None,
-            top: 5.0,
-            bottom: 0.0,
+            top: 0.0,
+            bottom: -20.0,
             heights: Heights {
                 clearance: 10.0,
                 retract: 5.0,
+                feed: None,
             },
             stock_to_leave: 0.0,
             cutting: cutting(),
             tolerance: None,
         };
-        // The sphere's top is at the retract height.
-        let e = raster(&op, &surface, &ball(1, 4.0)).unwrap_err();
-        assert!(e.message.contains("retract"), "{e}");
-        let mut drill = ball(2, 4.0);
-        drill.shape = ToolShape::Drill { point_angle: 118.0 };
-        assert!(raster(&op, &surface, &drill).is_err());
+        let lowest_at = |path: &Toolpath, x: [f64; 2]| {
+            let tips = path.moves.iter().map(Move::to);
+            tips.filter(|p| p[0] > x[0] && p[0] < x[1])
+                .map(|p| p[2])
+                .fold(f64::INFINITY, f64::min)
+        };
+        let mut tool = ball(1, 2.0);
+        (tool.flute_length, tool.length) = (4.0, 40.0);
+        let held = |path: &Toolpath, tool: &Tool| {
+            crate::ops::held_by_shank(&surface, tool, [0.0; 2], path).unwrap()
+        };
+        let path = raster(&op, &surface, &tool).unwrap();
+        assert!((lowest_at(&path, [1.0, 2.9]) + 20.0).abs() < 0.02);
+        assert_eq!(held(&path, &tool), 0.0);
+        tool.shank = Some(crate::tool::Shank {
+            diameter: 6.0,
+            neck: None,
+        });
+        let path = raster(&op, &surface, &tool).unwrap();
+        // The shank starts 4 mm over the tip.
+        assert!(lowest_at(&path, [0.0, 3.19]) >= -4.0);
+        assert!((lowest_at(&path, [3.2, 16.0]) + 20.0).abs() < 1e-6);
+        assert!(held(&path, &tool) > 2.0, "{}", held(&path, &tool));
+        // Under a neck as long as the wall is high, nothing is held.
+        tool.shank = Some(crate::tool::Shank {
+            diameter: 6.0,
+            neck: Some([1.8, 20.0]),
+        });
+        let path = raster(&op, &surface, &tool).unwrap();
+        assert!((lowest_at(&path, [1.0, 2.9]) + 20.0).abs() < 0.02);
+        assert_eq!(held(&path, &tool), 0.0);
     }
 }

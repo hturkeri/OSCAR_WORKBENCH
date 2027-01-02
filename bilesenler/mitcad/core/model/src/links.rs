@@ -11,7 +11,10 @@
 //!
 //! `T = placement(target)⁻¹ · placement(source)`
 //!
-//! so the sketch follows the geometry when either occurrence moves. A
+//! so the sketch follows the geometry when either occurrence moves. The
+//! occurrences both paths share from the root cancel out, so the transform
+//! is taken from the paths below them (mitcad#7018): moving the
+//! sub-assembly both are in changes nothing, to the last bit. A
 //! target path that no longer ends in the sketch's component (a copy of
 //! the component, an occurrence deleted) is replaced by the first path to
 //! that component in a depth-first walk. Evaluation records the
@@ -31,7 +34,8 @@ use crate::transform::Transform;
 pub use mitcad_model_base::occurrence::OccurrenceLink;
 
 /// The link's components and transform, resolved in the assembly.
-pub(crate) trait OccurrenceLinkExt {
+#[doc(hidden)]
+pub trait OccurrenceLinkExt {
     /// The component the geometry is in.
     fn source_component(&self, assembly: &Assembly) -> Result<ComponentUid, String>;
 
@@ -45,7 +49,8 @@ pub(crate) trait OccurrenceLinkExt {
 
     /// The transform from the source component's coordinates into those of
     /// `component` (the using feature's), with `placement` giving each
-    /// occurrence's placement at that point of the timeline.
+    /// occurrence's placement at that point of the timeline: it is asked of
+    /// the occurrences after the part both paths share ([`shared_part`]).
     fn transform(
         &self,
         assembly: &Assembly,
@@ -86,9 +91,25 @@ impl OccurrenceLinkExt for OccurrenceLink {
             path.iter()
                 .fold(Transform::IDENTITY, |t, o| t.after(&placement(*o)))
         };
-        let source = along(&self.source.0, &mut *placement);
-        Ok(inverse(&along(&target, &mut *placement)).after(&source))
+        let shared = shared_part(&self.source.0, &target);
+        let source = along(&self.source.0[shared..], &mut *placement);
+        Ok(inverse(&along(&target[shared..], &mut *placement)).after(&source))
     }
+}
+
+/// How many occurrences two paths from the root share from their start:
+/// their placements cancel out of how the ends of the paths lie against
+/// each other.
+pub(crate) fn shared_part(a: &[OccurrenceUid], b: &[OccurrenceUid]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// Whether how the ends of two paths from the root lie against each other
+/// depends on where the occurrence `uid` is placed (mitcad#6688): it is on
+/// one of them after the part both share, which cancels out.
+pub(crate) fn apart(a: &[OccurrenceUid], b: &[OccurrenceUid], uid: OccurrenceUid) -> bool {
+    let shared = shared_part(a, b);
+    a[shared..].contains(&uid) || b[shared..].contains(&uid)
 }
 
 /// A link's transform (as [`OccurrenceLinkExt::transform`] with the
@@ -106,18 +127,14 @@ pub(crate) fn flexed_transform(
     placement: &mut dyn FnMut(OccurrenceUid) -> Transform,
     inside: &mut dyn FnMut(&[OccurrenceUid], OccurrenceUid) -> Option<Transform>,
 ) -> Option<Transform> {
-    let shared = source
-        .iter()
-        .zip(target)
-        .take_while(|(s, t)| s == t)
-        .count();
+    let shared = shared_part(source, target);
     if source.len() <= shared + 1 && target.len() <= shared + 1 {
         return None;
     }
     let mut flexed = false;
     let mut along = |path: &[OccurrenceUid]| {
         let mut t = Transform::IDENTITY;
-        for (i, o) in path.iter().enumerate() {
+        for (i, o) in path.iter().enumerate().skip(shared) {
             let placed = if i > shared {
                 inside(&path[shared..i], *o)
             } else {
@@ -131,6 +148,27 @@ pub(crate) fn flexed_transform(
     let source_at = along(source);
     let target_at = along(target);
     flexed.then(|| inverse(&target_at).after(&source_at))
+}
+
+/// A link's transform as the sketches see it: [`OccurrenceLinkExt::transform`],
+/// or [`flexed_transform`] when a step of either path is inside a flexible
+/// occurrence (mitcad#1805), whose placements `flexed` gives.
+pub(crate) fn seen_transform(
+    link: &OccurrenceLink,
+    assembly: &Assembly,
+    component: ComponentUid,
+    placement: &mut dyn FnMut(OccurrenceUid) -> Transform,
+    flexed: &crate::joints::Flexed,
+) -> Result<Transform, String> {
+    let plain = link.transform(assembly, component, &mut *placement)?;
+    let target = link.target_path(assembly, component)?;
+    Ok(flexed_transform(
+        &link.source.0,
+        &target,
+        &mut *placement,
+        &mut |prefix, o| crate::joints::flexed_step(flexed, prefix, o),
+    )
+    .unwrap_or(plain))
 }
 
 /// `given` when it leads from the root to `component`, else the first path
@@ -149,6 +187,7 @@ pub fn first_path(
         return Ok(given.to_vec());
     }
     fn walk(
+        ended: &crate::ended_placements::EndedPlacements,
         children: &BTreeMap<ComponentUid, Vec<&Occurrence>>,
         parent: ComponentUid,
         component: ComponentUid,
@@ -165,7 +204,7 @@ pub fn first_path(
                 continue;
             }
             path.push(o.uid);
-            if walk(children, o.component, component, path) {
+            if !ended.ends_at(path) && walk(ended, children, o.component, component, path) {
                 return true;
             }
             path.pop();
@@ -176,7 +215,8 @@ pub fn first_path(
     // whole list for each occurrence walked through).
     let children = assembly.children_by_parent();
     let mut path = Vec::new();
-    if walk(&children, ComponentUid::ROOT, component, &mut path) {
+    let ended = assembly.ended();
+    if walk(ended, &children, ComponentUid::ROOT, component, &mut path) {
         Ok(path)
     } else {
         Err(format!(
@@ -260,5 +300,29 @@ mod tests {
             .unwrap();
         assert_eq!(link.target.0, vec![OccurrenceUid(2)]);
         assert!(link_for(&assembly, b, &[OccurrenceUid(9)], None).is_err());
+    }
+
+    /// Two components inside one sub-assembly: where that is placed is
+    /// neither asked for nor told in the transform's last bits (mitcad#7018).
+    #[test]
+    fn the_part_both_paths_share_is_left_out() {
+        let mut a = Assembly::default();
+        let outer = a.create(Some("Outer"), None);
+        let first = a.create(Some("First"), None);
+        let second = a.create(Some("Second"), None);
+        let whole = a.place(outer, ComponentUid::ROOT, Transform::IDENTITY);
+        let one = a.place(first, outer, Transform::translation([0.1, 0.2, 0.3]));
+        let two = a.place(second, outer, Transform::translation([7.7, 0.0, 0.0]));
+        let link = link_for(&a, second, &[whole, one], None)
+            .unwrap()
+            .expect("another component");
+        let mut asked = Vec::new();
+        let mut placement = |o: OccurrenceUid| {
+            asked.push(o);
+            a.occurrence(o).map_or(Transform::IDENTITY, |o| o.transform)
+        };
+        let t = link.transform(&a, second, &mut placement).unwrap();
+        assert_eq!(t.translation, [0.1 - 7.7, 0.2, 0.3]);
+        assert_eq!(asked, vec![one, two]);
     }
 }

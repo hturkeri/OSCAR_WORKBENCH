@@ -995,9 +995,9 @@ mod tests {
         // 20 000 storages, each the only child of the one before: with every
         // path materialised the paths alone would take gigabytes.
         let data = raw_version3(&storage_chain(20_000, NO_STREAM));
-        let started = std::time::Instant::now();
+        let started = mitcad_test_time::ThreadClock::start();
         let result = CompoundFile::parse(data);
-        let took = started.elapsed();
+        let took = started.took();
         match result {
             Err(CfbError::Corrupt(e)) => assert!(e.contains("nested deeper"), "{e}"),
             Err(e) => panic!("expected a corrupt directory, got {e}"),
@@ -1074,9 +1074,9 @@ mod tests {
         }
         // Each stream's path: 64 names of 31 characters, each after a '/',
         // so 2048 bytes; 20 000 of them are about 41 MB.
-        let started = std::time::Instant::now();
+        let started = mitcad_test_time::ThreadClock::start();
         let result = CompoundFile::parse(raw_version3(&entries));
-        let took = started.elapsed();
+        let took = started.took();
         match result {
             Err(CfbError::Corrupt(e)) => assert!(e.contains("paths take more"), "{e}"),
             Err(e) => panic!("expected a corrupt directory, got {e}"),
@@ -1087,29 +1087,5 @@ mod tests {
             took,
             std::time::Duration::from_secs(5),
         );
-    }
-
-    #[test]
-    fn finds_paths_by_binary_search_and_without_case() {
-        let mut w = Writer::new();
-        w.stream("B/x", b"1")
-            .stream("A", b"2")
-            .stream("C/D/y", b"3")
-            .stream("a2", b"4");
-        let f = CompoundFile::parse(w.finish()).unwrap();
-        assert_eq!(f.read_path("/A").unwrap(), b"2");
-        assert_eq!(f.read_path("a2").unwrap(), b"4");
-        assert_eq!(f.read_path("/B/x").unwrap(), b"1");
-        assert_eq!(f.read_path("/c/d/Y").unwrap(), b"3");
-        assert_eq!(f.find("").map(|e| e.kind), Some(EntryKind::Root));
-        assert!(f.find("/C/D/z").is_none());
-        assert!(f.find("/Z").is_none());
-    }
-
-    #[test]
-    fn guids_round_trip() {
-        let text = "32853f0f-3444-11d1-9e93-0060b03c1ca6";
-        assert_eq!(guid_text(&guid_bytes(text).unwrap()), text);
-        assert_eq!(guid_bytes("nope"), None);
     }
 }

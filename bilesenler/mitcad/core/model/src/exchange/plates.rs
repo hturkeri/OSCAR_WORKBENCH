@@ -14,7 +14,9 @@
 //! prints on one plate, its body's (`Document::plate_of_body`,
 //! mitcad#1310): an occurrence item leaves out the bodies under it that
 //! have an item of their own, or lie under an outer occurrence item, on
-//! another plate (with a warning when that leaves it nothing).
+//! another plate (with a warning when that leaves it nothing). A wing that
+//! a wing structure stands in the place of prints only by an item of its
+//! own (`Document::left_off_plates`, mitcad#7196).
 //!
 //! **Layout.** Within each plate by the export's arranger (`bed.rs`): each
 //! piece on its print bed face, else the automatic orientation's, dropped
@@ -343,6 +345,7 @@ impl<K: Kernel> Document<K> {
                         instances
                             .iter()
                             .filter(|i| i.path.starts_with(path) && self.printed_body(i.body))
+                            .filter(|i| !self.left_off_plates(i.body))
                             .collect(),
                     );
                     // Each placement prints on one plate (mitcad#1310): a
@@ -475,6 +478,7 @@ impl<K: Kernel> Document<K> {
         job: &BTreeMap<BodyUid, Option<String>>,
         rules: &BedRules<'_>,
         shift: [f64; 2],
+        textures: Option<super::Textures<'_>>,
     ) -> Result<(Built3mf, OnBed), ModelError> {
         let all = self.bodies();
         let chosen: Vec<&BodyView<'_, K::Shape>> = content
@@ -516,6 +520,8 @@ impl<K: Kernel> Document<K> {
                 plate: Some(plate),
                 shift,
             },
+            false,
+            textures,
         )?;
         // What the layout says (pieces that do not fit, mitcad#1316) is
         // the plate's.
@@ -589,6 +595,10 @@ impl<K: Kernel> Document<K> {
             settle: placement.settle,
             spacing: placement.spacing.unwrap_or(bed::GAP),
         };
+        // The print appearances' relief (mitcad#6169).
+        let textures = placement.print_textures.then_some(super::Textures {
+            folder: options.design_folder.as_deref(),
+        });
         let instances = self.instances();
         let contents: Vec<PlateContent> = (0..plates.len())
             .map(|i| self.plate_content(i, &instances))
@@ -605,12 +615,14 @@ impl<K: Kernel> Document<K> {
                 let mut model = mitcad_3mf::Model {
                     name: model_name.clone(),
                     unit: super::three_mf(options.unit),
-                    application: format!("MitCad {}", env!("CARGO_PKG_VERSION")),
+                    application: mitcad_appinfo::program(),
                     ..mitcad_3mf::Model::default()
                 };
                 let mut settings = Vec::new();
                 // Each part's placements in the design (mitcad#1643).
                 let mut design = Vec::new();
+                // Each part's triangles' face filaments (mitcad#5758).
+                let mut face_prints = Vec::new();
                 // Each plate's objects (indices into the model's).
                 let mut on_plates: Vec<Vec<usize>> = Vec::new();
                 for (i, (plate, content)) in plates.iter().zip(&contents).enumerate() {
@@ -635,6 +647,7 @@ impl<K: Kernel> Document<K> {
                             &placement.print_materials,
                             &rules,
                             origin(i),
+                            textures,
                         )?;
                         let offset = model.parts.len();
                         let mut objects = built.model.objects;
@@ -667,6 +680,7 @@ impl<K: Kernel> Document<K> {
                         model.parts.extend(built.model.parts);
                         settings.extend(built.settings);
                         design.extend(built.design);
+                        face_prints.extend(built.face_prints);
                         written.bodies = built.exported.bodies.clone();
                         written.pieces = content.pieces.len();
                         written.on_bed = Some(on_bed);
@@ -698,6 +712,8 @@ impl<K: Kernel> Document<K> {
                             objects.clone()
                         },
                         values: &plate.values,
+                        nozzles: self.nozzle_assignments(Some(&plate.id)),
+                        build: false,
                     })
                     .collect();
                 let plates_written = std::mem::take(&mut exported.plates);
@@ -706,6 +722,7 @@ impl<K: Kernel> Document<K> {
                     settings,
                     exported,
                     design,
+                    face_prints,
                 };
                 // Each plate's filament changes (mitcad#1596).
                 let ids: Vec<Option<&str>> = plates.iter().map(|p| Some(p.id.as_str())).collect();
@@ -751,6 +768,7 @@ impl<K: Kernel> Document<K> {
                         &placement.print_materials,
                         &rules,
                         [0.0, 0.0],
+                        textures,
                     )?;
                     let objects = built.model.objects.len();
                     written
@@ -762,6 +780,8 @@ impl<K: Kernel> Document<K> {
                         name: &plate.name,
                         objects: (0..objects.max(1)).collect(),
                         values: &plate.values,
+                        nozzles: self.nozzle_assignments(Some(&plate.id)),
+                        build: false,
                     }];
                     // The plate's filament changes (mitcad#1596), counted
                     // by the plate's place among the design's.
@@ -860,6 +880,7 @@ impl<K: Kernel> Document<K> {
                 &BTreeMap::new(),
                 &rules,
                 shift,
+                None,
             )?;
             pieces = content.pieces.len();
             warnings.extend(built.exported.warnings.iter().cloned());
@@ -908,7 +929,9 @@ fn merge(into: &mut Exported, from: Exported) {
     into.skipped.extend(from.skipped);
     into.meshes.extend(from.meshes);
     into.warnings.extend(from.warnings);
+    into.keyed_warnings.extend(from.keyed_warnings);
     into.slots.extend(from.slots);
+    into.paint_slots.extend(from.paint_slots);
     into.printed.extend(from.printed);
     into.parts.extend(from.parts);
     into.layer_events.extend(from.layer_events);

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <QByteArray>
 #include <QElapsedTimer>
 #include <QDebug>
+#include <QFile>
 #include <QHash>
+#include <QList>
 #include <QString>
 #include <QtGlobal>
 #include <QtLogging>
+
+#include "StepTimings.hpp"
 
 namespace mitcad {
 
@@ -23,6 +28,15 @@ namespace mitcad {
 //   a click hits each body edge in sight and behind faces, "Sketch pick
 //   edge F1.b0/<edge> visible at x,y" (mitcad#217,
 //   tools/ui-sketch-select-test.sh); every edge is tried in the view.
+//
+// And where things are in the window (mitcad#6626):
+//
+// - MITCAD_LOG_PLACES=1: the "X at x,y" lines the UI tests click by, for a
+//   person who debugs. The UI tests need not set it: the lines are also made
+//   with MITCAD_TEST_SYNC=1 or a MITCAD_TEST_INPUT script. For a user none
+//   is worked out: they pushed what the user did out of a problem report's
+//   newest log lines. A function that only makes places returns early
+//   without uiPlacesLogged(), after any layout it settles for the user.
 //
 // And for background computation (P7, MainWindow::runJob):
 //
@@ -42,6 +56,11 @@ namespace mitcad {
 //   that only changes a drawing (tools/ui-drawings-test.sh: the hover's
 //   question while a redo runs, mitcad#753). Also a job in the background
 //   ("bed plan": Send to Slicer's, tools/ui-print-bed-test.sh, mitcad#1121).
+// - MITCAD_TEST_JOB_HOLD=<label>=<file>: for tests, the job in the
+//   background named <label> is held on the worker after its work while
+//   <file> exists, until it gives way (is cancelled), so that a test can
+//   start something else while the job still runs ("bed plan", mitcad#7183,
+//   tools/ui-print-settings-test.sh).
 // - MITCAD_COMPUTE_INLINE=1: jobs run on the UI thread, with the same
 //   progress and cancel in the model but without waiting for them (no
 //   dialog, no drawing meanwhile): for a debugger, or to compare.
@@ -80,6 +99,14 @@ inline bool headlessUiTest() {
          !qEnvironmentVariableIsEmpty("MITCAD_TEST_INPUT") &&
          qEnvironmentVariable("QT_QPA_PLATFORM").section(QLatin1Char(':'), 0, 0) == QStringLiteral("offscreen");
 }
+// Whether the places the UI tests click by are logged (above). Read each time
+// and not kept, so that a unit test can switch it.
+inline bool uiPlacesLogged() {
+  return qEnvironmentVariableIntValue("MITCAD_TEST_SYNC") != 0 ||
+         !qEnvironmentVariableIsEmpty("MITCAD_TEST_INPUT") ||
+         qEnvironmentVariableIntValue("MITCAD_LOG_PLACES") != 0;
+}
+
 inline bool volumesLogged() {
   static const bool logged = qEnvironmentVariableIntValue("MITCAD_LOG_VOLUMES") != 0;
   return logged;
@@ -118,6 +145,14 @@ inline int testJobSleep(const QString& label) {
   return sleeps.value(label, 0);
 }
 
+// The file that holds the job named `label` (MITCAD_TEST_JOB_HOLD), empty
+// for none.
+inline QString testJobHold(const QString& label) {
+  static const QString spec = qEnvironmentVariable("MITCAD_TEST_JOB_HOLD");
+  const qsizetype equals = spec.indexOf(QLatin1Char('='));
+  return equals > 0 && spec.left(equals) == label ? spec.mid(equals + 1) : QString();
+}
+
 inline bool computeInline() {
   static const bool inlined = qEnvironmentVariableIntValue("MITCAD_COMPUTE_INLINE") != 0;
   return inlined;
@@ -128,11 +163,54 @@ inline int testAutosaveSeconds() {
   return seconds;
 }
 
+// The calling thread's time ready to run but waiting for a processor since
+// it started, in ms (mitcad#5495): on Linux the second field of
+// /proc/thread-self/schedstat; -1 elsewhere or where the system does not
+// tell it. A UI test's goal for a stage takes off the time a loaded machine
+// gave the window's thread to other work (tools/ui-dense-dxf-test.sh).
+//
+// Its first field is the time the thread ran. What neither of them has, of a
+// step's time, the thread was blocked: waiting for the software renderer's
+// threads or for another one (mitcad#6489).
+struct ProcessorTimes {
+  double ranMs = -1.0;
+  double waitedMs = -1.0;
+  bool known() const { return ranMs >= 0.0 && waitedMs >= 0.0; }
+};
+
+inline ProcessorTimes processorTimes() {
+  ProcessorTimes times;
+#ifdef Q_OS_LINUX
+  QFile file(QStringLiteral("/proc/thread-self/schedstat"));
+  if (!file.open(QIODevice::ReadOnly)) {
+    return times;
+  }
+  const QList<QByteArray> fields = file.readAll().simplified().split(' ');
+  if (fields.size() < 2) {
+    return times;
+  }
+  bool ranRead = false;
+  bool waitedRead = false;
+  const qulonglong ran = fields.at(0).toULongLong(&ranRead);
+  const qulonglong waited = fields.at(1).toULongLong(&waitedRead);
+  if (ranRead && waitedRead) {
+    times.ranMs = static_cast<double>(ran) / 1.0e6;
+    times.waitedMs = static_cast<double>(waited) / 1.0e6;
+  }
+#endif
+  return times;
+}
+
+inline double processorWaitMs() { return processorTimes().waitedMs; }
+
 // Logs the time from its construction to its destruction (or finish()).
+// While a UI test's driver runs it also adds the time to the step's timed
+// parts (StepTimings, mitcad#5772), logged or not, so that a slow step's
+// line names where its time went.
 class ScopedTiming {
 public:
   explicit ScopedTiming(const char* step) : m_step(step) {
-    if (timingLogged()) {
+    if (timingLogged() || StepTimings::enabled()) {
       m_timer.start();
     }
   }
@@ -141,6 +219,11 @@ public:
   ScopedTiming& operator=(const ScopedTiming&) = delete;
 
   void setDetail(const QString& detail) { m_detail = detail; }
+  // The name the time is added under in a UI test driver step's timed parts
+  // (StepTimings) once it is known what the step does (mitcad#5877: a frame
+  // that draws the scene again or keeps it), a static string as the
+  // constructor's; the log's "Timing <step>" line keeps the step's name.
+  void setStepPart(const char* part) { m_part = part; }
 
   void finish() {
     if (!m_timer.isValid()) {
@@ -148,6 +231,10 @@ public:
     }
     const double milliseconds = static_cast<double>(m_timer.nsecsElapsed()) / 1.0e6;
     m_timer.invalidate();
+    StepTimings::add(QString::fromLatin1(m_part != nullptr ? m_part : m_step), static_cast<qint64>(milliseconds));
+    if (!timingLogged()) {
+      return;
+    }
     qDebug().noquote() << QStringLiteral("Timing %1: %2 ms%3")
                               .arg(QString::fromLatin1(m_step))
                               .arg(milliseconds, 0, 'f', 2)
@@ -156,6 +243,7 @@ public:
 
 private:
   const char* m_step;
+  const char* m_part = nullptr; // setStepPart
   QString m_detail;
   QElapsedTimer m_timer;
 };

@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -104,6 +105,7 @@ QString article(ParameterKind kind) {
   case ParameterKind::Angle:
     return Text::tr("An angle");
   case ParameterKind::Unitless:
+  case ParameterKind::Ratio:
     return Text::tr("A number without a unit");
   case ParameterKind::Text:
     return Text::tr("A text");
@@ -134,9 +136,17 @@ std::vector<SuggestedParameter> suggestedParameters(const QJsonArray& query) {
       parameter.dependencies << name.toString();
     }
     const QString kind = p.value(QStringLiteral("kind")).toString();
-    parameter.group = kind == QStringLiteral("user") ? SuggestedParameter::Group::User : SuggestedParameter::Group::Model;
+    // A linked skeleton's parameter among the user parameters, as in Edit
+    // Parameters (mitcad#6566).
+    parameter.linked = kind == QStringLiteral("linked");
+    parameter.group = kind == QStringLiteral("user") || parameter.linked ? SuggestedParameter::Group::User
+                                                                         : SuggestedParameter::Group::Model;
     parameter.reference = kind == QStringLiteral("reference");
     parameter.kind = kindOfUnit(parameter.unit);
+    // The linked design's parameter a driven dimension of a linked
+    // projection measures (mitcad#5898).
+    parameter.sourceParameter = p.value(QStringLiteral("source_parameter")).toString();
+    parameter.sourceComponent = p.value(QStringLiteral("source_component")).toString();
     parameters.push_back(std::move(parameter));
   }
   return parameters;
@@ -162,6 +172,7 @@ QString parameterKindName(ParameterKind kind) {
   case ParameterKind::Angle:
     return Text::tr("angle");
   case ParameterKind::Unitless:
+  case ParameterKind::Ratio:
     return Text::tr("number");
   case ParameterKind::Text:
     return Text::tr("text");
@@ -175,11 +186,66 @@ bool isReservedName(const QString& name) {
   return reservedNames().contains(name) || reservedNamesInAnyCase().contains(asciiLower(name));
 }
 
-bool isValidParameterName(const QString& name) {
-  if (name.isEmpty() || !isNameStart(name.front())) {
-    return false;
+bool isValidParameterName(const QString& name) { return parameterNameProblem(name).isEmpty(); }
+
+// The model's reasons (core/expr/src/names.rs, `name_problem`) in the same
+// words and order.
+QString parameterNameProblem(const QString& name) {
+  if (name.isEmpty()) {
+    return Text::tr("a parameter needs a name");
   }
-  return std::all_of(name.begin(), name.end(), isNameChar) && !isReservedName(name);
+  if (!isNameStart(name.front())) {
+    return Text::tr("%1 is not a parameter name: a name starts with a letter or _").arg(name);
+  }
+  // A character that is wrong everywhere is told before the spaces.
+  const auto wrong =
+      std::find_if(name.begin(), name.end(), [](QChar c) { return !isNameChar(c) && !c.isSpace(); });
+  if (wrong != name.end()) {
+    // Both halves of a character outside the basic plane.
+    const qsizetype at = wrong - name.begin();
+    const QString character = name.mid(at, wrong->isHighSurrogate() ? 2 : 1);
+    return Text::tr("%1 is not a parameter name: a name has no “%2”, use letters, digits and _")
+        .arg(name, character);
+  }
+  if (std::any_of(name.begin(), name.end(), [](QChar c) { return c.isSpace(); })) {
+    return Text::tr("%1 is not a parameter name: a name has no spaces, use letters, digits and _").arg(name);
+  }
+  const QString lower = asciiLower(name);
+  if (name == QLatin1String("E") || lower == QLatin1String("pi")) {
+    return Text::tr("%1 is a constant, not a parameter name").arg(name);
+  }
+  if (reservedNames().contains(name)) {
+    return Text::tr("%1 is a unit, not a parameter name").arg(name);
+  }
+  if (lower == QLatin1String("random") || lower == QLatin1String("gravity") ||
+      lower == QLatin1String("speedoflight")) {
+    return Text::tr("%1 is a reserved word, not a parameter name").arg(name);
+  }
+  // The table lookups are functions only before `(`: a parameter may be
+  // named Index or Match (the model's Function::is_reserved).
+  const bool lookup =
+      lower == QLatin1String("xlookup") || lower == QLatin1String("match") || lower == QLatin1String("index");
+  if (!lookup && reservedNamesInAnyCase().contains(lower)) {
+    return Text::tr("%1 is a function, not a parameter name").arg(name);
+  }
+  return QString();
+}
+
+QString parameterNameProblem(const QString& name, const QSet<QString>& taken) {
+  if (taken.contains(name)) {
+    return Text::tr("%1 is taken: give another name").arg(name);
+  }
+  return parameterNameProblem(name);
+}
+
+TypedParameterName typedParameterName(const QString& typed, const QSet<QString>& taken) {
+  TypedParameterName result;
+  const qsizetype at = typed.indexOf(QLatin1Char('='));
+  result.name = (at >= 0 ? typed.left(at) : typed).trimmed();
+  if (!result.name.isEmpty()) {
+    result.problem = parameterNameProblem(result.name, taken);
+  }
+  return result;
 }
 
 NameFragment nameFragmentAt(const QString& text, int caret) {
@@ -448,13 +514,7 @@ QString newNameProblem(const std::vector<SuggestedParameter>& parameters, const 
           .arg(name, p.text.isEmpty() ? p.expression : p.text);
     }
   }
-  if (isReservedName(name)) {
-    return Text::tr("%1 is a unit, a function or a constant of expressions: give another name.").arg(name);
-  }
-  if (!isValidParameterName(name)) {
-    return Text::tr("%1 is not a valid name: use letters, digits and _, starting with a letter.").arg(name);
-  }
-  return QString();
+  return parameterNameProblem(name);
 }
 
 QString numberWithUnit(const QString& expression, const QString& unit) {
@@ -565,6 +625,72 @@ std::vector<const SuggestedTable*> matchTables(const std::vector<SuggestedTable>
 
 QString columnLabel(const SuggestedTable::Column& column) {
   return QStringLiteral("%1 [%2]").arg(column.name, column.unit);
+}
+
+QString linkedSourceName(const SuggestedParameter& parameter) {
+  return parameter.linked ? parameter.sourceComponent : parameter.sourceParameter;
+}
+
+QString linkedSourceLabel(const SuggestedParameter& parameter) {
+  const QString source = linkedSourceName(parameter);
+  if (source.isEmpty()) {
+    return QString();
+  }
+  return Text::tr("from %1").arg(source);
+}
+
+QString linkedSourceSentence(const SuggestedParameter& parameter) {
+  if (parameter.sourceParameter.isEmpty()) {
+    return QString();
+  }
+  if (parameter.linked) {
+    return Text::tr("%1 follows %2 of the linked component %3")
+        .arg(parameter.name, parameter.sourceParameter, parameter.sourceComponent);
+  }
+  if (parameter.sourceComponent.isEmpty()) {
+    return Text::tr("%1 measures %2 of a linked component").arg(parameter.name, parameter.sourceParameter);
+  }
+  return Text::tr("%1 measures %2 of the linked component %3")
+      .arg(parameter.name, parameter.sourceParameter, parameter.sourceComponent);
+}
+
+const SuggestedParameter* parameterNamed(const std::vector<SuggestedParameter>& parameters, const QString& name) {
+  if (name.isEmpty()) {
+    return nullptr;
+  }
+  for (const SuggestedParameter& p : parameters) {
+    if (p.name == name) {
+      return &p;
+    }
+  }
+  return nullptr;
+}
+
+QString inspectedName(const QString& expression, const QJsonObject& help) {
+  const QJsonObject part = help.value(QStringLiteral("selection")).toObject();
+  if (part.isEmpty() || part.contains(QStringLiteral("error"))) {
+    return QString();
+  }
+  const int start = part.value(QStringLiteral("start")).toInt(-1);
+  const int end = part.value(QStringLiteral("end")).toInt(-1);
+  const QByteArray bytes = expression.toUtf8();
+  if (start < 0 || end <= start || end > bytes.size()) {
+    return QString();
+  }
+  // The selection is the one token there, a name: a LET's local is
+  // `local`, a name no parameter has `unknown`.
+  for (const QJsonValue& value : help.value(QStringLiteral("tokens")).toArray()) {
+    const QJsonObject token = value.toObject();
+    if (token.value(QStringLiteral("start")).toInt(-1) != start || token.value(QStringLiteral("end")).toInt(-1) != end) {
+      continue;
+    }
+    if (token.value(QStringLiteral("kind")).toString() != QStringLiteral("name")) {
+      return QString();
+    }
+    const QString name = QString::fromUtf8(bytes.mid(start, end - start));
+    return isValidParameterName(name) ? name : QString();
+  }
+  return QString();
 }
 
 } // namespace mitcad

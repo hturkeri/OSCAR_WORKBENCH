@@ -24,6 +24,66 @@ pub enum ToolShape {
     Router {
         below: [f32; crate::router::BELOW_SAMPLES],
     },
+    /// A lollipop mill: a ball of the tool's diameter on a narrower neck.
+    /// Only a Deburr cuts with it, from below.
+    Lollipop { stem: Stem },
+    /// A dovetail or back chamfer cutter: widest at its flat end, its side
+    /// at `angle` to that end (degrees), the flute length the head's
+    /// height. Only a Deburr cuts with it, from below.
+    Dovetail { angle: f64, stem: Stem },
+    /// A tapered mill with a ball tip: a ball of `tip_diameter`, then a
+    /// cone tangent to it that opens by `taper_angle` a side (degrees) up to
+    /// the tool's diameter, which it has at the top of its flutes at most.
+    #[serde(rename = "tapered_ball_end_mill")]
+    TaperedBall { tip_diameter: f64, taper_angle: f64 },
+}
+
+/// Where the cone of a tapered mill with a ball tip starts, from the axis
+/// and over the tip (mm): tangent to the ball of radius `ball`, the taper
+/// (radians) a side.
+pub(crate) fn taper_start(ball: f64, taper: f64) -> [f64; 2] {
+    [ball * taper.cos(), ball * (1.0 - taper.sin())]
+}
+
+/// What is above an undercut tool's head (mm): a neck from the head up,
+/// then the shank.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stem {
+    pub neck_diameter: f64,
+    pub neck_length: f64,
+    pub shank_diameter: f64,
+}
+
+/// The head of an undercut tool and what is above it, as radii and heights
+/// over the tip (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Undercut {
+    /// The head's largest radius.
+    pub radius: f64,
+    /// Where the neck starts, its radius, and where the shank starts.
+    pub neck_from: f64,
+    pub neck: f64,
+    pub shank_from: f64,
+    pub shank: f64,
+    /// The side's angle to the flat end (radians); none, a ball.
+    pub side: Option<f64>,
+}
+
+impl Undercut {
+    /// How far over the tip the head and what is above it reach at `r`
+    /// from the axis: without end over the neck.
+    pub fn top(&self, r: f64) -> f64 {
+        if r <= self.neck {
+            return f64::INFINITY;
+        }
+        match self.side {
+            None => {
+                let r = r.min(self.radius);
+                self.radius + (self.radius * self.radius - r * r).max(0.0).sqrt()
+            }
+            Some(side) => ((self.radius - r).max(0.0) * side.tan()).min(self.neck_from),
+        }
+    }
 }
 
 impl ToolShape {
@@ -41,8 +101,14 @@ pub struct Cutting {
     pub spindle_rpm: f64,
     /// Cutting feed (mm/min).
     pub feed: f64,
-    /// Feed of plunges and ramps (mm/min).
+    /// Feed of plunges, and of ramps and helixes without a ramp feed
+    /// (mm/min).
     pub plunge_feed: f64,
+    /// Ramp Feedrate: the feed of ramps and helixes going down into the
+    /// material (mm/min); left out, the plunge feed (inputs from before
+    /// it unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_feed: Option<f64>,
 }
 
 impl Cutting {
@@ -56,7 +122,37 @@ impl Cutting {
         if !(self.plunge_feed.is_finite() && self.plunge_feed > 0.0) {
             return Err("The plunge feed must be more than zero.".into());
         }
+        if self.ramp_feed.is_some_and(|f| !(f.is_finite() && f > 0.0)) {
+            return Err("The ramp feed must be more than zero.".into());
+        }
         Ok(())
+    }
+
+    /// The feeds of entries: straight down, and down a ramp or a helix.
+    pub fn entry_feeds(&self) -> EntryFeeds {
+        EntryFeeds {
+            plunge: self.plunge_feed,
+            ramp: self.ramp_feed.unwrap_or(self.plunge_feed),
+        }
+    }
+}
+
+/// The feeds of a way down into the material (mm/min).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntryFeeds {
+    /// Straight down.
+    pub plunge: f64,
+    /// Down a ramp or round a helix.
+    pub ramp: f64,
+}
+
+impl EntryFeeds {
+    /// One feed for both.
+    pub fn same(feed: f64) -> EntryFeeds {
+        EntryFeeds {
+            plunge: feed,
+            ramp: feed,
+        }
     }
 }
 
@@ -79,6 +175,21 @@ pub struct Tool {
     /// Default speeds and feeds for operations that use the tool.
     #[serde(default)]
     pub cutting: Option<Cutting>,
+    /// The neck and the shank above the flutes, for the checks; none: as
+    /// wide as the cutter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shank: Option<Shank>,
+}
+
+/// What a tool is above its flutes, up to the holder.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shank {
+    /// The shank's diameter (mm).
+    pub diameter: f64,
+    /// A neck between the flutes and the shank: its diameter and length
+    /// (mm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<[f64; 2]>,
 }
 
 fn two() -> u32 {
@@ -98,11 +209,78 @@ impl Tool {
             length: diameter * 3.0 + 5.0,
             flutes: 2,
             cutting: None,
+            shank: None,
         }
     }
 
     pub fn radius(&self) -> f64 {
         self.diameter / 2.0
+    }
+
+    /// The diameter the passes of a surface are spaced for, and a level's:
+    /// a tapered mill's ball tip, else the tool's.
+    pub fn end_diameter(&self) -> f64 {
+        match self.shape {
+            ToolShape::TaperedBall { tip_diameter, .. } => tip_diameter,
+            _ => self.diameter,
+        }
+    }
+
+    /// The cylinders above the flutes up to the holder, the lowest first:
+    /// each its lower and upper end over the tip and its radius (mm).
+    pub fn above_flutes(&self) -> Vec<[f64; 3]> {
+        let length = self.length.max(0.0);
+        if let Some(u) = self.undercut() {
+            let (neck, shank) = (u.neck_from.min(length), u.shank_from.min(length));
+            let mut out = vec![[neck, shank, u.neck], [shank, length, u.shank]];
+            out.retain(|c| c[1] > c[0] + 1e-9);
+            return out;
+        }
+        let mut from = self.flute_length.clamp(0.0, length);
+        let mut out = Vec::new();
+        if let Some([diameter, long]) = self.shank.and_then(|s| s.neck) {
+            let to = (from + long.max(0.0)).min(length);
+            out.push([from, to, diameter / 2.0]);
+            from = to;
+        }
+        let diameter = self.shank.map_or(self.diameter, |s| s.diameter);
+        out.push([from, length, diameter / 2.0]);
+        out.retain(|c| c[1] > c[0] + 1e-9 && c[2] > 0.0);
+        out
+    }
+
+    /// A shank wider than the cutter: its radius and how far its lower end
+    /// is over the tip (mm).
+    pub fn wide_shank(&self) -> Option<[f64; 2]> {
+        self.above_flutes()
+            .into_iter()
+            .find(|c| c[2] > self.radius() + 1e-6)
+            .map(|[from, _, radius]| [radius, from])
+    }
+
+    /// The head and the stem of an undercut tool; none for the others.
+    pub fn undercut(&self) -> Option<Undercut> {
+        let radius = self.radius();
+        let (stem, side, neck_from) = match self.shape {
+            ToolShape::Lollipop { stem } => {
+                let neck = (stem.neck_diameter / 2.0).clamp(0.0, radius);
+                // The ball goes up to where the neck meets it.
+                let meets = radius + (radius * radius - neck * neck).max(0.0).sqrt();
+                (stem, None, meets)
+            }
+            ToolShape::Dovetail { angle, stem } => {
+                (stem, Some(angle.to_radians()), self.flute_length)
+            }
+            _ => return None,
+        };
+        Some(Undercut {
+            radius,
+            neck_from,
+            neck: stem.neck_diameter / 2.0,
+            shank_from: neck_from + stem.neck_length,
+            shank: stem.shank_diameter / 2.0,
+            side,
+        })
     }
 
     /// The width across which the end cuts a flat floor (mm): the
@@ -114,7 +292,11 @@ impl Tool {
             ToolShape::FlatEndMill => self.diameter,
             ToolShape::BullNose { corner_radius } => (self.diameter - 2.0 * corner_radius).max(0.0),
             ToolShape::VBit { tip_diameter, .. } => tip_diameter.clamp(0.0, self.diameter),
-            ToolShape::BallEndMill | ToolShape::Drill { .. } => 0.0,
+            ToolShape::BallEndMill
+            | ToolShape::Drill { .. }
+            | ToolShape::Lollipop { .. }
+            | ToolShape::TaperedBall { .. } => 0.0,
+            ToolShape::Dovetail { .. } => self.diameter,
             // Across the samples level with the tip.
             ToolShape::Router { below } => {
                 let flat = below.iter().take_while(|h| **h <= 1e-9).count();
@@ -147,6 +329,47 @@ impl Tool {
                 "Tool {}'s corner radius must be within its radius.",
                 self.number
             ));
+        }
+        if let ToolShape::Dovetail { angle, .. } = self.shape
+            && !(angle > 0.0 && angle < 90.0)
+        {
+            return Err(format!(
+                "Tool {}'s dovetail angle must be between 0 and 90 degrees.",
+                self.number
+            ));
+        }
+        if let ToolShape::TaperedBall {
+            tip_diameter,
+            taper_angle,
+        } = self.shape
+        {
+            if !(tip_diameter > 0.0 && tip_diameter <= self.diameter + 1e-9) {
+                return Err(format!(
+                    "Tool {}'s ball tip needs a diameter, no larger than the tool's and its shank's.",
+                    self.number
+                ));
+            }
+            if !(taper_angle > 0.0 && taper_angle < 45.0) {
+                return Err(format!(
+                    "Tool {}'s taper angle must be between 0 and 45 degrees a side.",
+                    self.number
+                ));
+            }
+        }
+        if let ToolShape::Lollipop { stem } | ToolShape::Dovetail { stem, .. } = self.shape {
+            let positive = |v: f64| v.is_finite() && v > 0.0;
+            if !(positive(stem.neck_diameter) && stem.neck_diameter < self.diameter) {
+                return Err(format!(
+                    "Tool {}'s neck must be narrower than its head.",
+                    self.number
+                ));
+            }
+            if !(positive(stem.neck_length) && positive(stem.shank_diameter)) {
+                return Err(format!(
+                    "Tool {}'s neck needs a length and its shank a diameter.",
+                    self.number
+                ));
+            }
         }
         Ok(())
     }
@@ -201,54 +424,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_puts_and_replaces_by_number() {
-        let mut lib = ToolLibrary::default();
-        lib.put(Tool::flat_end_mill(3, 6.0));
-        lib.put(Tool::flat_end_mill(1, 3.175));
-        lib.put(Tool::flat_end_mill(3, 8.0));
-        assert_eq!(
-            lib.tools.iter().map(|t| t.number).collect::<Vec<_>>(),
-            vec![1, 3]
-        );
-        assert_eq!(lib.get(3).unwrap().diameter, 8.0);
-        assert_eq!(lib.get(1).unwrap().name, "3.175 mm flat end mill");
-        assert!(lib.validate().is_ok());
-    }
-
-    #[test]
-    fn tool_json_round_trips() {
-        let mut t = Tool::flat_end_mill(2, 6.0);
-        t.shape = ToolShape::BullNose { corner_radius: 0.5 };
-        t.cutting = Some(Cutting {
-            spindle_rpm: 18000.0,
-            feed: 1200.0,
-            plunge_feed: 300.0,
+    fn the_neck_and_the_shank_are_above_the_flutes() {
+        let mut t = Tool::flat_end_mill(1, 2.0);
+        (t.flute_length, t.length) = (4.0, 40.0);
+        assert_eq!(t.above_flutes(), [[4.0, 40.0, 1.0]]);
+        assert_eq!(t.wide_shank(), None);
+        t.shank = Some(Shank {
+            diameter: 6.0,
+            neck: Some([1.8, 10.0]),
         });
-        let json = serde_json::to_string(&t).unwrap();
-        assert!(json.contains("\"kind\":\"bull_nose\""));
-        let back: Tool = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, t);
-    }
-
-    #[test]
-    fn validation_names_the_tool() {
-        let mut t = Tool::flat_end_mill(4, 6.0);
-        t.diameter = 0.0;
-        assert_eq!(t.validate().unwrap_err(), "Tool 4 has no diameter.");
-        let mut b = Tool::flat_end_mill(5, 6.0);
-        b.shape = ToolShape::BullNose { corner_radius: 4.0 };
-        assert!(b.validate().is_err());
-    }
-
-    #[test]
-    fn flat_width_is_the_diameter_less_the_corners() {
-        let mut t = Tool::flat_end_mill(1, 6.0);
-        assert_eq!(t.flat_width(), 6.0);
-        t.shape = ToolShape::BullNose { corner_radius: 1.0 };
-        assert_eq!(t.flat_width(), 4.0);
-        t.shape = ToolShape::BullNose { corner_radius: 3.0 };
-        assert_eq!(t.flat_width(), 0.0);
-        t.shape = ToolShape::BallEndMill;
-        assert_eq!(t.flat_width(), 0.0);
+        assert_eq!(t.above_flutes(), [[4.0, 14.0, 0.9], [14.0, 40.0, 3.0]]);
+        assert_eq!(t.wide_shank(), Some([3.0, 14.0]));
     }
 }

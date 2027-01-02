@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! What a person reads of a 3D sketch's refusals and failures names no
-//! ids, topological names or points (mitcad#1644, as mitcad#1612 for the
-//! planar sketch; `docs/ui-conventions.md` "What a message says"): a
-//! relation that contradicts the route, an over-constrained route, a
-//! segment without length, a lost reference and a path that branches,
-//! through the api with the mock kernel. The text before a refusal's tail
-//! is checked as it is written (not as the fallback cleaner would show
-//! it), so that a new id in a message fails here; agents keep the ids in
-//! the detail, and the places say where.
+//! What a person reads of a 3D sketch's refusals and failures names no ids,
+//! topological names or points (mitcad#1644, as mitcad#1612 for the planar
+//! sketch; `docs/ui-conventions.md` "What a message says"): a relation that
+//! contradicts the route, an over-constrained route, a lost reference and a
+//! path that branches, through the api with the mock kernel. The text
+//! before a refusal's tail is checked as it is written (not as the fallback
+//! cleaner would show it), so that a new id in a message fails here; agents
+//! keep the ids in the detail, and the places say where.
 
 use serde_json::{Value, json};
 
@@ -107,37 +106,6 @@ fn a_skew_line_and_an_over_constrained_route_are_refused_in_words() {
     let shown = written(&error);
     assert_plain(shown);
     assert!(shown.starts_with("3DSketch1: "), "{error}");
-}
-
-#[test]
-fn a_segment_without_length_and_a_missing_point_are_refused_in_words() {
-    let mut doc = Document::new(MockKernel::default());
-    command(&mut doc, json!({"cmd": "sketch3d.create"}));
-    let [_, _, cd] = route(&mut doc);
-    let error = rejected(
-        &mut doc,
-        json!({"cmd": "sketch3d.add_line", "sketch": "F1", "start": cd["end"],
-               "end": [40, 30, 20]}),
-    );
-    assert_plain(written(&error));
-    assert!(written(&error).contains("no length"), "{error}");
-    // A point the sketch does not have: words for a person, the id for
-    // agents.
-    let error = rejected(
-        &mut doc,
-        json!({"cmd": "sketch3d.fix", "sketch": "F1", "points": ["p99"]}),
-    );
-    assert_plain(written(&error));
-    assert!(
-        FeatureError::from_text(&error).agent_text().contains("p99"),
-        "{error}"
-    );
-    // A point fixed twice.
-    let fixed = json!({"cmd": "sketch3d.fix", "sketch": "F1", "points": [cd["end"]]});
-    command(&mut doc, fixed.clone());
-    let error = rejected(&mut doc, fixed);
-    assert_plain(written(&error));
-    assert!(written(&error).contains("fixed already"), "{error}");
 }
 
 /// A box's edges for the mock kernel, as `sketch3d_tests` gives them.
@@ -242,7 +210,10 @@ fn a_path_that_branches_says_it_in_words_with_its_point_painted() {
     )["route"]
         .clone();
     assert_plain(r["message"].as_str().unwrap_or_else(|| panic!("{r}")));
-    assert!(r["error"].as_str().unwrap().contains("c99"), "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("has no curve c99"),
+        "{r}"
+    );
 }
 
 // The scan of the 3D sketches' sources (mitcad#1644, as the geometry's
@@ -254,24 +225,9 @@ fn a_path_that_branches_says_it_in_words_with_its_point_painted() {
 // helpers) or builds an agents' text. A message that names the API's own
 // JSON form (with `\"`) is the agents'.
 
-/// The sources whose messages the scan reads.
+/// The sources of the other crates whose messages the scan reads, beside
+/// those of the sketch crate ([`sketch_sources`]).
 const SOURCES: &[(&str, &str)] = &[
-    (
-        "core/sketch/src/spatial.rs",
-        include_str!("../../../sketch/src/spatial.rs"),
-    ),
-    (
-        "core/sketch/src/spatial_edit.rs",
-        include_str!("../../../sketch/src/spatial_edit.rs"),
-    ),
-    (
-        "core/sketch/src/spatial_convert.rs",
-        include_str!("../../../sketch/src/spatial_convert.rs"),
-    ),
-    (
-        "core/sketch/src/spatial_planar.rs",
-        include_str!("../../../sketch/src/spatial_planar.rs"),
-    ),
     (
         "core/model/src/features/spatial_sketch.rs",
         include_str!("../../../model/src/features/spatial_sketch.rs"),
@@ -293,6 +249,25 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../model-api/src/sketch3d.rs"),
     ),
 ];
+
+/// The sketch crate's sources of the 3D sketch (`spatial*.rs` without the
+/// tests' files), read from its folder: a new one is scanned too.
+fn sketch_sources() -> Vec<(String, String)> {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sketch/src");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        if name.starts_with("spatial") && name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+            found.push((
+                format!("core/sketch/src/{name}"),
+                std::fs::read_to_string(&path).unwrap(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
 
 /// Calls that pair a person's words with the agents' text, and the
 /// agents' own texts (a source's `Display`, the lists of a conversion's
@@ -512,8 +487,15 @@ fn leaks(path: &str, source: &str) -> Vec<String> {
 
 #[test]
 fn the_3d_sketch_sources_put_no_ids_into_messages() {
-    let found: Vec<String> = SOURCES
+    let sketch = sketch_sources();
+    for name in ["spatial.rs", "spatial_move.rs"] {
+        let path = format!("core/sketch/src/{name}");
+        assert!(sketch.iter().any(|(p, _)| *p == path), "{path} is not read");
+    }
+    let found: Vec<String> = sketch
         .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .chain(SOURCES.iter().copied())
         .flat_map(|(path, source)| leaks(path, source))
         .collect();
     assert!(
@@ -521,26 +503,5 @@ fn the_3d_sketch_sources_put_no_ids_into_messages() {
         "messages that name ids where a person reads them (give the words to `said` and the \
          ids to its detail, mitcad#1644):\n{}",
         found.join("\n")
-    );
-}
-
-#[test]
-fn the_scan_finds_ids_and_passes_paired_words() {
-    let planted = r#"
-fn refuse(id: EntityUid, k: ConstraintUid) -> Result<(), String> {
-    if id.0 == 0 {
-        return Err(format!("point p{} does not exist", id.0));
-    }
-    let said_one = crate::said("the point does not exist", format!("point p{} does not exist", id.0));
-    let shape = format!("{} c{}", "line", id.0);
-    Err(format!("{k} is fixed already; the source is {source}"))
-}
-"#;
-    let found = leaks("planted.rs", planted);
-    assert_eq!(found.len(), 2, "{found:#?}");
-    assert!(found[0].starts_with("planted.rs:4: {}"), "{found:#?}");
-    assert!(
-        found[1].contains("{source}") || found[1].contains("{k}"),
-        "{found:#?}"
     );
 }

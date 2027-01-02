@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Edit Surface in the main window (app/COMMANDS.md "Edit Surface and
-// Rebuild Surface"): the face's control net drawn and picked over the view
+// Refit Surface"): the face's control net drawn and picked over the view
 // while the panel is open, by the overlay that draws a Form's cage
 // (view/FormCageOverlay.hpp). A click on a control point sets the panel's
 // hidden picks, a drag its hidden drag; the panel reads the net again and
@@ -52,7 +52,7 @@ void MainWindow::registerSurfacePoleActions() {
     }
     const std::optional<gp_Trsf> at = placement(face);
     m_poleOverlay->setCage(net, at ? *at : gp_Trsf());
-    m_poleOverlay->setPicked(forms::pickedOf(picked), forms::Kind::Vertices, true);
+    m_poleOverlay->setPicked(forms::pickedOf(picked), forms::Kind::Vertices, true, false);
   };
   hooks.ended = [this] {
     if (m_poleOverlay) {

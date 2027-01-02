@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The geometry kernel interface. The model never touches B-rep data itself;
 //! features call these operations, and the OCCT implementation lives in the
-//! bridge (`core/ffi/src/kernel/`). Methods are grouped by operation family.
+//! bridge (`core/ffi-kernel/src/kernel/`). Methods are grouped by operation family.
 //! A new family gets methods with a default `Err(KernelError::Unsupported)`,
 //! so test kernels only implement what their tests use.
 
@@ -9,14 +9,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::analysis::{
-    CompareOptions, Comparison, Interference, Measurement, PhysicalProperties, Section, Selection,
-    Separation,
+    CompareOptions, Comparison, EndCone, Interference, InterferenceCheck, Measurement,
+    PhysicalProperties, Ring, Section, Selection, Separation, WithoutRings,
 };
 use crate::datum::{
     CurveGeometry, Datum, DatumPlane, PathParameter, PathPoint, SurfaceGeometry, SurfacePoint, Vec3,
 };
 use crate::exchange::{BodyKind, ExportBody, ExportOptions, ImportBody, ReadOptions};
 use crate::ids::{EntityUid, FeatureUid};
+use crate::instances::Instances;
 use crate::profile::{ProfileRegion, SketchFrame};
 use crate::topo::{EdgeName, FaceBoundaryRef, FaceName, TopoName, VertexName};
 use crate::transform::{Instance, PrimitiveSpec, Transform};
@@ -29,13 +30,43 @@ use crate::exchange::{MeshTolerance, TriangleMesh};
 // FreeCAD helices (mitcad#4).
 use crate::sweeps::HelixSpec;
 
+/// What a name meant before a join merged faces
+/// ([`Kernel::edge_before_merge`], [`Kernel::face_before_merge`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BeforeMerge<T> {
+    /// The place that holds it now, by the name the shape gives it.
+    pub name: T,
+    /// Which of the `parts` the name meant, from 0.
+    pub part: usize,
+    /// How many places of before the merge made one; 1 where it is the same
+    /// place as then.
+    pub parts: usize,
+    /// Which of the shape's merges counted the parts: only parts of one merge
+    /// are different ones.
+    pub merge: usize,
+}
+
 /// A kernel goes to the threads that evaluate features beside a recompute
 /// or an import ([`Kernel::fork`], mitcad#95, mitcad#842), so it is `Send`,
-/// and those threads share its shapes, so they are `Send + Sync`.
-pub trait Kernel: Send {
+/// and those threads share its shapes, so they are `Send + Sync`. A job that
+/// outlives the call that prepared it keeps a fork and shapes (an airflow
+/// study's solve, mitcad#6426), so neither borrows anything.
+pub trait Kernel: Send + 'static {
     /// A kernel-owned shape with face names (see [`crate::topo`]). Cloning
     /// must be cheap (a shared handle); shapes are never modified.
-    type Shape: Clone + Send + Sync;
+    type Shape: Clone + Send + Sync + 'static;
+
+    /// Where the model's and its api's generic code for this kernel is
+    /// compiled ([`crate::instances`]).
+    type Instances: Instances;
+
+    /// Has the program keep the tables of a kernel whose code is compiled
+    /// [`crate::instances::Elsewhere`]; called when one is first missing.
+    fn keep_instances()
+    where
+        Self: Sized,
+    {
+    }
 
     // Named material domains, exact trimming and chart reconstruction.
     fn sheet_trim_domain(
@@ -184,7 +215,8 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("replace face"))
     }
 
-    /// Splits the body into solids, ordered along a planar tool's normal
+    /// Splits the body into its solids ([`Kernel::split_sheet`] splits a
+    /// surface body), ordered along a planar tool's normal
     /// (else geometrically); the cut faces are `<feature>:split` or
     /// `<feature>:split(<tool face>)`. Fails unless the tool divides it.
     fn split_body(
@@ -195,6 +227,19 @@ pub trait Kernel: Send {
         _extend: bool,
     ) -> Result<Vec<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("split body"))
+    }
+
+    /// Splits a surface body ([`BodyKind::Sheet`]) as [`Kernel::split_body`]
+    /// splits a solid (mitcad#8127): an open sheet for each group of faces the
+    /// tool leaves joined, uncapped, in the same order. Fails unless the tool
+    /// divides it.
+    fn split_sheet(
+        &self,
+        _body: &Self::Shape,
+        _tool: &ToolInput<'_, Self::Shape>,
+        _extend: bool,
+    ) -> Result<Vec<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("splits of a surface body"))
     }
 
     /// Splits faces along the tool; the pieces keep the name with `#k`.
@@ -380,6 +425,43 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("vertex positions"))
     }
 
+    /// The name now of the vertex that `vertex` meant before the join that
+    /// made the shape merged faces of different bodies into one
+    /// (mitcad#8151, W-663). None where it meant no vertex or several then,
+    /// or one that the merge took away. `joined` are those faces of the name
+    /// that are pieces (`#k`) of a face that is one again: a piece that was
+    /// none before the merge either stands for the whole face there.
+    fn vertex_before_merge(
+        &self,
+        _shape: &Self::Shape,
+        _vertex: &VertexName,
+        _joined: &[crate::topo::FaceName],
+    ) -> Result<Option<VertexName>, KernelError> {
+        Err(KernelError::Unsupported("vertices before a merge"))
+    }
+
+    /// What `edge` meant before that merge (W-768): the edge now that holds
+    /// it, the same edge or a longer one the merge joined it into. With `#k`
+    /// the edge that had this number then. None where the name meant no edge
+    /// or several then, or its edge is gone.
+    fn edge_before_merge(
+        &self,
+        _shape: &Self::Shape,
+        _edge: &EdgeName,
+    ) -> Result<Option<BeforeMerge<EdgeName>>, KernelError> {
+        Err(KernelError::Unsupported("vertices before a merge"))
+    }
+
+    /// What `face` meant before that merge (W-768): the face now that holds
+    /// it. None where the name meant no face or several then.
+    fn face_before_merge(
+        &self,
+        _shape: &Self::Shape,
+        _face: &FaceName,
+    ) -> Result<Option<BeforeMerge<FaceName>>, KernelError> {
+        Err(KernelError::Unsupported("vertices before a merge"))
+    }
+
     /// The two vertices of one named open edge. The indices identify
     /// topological vertices within this shape, even if positions coincide.
     fn edge_vertices(
@@ -454,14 +536,33 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("maximum face gap"))
     }
 
-    /// Every pair of bodies that overlap by more than `min_volume` (mm³);
+    /// Every pair of bodies that overlap by more than `min_volume` (mm³),
+    /// and the pairs whose overlap could not be computed (mitcad#6392);
     /// bodies that only touch do not interfere.
-    fn interferences(
+    fn interference_check(
         &self,
         _bodies: &[&Self::Shape],
         _min_volume: f64,
-    ) -> Result<Vec<Interference<Self::Shape>>, KernelError> {
+    ) -> Result<InterferenceCheck<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("interference"))
+    }
+
+    /// The pairs of [`Kernel::interference_check`] for a caller that needs
+    /// every pair's answer: a pair whose overlap could not be computed is a
+    /// failure, never no overlap.
+    fn interferences(
+        &self,
+        bodies: &[&Self::Shape],
+        min_volume: f64,
+    ) -> Result<Vec<Interference<Self::Shape>>, KernelError> {
+        let found = self.interference_check(bodies, min_volume)?;
+        if found.uncomputed.is_empty() {
+            Ok(found.pairs)
+        } else {
+            Err(KernelError::failed(
+                "the overlap of two of the bodies could not be computed",
+            ))
+        }
     }
 
     fn section(
@@ -592,6 +693,12 @@ pub trait Kernel: Send {
     /// signatures).
     fn face_count(&self, shape: &Self::Shape) -> Result<usize, KernelError> {
         self.faces(shape).map(|f| f.len())
+    }
+
+    /// The number of edges of a shape, without measuring them
+    /// (mitcad#6594: a body's row and the report count them).
+    fn edge_count(&self, shape: &Self::Shape) -> Result<usize, KernelError> {
+        self.edges(shape).map(|e| e.len())
     }
 
     /// Every named edge's middle (half its length along it from its
@@ -746,6 +853,18 @@ pub trait Kernel: Send {
         _tolerance: &MeshTolerance,
     ) -> Result<TriangleMesh, KernelError> {
         Err(KernelError::Unsupported("triangle meshes"))
+    }
+
+    /// [`Kernel::triangle_mesh`] measured: each face's triangles are held
+    /// against its surface and split where they are more than twice the
+    /// tolerance's deviation off it, which the mesher leaves on some
+    /// free-form faces. For toolpaths, which cut what the mesh says.
+    fn measured_triangle_mesh(
+        &self,
+        shape: &Self::Shape,
+        tolerance: &MeshTolerance,
+    ) -> Result<TriangleMesh, KernelError> {
+        self.triangle_mesh(shape, tolerance)
     }
 
     // FreeCAD helices (mitcad#4; the input in `crate::sweeps`).
@@ -986,6 +1105,25 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("copies standing on a body"))
     }
 
+    /// `body`, after the copies `tools` of the material features removed
+    /// and added were cut from it and joined to it, with the pieces of one
+    /// face of the copies joined into one face again (mitcad#5153): a face
+    /// the features made that lies partly in the material they added and
+    /// partly in the material they removed (a rounding at a wall's foot
+    /// that runs over a face of the body before them) comes back from the
+    /// cut and the join as two faces on copies of one surface. Only faces
+    /// whose names are pieces of a name the tools' faces hold more than
+    /// once, on B-spline surfaces, that meet along an edge on one surface
+    /// are joined, named as the whole face. None when there is nothing to
+    /// join or the joined faces would not be valid.
+    fn join_copied_pieces(
+        &self,
+        _body: &Self::Shape,
+        _tools: &[&Self::Shape],
+    ) -> Result<Option<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("pieces of copied faces"))
+    }
+
     // Face boxes (the `.f3d` import's face lookups through a point,
     // mitcad#119).
 
@@ -1063,6 +1201,10 @@ pub trait Kernel: Send {
     /// How the tool lies against each body ([`ToolContact`]), with the
     /// contact test of Join. Cheap enough to follow a dragged distance: the
     /// caller leaves out bodies whose boxes the tool's does not reach.
+    /// Extrude's automatic operation asks it of the whole tool for Join,
+    /// and of the tool's start (the extrusion a small step long from where
+    /// each side begins) for Cut: an extrusion goes into a body when it
+    /// starts inside it (mitcad#4284).
     fn tool_contacts(
         &self,
         _tool: &Self::Shape,
@@ -1097,8 +1239,10 @@ pub trait Kernel: Send {
     /// [`Kernel::boolean`]'s join, widened where it fails exactly: a tool
     /// that touches no target still joins the targets within `tolerance`
     /// mm of it, a tool solid the exact join leaves on its own beside a
-    /// target within it is merged, and a join whose result is invalid is
-    /// retried; each with the smallest fuzzy value that works, up to
+    /// target within it is merged, and a join whose result is invalid or
+    /// keeps a planar face of the tool and a target's on each other (within
+    /// 1e-5 mm, mitcad#5072) is retried; each with the smallest fuzzy
+    /// value that works, up to
     /// `tolerance`. A join that works exactly is the same as `boolean`'s.
     fn join_within(
         &self,
@@ -1125,6 +1269,21 @@ pub trait Kernel: Send {
         _tolerance: f64,
     ) -> Result<BooleanOutput<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("cuts within a tolerance"))
+    }
+
+    // Several bodies cut at once (mitcad#8151).
+
+    /// [`Kernel::boolean`]'s cut of several targets, each a body of its own,
+    /// which the kernel works on beside each other: every piece has one
+    /// source. Where the cut of any of them fails, the whole call does; the
+    /// caller learns which by cutting them one by one, as it does with a
+    /// kernel without this.
+    fn cut_at_once(
+        &self,
+        _targets: &[&Self::Shape],
+        _tool: &Self::Shape,
+    ) -> Result<BooleanOutput<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("cuts of several bodies at once"))
     }
 
     // BUILD: the face names of derived parts (mitcad#375).
@@ -1332,7 +1491,11 @@ pub trait Kernel: Send {
     /// The shapes' faces sewn together where their edges lie within
     /// `tolerance` (mm; 0 for the kernel's own precision): one shape, a
     /// solid where the faces close up, else a surface body. The faces keep
-    /// their names.
+    /// their names. Several shapes none of which is sewn to another (no
+    /// open edge of one meets one of another), one of them closed (a solid,
+    /// which has no open edges), are refused with
+    /// [`KernelError::STITCH_NOTHING_SEWN`] (mitcad#4246); surface bodies
+    /// alone that meet nowhere become one shape of their pieces.
     fn stitch(
         &self,
         _shapes: &[&Self::Shape],
@@ -1357,6 +1520,17 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("thicken"))
     }
 
+    /// The named faces of a surface body as a surface body of their own, the
+    /// others left out (mitcad#8192): they keep their names and normals, and
+    /// stay joined along the edges they share. The body is not changed.
+    fn faces_sheet(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("selections of a surface's faces"))
+    }
+
     // Surface modelling, surface sweeps: Extrude, Revolve, Sweep and Loft
     // making surface bodies (mitcad#455; `crate::surface_modelling`).
 
@@ -1377,7 +1551,8 @@ pub trait Kernel: Send {
     /// from the start, side one's
     /// distance along `spec.direction` and side two's against it. The
     /// start is the profile plane moved along the sketch normal; ends at
-    /// targets and tapers are not taken, the regions are not used. Faces
+    /// targets and tapers are not taken (a taper:
+    /// [`Self::extrude_leaning_sheet`]), the regions are not used. Faces
     /// `<feature>:side(<curve>)`.
     fn extrude_sheet(
         &self,
@@ -1385,6 +1560,27 @@ pub trait Kernel: Send {
         _chains: &[Vec<crate::sweeps::PathCurve>],
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("surface extrusions of curves"))
+    }
+
+    /// [`Self::extrude_sheet`] with leaning walls (mitcad#6980): at the
+    /// distance `t` along a side the curves lie moved sideways by
+    /// `t tan(taper)` in the plane across `lean.view`, each chain to the
+    /// side `lean.left` gives it; a side's distance may be negative as the
+    /// solid's ([`SideEnd::Distance`]). Lines give planes, arcs in a plane
+    /// across the direction cones, other curves surfaces ruled to their
+    /// offsets. A wall that two sides bend is two pieces (`#0`, `#1`).
+    /// Fails in words where a wall folds, the walls cross each other or a
+    /// corner cannot be made ([`KernelError::SHEET_TAPER_FOLDS`] and those
+    /// after it).
+    fn extrude_leaning_sheet(
+        &self,
+        _spec: &ExtrudeFeatureSpec<'_, Self::Shape>,
+        _chains: &[Vec<crate::sweeps::PathCurve>],
+        _lean: &SheetLean,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "a taper on a surface extrusion of curves",
+        ))
     }
 
     /// A surface body turned from chains of curves about `spec.axis`, by
@@ -1399,12 +1595,21 @@ pub trait Kernel: Send {
     }
 
     /// A surface body swept from chains of curves along `spec.path`, with
-    /// its extents, orientation and end scale; no twist, taper or guide
-    /// rail, the regions are not used. Faces `<feature>:side(<curve>)`.
+    /// its extents, orientation, end scale, twist, taper and guide rails, or
+    /// along guide `surfaces` when there are some (`spec.guide` is None
+    /// then), by the solid sweep's laws (mitcad#6975), or with its fixed
+    /// binormal (mitcad#6994), which takes none of the end scale, twist,
+    /// taper, guide rails or surfaces; the regions and the frame along the
+    /// path are not used. A closed chain has the walls the same profile's
+    /// sweep has. An open chain's taper moves it out square to itself by
+    /// `s tan(taper)` at distance `s`, away from the area between it and the
+    /// line that joins its ends, or from the path where it bounds none; round
+    /// a corner of the path it is refused. Faces `<feature>:side(<curve>)`.
     fn sweep_sheet(
         &self,
         _spec: &SweepSpec<'_>,
         _chains: &[Vec<crate::sweeps::PathCurve>],
+        _surfaces: &[crate::sweeps::GuideSurface<'_, Self::Shape>],
     ) -> Result<Self::Shape, KernelError> {
         Err(KernelError::Unsupported("surface sweeps of curves"))
     }
@@ -1692,6 +1897,18 @@ pub trait Kernel: Send {
             .collect()
     }
 
+    // An export on another thread (Export on Save, mitcad#7241).
+
+    /// Copies of the shapes that share no sub-shape with them, which another
+    /// thread reads and meshes while this one goes on using the shapes; what
+    /// the shapes share among themselves their copies share alike, so that a
+    /// file written from the copies is the one written from the shapes. Run
+    /// on the thread that owns the shapes. The default copies nothing (a
+    /// kernel whose shapes share nothing).
+    fn independent_copies(&self, shapes: &[&Self::Shape]) -> Result<Vec<Self::Shape>, KernelError> {
+        Ok(shapes.iter().map(|shape| (*shape).clone()).collect())
+    }
+
     // Extrusions of a planar body face (mitcad#535; `features::extrude`).
 
     /// A planar face of a body swept as an extrusion's profile (see
@@ -1941,6 +2158,25 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("face outlines"))
     }
 
+    // The outline of a whole body: Project of a body (mitcad#8213;
+    // `sketch.project` without a source).
+
+    /// The boundary of what the body covers seen along `direction` (a unit
+    /// vector: a sketch's normal in the shape's coordinates), in model
+    /// space, in a plane at right angles to it: closed loops, those round
+    /// an opening right through the body too, without steps, blind pockets
+    /// or a curve listed twice. A line or conic that the body's edges cut
+    /// into pieces is one curve. An error in words when a loop does not
+    /// close, and for a surface seen edge on, which covers nothing. The
+    /// shape is left as it is.
+    fn body_outline(
+        &self,
+        _shape: &Self::Shape,
+        _direction: [f64; 3],
+    ) -> Result<Vec<Curve3>, KernelError> {
+        Err(KernelError::Unsupported("outlines of whole bodies"))
+    }
+
     // The assembly structure of files (mitcad#1274).
 
     /// Reads a file once, as [`Kernel::read_file`] does, but with
@@ -1959,6 +2195,19 @@ pub trait Kernel: Send {
         _keep_assembly: bool,
     ) -> Result<crate::exchange::FileRead<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("the assembly structure of files"))
+    }
+
+    /// [`Kernel::read_file_structure`] with the 3D annotations that the
+    /// file has as data (mitcad#7236: STEP AP242). Other files, and a
+    /// kernel that reads none, give the file without annotations.
+    fn read_annotated_file(
+        &self,
+        path: &str,
+        options: &ReadOptions,
+        keep_assembly: bool,
+    ) -> Result<crate::step_annotations::AnnotatedFile<Self::Shape>, KernelError> {
+        self.read_file_structure(path, options, keep_assembly)
+            .map(crate::step_annotations::AnnotatedFile::bare)
     }
 
     // Repeated parts: bodies equal up to a rigid motion (mitcad#1277;
@@ -2261,7 +2510,7 @@ pub trait Kernel: Send {
         _shape: &Self::Shape,
         _faces: &[usize],
     ) -> Result<Vec<SurfaceGeometry>, KernelError> {
-        Err(KernelError::Unsupported("recognised face geometries"))
+        Err(KernelError::Unsupported("recognized face geometries"))
     }
 
     /// The curves of these edges (by index in the order of
@@ -2274,7 +2523,7 @@ pub trait Kernel: Send {
         _shape: &Self::Shape,
         _edges: &[usize],
     ) -> Result<Vec<CurveGeometry>, KernelError> {
-        Err(KernelError::Unsupported("recognised edge geometries"))
+        Err(KernelError::Unsupported("recognized edge geometries"))
     }
 
     // Remarks: what the panel points out while it is open (mitcad#1914).
@@ -2302,13 +2551,15 @@ pub trait Kernel: Send {
     /// by name and colour); any other is an assembly whose instances come
     /// first, then a part per body (named after the body) at each of the
     /// body's placements. `options.format` is STEP; its schema and unit
-    /// apply.
+    /// apply. The definitions' annotations (mitcad#7236, AP242 only) are
+    /// written as data and as pictures; returns those that did not become
+    /// data.
     fn write_step_tree(
         &self,
         _path: &str,
         _tree: &crate::exchange::ExportTree<'_, Self::Shape>,
         _options: &ExportOptions,
-    ) -> Result<(), KernelError> {
+    ) -> Result<Vec<crate::step_annotations::Unwritten>, KernelError> {
         Err(KernelError::Unsupported("STEP component trees"))
     }
 
@@ -2368,6 +2619,34 @@ pub trait Kernel: Send {
         _shapes: &[&Self::Shape],
     ) -> Result<Vec<Option<BoundingBox>>, KernelError> {
         Err(KernelError::Unsupported("boxes of many shapes"))
+    }
+
+    /// [`Kernel::bounding_box`] of the shape placed by `placement`, a rigid
+    /// motion or a map as [`Kernel::transform_shape`] takes it, along the
+    /// axes it is placed in: exact, not the turned box of the shape. A
+    /// kernel keeps what the next placement can use (mitcad#8051).
+    /// Unsupported where the caller boxes a moved copy.
+    fn placed_bounding_box(
+        &self,
+        _shape: &Self::Shape,
+        _placement: &Transform,
+    ) -> Result<Option<BoundingBox>, KernelError> {
+        Err(KernelError::Unsupported("boxes of placed shapes"))
+    }
+
+    /// Measures shapes on all cores before they are asked for one after
+    /// another (mitcad#8051): the integrals of
+    /// [`Kernel::physical_properties`] and, with `boxes`, the box of
+    /// [`Kernel::placed_bounding_box`] of each shape as its item places it,
+    /// kept with the shape. A shape that cannot be measured is left for the
+    /// call that asks for it; an error is a cancelled call, or Unsupported
+    /// from a kernel that keeps no measures.
+    fn measure_ahead(
+        &self,
+        _items: &[(&Self::Shape, Transform)],
+        _boxes: bool,
+    ) -> Result<(), KernelError> {
+        Err(KernelError::Unsupported("measuring ahead"))
     }
 
     // Many shapes placed at once (mitcad#2021).
@@ -2443,6 +2722,16 @@ pub trait Kernel: Send {
         _tolerance: &MeshTolerance,
     ) -> Result<crate::exchange::FacedTriangleMesh, KernelError> {
         Err(KernelError::Unsupported("triangle meshes with their faces"))
+    }
+
+    /// [`Kernel::triangle_mesh_faces`] measured, as
+    /// [`Kernel::measured_triangle_mesh`] is.
+    fn measured_triangle_mesh_faces(
+        &self,
+        shape: &Self::Shape,
+        tolerance: &crate::exchange::MeshTolerance,
+    ) -> Result<crate::exchange::FacedTriangleMesh, KernelError> {
+        self.triangle_mesh_faces(shape, tolerance)
     }
 
     // Curved sheet faces developed: Convert to Sheet Metal of cylindrical
@@ -3002,6 +3291,25 @@ pub trait Kernel: Send {
         Err(KernelError::Unsupported("symmetry check"))
     }
 
+    /// The first of the planes through `origin` with `normals` that every
+    /// face of the shape is [`SymmetryClass::Symmetric`] about
+    /// ([`Kernel::symmetry_faces`]' class, by its rules and its tolerance),
+    /// for one that needs only a yes or no per plane (a Mirror of
+    /// components, mitcad#6117): a plane is given up at the first face found
+    /// not symmetric, and the whole test has a limit of work, past which it
+    /// leaves the planes left open ([`SymmetricPlane::ran_out`]). A plane
+    /// it cannot decide is passed over; an error is a tolerance the kernel
+    /// cannot take, or a cancelled test.
+    fn symmetric_plane(
+        &self,
+        _shape: &Self::Shape,
+        _origin: [f64; 3],
+        _normals: &[[f64; 3]],
+        _tolerance: f64,
+    ) -> Result<SymmetricPlane, KernelError> {
+        Err(KernelError::Unsupported("symmetry test"))
+    }
+
     /// The centroid of a face's area (all the pieces of a split face's
     /// name together), in the shape's coordinates: where a symmetry
     /// plane between two faces passes.
@@ -3105,7 +3413,7 @@ pub trait Kernel: Send {
         ))
     }
 
-    // Edit Surface and Rebuild Surface (`crate::surface_poles`).
+    // Edit Surface and Refit Surface (`crate::surface_poles`).
 
     /// The control net of the body's face (its only face when none is
     /// named) with the edit's rebuild, locks and moves
@@ -3135,14 +3443,14 @@ pub trait Kernel: Send {
     /// patch counts, its borders kept as `borders` asks; refused with the
     /// deviation reached when it lies farther than `tolerance` (mm) from
     /// the face. The face keeps its name and its trims.
-    fn rebuild_surface(
+    fn refit_surface(
         &self,
         _body: &Self::Shape,
         _face: Option<&FaceName>,
         _fit: crate::surface_poles::NetFit,
         _borders: crate::surface_poles::BorderHold,
         _tolerance: Option<f64>,
-    ) -> Result<crate::surface_poles::RebuiltSurface<Self::Shape>, KernelError> {
+    ) -> Result<crate::surface_poles::RefittedSurface<Self::Shape>, KernelError> {
         Err(KernelError::Unsupported("rebuilt surfaces"))
     }
 
@@ -3230,6 +3538,928 @@ pub trait Kernel: Send {
     ) -> Result<crate::surface_inspection::SurfaceDeviation, KernelError> {
         Err(KernelError::Unsupported("the deviation of surfaces"))
     }
+    // Curves on faces with held ends (mitcad#4145; `features::curve_on_face`).
+
+    /// As [`Kernel::curve_on_face`], each end held as `ends` (the start's,
+    /// then the end's) says ([`FaceCurveEnd`]): a held end's point (the
+    /// first or the last of `points`) must lie on the face within 0.01 mm
+    /// and the curve runs through it exactly; a Tangent end leaves (the
+    /// start) or arrives (the end) in the given direction carried into the
+    /// face's tangent plane there, and a Curvature end also bends there as
+    /// the given curvature vector does in that plane (the bend across the
+    /// face is the face's own). The fit in the face's surface parameters
+    /// takes the ends' first and second derivatives, mapped from space
+    /// through the surface's first and second derivatives. An error in
+    /// words, with the place, when a held point is off the face or a
+    /// direction stands square to the face, and as the curve without held
+    /// ends otherwise. The shape is left as it is.
+    fn curve_on_face_with_ends(
+        &self,
+        _shape: &Self::Shape,
+        _face: &FaceName,
+        _points: &[Vec3],
+        _ends: &[FaceCurveEnd; 2],
+    ) -> Result<Curve3, KernelError> {
+        Err(KernelError::Unsupported("held ends of curves on faces"))
+    }
+
+    // Faces laid flat at their own size: Export Face as DXF of cylindrical
+    // and conical faces (mitcad#4131; `model-api/src/cut_sheets.rs`).
+
+    /// The face (every piece of the name) of `shape` on a cylinder or cone
+    /// laid flat at its own surface, in the chart
+    /// [`Kernel::sheet_face_development`] gives with the neutral surface on
+    /// the face: a cylinder's `(angle * radius, along the axis)`, a cone's
+    /// development about its own apex (`origin`), lines and arcs where the
+    /// edges develop to them. A cone's face may reach its apex, which lies
+    /// at the chart's origin. A face of another surface (one that bends two
+    /// ways), one that meets the apex more than once and a name of no face
+    /// are errors.
+    fn face_development(
+        &self,
+        _shape: &Self::Shape,
+        _face: &FaceName,
+    ) -> Result<crate::sheet_charts::SheetFaceDevelopment, KernelError> {
+        Err(KernelError::Unsupported("faces laid flat"))
+    }
+
+    // Sketches on general cones and cylinders (mitcad#4290;
+    // `crate::developed`): a face's straight lines, profiles raised on such
+    // a face and bands along curves on it.
+
+    /// How the face `face` of `shape` (its first piece) is made of straight
+    /// lines ([`FaceRulings`]): through one point (a general cone), all
+    /// parallel (a general cylinder), otherwise developable or not, or none
+    /// (a face that bends two ways). The shape is left as it is; a name of
+    /// no face is an error.
+    fn face_rulings(
+        &self,
+        _shape: &Self::Shape,
+        _face: &FaceName,
+    ) -> Result<FaceRulings, KernelError> {
+        Err(KernelError::Unsupported("the straight lines of faces"))
+    }
+
+    /// The tool of regions drawn on a face of a body raised out of the
+    /// material or sunk into it along the face's normals
+    /// ([`FaceEmbossSpec`]): its foot on the face's own surface, its top on
+    /// that surface moved `offset` along its normals (bounded by the
+    /// images of a tapered region's [`FaceRegion::tops`], mitcad#4312),
+    /// the walls ruled between them; faces named as an extrusion's,
+    /// `<feature>:side(<curve name>)`, `start(<region>)` (the foot) and
+    /// `end(<region>)` (the top).
+    /// The body is not changed.
+    fn face_emboss(
+        &self,
+        _spec: &FaceEmbossSpec<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("profiles raised on a face"))
+    }
+
+    /// A surface body of one ruled band per [`RuledBand`], each between its
+    /// two curves (points of the same parameter joined by straight lines),
+    /// faces `<feature>:band(<name>)`.
+    fn ruled_bands(
+        &self,
+        _feature: FeatureUid,
+        _bands: &[RuledBand],
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("ruled bands"))
+    }
+
+    // Replace face carrying its tangent chain (mitcad#4429;
+    // `features/replace_face.rs`).
+
+    /// Replaces the faces with the target as [`Kernel::replace_faces`] does,
+    /// the faces joined to them through smooth edges (its tangent chain)
+    /// moved with them by the same translation instead of replaced by the
+    /// target: a block's top with rounded long edges raised onto a plane
+    /// keeps its rounds, raised with it, and the sides tangent to them
+    /// extend. The faces replaced are flat, in one plane parallel to the
+    /// target (a plane, a flat face or a body whose faces lie in one
+    /// plane); others are refused. Where no face is tangent to them, the
+    /// result is `replace_faces` without the chain. The new face is
+    /// `<feature>:replace(<face>)`; the other faces keep their names.
+    fn replace_faces_carrying_tangent(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _target: &ToolInput<'_, Self::Shape>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "replace face carrying its tangent faces",
+        ))
+    }
+
+    // Offset face carrying its tangent chain (mitcad#4531;
+    // `features/offset_face.rs`).
+
+    /// Offsets the faces as [`Kernel::offset_faces`] does, and with them the
+    /// faces joined to them through smooth edges that run along the
+    /// direction every chosen face runs along (the walls round a pocket's
+    /// corners beside a chosen wall and its corner roundings). The
+    /// roundings across that direction beside them (along a pocket's rim
+    /// and at its foot) stay roundings of their own radius between the
+    /// moved face and the face that stays: they are made again there.
+    /// Where the faces share no such direction they move alone. The faces
+    /// keep their names.
+    fn offset_faces_carrying_tangent(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _distance: f64,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "offset faces carrying their tangent faces",
+        ))
+    }
+
+    // Curves across several faces (mitcad#4640; `features::curve_on_face`).
+
+    /// The curve on the faces `faces` of `shape` (two or more, joined into
+    /// one through edges they share) through `points` in order, each end
+    /// held as `ends` says ([`Kernel::curve_on_face_with_ends`]; free ends
+    /// for none): each point belongs to the chosen face nearest to it and
+    /// is taken to that face's nearest point; the points of one face in a
+    /// row are fitted in its surface parameters, and where the next point
+    /// lies on another face the curve crosses an edge the two share, at the
+    /// place a provisional fit through all the points finds, with the same
+    /// place, direction and curvature along the faces on both sides
+    /// (carried over a sharp edge as the faces would unfold), all pieces
+    /// joined into one 3D curve. An error in words, with the faces, when
+    /// the faces do not meet at edges, when two points one after the other
+    /// lie on faces that share no edge, and as
+    /// [`Kernel::curve_on_face_with_ends`] otherwise. The shape is left as
+    /// it is.
+    fn curve_on_faces(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _points: &[Vec3],
+        _ends: &[FaceCurveEnd; 2],
+    ) -> Result<Curve3, KernelError> {
+        Err(KernelError::Unsupported("curves on several faces"))
+    }
+
+    // Knurls (mitcad#4614; `features/knurl.rs`).
+
+    /// The body with knurled bands on cylindrical faces ([`KnurlSpec`]):
+    /// each band built at once over the developed face, its ring of
+    /// material cut out of the body and the knurled band glued in its
+    /// place; with the knurled bands alone, for the preview. Faces of the
+    /// knurl are named `<feature>:knurl(<face>)#k`, the grooves' end walls
+    /// `<feature>:knurl_end_low(<face>)` and `..._high(<face>)`. A face that
+    /// is not cylindrical or is a hole's wall, a band past the face's ends,
+    /// grooves too deep for their spacing and material under the face that
+    /// is not whole all round the band are refused in words. The body is
+    /// not changed.
+    fn knurl(
+        &self,
+        _body: &Self::Shape,
+        _spec: &KnurlSpec<'_>,
+    ) -> Result<Knurled<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("knurls"))
+    }
+
+    // Sketch curves the kernel cannot build (mitcad#4817;
+    // `features::sketch`).
+
+    /// Why the kernel cannot build `curve` as an edge (as the view draws a
+    /// sketch's curves and the profiles are built), in words; None when it
+    /// can. The sketch's recompute names a curve it cannot build in its
+    /// warnings instead of the curve vanishing from the view.
+    fn curve_refusal(&self, _curve: &Curve3) -> Result<Option<String>, KernelError> {
+        Err(KernelError::Unsupported(
+            "checking that a curve can be built",
+        ))
+    }
+
+    // Faces narrower than a tolerance (mitcad#4822; the import's stored
+    // bodies before an item runs on them).
+
+    /// `body` with each face narrower than `tolerance` (mm) turned into one
+    /// edge: a face every point of whose edges lies within `tolerance` of
+    /// another of its edges (both sides of the band within the tolerance of
+    /// each other along its whole length; on the face's own outline where
+    /// its edges' 3D curves lie off it by more than `tolerance`,
+    /// mitcad#5157), and whose area is at most
+    /// `tolerance` times half its perimeter, is taken out of its shell where
+    /// the kernel's shape check finds its solid invalid at it (a sliver; a
+    /// valid solid keeps its narrow faces, they are its own), and the faces
+    /// around it are sewn within `tolerance`, its ends' vertices merged. A
+    /// new body is built; the body is not changed. Ok(None) when the body
+    /// has no such face. Fails when a shell does not close again.
+    fn clean_sliver_faces(
+        &self,
+        _body: &Self::Shape,
+        _tolerance: f64,
+    ) -> Result<Option<SliverCleaned<Self::Shape>>, KernelError> {
+        Err(KernelError::Unsupported(
+            "faces narrower than a tolerance taken out",
+        ))
+    }
+
+    // The widest edge a change added (mitcad#4837; the .f3d import's change
+    // check, `geometric.rs`).
+
+    /// [`Kernel::changed_volume`] with the largest tolerance of an edge of
+    /// the faces the change added, mm (0 when it added none): an edge the
+    /// geometry kernel left off its faces and widened its tolerance to
+    /// cover the gap (a rounding's end built wrongly), as opposed to the
+    /// micrometres a stored or walked face's edges carry.
+    fn changed_volume_and_widest_edge(
+        &self,
+        _before: &[&Self::Shape],
+        _after: &[&Self::Shape],
+    ) -> Result<(f64, f64, f64), KernelError> {
+        // (The same words as `changed_volume`'s: what is missing is the
+        // changed volume.)
+        Err(KernelError::Unsupported("changed volume"))
+    }
+
+    // Sketch section reads that go on past a cancel (mitcad#4163;
+    // `crate::abandon::continued`).
+
+    /// [`Kernel::section_curves`] of the whole of `shape` for a read that
+    /// gives way to the user's next edit (the sketch's section snaps): in an
+    /// interruptible scope ([`Kernel::interruptible`]), the section runs so
+    /// that the monitor's cancel fails this call as cancelled at once while
+    /// the section goes on, and a later call with the same `key` takes its
+    /// result instead of starting again, so that a body whose section takes
+    /// longer than the time between two edits still completes. The section
+    /// reads a detached copy of the shape, never the shape the caller goes
+    /// on using. Outside an interruptible scope as `section_curves`.
+    /// Kernels that cannot: `Unsupported`, and the caller uses
+    /// `section_curves`.
+    fn continued_section_curves(
+        &self,
+        _shape: &Self::Shape,
+        _plane: &DatumPlane,
+        _key: crate::abandon::ContinuedKey,
+    ) -> Result<Vec<SectionCurve>, KernelError> {
+        Err(KernelError::Unsupported(
+            "sections that go on past a cancel",
+        ))
+    }
+
+    // A study's glyphs read in the background (mitcad#8221;
+    // `crate::abandon::continued`).
+
+    /// [`Kernel::triangle_mesh_faces`] for a read that gives way to the
+    /// user's next action (the glyphs of a simulation study), as
+    /// [`Kernel::continued_section_curves`] is of a section: in an
+    /// interruptible scope the monitor's cancel fails this call as cancelled
+    /// at once while the triangulation goes on over a copy of the shape, a
+    /// later call with the same `key` takes its result, and one that runs for
+    /// the kernel's time limit is given up. Outside an interruptible scope as
+    /// `triangle_mesh_faces`. Kernels that cannot: `Unsupported`, and the
+    /// caller uses `triangle_mesh_faces`.
+    fn continued_triangle_mesh_faces(
+        &self,
+        _shape: &Self::Shape,
+        _tolerance: &MeshTolerance,
+        _key: crate::abandon::ContinuedKey,
+    ) -> Result<crate::exchange::FacedTriangleMesh, KernelError> {
+        Err(KernelError::Unsupported(
+            "triangulations that go on past a cancel",
+        ))
+    }
+
+    // Wrap Body: bodies bent round an axis (mitcad#5024;
+    // `features/wrap_body.rs`).
+
+    /// The body bent round the axis of [`WrapBodySpec`]: a point at s
+    /// across the axis in the neutral plane (from the line under the axis),
+    /// t along it and h from the plane away from the axis goes to the angle
+    /// s / radius about the axis at the radius radius + h, t along the axis
+    /// as before. Planar faces parallel to the neutral plane become exact
+    /// cylinders, planar faces across the axis stay planes, lines along the
+    /// axis stay lines; other faces and edges are B-splines within 1e-7 of
+    /// the body's size (at most 1e-5 mm or a millionth of the size). The
+    /// faces keep their names. A body that reaches the axis, wider across
+    /// it than a full turn, an axis not parallel to the plane and a mesh
+    /// body are refused in words. The body is not changed. With
+    /// `full_turn` (mitcad#5420) a solid's ends meet and are joined: one
+    /// closed ring, without the two coincident end faces.
+    fn wrap_body(
+        &self,
+        _body: &Self::Shape,
+        _spec: &WrapBodySpec,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("wrapping bodies round an axis"))
+    }
+
+    /// The body's box in the wrap's coordinates
+    /// ([`WrapBodySpec::to_local`]): x across the axis (s), y along it (t),
+    /// z away from it (h); None for an empty body. The radius does not
+    /// matter. A kernel that bends the body after it from the same measure
+    /// makes it once (mitcad#7461).
+    fn wrap_extent(
+        &self,
+        body: &Self::Shape,
+        spec: &WrapBodySpec,
+    ) -> Result<Option<BoundingBox>, KernelError> {
+        self.bounding_box(&self.move_shape(body, &spec.to_local(), None)?)
+    }
+
+    // Split Face along curves lying on the faces: a curve feature's curve
+    // (mitcad#5358; `features/cut_tool.rs`). Trim's is
+    // `TrimTool::OnSurface` of [`Kernel::trim_surface`].
+
+    /// The named faces split where the chains lie on them, with no sweep,
+    /// as [`Kernel::split_faces`] splits them along a tool: the body's shape
+    /// does not change, the pieces of each face keep its name with `#k`,
+    /// and other faces stay whole. The chains must lie on the body within
+    /// 0.01 mm, else the split is refused in words; parts of them on other
+    /// faces cut nothing. With `extend` an open chain is lengthened at each
+    /// free end along the surface to the boundary of the face it ends on.
+    /// Every named face must be split, else the split is refused in words.
+    fn split_faces_along_curves(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _chains: &[Vec<crate::sweeps::PathCurve>],
+        _extend: bool,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "splitting faces along curves on them",
+        ))
+    }
+
+    // Face sets: the edges a boundary of several faces is made of
+    // (mitcad#5629; `features/measured_parameter/boundary.rs`).
+
+    /// The faces the names find (every piece of each name), by their index
+    /// among the body's faces, each once, and every edge of the body that
+    /// lies on one of them at least ([`FaceSetEdge`]): the faces it lies
+    /// between, its end vertices, its length and whether it lies on the
+    /// outer wire of a face of the set. A name that finds no face is an
+    /// error. The body is not changed.
+    fn face_set_edges(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+    ) -> Result<FaceSetEdges, KernelError> {
+        Err(KernelError::Unsupported("the boundary of a set of faces"))
+    }
+
+    // Face names alone (mitcad#5754; `document/feature_appearances.rs`):
+    // the faces a feature identifies, read at every Timeline hover and
+    // refresh, without the surfaces and areas `faces` measures.
+
+    /// The names of each face, in [`Kernel::faces`]' order (each face's
+    /// sorted; empty for an unnamed face). A kernel without it is read
+    /// through `faces`.
+    fn face_name_lists(&self, _shape: &Self::Shape) -> Result<Vec<Vec<String>>, KernelError> {
+        Err(KernelError::Unsupported("face names alone"))
+    }
+
+    // Chamfers that keep the strips they leave (an importer's replay,
+    // mitcad#5849; `features/chamfer.rs`).
+
+    /// [`Kernel::chamfer_with_setbacks`] (with no setbacks
+    /// [`Kernel::chamfer`]), except where a bevel built at its exact size
+    /// goes past a narrow face and leaves a strip of that face beside it,
+    /// every such strip at least `kept_strip` mm wide: the strips stay, as
+    /// the exact geometry has them, where `chamfer` takes them away with
+    /// the face (mitcad#1783: a chamfer about as wide as its face takes all
+    /// of it). A chamfer that leaves no such strip is `chamfer`'s. A kernel
+    /// without it: `Unsupported`, and the caller uses `chamfer`.
+    fn chamfer_keeping_strips(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _sets: &[Chamfer<'_>],
+        _corner: ChamferCorner,
+        _setbacks: &[CornerSetback],
+        _kept_strip: f64,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "chamfers that keep the strips they leave",
+        ))
+    }
+
+    // Two roundings wider than a narrow face (mitcad#5622;
+    // `features/fillet.rs`, `NarrowFaceRide`).
+
+    /// As [`Kernel::fillet_with_setbacks`] (as [`Kernel::fillet`] where
+    /// `setbacks` is empty), with the older section where two convex
+    /// roundings of a strip between parallel faces together reach across
+    /// it: between half and the full width of the strip the later rounding
+    /// rolls on the earlier one's contact line on it, lopsided and in the
+    /// order of the edges (the bodies stored in `.f3d` designs, and fillets
+    /// saved before mitcad#5622). [`Kernel::fillet`] makes the two meet on
+    /// the strip's middle line there. A kernel without that older section
+    /// builds its own: the default is the plain fillet, so that a kernel
+    /// needs nothing more for it (an exception to the `Unsupported`
+    /// default: the fillet is supported, only its section differs).
+    fn fillet_on_contact_lines(
+        &self,
+        feature: FeatureUid,
+        body: &Self::Shape,
+        sets: &[FilletSet<'_>],
+        rolling_ball_corners: bool,
+        setbacks: &[CornerSetback],
+    ) -> Result<Self::Shape, KernelError> {
+        if setbacks.is_empty() {
+            self.fillet(feature, body, sets, rolling_ball_corners)
+        } else {
+            self.fillet_with_setbacks(feature, body, sets, rolling_ball_corners, setbacks)
+        }
+    }
+
+    // Flat layers united in their plane (mitcad#5994; a circuit board's
+    // copper and silkscreen, `document/board_design.rs`).
+
+    /// [`Kernel::unite`] of shapes whose solids are each a straight prism
+    /// between the planes z = `z0` and z = `z1` (caps on those planes,
+    /// side walls along the z axis): the shapes' caps united in the plane
+    /// and swept through the layer once, the same material as their union
+    /// in one solid per connected island, without face names. An error
+    /// when a shape is not such a prism or the union in the plane fails; a
+    /// kernel without it: `Unsupported`. Either way the caller uses
+    /// [`Kernel::unite`].
+    fn unite_flat_layer(
+        &self,
+        _shapes: &[&Self::Shape],
+        _layer: [f64; 2],
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "unions of flat layers in their plane",
+        ))
+    }
+
+    // An importer's fillet (mitcad#5974; `features/fillet.rs`).
+
+    /// As [`Kernel::fillet_on_contact_lines`], for a fillet of an
+    /// importer's document (its join tolerance set) that keeps the
+    /// contact-line ride: a result whose edges' curves end away from their
+    /// vertices by more than a small share of the fillet's smallest radius
+    /// is kept, and says so among its infos ([`Kernel::infos`]), where
+    /// [`Kernel::fillet_on_contact_lines`] refuses it in words. The bodies
+    /// stored in imported files have such ends, so the import keeps the
+    /// rounding they have and its trace records it. A kernel without it
+    /// gives `Unsupported`, and the fillet is built as
+    /// [`Kernel::fillet_on_contact_lines`] builds it.
+    fn fillet_as_imported(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _sets: &[FilletSet<'_>],
+        _rolling_ball_corners: bool,
+        _setbacks: &[CornerSetback],
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("an importer's fillet"))
+    }
+
+    // Whether bodies touch within a distance (mitcad#6061;
+    // `features/combine.rs`).
+
+    /// Whether two bodies come within `distance` (mm) of each other, one
+    /// inside the other counting: what [`Kernel::measure_between`]'s
+    /// distance and `inside` tell, without measuring how far apart they
+    /// are. For a yes or no about large bodies, whose exact distance
+    /// measures every pair of faces and edges that may be the nearest.
+    fn touch_within(
+        &self,
+        _a: &Self::Shape,
+        _b: &Self::Shape,
+        _distance: f64,
+    ) -> Result<bool, KernelError> {
+        Err(KernelError::Unsupported("measurement"))
+    }
+
+    // A loft's connection lines (mitcad#4669; `features/loft.rs`).
+
+    /// The connection lines of `tool`, a loft [`Kernel::loft`] built from
+    /// `spec`: its edges that run from section to section (between side
+    /// faces, a side's seam too), not those lying on a section (the caps'
+    /// and the sections' own edges, within 0.01 mm of a section), each as
+    /// points along it from one end to the other. Read only: the loft
+    /// panel's preview draws them.
+    fn loft_connections(
+        &self,
+        _tool: &Self::Shape,
+        _spec: &LoftSpec<'_, Self::Shape>,
+    ) -> Result<Vec<Vec<[f64; 3]>>, KernelError> {
+        Err(KernelError::Unsupported("loft connection lines"))
+    }
+
+    // A copied design's results under its copy's names (mitcad#6081;
+    // `recompute/copied.rs`).
+
+    /// `shape` as the copies of the features that made it make it: the same
+    /// B-rep, shared, with every name it carries (of its faces, and those of
+    /// open edges and free curves) replaced by what `renamed` gives for it.
+    /// `features` pairs the features with their copies. An error when
+    /// `renamed` gives none for a name. The shape is left as it is.
+    fn copied_shape(
+        &self,
+        _shape: &Self::Shape,
+        _features: &std::collections::BTreeMap<FeatureUid, FeatureUid>,
+        _renamed: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("shapes under a copy's names"))
+    }
+
+    // Surface types of faces: Surface Type Analysis (mitcad#5960;
+    // `document/surface_type_analysis.rs`).
+
+    /// Each face's surface type, in [`Kernel::faces`]' order
+    /// ([`FaceSurfaceType`]): its stored surface's, and for a B-spline or
+    /// Bezier face that lies within 1e-7 mm of a plane, cylinder, cone,
+    /// sphere or torus all over, that surface's. The body is not changed.
+    fn face_surface_types(
+        &self,
+        _shape: &Self::Shape,
+    ) -> Result<Vec<FaceSurfaceType>, KernelError> {
+        Err(KernelError::Unsupported("surface types of faces"))
+    }
+
+    // Flatten: faces laid flat as one net (mitcad#6260;
+    // `features/flatten.rs`).
+
+    /// The faces of [`FlattenSpec`] laid flat as one net, a surface body
+    /// whose faces lie in one plane, `<feature>:flat(<face>)`: each at its
+    /// own size, a flat face as it is, a cylindrical or conical one by the
+    /// development of [`Kernel::face_development`] (a cone's tip included),
+    /// joined across the edges they share but the cut ones, without any
+    /// allowance; and the folds between them. A face that closes round its
+    /// axis opens at its own seam, or along its straight line through
+    /// `seam`. Refused in words, with the places: a face curved two ways or
+    /// on no cylinder or cone, faces not joined, edges the faces do not lie
+    /// joined along, a `seam` on no closed face and faces that would lie
+    /// over each other. The body is not changed.
+    fn flatten_faces(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _spec: &FlattenSpec<'_>,
+    ) -> Result<Flattened<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("laying faces flat as one net"))
+    }
+
+    // An open edge measured: Measure on a surface body's free edge
+    // (mitcad#6374; `features::sheet_edges::single_free_edge`).
+
+    /// The one free edge of the body that `opening` picks (as
+    /// [`Kernel::opening_curves`] picks them; one point picks one edge),
+    /// copied as the only edge of a new shape without faces: its exact
+    /// curve between its ends, where it is in the body, named
+    /// `E{<curve>|<curve>}` as [`Kernel::edge_copies`] names a copy, so
+    /// that it is measured by that name as any edge. An error when the
+    /// body has no such opening, or the opening picks no edge or several.
+    /// The shape is left as it is.
+    fn free_edge_copy(
+        &self,
+        _shape: &Self::Shape,
+        _opening: &crate::surface_modelling::OpeningEdges<'_>,
+        _curve: &FaceName,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("copies of open edges"))
+    }
+
+    // Where a body's copies lie (mitcad#6249; the `.f3d` import's check of
+    // a pattern).
+
+    /// The second moments of a solid's volume about the origin: the
+    /// integrals of x², y², z², yz, xz and xy (mm⁵). Copies moved evenly to
+    /// both sides of a middle change these, and neither the volume, the
+    /// area nor the centre.
+    fn second_moments(&self, _shape: &Self::Shape) -> Result<[f64; 6], KernelError> {
+        Err(KernelError::Unsupported("second moments"))
+    }
+
+    // Mating cosmetic threads in the interference check (mitcad#6575).
+
+    /// `overlap`, two bodies' common solid ([`Interference::shape`]),
+    /// without what of it lies in `rings`: where cosmetic threads that mate
+    /// overlap by design. Rings that lie in each other count once. Each ring
+    /// is taken larger by the overlap's own tolerance and by nothing else;
+    /// an overlap too inexact for that, or one whose two parts do not add up
+    /// to it, is an error, never a guess.
+    fn without_rings(
+        &self,
+        _overlap: &Self::Shape,
+        _rings: &[Ring],
+    ) -> Result<WithoutRings<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("overlaps without thread rings"))
+    }
+
+    // Where an annotation's arrow meets its pick (mitcad#6677).
+
+    /// The point of a selection nearest `to`, in its body's coordinates: on
+    /// an edge between its ends, on a face within its boundary, on a body's
+    /// faces (from inside it too), on a mesh's face or body on its triangles
+    /// (mitcad#6849).
+    fn nearest_point(
+        &self,
+        _selection: &Selection<'_, Self::Shape>,
+        _to: Vec3,
+    ) -> Result<Vec3, KernelError> {
+        Err(KernelError::Unsupported("the nearest point of a selection"))
+    }
+
+    // Solids given face by face (mitcad#6787; `crate::exact_body`): a board
+    // folded along a curved line, whose planes, cones and crease the model
+    // works out.
+
+    /// The solid the given faces enclose, each named by its name, its
+    /// surfaces and curves kept as given: nothing is sewn, fitted or
+    /// intersected. An error when an edge lies further than the tolerance
+    /// from a vertex or a face of it, when the faces do not share every
+    /// edge two by two, and when the solid is not valid.
+    fn exact_body(
+        &self,
+        _spec: &crate::exact_body::ExactBodySpec,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("solids of given faces"))
+    }
+
+    // The ends of threads (mitcad#6703).
+
+    /// The cones of `shape` on the axis of `cylinder`, their material on
+    /// its side, that open away from it: a bore's countersink, a shaft's
+    /// chamfer. The pieces of one cone count as one. Only the cylinder's
+    /// axis, radius and side are read, not its length.
+    fn end_cones(
+        &self,
+        _shape: &Self::Shape,
+        _cylinder: &Cylinder,
+    ) -> Result<Vec<EndCone>, KernelError> {
+        Err(KernelError::Unsupported("cones at a cylinder's ends"))
+    }
+
+    /// How far the faces `faces` of `shape` reach along `axis`, from its
+    /// origin: the lowest and the highest place of their edges; None when
+    /// none of them is on it.
+    fn faces_along(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _axis: &Axis,
+    ) -> Result<Option<[f64; 2]>, KernelError> {
+        Err(KernelError::Unsupported("faces along an axis"))
+    }
+
+    // Curves taken to their nearest points on faces (mitcad#6977).
+
+    /// The curve on the faces of `onto` ([`SectionPart`]: a whole body, or
+    /// some of its faces) that the chain `source` (in order, each curve
+    /// running along it) makes when each of its points goes to the faces'
+    /// point nearest to it, along their normals: its pieces in model space,
+    /// in order, each running as the source does. A piece ends where the
+    /// curve turns at once (over an edge, at a corner of the source). An
+    /// error in words where a point of the source has no nearest point along
+    /// the normals (past the faces' free edges), where the nearest point
+    /// jumps, where the curve folds back over itself, and where it all comes
+    /// to one point. The shapes are left as they are.
+    fn nearest_curves(
+        &self,
+        _source: &[crate::sweeps::PathCurve],
+        _onto: &[SectionPart<'_, Self::Shape>],
+    ) -> Result<Vec<Curve3>, KernelError> {
+        Err(KernelError::Unsupported("curves projected normal to faces"))
+    }
+
+    // Rebuild Surface: faces with fewer control points (mitcad#6976;
+    // `features/rebuild_surface.rs`).
+
+    /// The surface body with its B-spline faces among `faces` (every face
+    /// when none is named) fitted again within the tolerance
+    /// ([`RebuildSpec`]), and what became of each face, its control points
+    /// before and after and the largest deviation, measured between the two
+    /// faces. Each keeps its edges and, along them, its tangent plane (G1)
+    /// and its curvature across them (G2). Faces of other surface types stay
+    /// as they are; the faces keep their names, and the body's faces are
+    /// sewn again. Refused in words, with the places: a trimmed B-spline
+    /// face, a chosen degree and spans that leave the tolerance or the
+    /// edges' continuity, and no face that fewer control points will do for.
+    fn rebuild_surface(
+        &self,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _spec: &RebuildSpec,
+    ) -> Result<RebuiltSurface<Self::Shape>, KernelError> {
+        Err(KernelError::Unsupported("rebuilt surfaces"))
+    }
+
+    // Silhouettes and isoclines of faces as model curves (mitcad#7003;
+    // `features::silhouette_curve`).
+
+    /// The curves on the faces `faces` of `shape` (every face of it when
+    /// there are none) where their draft along `direction` (a unit vector
+    /// in the shape's coordinates) is `angle` (radians, between -90 and 90
+    /// degrees): where the normal out of the material has normal .
+    /// direction = sin(angle), so that a positive angle is where a face
+    /// narrows along the direction, as a positive draft leans it. At 0 they
+    /// are the silhouettes, where the face turns away from the direction
+    /// ([`Kernel::face_silhouettes`]' curves). They are clipped to their
+    /// face, in model space, on the face within a micrometre, face by face
+    /// in the order given; curves of neighbouring faces that meet at an edge
+    /// are not joined, and an edge the curve runs along may come from both
+    /// its faces. A face whose draft is the same everywhere (a plane, a cone
+    /// about the direction) has none. A face that is not there and a search
+    /// that fails on a face are errors. The shape is left as it is.
+    fn isoclines(
+        &self,
+        _shape: &Self::Shape,
+        _faces: &[FaceName],
+        _direction: [f64; 3],
+        _angle: f64,
+    ) -> Result<Vec<Curve3>, KernelError> {
+        Err(KernelError::Unsupported("silhouette curves"))
+    }
+
+    // Stopping between operations (mitcad#7196).
+
+    /// Whether nobody wants the result of the evaluation running on this
+    /// thread any more ([`Kernel::interruptible`]): one that makes hundreds
+    /// of shapes, or works long without the kernel, asks between them and
+    /// fails. Kernels whose operations do not stop never say so.
+    fn stop_requested(&self) -> bool {
+        false
+    }
+
+    // How deep two bodies go into each other: accepted overlaps
+    // (mitcad#7242; `overlap_extent` in the model's leaves).
+
+    /// For each point, its distance from the boundary of `a` and from that
+    /// of `b`, mm, never negative ([`Kernel::boundary_distances`] of both; a
+    /// mesh body's from its triangles, [`Kernel::nearest_point`]).
+    fn distances_from_both(
+        &self,
+        a: &Self::Shape,
+        b: &Self::Shape,
+        points: &[Vec3],
+    ) -> Result<Vec<[f64; 2]>, KernelError> {
+        if points.is_empty() {
+            return Ok(Vec::new());
+        }
+        let from = |shape: &Self::Shape| -> Result<Vec<f64>, KernelError> {
+            let mut distances = self.boundary_distances(shape, points)?;
+            for (distance, point) in distances.iter_mut().zip(points) {
+                if !distance.is_finite() {
+                    let nearest = self.nearest_point(&Selection { shape, name: None }, *point)?;
+                    *distance = (0..3)
+                        .map(|i| (nearest[i] - point[i]).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                }
+            }
+            Ok(distances)
+        };
+        Ok(from(a)?
+            .into_iter()
+            .zip(from(b)?)
+            .map(<[f64; 2]>::from)
+            .collect())
+    }
+
+    // Projected edges as the lines and circles they run on (mitcad#7442;
+    // `features/sketch.rs`, `document/plane_geometry.rs`).
+
+    /// What a sketch takes of the curves [`Kernel::curves_of`],
+    /// [`Kernel::face_outline`] and [`Kernel::opening_curves`] give, each in
+    /// order: a B-spline or an ellipse that runs on a line or a circle
+    /// within 1e-6 mm is that line, circle or arc, as
+    /// [`Kernel::edge_geometry`] reads an edge stored so (a sheet feature
+    /// stores the rims and straight sides of the sheet it rebuilds as
+    /// B-splines); an arc has the curve's ends. Every other curve comes back
+    /// as it is.
+    fn recognised_curves(&self, _curves: &[Curve3]) -> Result<Vec<Curve3>, KernelError> {
+        Err(KernelError::Unsupported("recognized curves"))
+    }
+
+    // A body to cut with whose surfaces nothing else shares (mitcad#7449).
+
+    /// The shape on surfaces and curves of its own: exact copies, the same
+    /// geometry and names. What a body cuts to fit it has the body's own
+    /// surfaces on the faces the cut made, and a boolean of two shapes that
+    /// share a surface may take the curves of one's edges on it for the
+    /// other's: a piece that is joined with the body or cut by it afterwards
+    /// is cut by such a copy. The shape is left as it is.
+    fn own_surfaces(&self, _shape: &Self::Shape) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("transforms"))
+    }
+
+    // A face set to a size (mitcad#7919; `features/face_dimension.rs`).
+
+    /// Offsets the faces as [`Kernel::offset_faces`] does without the
+    /// tangent chain, a cylinder's together with the faces on the same
+    /// cylinder it is joined to (a bore's wall in two halves). The roundings
+    /// they run smoothly into (round a flat face, along a bore's rim, at a
+    /// boss's foot) stay roundings of their own radius: they are made again
+    /// beside the moved faces. The faces keep their names. An error for a
+    /// round face joined smoothly to faces that run along its axis (an
+    /// edge's rounding, a slot's end), which keeps its axis only if those
+    /// move too.
+    fn offset_faces_keeping_rounds(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _distance: f64,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported(
+            "offset faces keeping the roundings beside them",
+        ))
+    }
+
+    // Edges a fillet rounds as one (mitcad#7909; the MCP servers' tries of a
+    // failed fillet's edges one at a time).
+
+    /// Whether a constant fillet with a tangent chain of any one of `edges`
+    /// is the fillet of them all: one chain ([`Kernel::tangent_chains`])
+    /// holds them, and the geometry kernel's own contour runs through all of
+    /// them from each. No rounding is built.
+    fn one_fillet_contour(
+        &self,
+        _shape: &Self::Shape,
+        _edges: &[EdgeName],
+    ) -> Result<bool, KernelError> {
+        Err(KernelError::Unsupported("tangent chains"))
+    }
+
+    // Walls on the exact faces (mitcad#8036; `print_analysis`).
+
+    /// What measures the walls of a body on its exact faces where a mesh
+    /// found them, for as many calls as are needed: the material's, or with
+    /// `outside` the width of what is round the body (slots and gaps).
+    fn wall_measure(
+        &self,
+        _shape: &Self::Shape,
+        _outside: bool,
+    ) -> Result<Box<dyn WallMeasure>, KernelError> {
+        Err(KernelError::Unsupported("walls on the exact faces"))
+    }
+
+    // The radius of a rounding (mitcad#8202; `features/rounding_radius.rs`).
+
+    /// The rounding the face is, by the body's geometry: a face of one radius
+    /// between two faces it runs smoothly into along its sides, turning less
+    /// than half round; None for any other face (a bore's wall, a slot's
+    /// round end).
+    fn rounding(
+        &self,
+        _body: &Self::Shape,
+        _face: &FaceName,
+    ) -> Result<Option<Rounding>, KernelError> {
+        Err(KernelError::Unsupported("the radius of a rounding"))
+    }
+
+    /// The body with the roundings the faces belong to at the radius, the
+    /// tangent chain of each with it: taken away and made again between the
+    /// same faces, which stay, with the roundings that roll along them or meet
+    /// them in a corner made again at their own radius. Every face keeps its
+    /// name.
+    fn set_rounding_radius(
+        &self,
+        _feature: FeatureUid,
+        _body: &Self::Shape,
+        _faces: &[FaceName],
+        _radius: f64,
+    ) -> Result<Self::Shape, KernelError> {
+        Err(KernelError::Unsupported("the radius of a rounding"))
+    }
+}
+
+/// What [`Kernel::rounding`] gives (mitcad#8202): the rounding's radius (mm),
+/// and whether it is measured across a blend surface, which follows the
+/// rolling ball within the kernel's approximation, instead of the surface's
+/// own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rounding {
+    pub radius: f64,
+    pub measured: bool,
+}
+
+/// What holds one end of a curve on a face (mitcad#4145,
+/// [`Kernel::curve_on_face_with_ends`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FaceCurveEnd {
+    pub hold: FaceCurveHold,
+    /// Tangent and Curvature: the way the curve runs at that end (its own
+    /// direction there, any length).
+    pub tangent: Vec3,
+    /// Curvature: the curvature vector the curve takes there (towards the
+    /// centre of curvature, as long as the curvature, 1/mm).
+    pub curvature: Vec3,
+}
+
+/// How an end of a curve on a face is held (mitcad#4145): free (the fit
+/// alone), at its point (G0), in its direction too (G1), and its
+/// curvature too (G2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FaceCurveHold {
+    #[default]
+    Free,
+    Point,
+    Tangent,
+    Curvature,
 }
 
 /// A corner's setback (mitcad#3952): the vertex and how far from it the
@@ -3271,6 +4501,18 @@ pub struct FaceSymmetry {
     /// The face's index in the order [`Kernel::faces`] lists the faces.
     pub face: usize,
     pub class: SymmetryClass,
+}
+
+/// What [`Kernel::symmetric_plane`] found (mitcad#6117).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SymmetricPlane {
+    /// The index of the first plane every face is symmetric about.
+    pub plane: Option<usize>,
+    /// Whether it decided about at least one plane.
+    pub tested: bool,
+    /// Whether its limit of work left it open about a plane it did not
+    /// pass over for another reason.
+    pub ran_out: bool,
 }
 
 /// What [`Kernel::midsurface`] made (mitcad#2643): the surface body, its
@@ -3657,7 +4899,23 @@ pub enum ChamferCorner {
 // Inputs of the F2 operations (fillet sets, shell, draft, face operations,
 // split).
 
-/// A fillet edge set: the named edges and every edge of the named faces.
+/// Which edges of its picked faces a fillet set rounds (mitcad#8064): worked
+/// out by the kernel on every build, so that an edit upstream changes them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceTopology {
+    /// Every edge.
+    #[default]
+    Both,
+    /// The outside (convex) edges.
+    Rounded,
+    /// The inside (concave) edges.
+    Fillet,
+}
+
+/// A fillet edge set: the named edges and every edge of the named faces, or
+/// of those only the ones `topology` chooses. A variable size of faces with
+/// a start vertex tapers along the faces from that corner to their far end.
 /// `curvature` asks for curvature continuous (G2) cross-sections, shaped
 /// by `weight` (the tangency weight, 0.1 to 2): MitCad's quintic, or with
 /// `two_span` (mitcad#3878) two quartic spans, the shape of the G2
@@ -3666,6 +4924,7 @@ pub enum ChamferCorner {
 pub struct FilletSet<'a> {
     pub edges: &'a [EdgeName],
     pub faces: &'a [FaceName],
+    pub topology: FaceTopology,
     pub size: FilletSize<'a>,
     pub tangent_chain: bool,
     pub curvature: bool,
@@ -3762,7 +5021,30 @@ pub struct ShellFace {
 /// the other side tilts by `angle2` against the pull direction. With
 /// `fixed_edges` (one straight edge per face, in the faces' order,
 /// mitcad#2834) each face turns about its own fixed edge instead, the plane
-/// giving only the pull direction; empty: about the plane.
+/// giving only the pull direction; empty: about the plane. With
+/// `parting_edges` (a parting line, curved and non-planar edges too,
+/// mitcad#4618) the faces are drafted from the parting line instead: each
+/// face is replaced by the surface through its parting edges whose rulings
+/// make `angle` with the pull direction, trimmed by its neighbours; `faces`
+/// empty, the faces at the parting line on its pull side are drafted, or
+/// with `other_side` those on its other side. The plane, or `pull` where
+/// given, gives only the pull direction (no `fixed_edges`). With
+/// `tangent_chain` the parting line runs on along the edges that continue
+/// it smoothly, the faces given or not (mitcad#4819). With `angle2`
+/// (mitcad#4819) the faces on both sides are drafted: those on the pull
+/// side by `angle` along the pull direction, those on the other side by
+/// `angle2` against it; `faces` empty, the faces on both sides of each
+/// edge, given, each on the side it lies on (`other_side` unused).
+/// `pull` (mitcad#4619), a unit vector, is the pull direction apart from
+/// the plane (before `flip`); the faces still turn about the plane or their
+/// fixed edges, or are drafted from their parting line. None: the plane's.
+/// With `move_parting_line` (mitcad#5972; about the plane only, no fixed
+/// edges, no parting line) the faces of each side turn about the plane
+/// parallel to the fixed plane through their farthest point along that
+/// side's pull direction instead: they keep their size at that far end and
+/// lean out towards the fixed plane. Where the two sides grow by different
+/// amounts they meet at the fixed plane with a step face lying in it,
+/// `<feature>:step`.
 pub struct DraftSpec<'a, S> {
     pub faces: &'a [FaceName],
     pub plane: ToolInput<'a, S>,
@@ -3771,6 +5053,10 @@ pub struct DraftSpec<'a, S> {
     pub flip: bool,
     pub tangent_chain: bool,
     pub fixed_edges: &'a [EdgeName],
+    pub parting_edges: &'a [EdgeName],
+    pub other_side: bool,
+    pub pull: Option<[f64; 3]>,
+    pub move_parting_line: bool,
 }
 
 /// What a face operation works against.
@@ -3915,6 +5201,18 @@ impl KernelError {
     pub const TAPER_EDGES_NOT_LEANED: &'static str = "the walls of the selected taper edges could not be leaned by their angles; make the angles smaller";
     pub const TAPER_EDGES_CROSSING: &'static str = "the leaned walls of the selected taper edges cross the walls beside them before the end of the extrusion; make the angles or the distance smaller";
 
+    /// The geometry kernel's refusals of a tapered surface extrusion of
+    /// curves (mitcad#6980; geometry/src/leaning_sheet.cpp): a wall that
+    /// folds, walls that cross, a curve along the direction, a corner that
+    /// turns back or whose curves leave one level, and what it cannot build.
+    pub const SHEET_TAPER_FOLDS: &'static str = "a leaning wall folds: its curve bends too tightly or is too short for the taper; make the angle or the distance smaller, or lean the wall the other way";
+    pub const SHEET_TAPER_CROSSES: &'static str = "the leaning walls cross each other before the end of the extrusion; make the angle or the distance smaller";
+    pub const SHEET_TAPER_NO_SIDE: &'static str = "a curve runs along the extrusion's direction, where a taper has no side to lean its wall to; choose another direction or set the taper to 0";
+    pub const SHEET_TAPER_TURNS_BACK: &'static str = "the curves turn back on themselves at a corner, where leaning walls do not meet; set the taper to 0 or change the curves";
+    pub const SHEET_TAPER_OUT_OF_LEVEL: &'static str = "curves that rise or fall along the extrusion's direction meet at a corner, where their leaning walls end at different points; round the corner, or extrude each curve by itself";
+    pub const SHEET_TAPER_NOT_BUILT: &'static str =
+        "the leaning walls could not be built from the curves; make the angle smaller";
+
     /// The geometry kernel's message of a taper it could not lean
     /// (geometry/src/sweep.cpp taper_failure, mitcad#1851): the angle in
     /// degrees and the extrusion's length in millimetres as it writes them.
@@ -3932,6 +5230,172 @@ impl KernelError {
             "the taper failed: leaning by {degrees} degrees changes the profile's shape {at} mm from the sketch plane, before the extrusion's end {length} mm from it, and the geometry kernel could not build that"
         )
     }
+
+    /// The geometry kernel's refusals of an inward profile offset that
+    /// grows a hole until it reaches the outline (mitcad#4079;
+    /// geometry/src/profile_offset.cpp, `detail::offset_area`): of a sketch
+    /// profile and of a body face, without the size where it starts when
+    /// that cannot be told. Listed here so that the application translates
+    /// them; the texts must stay as the geometry writes them.
+    pub const PROFILE_OFFSET_HOLE_REACHES_PROFILE: &'static str = "the inward profile offset makes a hole reach the profile's outline, which would open up or split the profile: use a smaller offset";
+    pub const PROFILE_OFFSET_HOLE_REACHES_FACE: &'static str = "the inward profile offset makes a hole reach the face's outline, which would open up or split the face: use a smaller offset";
+
+    /// The geometry kernel's refusals of [`Kernel::flatten_faces`]
+    /// (mitcad#6260; geometry/src/flatten.cpp), as it writes them, listed
+    /// here so that the application translates them.
+    pub const FLATTEN_TWO_WAYS: &'static str = "this face is curved two ways and cannot be laid flat: pick a flat, cylindrical or conical face of a body";
+    pub const FLATTEN_NO_CONE: &'static str = "this face is curved, but not as a cylinder or a cone is, so it cannot be laid flat: pick a flat, cylindrical or conical face of a body";
+    pub const FLATTEN_NOT_FOLLOWED: &'static str = "this face cannot be laid flat, because its edges cannot be laid flat with it: leave the face out";
+    pub const FLATTEN_NOT_JOINED: &'static str = "the faces are not joined: pick faces that share edges, and leave each face joined to the others by an edge that is no Cut Edge";
+    pub const FLATTEN_DOES_NOT_CLOSE: &'static str = "the faces cannot all stay joined when they are laid flat: add the edges shown to Cut Edges";
+    pub const FLATTEN_OVERLAP: &'static str = "two of the faces would lie over each other when they are laid flat: add an edge between them to Cut Edges";
+    pub const FLATTEN_SEAM_ELSEWHERE: &'static str = "the seam point is on none of the picked cylindrical and conical faces that close round their axis: pick a point on the edge of such a face";
+    pub const FLATTEN_SEAM_AT_APEX: &'static str = "the seam point is the tip of the cone, where every line of the face ends: pick a point on the cone's base edge";
+    pub const FLATTEN_FALLS_APART: &'static str =
+        "the cut through the seam point would take a piece off the face: pick another seam point";
+
+    /// The geometry kernel's refusals of [`Kernel::rebuild_surface`]
+    /// (mitcad#6976; geometry/src/rebuild_surface.cpp), as it writes them,
+    /// listed here so that the application translates them.
+    pub const REBUILD_SURFACE_TRIMMED: &'static str = "this face is trimmed, and only a face bounded by the four sides of its own surface can be rebuilt: pick another face";
+    pub const REBUILD_SURFACE_NONE_WITHIN: &'static str = "no face with fewer control points stays within the tolerance and keeps the edges: use a larger tolerance or a lower Edge Continuity";
+    pub const REBUILD_SURFACE_CHOSEN_OFF: &'static str = "a face with this degree and these spans does not stay within the tolerance: use more spans or a larger tolerance";
+    pub const REBUILD_SURFACE_CHOSEN_EDGES: &'static str = "a face with this degree and these spans does not keep its edges as Edge Continuity asks: use more spans, a higher degree or a lower Edge Continuity";
+
+    /// The geometry kernel's refusal of an inward profile offset of a
+    /// sketch profile whose grown hole reaches the outline from `size` mm
+    /// on (mitcad#4079), the size as the geometry writes it.
+    pub fn profile_offset_hole_reaches_profile_from(size: &str) -> String {
+        format!(
+            "the inward profile offset makes a hole reach the profile's outline from {size} mm on, which would open up or split the profile: use a smaller offset"
+        )
+    }
+
+    /// The same refusal of a body face's profile offset (mitcad#4079).
+    pub fn profile_offset_hole_reaches_face_from(size: &str) -> String {
+        format!(
+            "the inward profile offset makes a hole reach the face's outline from {size} mm on, which would open up or split the face: use a smaller offset"
+        )
+    }
+
+    /// The words in the detail of a union that lost material before the
+    /// inputs it lost (mitcad#4219; geometry/src/union_groups.hpp
+    /// `kLostInputs`, the same words): their indices among the shapes
+    /// given to [`Kernel::unite`], counted from 0, separated by ", ".
+    pub const UNION_LOST_INPUTS: &'static str = "inputs it lost: ";
+
+    /// The inputs a union lost, by their indices among the shapes it was
+    /// given, as its error lists them ([`Self::UNION_LOST_INPUTS`]); empty
+    /// where it names none. `text` is the error's detail or its whole text
+    /// (the message with its `[placed: …]` line).
+    pub fn union_lost_inputs(text: &str) -> Vec<usize> {
+        Self::listed_inputs(text, Self::UNION_LOST_INPUTS)
+    }
+
+    /// The words in the detail of a union that could not be made before
+    /// the inputs it could not join to each other (mitcad#6829;
+    /// geometry/src/union_groups.hpp `kUnjoinedInputs`, the same words),
+    /// listed as those after [`Self::UNION_LOST_INPUTS`].
+    pub const UNION_UNJOINED_INPUTS: &'static str = "inputs it could not join: ";
+
+    /// The inputs a union could not join to each other, by their indices
+    /// among the shapes it was given, as its error lists them
+    /// ([`Self::UNION_UNJOINED_INPUTS`]); empty where it names none.
+    pub fn union_unjoined_inputs(text: &str) -> Vec<usize> {
+        Self::listed_inputs(text, Self::UNION_UNJOINED_INPUTS)
+    }
+
+    /// The indices a union's error lists after `words`.
+    fn listed_inputs(text: &str, words: &str) -> Vec<usize> {
+        let Some(at) = text.rfind(words) else {
+            return Vec::new();
+        };
+        let rest = &text[at + words.len()..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == ',' || c == ' '))
+            .unwrap_or(rest.len());
+        rest[..end]
+            .split(',')
+            .filter_map(|item| item.trim().parse().ok())
+            .collect()
+    }
+
+    /// The geometry kernel's refusal of a stitch of several bodies none of
+    /// which it sewed to another (mitcad#4246; geometry/src/surfaces.cpp
+    /// `kNothingSewn`, the same text) while a solid, which has no open
+    /// edges, is among them. Listed here so
+    /// that the application translates it; [`Kernel::stitch`] gives it.
+    pub const STITCH_NOTHING_SEWN: &'static str =
+        "the bodies share no open edges to sew; to join solids use Combine";
+
+    /// The geometry kernel's refusals of a sweep's Taper Angle
+    /// (mitcad#4681; geometry/src/path_sweep.cpp, the same texts): with the
+    /// Parallel orientation, round a corner where the path turns back, runs
+    /// between corners it could not join, and a taper that closes the
+    /// profile where how far along the path cannot be told. Listed here so
+    /// that the application translates them.
+    pub const SWEEP_TAPER_PARALLEL: &'static str = "a Taper Angle is not taken with the Parallel orientation, which keeps the profile's direction along the path: set Orientation to Perpendicular or the Taper Angle to 0";
+    pub const SWEEP_TAPER_TURNS_BACK: &'static str =
+        "the Taper Angle cannot be carried round a corner where the path turns back on itself";
+    pub const SWEEP_TAPER_RUNS_NOT_JOINED: &'static str = "the Taper Angle could not be carried round the corners of the path: the swept runs between them could not be joined";
+    pub const SWEEP_TAPER_CLOSES: &'static str = "the Taper Angle closes the profile, or a part of it, before the end of the sweep; make the Taper Angle closer to zero or the path shorter";
+
+    /// The geometry kernel's refusal of a Taper Angle of a surface sweep's
+    /// open curves (mitcad#6975; geometry/src/path_sweep.cpp, the same
+    /// text) with no side to lean to. Listed here so that the application
+    /// translates it.
+    pub const SWEEP_TAPER_NO_SIDE: &'static str = "the Taper Angle has no side to lean the open curves to: they run straight through the path; move them beside the path or sweep a closed profile";
+
+    /// The geometry kernel's refusal of a sweep's narrowing Taper Angle
+    /// that closes the profile (or a part of it) `at` mm along the path
+    /// from the profile (mitcad#4681), the length as the geometry writes it.
+    pub fn sweep_taper_closes_at(at: &str) -> String {
+        format!(
+            "the narrowing Taper Angle closes the profile, or a part of it, {at} mm along the path from it, before the end of the sweep; make the Taper Angle closer to zero or the path shorter"
+        )
+    }
+
+    /// The same of a widening Taper Angle, which closes a hole or a notch
+    /// of the profile (mitcad#4681).
+    pub fn sweep_taper_closes_hole_at(at: &str) -> String {
+        format!(
+            "the widening Taper Angle closes a hole or a notch of the profile {at} mm along the path from it, before the end of the sweep; make the Taper Angle closer to zero or the path shorter"
+        )
+    }
+
+    /// The geometry kernel's refusals of a sweep that varies its profile
+    /// round a whole closed path (mitcad#8102; geometry/src/path_sweep.cpp,
+    /// the same texts): a taper, end scale or guide rail; and a twist where
+    /// the path has a corner at the profile. Listed here so that the
+    /// application translates them.
+    pub const SWEEP_VARIED_ROUND_CLOSED_PATH: &'static str =
+        "unsupported: tapers, end scales and guide rails round a whole closed path";
+    pub const SWEEP_TWIST_CLOSES_AT_CORNER: &'static str = "round a whole closed path the Twist Angle needs a path that runs on smoothly at the profile; the path has a corner there: move the profile to another place on the path";
+
+    /// The geometry kernel's refusal of a sweep's Twist Angle round a whole
+    /// closed path in a plane that does not turn the profile onto itself
+    /// (mitcad#8102): a multiple of `step` degrees does, as the geometry
+    /// writes it.
+    pub fn sweep_twist_must_close(step: &str) -> String {
+        format!(
+            "round a whole closed path the Twist Angle must turn the profile onto itself: for this profile a multiple of {step} deg"
+        )
+    }
+
+    /// The same along a path in no plane, which turns the profile by itself
+    /// in one round (mitcad#8102): `angle` degrees is the nearest Twist Angle
+    /// that closes.
+    pub fn sweep_twist_must_close_off_plane(angle: &str, step: &str) -> String {
+        format!(
+            "round a whole closed path the Twist Angle must turn the profile onto itself: for this profile and path {angle} deg, or a multiple of {step} deg more or less"
+        )
+    }
+
+    /// The geometry kernel's refusal of a sweep's Twist Angle of more than
+    /// 1000 turns (mitcad#8200; geometry/src/path_sweep.cpp, the same text).
+    /// Listed here so that the application translates it.
+    pub const SWEEP_TWIST_TOO_FAR: &'static str =
+        "the Twist Angle of a sweep must lie between -360000 and 360000 deg";
 }
 
 impl fmt::Display for KernelError {
@@ -4034,6 +5498,12 @@ pub enum SideEnd<S> {
     /// start as without it. Two distances then add up to more than zero.
     Distance(f64),
     Target(Bound<S>),
+    /// Side two only, beside a side one up to a target (mitcad#6958, a
+    /// symmetric extent up to an object): as far as side one along every
+    /// line of the sweep, side one mirrored about the start. The extrusion
+    /// is turned towards the target, whichever side of the start it lies
+    /// on; both sides then have the same taper and wall.
+    Mirrored,
 }
 
 /// One side of an extrusion.
@@ -4050,6 +5520,19 @@ pub struct ExtrudeSide<S> {
     /// listed lean, each by its own angle, the others stay straight and
     /// `taper` leans none. None: every wall leans by `taper`.
     pub walls: Option<Vec<WallTaper>>,
+}
+
+/// Which way the walls of a tapered surface extrusion of curves lean
+/// ([`Kernel::extrude_leaning_sheet`], mitcad#6980).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetLean {
+    /// Left and right are seen against this unit vector, and the curves
+    /// move in the plane across it: the sketch normal, or the direction for
+    /// curves that lie in no plane of a sketch.
+    pub view: [f64; 3],
+    /// Per chain, whether a positive taper leans its walls to its left as it
+    /// runs; else to its right.
+    pub left: Vec<bool>,
 }
 
 /// A wall an extrusion leans by its own angle (Taper Edges, mitcad#3910):
@@ -4103,6 +5586,12 @@ pub struct ExtrudeFeatureSpec<'a, S> {
     pub start: ExtrudeStart<S>,
     pub side1: ExtrudeSide<S>,
     pub side2: Option<ExtrudeSide<S>>,
+    /// A one-sided extrusion up to an object goes toward the object moved
+    /// by its offset, as in designs saved before MitCad 0.97 (mitcad#7491);
+    /// false: toward the object where it lies itself (mitcad#6978). They
+    /// differ where `direction` leads away from the object and the offset
+    /// is longer than the way back to it.
+    pub direction_by_offset: bool,
 }
 
 /// Input of [`Kernel::revolve`]: side one turns by `angle1` radians (right
@@ -4170,6 +5659,10 @@ pub enum HoleEnd<S> {
     Distance(f64),
     /// Past every body in [`HoleSpec::bodies`], with a flat end.
     ThroughAll,
+    /// Through the first material of [`HoleSpec::bodies`] along the axis,
+    /// until the whole hole is out of it, with a flat end before the next
+    /// (mitcad#6526).
+    ToNext,
     /// The cylindrical part ends where the axis first meets the target.
     Target(Bound<S>),
     /// The hole ends on the target (mitcad#2834), a plane or a planar face:
@@ -4395,6 +5888,21 @@ pub struct ThreadSpec<'a> {
     /// A thread undercut (mitcad#3137, [`UndercutSpec`]), on a modelled
     /// or a cosmetic straight thread; none without.
     pub undercut: Option<UndercutSpec>,
+    /// Rounded crests and roots (mitcad#4160; the Whitworth profile's, r =
+    /// 0.137329 P), mm: above 0 the radius of the arcs. Each crest is one
+    /// arc tangent to both flanks touching the crest diameter, each root two
+    /// arcs tangent to the flanks touching the root diameter with a flat
+    /// between them where there is room; the flanks follow from the arcs
+    /// (`pitch_diameter` is not used). A modelled straight thread of one
+    /// start without extra clearance only; 0: flat crests and roots.
+    pub rounding: f64,
+    /// A modelled thread's faces whole (mitcad#4833): the pieces of each
+    /// flank, root and crest, a turn each, joined into one face over all
+    /// the turns (and the edges along one curve between the same two faces
+    /// into one edge), each joined face holding its pieces' names, the
+    /// geometry as it was; as the bodies stored in files keep threads.
+    /// Without it each turn's piece is a face of its own.
+    pub whole_faces: bool,
 }
 
 /// A thread undercut (mitcad#3137: ISO 4755 on an external thread, a
@@ -4420,6 +5928,15 @@ pub struct UndercutSpec {
     pub radius: f64,
     pub angle: f64,
     pub ends: Vec<(bool, bool)>,
+    /// How a modelled thread's grooves meet the groove (mitcad#5242):
+    /// without it the groove decides where they end, past the thread's end
+    /// inside the face a little past where its transition reaches the
+    /// thread's root (no flat wall before the groove), and always short of
+    /// its corner's radius (the corner and the shoulder or the hole's floor
+    /// stay whole); with it as threads were cut before: stopped flat at an
+    /// end inside the face, run on through the groove where the thread
+    /// reaches the face's end.
+    pub flat_ends: bool,
 }
 
 /// A modelled straight thread's fade at ends of its part (mitcad#3136):
@@ -4691,7 +6208,8 @@ pub struct GearLoftSpec<'a> {
 /// to a target instead ([`SideEnd::Target`], mitcad#2033: a plane, a face or
 /// a body, of the same body or another, moved by its offset), as a side of
 /// [`Kernel::extrude_feature`] does; it takes a taper only along the face's
-/// normal. Faces are named after `feature` as an extrusion's:
+/// normal. One side alone of a planar face turns round towards a target
+/// wholly behind its start, told without the target's offset (mitcad#6987). Faces are named after `feature` as an extrusion's:
 /// `side(<edge>)` from each edge of the face, by the edge's name in the
 /// body (an edge without one, a surface body's free edge, by its index
 /// among the face's edges), and the caps `start(<key>)` and `end(<key>)`:
@@ -4734,6 +6252,11 @@ pub struct FaceExtrudeSpec<'a, S> {
     /// area. Only a planar face; an offset that leaves nothing of it or
     /// splits it is an error.
     pub profile_offset: f64,
+    /// One side alone never turns round towards its target, as in designs
+    /// saved before MitCad 0.97 (mitcad#7495): with an offset longer than
+    /// the way to a target behind the face it ends the rest of the offset
+    /// in front of it. False: it turns (mitcad#6987).
+    pub direction_by_offset: bool,
 }
 
 // Revolutions of a planar body face (mitcad#539).
@@ -4748,6 +6271,11 @@ pub struct FaceExtrudeSpec<'a, S> {
 /// `start(<key>)` and `end(<key>)`: with one side the face where it is and
 /// the far end, with two sides the ends of side one and of side two; a
 /// full turn has none.
+///
+/// With `target` (mitcad#5751) the face turns the positive way up to it,
+/// as [`RevolveSpec::target`] does for sketch regions: `angle1` is not
+/// used and there is no `angle2`; the far cap `end(<key>)` is where the
+/// turn meets the target.
 #[derive(Debug, Clone)]
 pub struct FaceRevolveSpec<'a, S> {
     pub feature: FeatureUid,
@@ -4759,6 +6287,8 @@ pub struct FaceRevolveSpec<'a, S> {
     pub axis: Axis,
     pub angle1: f64,
     pub angle2: Option<f64>,
+    /// Up to an object (mitcad#5751) instead of the angles.
+    pub target: Option<Target<S>>,
 }
 
 // Dogbones (mitcad#1011).
@@ -4840,6 +6370,13 @@ pub struct EmbossProjectSpec<'a, S> {
     pub body: &'a S,
     /// The face's name in the body: the reference as it is found there.
     pub face: &'a FaceName,
+    /// Further faces of the body (mitcad#4633), found as `face` is: the
+    /// profiles are projected onto all the faces together, so that a
+    /// profile may cross the edges between them and its piece spans
+    /// several faces, grown along each one's normals into one solid. A
+    /// profile is refused only when its projection falls partly or wholly
+    /// off all of them. Empty: `face` alone.
+    pub more_faces: &'a [FaceName],
     pub direction: [f64; 3],
     pub depth: f64,
     /// The walls tilted from the normals (mitcad#1547), radians, signed as
@@ -4891,6 +6428,69 @@ pub struct FaceSeparation {
     /// its body); zero where a face has none (an apex, a pole).
     pub normal_a: Vec3,
     pub normal_b: Vec3,
+}
+
+/// What a face is to the rays that measure walls (mitcad#8036): on a plane
+/// and on a mesh body's triangles a mesh ray is exact, on any other surface
+/// it is as far off as the mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallFace {
+    Plane,
+    Curved,
+    Mesh,
+}
+
+/// A place where a mesh found a wall, for [`WallMeasure`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallProbe {
+    /// The point on one side, and the face it is on by its index in
+    /// [`Kernel::faces`]' order.
+    pub from: Vec3,
+    pub face: usize,
+    /// The point on the other side, and its face.
+    pub to: Vec3,
+    pub exit: usize,
+    /// [`WallMeasure::walls`]: how far off the mesh's wall may be, mm.
+    /// [`WallMeasure::narrowest`]: how far from `from` to look.
+    pub within: f64,
+}
+
+/// A wall measured on the exact faces: both points are on them, and the line
+/// between them is along the normal of the first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExactWall {
+    /// mm.
+    pub distance: f64,
+    pub from: Vec3,
+    pub to: Vec3,
+}
+
+/// What [`WallMeasure::walls`] finds at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WallFound {
+    Wall(ExactWall),
+    /// No wall there: the point is beside its face's boundary, or the exact
+    /// ray crosses an edge or meets no other side.
+    NoWall,
+    /// The ray leaves a solid nowhere: the kernel failed to find where.
+    Missed,
+}
+
+/// The walls of one body on its exact faces ([`Kernel::wall_measure`]).
+pub trait WallMeasure {
+    /// What each face is, in [`Kernel::faces`]' order.
+    fn faces(&self) -> Vec<WallFace>;
+
+    /// Per probe the wall at the point of its face nearest to
+    /// [`WallProbe::from`]: from there along the face's normal to where the
+    /// ray leaves. No probe may be on a mesh's face.
+    fn walls(&self, at: &[WallProbe]) -> Result<Vec<WallFound>, KernelError>;
+
+    /// Per probe the least wall between its two faces near by, where that is
+    /// less than between its points: a place where the distance between the
+    /// surfaces has a minimum. None in an even wall, and where the wall is
+    /// least on a boundary.
+    fn narrowest(&self, at: &[WallProbe]) -> Result<Vec<Option<ExactWall>>, KernelError>;
 }
 
 // Curve tools (mitcad#1777).
@@ -4951,6 +6551,9 @@ pub struct PatchBodySpec<'a> {
     pub closed: bool,
     /// How far apart the patches' shared boundaries may lie, mm.
     pub tolerance: f64,
+    /// A patch whose poles lie in one plane becomes a face of that plane
+    /// (mitcad#7254: a propeller blade's flat tip); false keeps its surface.
+    pub flat_as_planes: bool,
 }
 
 // Fill Cavity (mitcad#1818).
@@ -5389,4 +6992,314 @@ pub enum VertexChamferDistances<'a> {
     Equal(f64),
     /// Each of the vertex's three edges with its own distance.
     Edges(&'a [(EdgeName, f64)]),
+}
+
+// Sketches on general cones and cylinders (mitcad#4290).
+/// How a face is made of straight lines ([`Kernel::face_rulings`],
+/// mitcad#4290).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FaceRulingKind {
+    /// It lies in a plane.
+    Plane,
+    /// Its straight lines meet in one point, `apex`: a general cone (it
+    /// unrolls flat about the apex).
+    Cone { apex: Vec3 },
+    /// Its straight lines all run along `direction` (a unit vector): a
+    /// general cylinder (it unrolls flat across them).
+    Cylinder { direction: Vec3 },
+    /// Its tangent plane stays the same along each straight line (it
+    /// unrolls flat), but the lines neither meet in one point nor run
+    /// side by side.
+    Tangent,
+    /// It is made of straight lines along which it turns: it does not
+    /// unroll flat.
+    Twisted,
+    /// It bends two ways (a sphere, a torus, most free-form faces): it does
+    /// not unroll flat.
+    Bent,
+}
+
+/// A face's straight lines ([`Kernel::face_rulings`], mitcad#4290).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceRulings {
+    pub kind: FaceRulingKind,
+    /// For a general cone or cylinder: a curve on the face (or on its
+    /// surface where the face is trimmed) that crosses each of its straight
+    /// lines once over the face's whole range, through `point`; else the
+    /// point itself.
+    pub across: Curve3,
+    /// The face's point at the middle of its parameters.
+    pub point: Vec3,
+    /// The face's unit normal there, out of the material (a surface body's
+    /// as its face is oriented).
+    pub normal: Vec3,
+}
+
+/// Regions drawn on a face raised or sunk along its normals
+/// ([`Kernel::face_emboss`], mitcad#4290).
+#[derive(Debug, Clone, Copy)]
+pub struct FaceEmbossSpec<'a, S> {
+    pub feature: FeatureUid,
+    pub body: &'a S,
+    pub face: &'a FaceName,
+    pub regions: &'a [FaceRegion],
+    /// Millimetres along the face's normals: out of the material when
+    /// positive, into it when negative; not 0.
+    pub offset: f64,
+}
+
+/// A region on a face ([`FaceEmbossSpec`]): its loops, the outer one first,
+/// each its curves on the face end to end round it, named after their
+/// profile segments; `key` names the region's caps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceRegion {
+    pub key: String,
+    pub loops: Vec<Vec<crate::sweeps::PathCurve>>,
+    /// A tapered region's top (mitcad#4312): for each loop, curves on the
+    /// face as many as the loop's, end to end in the same order, whose
+    /// images moved `offset` along the face's normals bound the top (each
+    /// wall ruled between a loop's curve and its top's). Empty: the top is
+    /// bounded by the loops' own images, the walls along the normals.
+    pub tops: Vec<Vec<crate::sweeps::PathCurve>>,
+}
+
+/// A band between two curves ([`Kernel::ruled_bands`], mitcad#4290): the
+/// points of `from` and `to` at the same parameter joined by straight
+/// lines; both curves run over the same parameter range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuledBand {
+    pub name: String,
+    pub from: Curve3,
+    pub to: Curve3,
+}
+
+// Knurls (mitcad#4614).
+/// The form of a knurl (DIN 82, ISO 13444).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnurlForm {
+    /// Grooves along the axis (RAA).
+    Straight,
+    /// Grooves winding as a left-hand thread's (RBL).
+    DiagonalLeft,
+    /// Grooves winding as a right-hand thread's (RBR).
+    DiagonalRight,
+    /// Both diagonal sets crossing, raised points (RGE).
+    CrossedRaised,
+    /// Both diagonal sets crossing, sunken points (RGV).
+    CrossedSunken,
+}
+
+/// One face of a [`KnurlSpec`]: the grooves of each set round it and their
+/// depth below the face (mm).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnurlFace {
+    pub face: FaceName,
+    pub teeth: u32,
+    pub depth: f64,
+}
+
+/// Input of [`Kernel::knurl`]. Developed onto the face, each groove is a
+/// 90-degree V with a sharp root, `depth` deep; the teeth between keep a
+/// flat on the face's own cylinder. The grooves of the diagonal and
+/// crossed forms lie at `angle` (radians) to the axis. `part`: the whole
+/// face without, else (length, offset, measured from the end the
+/// cylinder's axis points to) as a thread's.
+#[derive(Debug, Clone, Copy)]
+pub struct KnurlSpec<'a> {
+    pub feature: FeatureUid,
+    pub form: KnurlForm,
+    pub angle: f64,
+    pub faces: &'a [KnurlFace],
+    pub part: Option<(f64, f64, bool)>,
+}
+
+/// What [`Kernel::knurl`] gives: the knurled body and the knurled bands
+/// alone.
+#[derive(Debug, Clone)]
+pub struct Knurled<S> {
+    pub body: S,
+    pub band: S,
+}
+
+// Faces narrower than a tolerance (mitcad#4822).
+/// What [`Kernel::clean_sliver_faces`] gives: the new body, how many faces
+/// it took out, and a line per face it took out or kept near the limit
+/// (width and length in mm), for the import's trace.
+#[derive(Debug, Clone)]
+pub struct SliverCleaned<S> {
+    pub body: S,
+    pub faces: usize,
+    pub details: String,
+}
+
+// Wrap Body (mitcad#5024).
+/// Input of [`Kernel::wrap_body`], in model millimetres: `origin` the foot
+/// of the axis on the neutral plane, `along` the axis' direction, `away`
+/// the neutral plane's normal pointing away from the axis (unit vectors at
+/// right angles), `radius` the axis' distance from the plane (above 0).
+/// `full_turn` (mitcad#5420): the body goes once round the axis, its
+/// width across it 2π `radius` (within 1e-9 of it as the model measures
+/// it); the kernel takes the radius from its own measure of the width, so
+/// that the body's two ends meet exactly, and joins a solid's meeting
+/// ends into one closed ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WrapBodySpec {
+    pub origin: Vec3,
+    pub along: Vec3,
+    pub away: Vec3,
+    pub radius: f64,
+    pub full_turn: bool,
+}
+
+impl WrapBodySpec {
+    /// The map from model coordinates into the wrap's: x across the axis
+    /// (s), y along it (t), z away from it (h).
+    pub fn to_local(&self) -> Transform {
+        let across = mitcad_vec3::cross(self.along, self.away);
+        let rows = [across, self.along, self.away];
+        Transform {
+            linear: rows,
+            translation: rows.map(|row| -mitcad_vec3::dot(row, self.origin)),
+        }
+    }
+}
+
+// Face sets (mitcad#5629).
+/// One edge of a body as the boundary of a set of faces reads it
+/// ([`Kernel::face_set_edges`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceSetEdge {
+    /// The faces it lies between, by their index among the body's faces;
+    /// None where it has none (a free edge); the same face twice for a
+    /// seam.
+    pub faces: [Option<usize>; 2],
+    /// Its end vertices, by their index among the body's vertices; the
+    /// same one twice for a closed edge; None where it has none.
+    pub vertices: [Option<usize>; 2],
+    /// Its length (mm); 0 for a degenerate edge.
+    pub length: f64,
+    /// It lies on the outer wire of a face of the set (not on a hole of
+    /// that face).
+    pub outer_wire: bool,
+}
+
+/// What [`Kernel::face_set_edges`] gives: the set's faces by their index
+/// among the body's faces, each once, and the edges on them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FaceSetEdges {
+    pub faces: Vec<usize>,
+    pub edges: Vec<FaceSetEdge>,
+}
+
+// Surface types of faces (mitcad#5960).
+/// A face's surface type ([`Kernel::face_surface_types`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceSurfaceType {
+    /// Its stored surface's type: `plane`, `cylinder`, `cone`, `sphere`,
+    /// `torus`, `spline` (a B-spline or Bezier surface), `revolution`,
+    /// `extrusion`, `offset`, `other`, or `mesh` for a face without a
+    /// surface (a mesh body's).
+    pub surface: String,
+    /// For a `spline` face within 1e-7 mm of a plane, cylinder, cone,
+    /// sphere or torus all over: that surface's type (`plane` to `torus`);
+    /// None otherwise.
+    pub analytic: Option<String>,
+}
+
+// Flatten (mitcad#6260).
+/// Input of [`Kernel::flatten_faces`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlattenSpec<'a> {
+    /// The faces, the first one the one that stays where it is; none: every
+    /// face of the body.
+    pub faces: &'a [FaceName],
+    /// Edges where the net is cut open; one between no two of the faces
+    /// changes nothing.
+    pub cut_edges: &'a [EdgeName],
+    /// A point on a face that closes round its axis: the face opens along
+    /// its straight line through it.
+    pub seam: Option<Vec3>,
+    /// The net in the XY plane, its outward side up, the lower left corner
+    /// of its box at the origin; otherwise in the plane of the first face
+    /// (its own, or the one that touches it where its development starts).
+    pub on_xy: bool,
+}
+
+/// A fold of a flattened net: a straight edge between two of its faces and
+/// the angle the source's faces are turned by there (radians), above 0
+/// where they rise towards the side the net is seen from, its faces'
+/// outward side. Faces that go on smoothly into each other have none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlattenFold {
+    pub edge: EdgeName,
+    pub angle: f64,
+}
+
+/// What [`Kernel::flatten_faces`] gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flattened<S> {
+    pub shape: S,
+    pub folds: Vec<FlattenFold>,
+}
+
+// Rebuild Surface (mitcad#6976).
+/// Input of [`Kernel::rebuild_surface`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RebuildSpec {
+    /// The farthest a rebuilt face may lie from the face it was (mm, more
+    /// than 0).
+    pub tolerance: f64,
+    /// The degree and the spans; None: the fewest control points found
+    /// within the tolerance.
+    pub chosen: Option<RebuildSpans>,
+    /// What a face keeps at its edges: the edges (G0), also its tangent
+    /// plane (G1), also its curvature across them (G2).
+    pub continuity: crate::surfaces::PatchContinuity,
+}
+
+/// A chosen basis of a rebuilt face: the degree both ways and the spans
+/// along U and V.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebuildSpans {
+    pub degree: u32,
+    pub u: u32,
+    pub v: u32,
+}
+
+/// What became of a face [`Kernel::rebuild_surface`] was asked to rebuild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebuildOutcome {
+    Rebuilt,
+    /// Not a B-spline: it has no control points and stays.
+    OtherSurface,
+    /// It has the fewest control points a face can have and stays.
+    Fewest,
+    /// No fewer control points stay within the tolerance and keep its
+    /// edges: it stays.
+    NoneWithin,
+}
+
+/// A face of [`RebuiltSurface`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FaceRebuild {
+    /// Its name.
+    pub face: String,
+    pub outcome: RebuildOutcome,
+    /// Its control points along U and V, before and after (the same for a
+    /// face that stayed, 0 for another surface type).
+    pub before: [u32; 2],
+    pub after: [u32; 2],
+    /// The largest distance between the face as it was and as rebuilt (mm)
+    /// and where it is.
+    pub deviation: f64,
+    pub at: [f64; 3],
+}
+
+/// What [`Kernel::rebuild_surface`] gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RebuiltSurface<S> {
+    pub shape: S,
+    /// The faces asked for, in the body's order.
+    pub faces: Vec<FaceRebuild>,
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Named faces (`commands.md`, "Named faces"): the commands `name_faces`,
+//! Named faces (`mihad-additions.md`, "Named faces"): the commands `name_faces`,
 //! `rename_named_face`, `delete_named_face` and `clear_named_faces` of MitCad
 //! 0.81 with the named faces patch, run on the selection sets that hold faces
 //! (`mitcad_model`'s `document/named_faces.rs`), the `named_faces` query and

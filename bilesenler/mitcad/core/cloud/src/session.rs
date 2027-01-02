@@ -128,6 +128,17 @@ pub fn is_key_session(service: &Service) -> bool {
         .is_some_and(|session| matches!(session.credential, Credential::Key(_)))
 }
 
+/// The account and the key (PKCS#8) of the session of `service` when it is
+/// the app's own identity.
+pub(crate) fn key_session(service: &Service) -> Option<(Account, Vec<u8>)> {
+    sessions()
+        .get(&service.address)
+        .and_then(|session| match &session.credential {
+            Credential::Key(key) => Some((session.account.clone(), key.clone())),
+            Credential::Refresh(_) => None,
+        })
+}
+
 fn expiry(seconds: u64) -> Instant {
     Instant::now() + Duration::from_secs(seconds.clamp(1, 7 * 24 * 3600))
 }
@@ -224,6 +235,14 @@ fn api(service: &Service, force: bool, stale: Option<&str>) -> Result<Api> {
         }
     }
     Ok(Api::new(session.service.clone(), session.access.clone()))
+}
+
+/// The access token of the session of `service` for a request the
+/// application sends itself (a library's picture, mitcad#7304), refreshed
+/// as [`with_api`]'s: before it expires, and once `refused`, the one the
+/// service answered 401 to, is still the session's.
+pub(crate) fn access_token(service: &Service, refused: Option<&str>) -> Result<String> {
+    api(service, refused.is_some(), refused).map(|api| api.token().to_owned())
 }
 
 /// Runs `call` with the session's API; once more after a refresh when the

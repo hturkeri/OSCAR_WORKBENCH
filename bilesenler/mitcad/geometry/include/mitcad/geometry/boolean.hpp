@@ -61,7 +61,35 @@ BooleanResult boolean(BooleanOp op, const std::vector<const Shape*>& targets, co
 // None unless the result is their union: one valid piece of both, no
 // material in common, the volumes added up (within 1e-6). The one piece's
 // source is the body (target 0). A pattern built once glues its copies of
-// added material onto the body this way.
-std::optional<BooleanResult> glued_join(const Shape& body, const Shape& tool);
+// added material onto the body this way. `apart` tells that the caller
+// knows by construction that the two hold no material in common (a
+// knurl's band in the ring its cut emptied, checked by the cut's volume):
+// the search for a ball inside both is left out (mitcad#4861: 1.3-1.5 s
+// on a band of 8318 faces); the volumes must still add up.
+std::optional<BooleanResult> glued_join(const Shape& body, const Shape& tool, bool apart = false);
+
+// (mitcad#5777) The Join of `tool` with `body` as boolean() makes it, its
+// first try made with the fuzzy value `fuzzy` (mm, above 0) and without
+// OCCT's face merge after it, for a tool the caller made so that its faces
+// lie on the body's only within that value: a solid cut with that fuzzy
+// value from solids on the body's own surfaces. The exact join works such
+// faces out only to the kernel's tolerance and loses volume there, and
+// boolean()'s retry after the loss makes the join again with that fuzzy
+// value, where the merge then breaks the result and the join is made a
+// third time without it (the valleys' roundings through a tube node,
+// node_dressup.hpp: three runs of the kernel's union, 7.4 of the rounding's
+// 16.8 s in a bundle check). From there on it is boolean(): the same
+// checks of the result and retries, and the faces left on one surface
+// joined afterwards.
+BooleanResult fuzzy_first_join(const Shape& body, const Shape& tool, double fuzzy);
+
+// (mitcad#7449) `shape` on surfaces and curves of its own: exact copies, the
+// same geometry, names, faces and edges in the same order. A piece cut by a
+// body has the body's very surface objects on the faces the cut made, and an
+// edge holds one curve on a surface, so a later boolean of the two may take
+// one's curve for the other's (mitcad#5992). A piece that is to be joined
+// with or cut by the body afterwards is cut by such a copy of it. Throws
+// where the shape cannot be copied face by face.
+ShapePtr own_surfaces(const Shape& shape);
 
 } // namespace mitcad::geometry

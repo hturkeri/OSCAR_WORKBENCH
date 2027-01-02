@@ -96,9 +96,9 @@ struct SketchCurveItem {
 /// The curves of one item where they are combed (a curve's, or an edge
 /// name's curves), and what places the item's component there (a read's
 /// point goes through it).
-struct ItemCurves {
-    kind: &'static str,
-    curves: Vec<Bendable<'static>>,
+pub(super) struct ItemCurves {
+    pub(super) kind: &'static str,
+    pub(super) curves: Vec<Bendable<'static>>,
     placed: Transform,
 }
 
@@ -325,7 +325,7 @@ fn placed_by(curve: Bendable<'static>, placed: Transform) -> Bendable<'static> {
     )
 }
 
-fn item_curves<K: Kernel>(
+pub(super) fn item_curves<K: Kernel>(
     doc: &Document<K>,
     item: &Value,
     in_sketch: bool,
@@ -723,11 +723,9 @@ fn solved_curve<K: Kernel>(
         None => {
             let params = doc.parameters();
             let followed = doc.followed_sketch(uid, def);
-            let mut def = followed.unwrap_or_else(|| def.clone());
-            if !def.equations.is_empty() {
-                let _ = mitcad_model::sketch::equation::follow_formulas(&mut def, params.table());
-            }
-            let solved = def
+            let def = followed.as_ref().unwrap_or(def);
+            let solved = super::sketch::drawn_now(def, params)
+                .map_err(ApiError)?
                 .solve_with(
                     &mut |p| {
                         params

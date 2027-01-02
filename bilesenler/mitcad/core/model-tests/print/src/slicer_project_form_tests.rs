@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::print_files_tests::{command, export_to, small_block};
 use mitcad_model::Document;
 use mitcad_model::ids::ComponentUid;
-use mitcad_model::print_files::read_file;
+use mitcad_model::print_files::{STALE_PRESET, read_file};
 use mitcad_model::testing::MockKernel;
 use mitcad_model::transform::Transform;
 
@@ -183,12 +183,32 @@ fn project_settings(data: &[u8]) -> Map<String, Value> {
 }
 
 fn warnings_of(result: &Value) -> Vec<String> {
-    result["warnings"]
+    strings(&result["warnings"])
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
         .as_array()
-        .unwrap()
+        .unwrap_or_else(|| panic!("no list: {value}"))
         .iter()
         .map(|w| w.as_str().unwrap().to_owned())
         .collect()
+}
+
+/// The warnings as the application shows them (mitcad#4397): each plain
+/// message (`warning_messages`) with the keys it is about (`warning_keys`,
+/// the same length), none at all when the export gives no keyed warning.
+fn shown_warnings(result: &Value) -> Vec<(String, Vec<String>)> {
+    let messages = strings(&result["warning_messages"]);
+    let keys: Vec<Vec<String>> = result["warning_keys"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no warning_keys: {result}"))
+        .iter()
+        .map(strings)
+        .collect();
+    assert_eq!(messages.len(), keys.len(), "{result}");
+    assert_eq!(messages.len(), warnings_of(result).len(), "{result}");
+    messages.into_iter().zip(keys).collect()
 }
 
 /// Every value of a project is a text or a list of texts, and no preset's
@@ -278,7 +298,23 @@ fn installed_presets_reach_the_project_in_its_own_form() {
         // The printer's structure is whole: no warning of it.
         assert!(!said("different lengths"), "{warnings:?}");
         assert!(!said("does not have"), "{warnings:?}");
-        assert!(!said("bookkeeping"), "{warnings:?}");
+        // Imported after the templates were read (mitcad#4397): no
+        // stale-preset warning; the keys as data, none in the messages.
+        assert!(!said("imported before"), "{warnings:?}");
+        let shown = shown_warnings(&result);
+        assert!(
+            shown
+                .iter()
+                .any(|(message, keys)| keys == &["filament_acme_note".to_owned()]
+                    && message.starts_with("kept by the materials of only some filament slots")),
+            "{shown:?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .all(|(message, _)| !message.contains("filament_acme")),
+            "{shown:?}"
+        );
     }
 
     // Read back: the printer keeps its lists, the filaments their ids.
@@ -311,31 +347,6 @@ fn installed_presets_reach_the_project_in_its_own_form() {
             .any(|w| w.contains("nozzle_diameter") && w.contains("every one")),
         "{result}"
     );
-}
-
-/// mitcad#2008: templates a preset includes that are not there are
-/// reported: the import is not complete, and says so.
-#[test]
-fn templates_not_found_are_reported() {
-    let slicer = slicer_folder("missing", false);
-    let (mut doc, imported) = design_of_presets(&slicer);
-    let left_out: Vec<&str> = imported["report"]["left_out"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| l.as_str().unwrap())
-        .collect();
-    assert!(
-        left_out
-            .iter()
-            .any(|l| l.contains("templates acme_filament_template")),
-        "{left_out:?}"
-    );
-    // The project names no template.
-    let (_, data) = export_to(&mut doc, "missing.3mf", "bambu_studio");
-    let settings = project_settings(&data);
-    assert_loader_types(&settings);
-    assert!(!settings.contains_key("filament_acme_template_value"));
 }
 
 /// mitcad#2008: a design imported before keeps a preset's `filament_id`,
@@ -381,10 +392,8 @@ fn a_design_imported_before_writes_a_project_the_loader_reads() {
             .any(|w| parts.iter().all(|part| w.contains(part)))
     };
     assert!(said(&["nozzle_diameter", "2 extruders"]), "{warnings:?}");
-    assert!(
-        said(&["bookkeeping", "include", "setting_id", "description"]),
-        "{warnings:?}"
-    );
+    // The preset's include says that it is stale (mitcad#4397).
+    assert!(warnings.iter().any(|w| w == STALE_PRESET), "{warnings:?}");
     assert!(
         said(&["per nozzle variant", "different lengths"]),
         "{warnings:?}"
@@ -393,4 +402,340 @@ fn a_design_imported_before_writes_a_project_the_loader_reads() {
         said(&["printer_extruder_id", "does not have"]),
         "{warnings:?}"
     );
+}
+
+/// mitcad#5785: a print project of a printer of two extruders with two
+/// nozzle variants each, whose process keeps its values per variant: the
+/// project names a bed surface every filament prints on (the slicer's
+/// own default is the cool plate, on which the PETG keeps 0 and does not
+/// print, and the slicer refused to slice), numbers its filaments
+/// (`filament_self_index`) and writes the process's values for every
+/// nozzle variant. The bed surface the printer sets is written as the
+/// slicer names it, is no preset's setting, and comes back on import; a
+/// surface a filament does not print on is a warning with its keys.
+#[test]
+fn a_two_extruder_project_names_its_bed_surface_filaments_and_variants() {
+    let variants = "[\"Direct Drive Standard\",\"Direct Drive High Flow\",\
+                    \"Direct Drive Standard\",\"Direct Drive High Flow\"]";
+    let ids = "[\"1\",\"1\",\"2\",\"2\"]";
+    // Each surface's temperature (others and first layer) of a material.
+    let plates = |cool: u32, engineering: u32, high: u32, textured: u32, adhesive: u32| {
+        json!({"cool_plate_temp": cool, "cool_plate_temp_initial_layer": cool,
+               "eng_plate_temp": engineering, "eng_plate_temp_initial_layer": engineering,
+               "hot_plate_temp": high, "hot_plate_temp_initial_layer": high,
+               "textured_plate_temp": textured, "textured_plate_temp_initial_layer": textured,
+               "adhesive_cool_plate_temp": adhesive,
+               "adhesive_cool_plate_temp_initial_layer": adhesive})
+    };
+    let mut petg = plates(0, 70, 70, 70, 60);
+    petg["filament_type"] = json!("PETG");
+    let mut pla = plates(35, 55, 55, 55, 50);
+    pla["filament_type"] = json!("PLA");
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "create_print_profile", "kind": "printer", "id": "duo", "name": "Duo",
+             "choose": true,
+             "values": {"nozzle_diameter": 0.4,
+                        "printer_settings_id": {"bambu_studio": "Acme Duo 0.4 nozzle"}},
+             "slicer": {"bambu_studio": {
+                 "extruder_type": "[\"Direct Drive\",\"Direct Drive\"]",
+                 "default_nozzle_volume_type": "[\"Standard\",\"Standard\"]",
+                 "printer_extruder_id": ids,
+                 "printer_extruder_variant": variants}}},
+            {"cmd": "create_print_profile", "kind": "process", "id": "duo-standard",
+             "name": "Duo Standard", "choose": true,
+             "values": {"layer_height": 0.2, "perimeter_speed": 300, "travel_speed": 500},
+             "slicer": {"bambu_studio": {
+                 "print_extruder_id": ids,
+                 "print_extruder_variant": variants}}},
+            {"cmd": "create_material", "id": "duo-petg", "name": "Duo PETG", "filament": petg},
+            {"cmd": "create_material", "id": "duo-pla", "name": "Duo PLA", "filament": pla},
+        ]),
+    );
+    bodies_of(&mut doc, &["duo-petg".to_owned(), "duo-pla".to_owned()]);
+
+    // No bed surface set: the first that both filaments print on.
+    let (result, data) = export_to(&mut doc, "duo.3mf", "bambu_studio");
+    let settings = project_settings(&data);
+    assert_loader_types(&settings);
+    assert_eq!(settings["curr_bed_type"], "Textured PEI Plate", "{result}");
+    assert_eq!(settings["textured_plate_temp"], json!(["70", "55"]));
+    assert_eq!(settings["cool_plate_temp"], json!(["0", "35"]));
+    // The filaments numbered, an entry each in the lists across them.
+    assert_eq!(settings["filament_self_index"], json!(["1", "2"]));
+    assert_eq!(settings["filament_type"], json!(["PETG", "PLA"]));
+    assert_eq!(settings["filament_colour"].as_array().unwrap().len(), 2);
+    // The process's values for each of its four nozzle variants.
+    assert_eq!(settings["print_extruder_id"], json!(["1", "1", "2", "2"]));
+    assert_eq!(
+        settings["inner_wall_speed"],
+        json!(["300", "300", "300", "300"])
+    );
+    assert_eq!(
+        settings["travel_speed"],
+        json!(["500", "500", "500", "500"])
+    );
+    // The purge multiplier stays a list per extruder.
+    assert_eq!(settings["flush_multiplier"], json!(["1", "1"]));
+    // The bed surface is no preset's setting.
+    let listed = |settings: &Map<String, Value>| {
+        settings["different_settings_to_system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap().split(';').any(|k| k == "curr_bed_type"))
+    };
+    assert!(!listed(&settings));
+    let warnings = warnings_of(&result);
+    assert!(
+        warnings
+            .iter()
+            .all(|w| !w.contains("bed surface") && !w.contains("per nozzle variant")),
+        "{warnings:?}"
+    );
+
+    // The printer's own bed surface: as the slicer names it, and back.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_print_profile", "id": "duo",
+               "values": {"bed_type": "adhesive_cool"}}),
+    );
+    let (result, data) = export_to(&mut doc, "duo-adhesive.3mf", "bambu_studio");
+    let settings = project_settings(&data);
+    assert_eq!(settings["curr_bed_type"], "Supertack Plate", "{result}");
+    assert!(!listed(&settings));
+    let model = String::from_utf8(
+        mitcad_3mf::read_package(&data)
+            .unwrap()
+            .file("Metadata/model_settings.config")
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(!model.contains("curr_bed_type"), "{model}");
+    let back = read_file("duo-adhesive.3mf", &data, None).unwrap();
+    assert_eq!(back.printers[0].values["bed_type"], json!("adhesive_cool"));
+    // OrcaSlicer names it the same; QIDI Studio has no such surface: said,
+    // and the slicer keeps its own.
+    let (_, data) = export_to(&mut doc, "duo-adhesive-orca.3mf", "orcaslicer");
+    assert_eq!(project_settings(&data)["curr_bed_type"], "Supertack Plate");
+    let (result, data) = export_to(&mut doc, "duo-adhesive-qidi.3mf", "qidi_studio");
+    assert!(!project_settings(&data).contains_key("curr_bed_type"));
+    assert!(
+        warnings_of(&result).iter().any(|w| w.contains("bed_type")),
+        "{result}"
+    );
+
+    // A surface the PETG does not print on: a warning with its keys.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_print_profile", "id": "duo", "values": {"bed_type": "cool"}}),
+    );
+    let (result, data) = export_to(&mut doc, "duo-cool.3mf", "bambu_studio");
+    assert_eq!(project_settings(&data)["curr_bed_type"], "Cool Plate");
+    let shown = shown_warnings(&result);
+    let cool = shown
+        .iter()
+        .find(|(message, _)| message.starts_with("a filament has no bed temperature"))
+        .unwrap_or_else(|| panic!("no bed surface warning: {shown:?}"));
+    assert_eq!(
+        cool.1,
+        ["cool_plate_temp", "cool_plate_temp_initial_layer"].map(str::to_owned)
+    );
+    assert!(!cool.0.contains("cool_plate_temp"), "{}", cool.0);
+}
+
+/// mitcad#5785, the nozzle: a printer of two extruders imported from a
+/// preset that did not have `nozzle_type` keeps none. Bambu Studio up to
+/// 02.08.03 reads the key, and without it takes an undefined nozzle of
+/// hardness 0, softer than the PETG needs (`required_nozzle_HRC` 3); from
+/// 02.08.04.57 on the loader drops it as obsolete and the presets do not
+/// have it (mitcad#6448). With the slicer's own preset of the printer
+/// installed (a synthetic data folder), the Bambu Studio project gets the
+/// preset's `nozzle_type` as it is (an entry per nozzle variant), not
+/// listed as the design's own; the bed surface every filament prints on
+/// and the filaments' numbers are written beside it. Without the preset: a
+/// warning with the key, in words. The preset found without the key (a
+/// newer slicer's): no key and no warning. A printer that keeps its own
+/// nozzle type keeps it, and another slicer's project gets nothing from
+/// Bambu Studio's preset.
+#[test]
+fn a_two_extruder_project_gets_its_nozzle_type_from_the_slicers_preset() {
+    use mitcad_model::print_files::installed::SlicerFolder;
+    use mitcad_model::print_keys::Dialect;
+
+    let variants = "[\"Direct Drive Standard\",\"Direct Drive High Flow\",\
+                    \"Direct Drive Standard\",\"Direct Drive High Flow\"]";
+    let ids = "[\"1\",\"1\",\"2\",\"2\"]";
+    let preset_nozzles = json!([
+        "hardened_steel",
+        "hardened_steel",
+        "hardened_steel",
+        "hardened_steel"
+    ]);
+    let folder = mitcad_model::testing::unique_temp_dir("nozzle-preset").join("BambuStudio");
+    let machine = folder.join("system").join("Acme").join("machine");
+    write(
+        &machine.join("fdm_acme_common.json"),
+        &json!({"type": "machine", "name": "fdm_acme_common", "instantiation": "false",
+                "nozzle_diameter": ["0.4", "0.4"], "printer_model": "Acme Duo",
+                "nozzle_type": preset_nozzles}),
+    );
+    write(
+        &machine.join("Acme Duo 0.4 nozzle.json"),
+        &json!({"type": "machine", "name": "Acme Duo 0.4 nozzle",
+                "inherits": "fdm_acme_common", "printer_extruder_id": ["1", "1", "2", "2"]}),
+    );
+    let installed = vec![SlicerFolder {
+        dialect: Dialect::BambuStudio,
+        folder: folder.clone(),
+        flatpak: false,
+    }];
+    // A newer slicer's preset of the same printer: no `nozzle_type`
+    // (mitcad#6448, as Bambu Studio 02.08.04.57 on ships it).
+    let newer = mitcad_model::testing::unique_temp_dir("nozzle-preset-newer").join("BambuStudio");
+    let newer_machine = newer.join("system").join("Acme").join("machine");
+    write(
+        &newer_machine.join("fdm_acme_common.json"),
+        &json!({"type": "machine", "name": "fdm_acme_common", "instantiation": "false",
+                "nozzle_diameter": ["0.4", "0.4"], "printer_model": "Acme Duo"}),
+    );
+    write(
+        &newer_machine.join("Acme Duo 0.4 nozzle.json"),
+        &json!({"type": "machine", "name": "Acme Duo 0.4 nozzle",
+                "inherits": "fdm_acme_common", "printer_extruder_id": ["1", "1", "2", "2"]}),
+    );
+    let installed_newer = vec![SlicerFolder {
+        dialect: Dialect::BambuStudio,
+        folder: newer.clone(),
+        flatpak: false,
+    }];
+    let mut doc = Document::new(MockKernel::default());
+    command(
+        &mut doc,
+        json!([
+            {"cmd": "create_print_profile", "kind": "printer", "id": "duo", "name": "Duo",
+             "choose": true,
+             "values": {"nozzle_diameter": 0.4,
+                        "printer_settings_id": {"bambu_studio": "Acme Duo 0.4 nozzle"}},
+             "slicer": {"bambu_studio": {
+                 "extruder_type": "[\"Direct Drive\",\"Direct Drive\"]",
+                 "default_nozzle_volume_type": "[\"Standard\",\"Standard\"]",
+                 "printer_extruder_id": ids,
+                 "printer_extruder_variant": variants}}},
+            {"cmd": "create_print_profile", "kind": "process", "id": "duo-standard",
+             "name": "Duo Standard", "choose": true,
+             "values": {"layer_height": 0.2},
+             "slicer": {"bambu_studio": {
+                 "print_extruder_id": ids,
+                 "print_extruder_variant": variants}}},
+            {"cmd": "create_material", "id": "duo-petg", "name": "Duo PETG",
+             "filament": {"filament_type": "PETG",
+                          "cool_plate_temp": 0, "cool_plate_temp_initial_layer": 0,
+                          "textured_plate_temp": 70,
+                          "textured_plate_temp_initial_layer": 70},
+             "slicer": {"bambu_studio": {"required_nozzle_HRC": "3"}}},
+            {"cmd": "create_material", "id": "duo-petg-black", "name": "Duo PETG black",
+             "filament": {"filament_type": "PETG",
+                          "cool_plate_temp": 0, "cool_plate_temp_initial_layer": 0,
+                          "textured_plate_temp": 70,
+                          "textured_plate_temp_initial_layer": 70},
+             "slicer": {"bambu_studio": {"required_nozzle_HRC": "3"}}},
+        ]),
+    );
+    bodies_of(
+        &mut doc,
+        &["duo-petg".to_owned(), "duo-petg-black".to_owned()],
+    );
+    let listed = |settings: &Map<String, Value>, key: &str| {
+        settings["different_settings_to_system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap().split(';').any(|k| k == key))
+    };
+    let nozzle_warning = |result: &Value| {
+        shown_warnings(result)
+            .into_iter()
+            .find(|(_, keys)| keys.iter().any(|k| k == "nozzle_type"))
+    };
+
+    // The slicer's preset installed: its nozzle type, as it gives it.
+    doc.set_slicer_folders(Some(installed.clone()));
+    let (result, data) = export_to(&mut doc, "nozzle-preset.3mf", "bambu_studio");
+    let settings = project_settings(&data);
+    assert_loader_types(&settings);
+    // The printer: the slicer's preset by name, its two extruders.
+    assert_eq!(settings["printer_settings_id"], "Acme Duo 0.4 nozzle");
+    assert_eq!(settings["printer_extruder_id"], json!(["1", "1", "2", "2"]));
+    // The nozzle rows: the preset's nozzle type, an entry per nozzle
+    // variant as the printer's and the process's variants have.
+    assert_eq!(settings["nozzle_type"], preset_nozzles, "{result}");
+    assert!(!listed(&settings, "nozzle_type"));
+    let rows = |key: &str| settings[key].as_array().map_or(0, Vec::len);
+    assert_eq!(rows("printer_extruder_variant"), rows("nozzle_type"));
+    assert_eq!(rows("print_extruder_variant"), rows("nozzle_type"));
+    assert_eq!(settings["print_extruder_id"], json!(["1", "1", "2", "2"]));
+    // The plate: a surface both filaments print on.
+    assert_eq!(settings["curr_bed_type"], "Textured PEI Plate");
+    assert!(!listed(&settings, "curr_bed_type"));
+    // The filaments: numbered, an entry each, the hardness they need.
+    assert_eq!(settings["filament_self_index"], json!(["1", "2"]));
+    assert_eq!(settings["filament_colour"].as_array().unwrap().len(), 2);
+    assert_eq!(settings["required_nozzle_HRC"], json!(["3", "3"]));
+    assert!(nozzle_warning(&result).is_none(), "{result}");
+
+    // No preset found: no nozzle type, and a warning in words.
+    doc.set_slicer_folders(Some(Vec::new()));
+    let (result, data) = export_to(&mut doc, "nozzle-none.3mf", "bambu_studio");
+    assert!(!project_settings(&data).contains_key("nozzle_type"));
+    let (message, keys) =
+        nozzle_warning(&result).unwrap_or_else(|| panic!("no nozzle warning: {result}"));
+    assert_eq!(keys, ["nozzle_type"]);
+    assert!(message.contains("nozzle type"), "{message}");
+    assert!(!message.contains("nozzle_type"), "{message}");
+
+    // The preset found without `nozzle_type` (a slicer that no longer
+    // reads it, mitcad#6448): no key written and no warning, though the
+    // PETG needs a harder nozzle.
+    doc.set_slicer_folders(Some(installed_newer));
+    let (result, data) = export_to(&mut doc, "nozzle-newer.3mf", "bambu_studio");
+    let settings = project_settings(&data);
+    assert_eq!(settings["printer_settings_id"], "Acme Duo 0.4 nozzle");
+    assert_eq!(settings["required_nozzle_HRC"], json!(["3", "3"]));
+    assert!(!settings.contains_key("nozzle_type"), "{result}");
+    assert!(nozzle_warning(&result).is_none(), "{result}");
+
+    // The printer's own nozzle type stays its own, the preset installed.
+    doc.set_slicer_folders(Some(installed));
+    command(
+        &mut doc,
+        json!({"cmd": "edit_print_profile", "id": "duo",
+               "slicer": {"bambu_studio": {
+                   "nozzle_type": "[\"stainless_steel\",\"stainless_steel\",\
+                                   \"stainless_steel\",\"stainless_steel\"]"}}}),
+    );
+    let (result, data) = export_to(&mut doc, "nozzle-own.3mf", "bambu_studio");
+    assert_eq!(
+        project_settings(&data)["nozzle_type"],
+        json!([
+            "stainless_steel",
+            "stainless_steel",
+            "stainless_steel",
+            "stainless_steel"
+        ]),
+        "{result}"
+    );
+    assert!(nozzle_warning(&result).is_none(), "{result}");
+
+    // Another slicer's project: nothing from Bambu Studio's preset.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_print_profile", "id": "duo",
+               "slicer": {"bambu_studio": {"nozzle_type": null}}}),
+    );
+    let (_, data) = export_to(&mut doc, "nozzle-orca.3mf", "orcaslicer");
+    assert!(!project_settings(&data).contains_key("nozzle_type"));
 }

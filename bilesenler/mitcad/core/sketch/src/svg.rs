@@ -6,7 +6,9 @@
 //! of circles where the drawing's transforms keep them round and arcs of
 //! ellipses otherwise, so curves keep their shapes exactly. Texts become
 //! sketch texts. End points closer than a micrometre's thousandth become
-//! one sketch point (as a DXF drawing's).
+//! one sketch point (as a DXF drawing's). A closed path whose last line or
+//! Bézier curve ends within a tenth of a micrometre of its start ends
+//! there, with no line that short back to it (mitcad#5169).
 //!
 //! - Units: a user unit is a millimetre, unless the root `svg` gives its
 //!   size in units (`width="80mm"`, `"3in"`, `"300px"`, a pixel being
@@ -16,6 +18,8 @@
 //!   follow the same scale. The import's `scale` multiplies it all.
 //! - The drawing's y runs down, the sketch's up: the drawing's lower left
 //!   corner (of its viewport, or of its content without one) goes to `at`.
+//!   The import's flips mirror the drawing about that corner, in its own
+//!   directions, and its `angle` then turns it there (mitcad#8204).
 //! - Fill: the regions of the sketch a filled shape covers by its
 //!   `fill-rule` (`nonzero` or `evenodd`) are the drawing's filled regions
 //!   ([`SvgDrawing::fills`]), so an icon with holes extrudes as drawn.
@@ -25,13 +29,16 @@
 //!   at an open path's ends; the band is filled.
 //! - XML: a DOCTYPE is read (mitcad#1721), with no external DTD or entity
 //!   fetched and the internal subset's entities bounded (`parse_xml`).
+//! - `use`: one of an element that holds the use itself is left out with a
+//!   warning, and what all uses repeat is bounded ([`USE_LIMIT`],
+//!   mitcad#6472).
 
 use std::collections::HashMap;
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 
-use super::dxf::SharedPoints;
+use super::dxf::{LOOSE_ENDS, SharedPoints};
 use super::edit::SketchEdit;
 use super::geometry::{Curve2, Nurbs, P2};
 use super::offset::{self, Made};
@@ -43,8 +50,15 @@ use crate::ids::EntityUid;
 pub struct SvgOptions {
     /// Millimetres in the sketch per millimetre of the drawing.
     pub scale: f64,
-    /// Where the drawing's lower left corner goes.
+    /// Where the drawing's lower left corner goes. The flips and the turn
+    /// keep that corner there.
     pub at: P2,
+    /// Turned about that corner, counter-clockwise, radians: after the flips.
+    pub angle: f64,
+    /// Mirrored left to right in the drawing's own directions.
+    pub flip_x: bool,
+    /// Mirrored top to bottom in the drawing's own directions.
+    pub flip_y: bool,
     /// Stroked paths also as the bands of their stroke width.
     pub stroke_outline: bool,
 }
@@ -54,6 +68,9 @@ impl Default for SvgOptions {
         Self {
             scale: 1.0,
             at: [0.0, 0.0],
+            angle: 0.0,
+            flip_x: false,
+            flip_y: false,
             stroke_outline: false,
         }
     }
@@ -138,6 +155,9 @@ pub struct SvgText {
     pub angle: f64,
     pub font: String,
     pub align: TextAlign,
+    /// Mirrored left to right about its own middle, as a sketch text's
+    /// Flip Horizontal.
+    pub mirrored: bool,
 }
 
 /// A drawing read, in sketch millimetres.
@@ -149,6 +169,14 @@ pub struct SvgDrawing {
     pub size: P2,
     /// What was left out or approximated.
     pub warnings: Vec<String>,
+    /// The drawing's box in the sketch (mitcad#5709): its lower left and
+    /// upper right corners. The lower left is `at`; along x without a
+    /// viewport width, and along y without a viewport height, the box is
+    /// the content's. It is the box before the flips and the turn.
+    /// Everything of the drawing is `at + scale * R F q` (F the flips, R the
+    /// turn) for a `q` that the options do not change, so the drawing at
+    /// another scale, place and orientation follows from this one.
+    pub frame: [P2; 2],
 }
 
 /// An affine map `[a, b, c, d, e, f]`: x' = a x + c y + e, y' = b x + d y + f.
@@ -212,6 +240,13 @@ struct Reader<'a> {
     per_mm: f64,
     drawing: SvgDrawing,
     depth: usize,
+    /// The elements being read, the root first: those around the current
+    /// one, through the uses that led to it (mitcad#6472).
+    open: Vec<NodeId>,
+    /// How many of `open` are uses.
+    in_use: usize,
+    /// What the uses have repeated so far (see [`USE_LIMIT`]).
+    repeated: usize,
 }
 
 /// A length attribute in user units (None when missing or a percentage).
@@ -305,9 +340,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// An element and what it holds.
+    /// Counts `n` more repeated by a use, when in one (mitcad#6472).
+    fn count(&mut self, n: usize) {
+        if self.in_use > 0 {
+            self.repeated = self.repeated.saturating_add(n);
+        }
+    }
+
+    /// An element and what it holds; nothing once the uses have repeated
+    /// more than [`USE_LIMIT`], for which `read` refuses the drawing.
     fn element(&mut self, node: Node<'a, 'a>, matrix: &Matrix, parent: &Style) {
-        if !node.is_element() || self.depth > 64 {
+        // (Comments and white space too: walking them takes time as well,
+        // as reading long attributes does.)
+        if self.in_use > 0 {
+            let attributes: usize = node.attributes().map(|a| a.value().len()).sum();
+            self.count(1 + attributes / 64);
+        }
+        if !node.is_element() || self.depth > 64 || self.repeated > USE_LIMIT {
             return;
         }
         if property(&node, "display") == Some("none")
@@ -331,9 +380,11 @@ impl<'a> Reader<'a> {
         let paths: Option<Vec<SubPath>> = match name {
             "svg" | "g" | "a" | "switch" => {
                 self.depth += 1;
+                self.open.push(node.id());
                 for child in node.children() {
                     self.element(child, &matrix, &style);
                 }
+                self.open.pop();
                 self.depth -= 1;
                 None
             }
@@ -344,7 +395,14 @@ impl<'a> Reader<'a> {
                 let target = href
                     .and_then(|h| h.strip_prefix('#'))
                     .and_then(|id| self.ids.get(id).copied());
-                if let Some(target) = target {
+                if let Some(target) = target
+                    && (target == node || self.open.contains(&target.id()))
+                {
+                    // It would repeat itself without end (mitcad#6472).
+                    self.warn(
+                        "a use of an element that holds the use itself is left out".to_owned(),
+                    );
+                } else if let Some(target) = target {
                     let shift = [
                         1.0,
                         0.0,
@@ -355,13 +413,19 @@ impl<'a> Reader<'a> {
                     ];
                     let moved = compose(&matrix, &shift);
                     self.depth += 1;
+                    self.in_use += 1;
+                    self.open.push(node.id());
                     if target.tag_name().name() == "symbol" {
+                        self.open.push(target.id());
                         for child in target.children() {
                             self.element(child, &moved, &style);
                         }
+                        self.open.pop();
                     } else {
                         self.element(target, &moved, &style);
                     }
+                    self.open.pop();
+                    self.in_use -= 1;
                     self.depth -= 1;
                 } else {
                     self.warn("a use of an element that is not in the drawing".to_owned());
@@ -455,6 +519,7 @@ impl<'a> Reader<'a> {
         if paths.is_empty() {
             return;
         }
+        self.count(paths.iter().map(|p| p.segments.len()).sum());
         // A line has no inside.
         let fill = (style.fill && name != "line").then_some(if style.even_odd {
             FillRule::EvenOdd
@@ -483,6 +548,7 @@ impl<'a> Reader<'a> {
             .filter_map(|n| n.text())
             .collect::<Vec<_>>()
             .join(" ");
+        self.count(content.len());
         let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
         if content.is_empty() {
             return;
@@ -504,6 +570,7 @@ impl<'a> Reader<'a> {
             angle: (ahead[1] - at[1]).atan2(ahead[0] - at[0]),
             font: style.font_family.clone(),
             align: style.anchor,
+            mirrored: false,
         });
     }
 }
@@ -530,6 +597,16 @@ fn rect_path(x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> String {
 
 /// The end of a closed path's last piece moved onto its start, or a line
 /// back to it.
+///
+/// A drawing may end a closed path's last piece a hundredth of a
+/// micrometre short of its start (mitcad#5169: letters whose last Bézier
+/// pieces end 1e-5 to 2.3e-5 mm away, closed by `z`). A line that short
+/// became an edge of its own across the outline, and a pocket extruded from
+/// it a wall that thin, at which a Fillet's tangent chain round the rim
+/// stopped. Within [`LOOSE_ENDS`] (as a DXF drawing's loose ends,
+/// mitcad#4514) a line's or a Bézier curve's end moves onto the start
+/// instead (a cubic's last control point with it, so that its end keeps its
+/// direction); an arc's end, which cannot move, keeps its line.
 fn close(path: &mut SubPath) {
     if !path.closed {
         return;
@@ -540,9 +617,32 @@ fn close(path: &mut SubPath) {
     ) else {
         return;
     };
-    if (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-9 {
-        path.segments.push(Segment::Line(last, first));
+    let gap = (first[0] - last[0]).hypot(first[1] - last[1]);
+    if gap <= 1e-9 {
+        return;
     }
+    if gap <= LOOSE_ENDS && path.segments.len() > 1 {
+        match path.segments.last_mut() {
+            Some(Segment::Line(_, end)) => {
+                *end = first;
+                return;
+            }
+            Some(Segment::Bezier(points)) => {
+                let shift = [first[0] - last[0], first[1] - last[1]];
+                let n = points.len();
+                let moved = if n >= 4 { 2 } else { 1 };
+                for p in &mut points[n - moved..] {
+                    p[0] += shift[0];
+                    p[1] += shift[1];
+                }
+                // (Exactly onto the start, whatever the sums' rounding.)
+                points[n - 1] = first;
+                return;
+            }
+            _ => {}
+        }
+    }
+    path.segments.push(Segment::Line(last, first));
 }
 
 fn start_of(segment: &Segment) -> P2 {
@@ -763,6 +863,14 @@ fn path_data(d: &str, matrix: &Matrix) -> Vec<SubPath> {
     paths
 }
 
+/// The most a drawing's `use` elements may repeat, all of them together
+/// (mitcad#6472): the elements (and comments and white space) read through
+/// a use, each 64 bytes of their attributes, the pieces of their paths and
+/// the bytes of their texts. Far above what a drawing program writes, far below what uses of uses ask
+/// for that multiply at every level. What stands in the drawing itself is
+/// not counted.
+pub const USE_LIMIT: usize = 1_000_000;
+
 /// The most text the entities a drawing declares in its DOCTYPE may
 /// expand to, all their uses together (mitcad#1721): 16 MiB, far above
 /// what a drawing program writes (a few namespace names), far below what
@@ -934,6 +1042,9 @@ pub fn read(text: &str, options: &SvgOptions) -> Result<SvgDrawing, String> {
             options.scale
         ));
     }
+    if !options.angle.is_finite() {
+        return Err(format!("the angle must be a number, got {}", options.angle));
+    }
     // The viewport: user units into the drawing's millimetres, y down.
     let view_box: Option<svgtypes::ViewBox> = root
         .attribute("viewBox")
@@ -978,6 +1089,9 @@ pub fn read(text: &str, options: &SvgOptions) -> Result<SvgDrawing, String> {
         per_mm,
         drawing: SvgDrawing::default(),
         depth: 0,
+        open: vec![root.id()],
+        in_use: 0,
+        repeated: 0,
     };
     // The root's own presentation attributes reach its children.
     let style = reader.style(&root, &Style::default());
@@ -985,6 +1099,9 @@ pub fn read(text: &str, options: &SvgOptions) -> Result<SvgDrawing, String> {
     let to_flipped = compose(&flip, &viewport);
     for child in root.children() {
         reader.element(child, &to_flipped, &style);
+    }
+    if reader.repeated > USE_LIMIT {
+        return Err("the SVG drawing's use elements repeat too much to be read".to_owned());
     }
     let mut drawing = reader.drawing;
     // Lower left corner: the viewport's bottom (y = -height after the
@@ -1003,38 +1120,138 @@ pub fn read(text: &str, options: &SvgOptions) -> Result<SvgDrawing, String> {
         if lowest.is_finite() { lowest } else { 0.0 }
     };
     let k = options.scale;
-    let place: Matrix = [k, 0.0, 0.0, k, options.at[0], options.at[1] - k * bottom];
+    // The box the drawing's corners are dragged by (mitcad#5709): the
+    // viewport's where it has a size, else the content's.
+    let (lo, hi) = bounds(&drawing);
+    let across = if size[0] > 0.0 {
+        [0.0, size[0]]
+    } else {
+        [lo[0], hi[0]]
+    };
+    let top = if size[1] > 0.0 {
+        size[1]
+    } else {
+        (hi[1] - bottom).max(0.0)
+    };
+    let corner = |x: f64, y: f64| [options.at[0] + k * x, options.at[1] + k * y];
+    drawing.frame = [corner(across[0], 0.0), corner(across[1], top)];
+    if size == [0.0, 0.0] {
+        size = [hi[0] - lo[0], hi[1] - lo[1]];
+    }
+    drawing.size = [size[0] * k, size[1] * k];
+    let placement = Placement::new(options, bottom);
     for shape in &mut drawing.shapes {
         for path in &mut shape.paths {
             for segment in &mut path.segments {
-                *segment = moved(segment, &place);
+                *segment = placement.segment(segment);
             }
         }
         shape.stroke = shape.stroke.map(|w| w * k);
     }
     for text in &mut drawing.texts {
-        text.at = apply(&place, text.at);
-        text.height *= k;
+        placement.text(text);
     }
-    if size == [0.0, 0.0] {
-        let (lo, hi) = bounds(&drawing);
-        size = [hi[0] - lo[0], hi[1] - lo[1]];
-    }
-    drawing.size = [size[0] * k, size[1] * k];
     Ok(drawing)
 }
 
-/// A segment under a map that scales uniformly and moves.
-fn moved(segment: &Segment, m: &Matrix) -> Segment {
-    match segment {
-        Segment::Line(a, b) => Segment::Line(apply(m, *a), apply(m, *b)),
-        Segment::Bezier(points) => Segment::Bezier(points.iter().map(|p| apply(m, *p)).collect()),
-        Segment::Conic(c) => Segment::Conic(Conic {
-            center: apply(m, c.center),
-            u: [c.u[0] * m[0], c.u[1] * m[0]],
-            b: c.b * m[0],
-            ..*c
-        }),
+/// Where a drawing read in its own millimetres (y up) goes in the sketch: a
+/// map that scales uniformly, turns, mirrors and moves (mitcad#8204).
+struct Placement {
+    map: Matrix,
+    scale: f64,
+    /// The turn that is left when the flips are at most one mirroring left
+    /// to right before it: a flip top to bottom is that and half a turn.
+    turn: f64,
+    mirrored: bool,
+}
+
+impl Placement {
+    /// The placement `options` give a drawing whose lower left corner is at
+    /// (0, `bottom`).
+    fn new(options: &SvgOptions, bottom: f64) -> Self {
+        let k = options.scale;
+        let (s, c) = sin_cos(options.angle);
+        let sx = if options.flip_x { -1.0 } else { 1.0 };
+        let sy = if options.flip_y { -1.0 } else { 1.0 };
+        let (m2, m3) = (-k * s * sy, k * c * sy);
+        Self {
+            map: [
+                k * c * sx,
+                k * s * sx,
+                m2,
+                m3,
+                options.at[0] - m2 * bottom,
+                options.at[1] - m3 * bottom,
+            ],
+            scale: k,
+            turn: options.angle + if options.flip_y { PI } else { 0.0 },
+            mirrored: options.flip_x != options.flip_y,
+        }
+    }
+
+    fn segment(&self, segment: &Segment) -> Segment {
+        let m = &self.map;
+        match segment {
+            Segment::Line(a, b) => Segment::Line(apply(m, *a), apply(m, *b)),
+            Segment::Bezier(points) => {
+                Segment::Bezier(points.iter().map(|p| apply(m, *p)).collect())
+            }
+            Segment::Conic(c) => {
+                // A mirrored ellipse runs the other way about its first axis.
+                let way = if self.mirrored { -1.0 } else { 1.0 };
+                Segment::Conic(Conic {
+                    center: apply(m, c.center),
+                    u: [m[0] * c.u[0] + m[2] * c.u[1], m[1] * c.u[0] + m[3] * c.u[1]],
+                    b: c.b * self.scale,
+                    ta: way * c.ta,
+                    tb: way * c.tb,
+                    whole: c.whole,
+                })
+            }
+        }
+    }
+
+    /// A text keeps its content: its anchor, height and angle are placed,
+    /// and a mirrored one is mirrored about its anchor. A sketch text's flip
+    /// mirrors it about its own middle, so its other alignment puts it on
+    /// the other side of the anchor.
+    fn text(&self, text: &mut SvgText) {
+        text.at = apply(&self.map, text.at);
+        text.height *= self.scale;
+        let angle = self.turn
+            + if self.mirrored {
+                -text.angle
+            } else {
+                text.angle
+            };
+        text.angle = if angle.abs() > PI {
+            angle - TAU * (angle / TAU).round()
+        } else {
+            angle
+        };
+        if self.mirrored {
+            text.mirrored = !text.mirrored;
+            text.align = match text.align {
+                TextAlign::Left => TextAlign::Right,
+                TextAlign::Center => TextAlign::Center,
+                TextAlign::Right => TextAlign::Left,
+            };
+        }
+    }
+}
+
+/// The sine and cosine of an angle, exact at quarter turns, so that a level
+/// line turned by one is plumb.
+fn sin_cos(angle: f64) -> (f64, f64) {
+    let quarters = (angle / FRAC_PI_2).round();
+    if (angle - quarters * FRAC_PI_2).abs() > 1e-12 {
+        return angle.sin_cos();
+    }
+    match quarters.rem_euclid(4.0) as u8 {
+        0 => (0.0, 1.0),
+        1 => (1.0, 0.0),
+        2 => (0.0, -1.0),
+        _ => (-1.0, 0.0),
     }
 }
 
@@ -1270,6 +1487,7 @@ pub fn insert(
             angle: text.angle,
             font: text.font.clone(),
             align: text.align,
+            flip_x: text.mirrored,
             ..SketchText::new(EntityUid(0), &text.content, text.at, text.height)
         })?;
         result.texts += 1;
@@ -1521,4 +1739,59 @@ pub fn interior_point(outline: &[P2], holes: &[Vec<P2>], centroid: P2) -> Option
         }
     }
     best.map(|(_, p)| p)
+}
+
+/// The drawing as polylines for a preview that is drawn while it is placed
+/// (mitcad#5709, Insert SVG's corner handles): each subpath as the points
+/// along it (a closed one back at its start), each text as the box it
+/// takes about (its height high, 0.6 of its height per character wide,
+/// turned and aligned as the text is). At most `budget` points in all; the
+/// second value is whether the whole drawing fitted.
+pub fn preview_lines(drawing: &SvgDrawing, budget: usize) -> (Vec<Vec<P2>>, bool) {
+    let mut lines: Vec<Vec<P2>> = Vec::new();
+    let mut used = 0usize;
+    let paths = drawing.shapes.iter().flat_map(|s| s.paths.iter());
+    let texts = drawing.texts.iter().filter_map(text_box);
+    for line in paths
+        .map(|path| {
+            let mut points = sample_path(path);
+            if path.closed
+                && let Some(first) = points.first().copied()
+            {
+                points.push(first);
+            }
+            points
+        })
+        .chain(texts)
+    {
+        if line.len() < 2 {
+            continue;
+        }
+        if used + line.len() > budget {
+            return (lines, false);
+        }
+        used += line.len();
+        lines.push(line);
+    }
+    (lines, true)
+}
+
+/// A text's box about (`preview_lines`): from its baseline up by its
+/// height, 0.6 of its height per character long, turned about its anchor;
+/// none for an empty or flat text.
+fn text_box(text: &SvgText) -> Option<Vec<P2>> {
+    let count = text.content.chars().filter(|c| !c.is_control()).count();
+    if count == 0 || !(text.height.is_finite() && text.height > 0.0) {
+        return None;
+    }
+    let width = 0.6 * text.height * count as f64;
+    let start = match text.align {
+        TextAlign::Left => 0.0,
+        TextAlign::Center => -width / 2.0,
+        TextAlign::Right => -width,
+    };
+    let (s, c) = text.angle.sin_cos();
+    let at = |u: f64, v: f64| [text.at[0] + u * c - v * s, text.at[1] + u * s + v * c];
+    let (a, b, h) = (start, start + width, text.height);
+    Some(vec![at(a, 0.0), at(b, 0.0), at(b, h), at(a, h), at(a, 0.0)])
 }

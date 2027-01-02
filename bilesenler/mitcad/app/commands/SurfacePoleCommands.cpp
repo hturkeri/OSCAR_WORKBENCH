@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Edit Surface and Rebuild Surface (the SURFACE tab's MODIFY group;
-// commands.md "Edit Surface and Rebuild Surface", app/COMMANDS.md the
+// Edit Surface and Refit Surface (the SURFACE tab's MODIFY group;
+// mihad-additions.md "Edit Surface and Refit Surface", app/command-notes/mihad-additions.md the
 // same):
 //
 // - Edit Surface: a face's control net drawn over the view as Edit Form's
@@ -10,7 +10,7 @@
 //   points within a radius follow. Each move is kept with the feature,
 //   relative to the net as it is there. Sides may be locked, and the net
 //   first rebuilt with other degrees and patches.
-// - Rebuild Surface: a face refitted with chosen degrees and patches.
+// - Refit Surface: a face refitted with chosen degrees and patches.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -35,6 +35,7 @@
 
 #include "../browser/DocumentHost.hpp"
 #include "../framework/CommandRegistry.hpp"
+#include "../mcp/LogNames.hpp"
 #include "CommandSupport.hpp"
 #include "Commands.hpp"
 #include "FormCage.hpp"
@@ -149,7 +150,7 @@ void readNow(const SelectionItem& face, CommandState& state, const CommandContex
                                {QStringLiteral("face"), face.name}});
   } catch (const std::exception& failure) {
     qDebug().noquote() << QStringLiteral("Control points of %1 not read: %2")
-                              .arg(face.logDescription(), QString::fromUtf8(failure.what()));
+                              .arg(face.logDescription(), logname::text(QString::fromUtf8(failure.what())));
   }
   // The counts alone: the points would be carried with every state.
   QJsonObject kept;
@@ -500,7 +501,7 @@ void readNet(Net& net, const CommandState& state, const CommandContext& context)
   } catch (const std::exception& failure) {
     // The net drawn stays the last one read; the preview tells why.
     net.error = QString::fromUtf8(failure.what());
-    qDebug().noquote() << QStringLiteral("Surface control net not read: %1").arg(net.error);
+    qDebug().noquote() << QStringLiteral("Surface control net not read: %1").arg(logname::text(net.error));
   }
 }
 
@@ -787,15 +788,15 @@ CommandDef editPolesCommand(const CommandContext& model, DocumentHost& host, con
   return def;
 }
 
-// --- Rebuild Surface
+// --- Refit Surface
 
 CommandDef rebuildCommand(const CommandContext& context) {
   CommandDef def;
-  def.id = QStringLiteral("surface.rebuild");
-  def.name = QObject::tr("Rebuild Surface");
-  def.icon = QStringLiteral("rebuild-surface");
+  def.id = QStringLiteral("surface.refit");
+  def.name = QObject::tr("Refit Surface");
+  def.icon = QStringLiteral("refit-surface");
   def.tooltip = QObject::tr("Refits a surface's face with other degrees and patches");
-  def.featureType = QStringLiteral("rebuild_surface");
+  def.featureType = QStringLiteral("refit_surface");
   def.surfaceBodiesOnly = true;
   def.keywords = {QStringLiteral("surface"), QStringLiteral("sheet"), QStringLiteral("degree"),
                   QStringLiteral("patches"), QStringLiteral("spans"), QStringLiteral("refit")};
@@ -838,7 +839,7 @@ CommandDef rebuildCommand(const CommandContext& context) {
     if (definition.isEmpty()) {
       return Built::asking(QObject::tr("Give the face a degree or a number of patches."), kFit[0]);
     }
-    definition.insert(QStringLiteral("type"), QStringLiteral("rebuild_surface"));
+    definition.insert(QStringLiteral("type"), QStringLiteral("refit_surface"));
     definition.insert(QStringLiteral("body"), face.first().owner);
     definition.insert(kFace, face.first().name);
     if (state.choice(borders) != kFree) {

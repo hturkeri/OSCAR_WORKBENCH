@@ -3,12 +3,11 @@
 # check-all sources: app/projects app/files/MainWindowProjects.cpp app/MainWindowStart.cpp app/WindowManager.cpp
 # check-all sources: tools/cli tools/ui-scripts/projects-open.mitcad-ui tools/ui-scripts/panel-message-top.json
 # The Projects panel lists the open projects only (mitcad#2469) through the
-# real UI, by the shared driver script tools/ui-scripts/projects-open.mitcad-ui
-# (the Windows counterpart is tools/ui-windows-projects-open-test.ps1, the
-# macOS one tools/ui-macos-projects-open-test.sh): two projects open in two
-# tabs both listed in the order opened, a loose design adds nothing, the
-# projects folder's project is not listed, the last design of a project
-# closed and it leaves, and with none open the panel says so.
+# real UI, by the shared driver script
+# tools/ui-scripts/projects-open.mitcad-ui: two projects open in two tabs both
+# listed in the order opened, a loose design adds nothing, the projects
+# folder's project is not listed, the last design of a project closed and it
+# leaves, and with none open the panel says so.
 #
 # git's configuration and HOME are the test's own. Runs headless on Xvfb
 # (see ui-test-lib.sh).
@@ -46,7 +45,7 @@ done
 }
 echo "ok   Alpha, Beta, Shelf and loose.mitcad are made"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/projects-open.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --open "$work/Alpha/base.mitcad"

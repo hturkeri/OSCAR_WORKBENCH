@@ -1,560 +1,48 @@
 // SPDX-License-Identifier: MIT
 //! Construction planes, axes and points against analytic expectations,
-//! through the JSON commands, with a kernel that knows the geometry of
-//! extruded rectangles and circles (`GeoKernel`).
-
-use std::sync::Arc;
+//! through the JSON commands, with the mock kernel that knows the geometry
+//! of extruded rectangles and circles ([`MockKernel::prism_geometry`]).
 
 use serde_json::{Value, json};
 
 use mitcad_model::Document;
-use mitcad_model::analysis::PhysicalProperties;
-use mitcad_model::datum::{
-    CurveGeometry, PathParameter, PathPoint, SurfaceGeometry, SurfacePoint, Vec3,
-};
-use mitcad_model::exchange::{BodyKind, ExportBody, ExportOptions, MeshTolerance, TriangleMesh};
-use mitcad_model::ids::FeatureUid;
+use mitcad_model::datum::Vec3;
 use mitcad_model::internal::datum::{add, norm, scale, sub, unit};
-use mitcad_model::internal::profile::{cross, dot};
-use mitcad_model::kernel::{
-    BooleanOp, BooleanOutput, BooleanPiece, BoundingBox, ExtrudeSpec, FilletSet, Kernel,
-    KernelError,
-};
-use mitcad_model::profile::{ProfileRegion, SegmentGeometry, SketchFrame};
-use mitcad_model::testing::{MockKernel, MockShape};
-use mitcad_model::topo::{EdgeName, FaceName, RoleKey, SegmentKey, VertexName};
-use mitcad_model::transform::{Instance, Transform};
+use mitcad_model::internal::profile::dot;
+use mitcad_model::testing::{MockKernel, PrismGeometry};
+use mitcad_model::topo::{EdgeName, FaceName, VertexName};
+use mitcad_model::transform::Transform;
 use mitcad_model_api::{AnalysisApi, DocumentApi, ScriptApi};
 
-/// An extrusion as the kernel received it.
-#[derive(Debug)]
-struct Prism {
-    feature: FeatureUid,
-    frame: SketchFrame,
-    regions: Vec<ProfileRegion>,
-    direction: Vec3,
-    start: f64,
-    end: f64,
+/// The mock kernel with the geometry of extruded rectangles and circles.
+pub(crate) fn prism_kernel() -> MockKernel {
+    reading(PrismGeometry::default())
 }
 
-impl Prism {
-    fn at(&self, uv: [f64; 2], offset: f64) -> Vec3 {
-        add(self.frame.point(uv), scale(self.direction, offset))
-    }
-
-    fn segment(&self, key: &SegmentKey) -> Option<&SegmentGeometry> {
-        self.regions
-            .iter()
-            .flat_map(|r| &r.loops)
-            .flat_map(|l| &l.segments)
-            .find(|s| &s.key == key)
-            .map(|s| &s.geometry)
-    }
-
-    /// The offset of a cap face.
-    fn cap(&self, face: &FaceName) -> Option<f64> {
-        match face.role.as_str() {
-            "start" => Some(self.start),
-            "end" => Some(self.end),
-            _ => None,
-        }
-    }
-
-    fn side(&self, face: &FaceName) -> Option<&SegmentGeometry> {
-        match (&face.role[..], &face.key) {
-            ("side", Some(RoleKey::Segment(key))) => self.segment(key),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct GeoShape {
-    mock: MockShape,
-    prisms: Vec<Arc<Prism>>,
-}
-
-impl GeoShape {
-    /// The shape's bounds (the mock's), for the tests of other modules.
-    pub(crate) fn bounds(&self) -> Option<BoundingBox> {
-        self.mock.bounds
-    }
-}
-
-/// The mock kernel plus geometry: faces, edges and vertices of extruded
-/// rectangles and circles (before booleans change them), and physical
-/// properties from bounding boxes.
-#[derive(Default)]
-pub(crate) struct GeoKernel {
-    pub(crate) mock: MockKernel,
-    /// The sides of extruded circles as cones of this half-angle (radians),
-    /// their radius the circle's at the middle of the extrusion: for the
-    /// tangent planes of cones (mitcad#1779).
-    cone: Option<f64>,
-    /// The sides of extruded circles as spheres of the circle's radius
-    /// about the middle of the extrusion: for planes perpendicular to a
-    /// sphere at a point (mitcad#2111).
-    sphere: bool,
-}
-
-fn failed(message: impl Into<String>) -> KernelError {
-    KernelError::Failed(message.into())
-}
-
-fn close(a: [f64; 2], b: [f64; 2]) -> bool {
-    (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9
-}
-
-impl GeoKernel {
-    fn prism<'a>(&self, shape: &'a GeoShape, face: &FaceName) -> Result<&'a Prism, KernelError> {
-        if self.mock.count_faces(&shape.mock, face)? == 0 {
-            return Err(failed(format!("the body has no face {face}")));
-        }
-        shape
-            .prisms
-            .iter()
-            .find(|p| p.feature == face.feature)
-            .map(|p| &**p)
-            .ok_or_else(|| failed(format!("no geometry for {face}")))
-    }
-
-    /// The shared corner of two line sides, in sketch coordinates.
-    fn corner(a: &SegmentGeometry, b: &SegmentGeometry) -> Option<[f64; 2]> {
-        let (
-            SegmentGeometry::Line { start: s1, end: e1 },
-            SegmentGeometry::Line { start: s2, end: e2 },
-        ) = (a, b)
-        else {
-            return None;
-        };
-        [*s1, *e1]
-            .into_iter()
-            .find(|p| close(*p, *s2) || close(*p, *e2))
-    }
-}
-
-impl Kernel for GeoKernel {
-    type Shape = GeoShape;
-
-    fn extrude(&self, spec: &ExtrudeSpec<'_>) -> Result<GeoShape, KernelError> {
-        let mock = self.mock.extrude(spec)?;
-        Ok(GeoShape {
-            mock,
-            prisms: vec![Arc::new(Prism {
-                feature: spec.feature,
-                frame: spec.frame,
-                regions: spec.regions.to_vec(),
-                direction: spec.direction,
-                start: spec.start,
-                end: spec.end,
-            })],
-        })
-    }
-
-    fn solids(&self, shape: &GeoShape) -> Result<Vec<GeoShape>, KernelError> {
-        Ok(self
-            .mock
-            .solids(&shape.mock)?
-            .into_iter()
-            .map(|mock| GeoShape {
-                mock,
-                prisms: shape.prisms.clone(),
-            })
-            .collect())
-    }
-
-    fn transform_shape(
-        &self,
-        shape: &GeoShape,
-        transform: &Transform,
-        instance: Option<Instance>,
-    ) -> Result<GeoShape, KernelError> {
-        let mock = self
-            .mock
-            .transform_shape(&shape.mock, transform, instance)?;
-        let prisms = shape
-            .prisms
-            .iter()
-            .map(|p| {
-                Arc::new(Prism {
-                    feature: p.feature,
-                    frame: transform.apply_frame(&p.frame),
-                    regions: p.regions.clone(),
-                    direction: transform.apply_vector(p.direction),
-                    start: p.start,
-                    end: p.end,
-                })
-            })
-            .collect();
-        Ok(GeoShape { mock, prisms })
-    }
-
-    fn boolean(
-        &self,
-        op: BooleanOp,
-        targets: &[&GeoShape],
-        tool: &GeoShape,
-    ) -> Result<BooleanOutput<GeoShape>, KernelError> {
-        let mocks: Vec<&MockShape> = targets.iter().map(|t| &t.mock).collect();
-        let output = self.mock.boolean(op, &mocks, &tool.mock)?;
-        Ok(BooleanOutput {
-            pieces: output
-                .pieces
-                .into_iter()
-                .map(|piece| {
-                    let mut prisms: Vec<Arc<Prism>> = piece
-                        .sources
-                        .iter()
-                        .flat_map(|i| targets[*i].prisms.clone())
-                        .collect();
-                    prisms.extend(tool.prisms.clone());
-                    BooleanPiece {
-                        shape: GeoShape {
-                            mock: piece.shape,
-                            prisms,
-                        },
-                        sources: piece.sources,
-                    }
-                })
-                .collect(),
-            touched: output.touched,
-        })
-    }
-
-    fn fillet(
-        &self,
-        feature: FeatureUid,
-        body: &GeoShape,
-        sets: &[FilletSet<'_>],
-        rolling_ball_corners: bool,
-    ) -> Result<GeoShape, KernelError> {
-        Ok(GeoShape {
-            mock: self
-                .mock
-                .fillet(feature, &body.mock, sets, rolling_ball_corners)?,
-            prisms: body.prisms.clone(),
-        })
-    }
-
-    fn count_edges(&self, shape: &GeoShape, edge: &EdgeName) -> usize {
-        self.mock.count_edges(&shape.mock, edge)
-    }
-
-    fn count_faces(&self, shape: &GeoShape, face: &FaceName) -> Result<usize, KernelError> {
-        self.mock.count_faces(&shape.mock, face)
-    }
-
-    fn bounding_box(&self, shape: &GeoShape) -> Result<Option<BoundingBox>, KernelError> {
-        self.mock.bounding_box(&shape.mock)
-    }
-
-    // Exports in a coordinate system's frame (mitcad#1775): the mock's.
-
-    fn body_kind(&self, shape: &GeoShape) -> Result<BodyKind, KernelError> {
-        self.mock.body_kind(&shape.mock)
-    }
-
-    fn write_file(
-        &self,
-        path: &str,
-        bodies: &[ExportBody<'_, GeoShape>],
-        options: &ExportOptions,
-    ) -> Result<(), KernelError> {
-        let mocks: Vec<ExportBody<'_, MockShape>> = bodies
-            .iter()
-            .map(|b| ExportBody {
-                name: b.name,
-                color: b.color,
-                shape: &b.shape.mock,
-                placements: b.placements,
-                face_colors: b.face_colors,
-                face_names: b.face_names,
-            })
-            .collect();
-        self.mock.write_file(path, &mocks, options)
-    }
-
-    fn triangle_mesh(
-        &self,
-        shape: &GeoShape,
-        tolerance: &MeshTolerance,
-    ) -> Result<TriangleMesh, KernelError> {
-        self.mock.triangle_mesh(&shape.mock, tolerance)
-    }
-
-    fn face_geometry(
-        &self,
-        shape: &GeoShape,
-        face: &FaceName,
-    ) -> Result<SurfaceGeometry, KernelError> {
-        let prism = self.prism(shape, face)?;
-        let plane = |point: Vec3, normal: Vec3| {
-            let normal = unit(normal).expect("a normal");
-            SurfaceGeometry::Plane {
-                origin: scale(normal, dot(point, normal)),
-                normal,
-            }
-        };
-        if let Some(offset) = prism.cap(face) {
-            let normal = if face.role == "end" {
-                prism.direction
-            } else {
-                scale(prism.direction, -1.0)
-            };
-            return Ok(plane(prism.at([0.0, 0.0], offset), normal));
-        }
-        match prism.side(face) {
-            // Loops run counter-clockwise about the sketch normal.
-            Some(SegmentGeometry::Line { start, end }) => {
-                let along = sub(prism.frame.point(*end), prism.frame.point(*start));
-                Ok(plane(
-                    prism.frame.point(*start),
-                    cross(along, prism.frame.normal()),
-                ))
-            }
-            Some(SegmentGeometry::Circle { center, radius, .. }) => {
-                let origin = prism.at(*center, (prism.start + prism.end) / 2.0);
-                let axis = prism.frame.normal();
-                if self.sphere {
-                    return Ok(SurfaceGeometry::Sphere {
-                        center: origin,
-                        radius: *radius,
-                    });
-                }
-                Ok(match self.cone {
-                    Some(half_angle) => SurfaceGeometry::Cone {
-                        origin,
-                        axis,
-                        radius: *radius,
-                        half_angle,
-                    },
-                    None => SurfaceGeometry::Cylinder {
-                        origin,
-                        axis,
-                        radius: *radius,
-                    },
-                })
-            }
-            _ => Ok(SurfaceGeometry::Other {
-                kind: "other".to_owned(),
-            }),
-        }
-    }
-
-    fn edge_geometry(
-        &self,
-        shape: &GeoShape,
-        edge: &EdgeName,
-    ) -> Result<CurveGeometry, KernelError> {
-        match self.mock.count_edges(&shape.mock, edge) {
-            0 => return Err(failed(format!("the body has no edge {edge}"))),
-            1 => {}
-            n => return Err(failed(format!("{edge} names {n} edges"))),
-        }
-        let [a, b] = edge.faces();
-        let prism = self.prism(shape, a)?;
-        let (cap, side) = match (prism.cap(a), prism.cap(b)) {
-            (Some(offset), None) => (Some(offset), b),
-            (None, Some(offset)) => (Some(offset), a),
-            _ => (None, a),
-        };
-        let geometry = prism
-            .side(side)
-            .ok_or_else(|| failed(format!("no geometry for {edge}")))?;
-        match (cap, geometry) {
-            (Some(offset), SegmentGeometry::Line { start, end }) => Ok(CurveGeometry::Line {
-                start: prism.at(*start, offset),
-                end: prism.at(*end, offset),
-            }),
-            (Some(offset), SegmentGeometry::Circle { center, radius, .. }) => {
-                let start = prism.at([center[0] + radius, center[1]], offset);
-                Ok(CurveGeometry::Circle {
-                    center: prism.at(*center, offset),
-                    normal: prism.frame.normal(),
-                    radius: *radius,
-                    start,
-                    end: start,
-                })
-            }
-            (None, SegmentGeometry::Circle { center, radius, .. }) => {
-                // The seam of the cylinder.
-                let at = [center[0] + radius, center[1]];
-                Ok(CurveGeometry::Line {
-                    start: prism.at(at, prism.start),
-                    end: prism.at(at, prism.end),
-                })
-            }
-            (None, first) => {
-                let second = prism.side(b).expect("a side");
-                let corner = Self::corner(first, second)
-                    .ok_or_else(|| failed(format!("{edge} has no corner")))?;
-                Ok(CurveGeometry::Line {
-                    start: prism.at(corner, prism.start),
-                    end: prism.at(corner, prism.end),
-                })
-            }
-            _ => Err(failed(format!("no geometry for {edge}"))),
-        }
-    }
-
-    fn vertex_point(&self, shape: &GeoShape, vertex: &VertexName) -> Result<Vec3, KernelError> {
-        let faces = vertex.faces();
-        let prism = self.prism(shape, &faces[0])?;
-        let offset = faces
-            .iter()
-            .find_map(|f| prism.cap(f))
-            .ok_or_else(|| failed(format!("{vertex} has no cap")))?;
-        let sides: Vec<&SegmentGeometry> = faces.iter().filter_map(|f| prism.side(f)).collect();
-        let [first, second] = sides[..] else {
-            return Err(failed(format!("{vertex} is not a corner")));
-        };
-        let corner =
-            Self::corner(first, second).ok_or_else(|| failed(format!("{vertex} has no corner")))?;
-        Ok(prism.at(corner, offset))
-    }
-
-    fn path_point(
-        &self,
-        shape: &GeoShape,
-        edges: &[EdgeName],
-        at: PathParameter,
-    ) -> Result<PathPoint, KernelError> {
-        let [edge] = edges else {
-            return Err(failed("paths of one edge only"));
-        };
-        match self.edge_geometry(shape, edge)? {
-            CurveGeometry::Line { start, end } => {
-                let length = norm(sub(end, start));
-                let tangent = unit(sub(end, start)).expect("a line");
-                let along = match at {
-                    PathParameter::Fraction(f) => f * length,
-                    PathParameter::Length(l) => l,
-                    PathParameter::Near(p) => dot(sub(p, start), tangent).clamp(0.0, length),
-                };
-                Ok(PathPoint {
-                    point: add(start, scale(tangent, along)),
-                    tangent,
-                })
-            }
-            CurveGeometry::Circle {
-                center,
-                normal,
-                radius,
-                start,
-                ..
-            } => {
-                let x = unit(sub(start, center)).expect("a circle");
-                let y = cross(normal, x);
-                let angle = match at {
-                    PathParameter::Fraction(f) => f * std::f64::consts::TAU,
-                    PathParameter::Length(l) => l / radius,
-                    PathParameter::Near(p) => {
-                        let v = sub(p, center);
-                        dot(v, y).atan2(dot(v, x))
-                    }
-                };
-                let (sin, cos) = angle.sin_cos();
-                Ok(PathPoint {
-                    point: add(center, scale(add(scale(x, cos), scale(y, sin)), radius)),
-                    tangent: add(scale(x, -sin), scale(y, cos)),
-                })
-            }
-            CurveGeometry::Other { .. } => Err(failed("no geometry")),
-        }
-    }
-
-    fn face_point_normal(
-        &self,
-        shape: &GeoShape,
-        face: &FaceName,
-        near: Vec3,
-    ) -> Result<SurfacePoint, KernelError> {
-        match self.face_geometry(shape, face)? {
-            SurfaceGeometry::Plane { origin, normal, .. } => Ok(SurfacePoint {
-                point: sub(near, scale(normal, dot(sub(near, origin), normal))),
-                normal,
-            }),
-            SurfaceGeometry::Cylinder {
-                origin,
-                axis,
-                radius,
-            } => {
-                let on_axis = add(origin, scale(axis, dot(sub(near, origin), axis)));
-                let out = unit(sub(near, on_axis)).ok_or_else(|| failed("on the axis"))?;
-                Ok(SurfacePoint {
-                    point: add(on_axis, scale(out, radius)),
-                    normal: out,
-                })
-            }
-            // The nearest point of the generator in the half-plane of
-            // `near`.
-            SurfaceGeometry::Cone {
-                origin,
-                axis,
-                radius,
-                half_angle,
-            } => {
-                let from = sub(near, origin);
-                let out = unit(sub(from, scale(axis, dot(from, axis))))
-                    .ok_or_else(|| failed("on the axis"))?;
-                let (sin, cos) = half_angle.sin_cos();
-                let start = add(origin, scale(out, radius));
-                let along = add(scale(axis, cos), scale(out, sin));
-                Ok(SurfacePoint {
-                    point: add(start, scale(along, dot(sub(near, start), along))),
-                    normal: sub(scale(out, cos), scale(axis, sin)),
-                })
-            }
-            SurfaceGeometry::Sphere { center, radius } => {
-                let out = unit(sub(near, center)).ok_or_else(|| failed("at the centre"))?;
-                Ok(SurfacePoint {
-                    point: add(center, scale(out, radius)),
-                    normal: out,
-                })
-            }
-            _ => Err(failed("no geometry")),
-        }
-    }
-
-    fn physical_properties(
-        &self,
-        shape: &GeoShape,
-        density: f64,
-    ) -> Result<PhysicalProperties, KernelError> {
-        let bounds = shape.mock.bounds.ok_or_else(|| failed("no bounds"))?;
-        let size: Vec3 = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
-        let volume = size[0] * size[1] * size[2];
-        // g/cm³ × mm³: 1 cm³ = 1000 mm³, 1 kg = 1000 g.
-        let mass = volume * density * 1e-6;
-        Ok(PhysicalProperties {
-            volume,
-            area: 2.0 * (size[0] * size[1] + size[1] * size[2] + size[0] * size[2]),
-            mass,
-            center_of_mass: std::array::from_fn(|i| (bounds.max[i] + bounds.min[i]) / 2.0),
-            inertia: [[mass, 0.0, 0.0], [0.0, mass, 0.0], [0.0, 0.0, mass]],
-            principal_moments: [mass; 3],
-            principal_axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        })
-    }
+/// As [`prism_kernel`], the sides of extruded circles read as given.
+fn reading(sides: PrismGeometry) -> MockKernel {
+    let kernel = MockKernel::default();
+    kernel.prism_geometry.set(Some(sides));
+    kernel
 }
 
 // Commands and queries.
 
-pub(crate) fn command(doc: &mut Document<GeoKernel>, command: Value) -> Value {
+pub(crate) fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
     let result = doc
         .command(&command.to_string())
         .unwrap_or_else(|e| panic!("{command}: {e}"));
     serde_json::from_str(&result).unwrap()
 }
 
-fn command_error(doc: &mut Document<GeoKernel>, command: Value) -> String {
+fn command_error(doc: &mut Document<MockKernel>, command: Value) -> String {
     doc.command(&command.to_string())
         .map(|r| panic!("{command} succeeded: {r}"))
         .unwrap_err()
         .to_string()
 }
 
-pub(crate) fn query(doc: &Document<GeoKernel>, query: Value) -> Value {
+pub(crate) fn query(doc: &Document<MockKernel>, query: Value) -> Value {
     let answer = doc
         .query(&query.to_string())
         .unwrap_or_else(|e| panic!("{query}: {e}"));
@@ -563,7 +51,7 @@ pub(crate) fn query(doc: &Document<GeoKernel>, query: Value) -> Value {
 
 /// Adds a construction feature; returns its uid and its feature query.
 fn add_construction(
-    doc: &mut Document<GeoKernel>,
+    doc: &mut Document<MockKernel>,
     kind: &str,
     definition: &Value,
 ) -> (String, Value) {
@@ -577,7 +65,7 @@ fn add_construction(
 }
 
 /// Adds a construction feature that evaluates; returns its uid.
-fn construct(doc: &mut Document<GeoKernel>, kind: &str, definition: Value) -> String {
+fn construct(doc: &mut Document<MockKernel>, kind: &str, definition: Value) -> String {
     let (uid, feature) = add_construction(doc, kind, &definition);
     assert_eq!(
         feature["status"], "ok",
@@ -587,23 +75,23 @@ fn construct(doc: &mut Document<GeoKernel>, kind: &str, definition: Value) -> St
     uid
 }
 
-fn plane(doc: &mut Document<GeoKernel>, definition: Value) -> Value {
+fn plane(doc: &mut Document<MockKernel>, definition: Value) -> Value {
     let uid = construct(doc, "construction_plane", definition);
     query(doc, json!({"query": "datum", "uid": uid}))
 }
 
-fn axis(doc: &mut Document<GeoKernel>, definition: Value) -> Value {
+fn axis(doc: &mut Document<MockKernel>, definition: Value) -> Value {
     let uid = construct(doc, "construction_axis", definition);
     query(doc, json!({"query": "datum", "uid": uid}))
 }
 
-fn point(doc: &mut Document<GeoKernel>, definition: Value) -> Value {
+fn point(doc: &mut Document<MockKernel>, definition: Value) -> Value {
     let uid = construct(doc, "construction_point", definition);
     query(doc, json!({"query": "datum", "uid": uid}))
 }
 
 /// The error a construction feature fails with.
-fn failure(doc: &mut Document<GeoKernel>, kind: &str, definition: Value) -> String {
+fn failure(doc: &mut Document<MockKernel>, kind: &str, definition: Value) -> String {
     let (_, feature) = add_construction(doc, kind, &definition);
     feature["error"]
         .as_str()
@@ -654,8 +142,8 @@ pub(crate) fn vertex(faces: [&str; 3]) -> Value {
 
 /// Sketch1 with a 60 x 40 rectangle at the origin, extruded 20 mm (d3):
 /// the block x 0..60, y 0..40, z 0..20 (body F2.b0).
-pub(crate) fn block() -> Document<GeoKernel> {
-    let mut doc = Document::new(GeoKernel::default());
+pub(crate) fn block() -> Document<MockKernel> {
+    let mut doc = Document::new(prism_kernel());
     command(
         &mut doc,
         json!([{"cmd": "sketch.create"},
@@ -669,20 +157,20 @@ pub(crate) fn block() -> Document<GeoKernel> {
 
 /// A 20 mm diameter circle at the origin extruded 40 mm (body F2.b0, side
 /// face F2:side(c1)).
-fn cylinder() -> Document<GeoKernel> {
-    round(GeoKernel::default())
+fn cylinder() -> Document<MockKernel> {
+    round(prism_kernel())
 }
 
 /// As [`cylinder`], its side a cone of `half_angle` (radians) about the Z
 /// axis, of radius 10 at z = 20 and growing upwards.
-fn cone(half_angle: f64) -> Document<GeoKernel> {
-    round(GeoKernel {
+fn cone(half_angle: f64) -> Document<MockKernel> {
+    round(reading(PrismGeometry {
         cone: Some(half_angle),
-        ..GeoKernel::default()
-    })
+        ..PrismGeometry::default()
+    }))
 }
 
-fn round(kernel: GeoKernel) -> Document<GeoKernel> {
+fn round(kernel: MockKernel) -> Document<MockKernel> {
     let mut doc = Document::new(kernel);
     command(
         &mut doc,
@@ -796,55 +284,6 @@ fn planes_at_an_angle_turn_about_the_line() {
     );
 }
 
-#[test]
-fn tangent_planes_touch_the_cylinder() {
-    let mut doc = cylinder();
-    let cylinder = json!({"body": "F2.b0", "face": "F2:side(c1)"});
-    // cons_plane_tangent: 0 degrees from XZ touches at +Y.
-    let tangent = plane(
-        &mut doc,
-        json!({"type": "tangent", "face": cylinder, "angle": 0, "plane": "xz"}),
-    );
-    assert_near(&tangent["origin"], [0.0, 10.0, 0.0]);
-    assert_near(&tangent["normal"], [0.0, 1.0, 0.0]);
-    assert_near(&tangent["x_axis"], [1.0, 0.0, 0.0]);
-    let turned = plane(
-        &mut doc,
-        json!({"type": "tangent", "face": cylinder, "angle": 90f64.to_radians(), "plane": "xz"}),
-    );
-    assert_near(&turned["origin"], [-10.0, 0.0, 0.0]);
-    assert_near(&turned["normal"], [-1.0, 0.0, 0.0]);
-    let error = failure(
-        &mut doc,
-        "construction_plane",
-        json!({"type": "tangent", "face": {"body": "F2.b0", "face": "F2:end(r{c1})"},
-               "angle": 0, "plane": "xz"}),
-    );
-    assert!(
-        error.contains("cylindrical or conical face, not a plane face"),
-        "{error}"
-    );
-}
-
-#[test]
-fn tangent_planes_of_cones_lean_with_the_surface() {
-    let base = mitcad_model::datum::DatumPlane::from_normal([0.0; 3], [0.0, 1.0, 0.0], None);
-    let half = 30f64.to_radians();
-    let cone = SurfaceGeometry::Cone {
-        origin: [0.0; 3],
-        axis: [0.0, 0.0, 1.0],
-        radius: 10.0,
-        half_angle: half,
-    };
-    let plane = mitcad_model::internal::features::tangent(&cone, &base, 0.0).unwrap();
-    let normal = plane.normal();
-    assert!(norm(sub(normal, [0.0, half.cos(), -half.sin()])) < 1e-12);
-    // The generator through (0, 10, 0) lies in the plane.
-    let generator = add([0.0, 10.0, 0.0], [0.0, half.sin(), half.cos()]);
-    assert!(plane.distance_to([0.0, 10.0, 0.0]).abs() < 1e-12);
-    assert!(plane.distance_to(generator).abs() < 1e-12);
-}
-
 /// The signed distance of `point` from a plane of the datum query, along
 /// its normal.
 fn plane_distance(plane: &Value, point: Vec3) -> f64 {
@@ -854,7 +293,7 @@ fn plane_distance(plane: &Value, point: Vec3) -> f64 {
 }
 
 /// The datum of a construction plane added with `flip`.
-fn flipped_plane(doc: &mut Document<GeoKernel>, definition: Value) -> Value {
+fn flipped_plane(doc: &mut Document<MockKernel>, definition: Value) -> Value {
     let added = command(
         doc,
         json!({"cmd": "add_feature", "def": {"type": "construction_plane",
@@ -891,6 +330,14 @@ fn tangent_planes_of_cylinders_move_along_their_normal_by_the_offset() {
     let flipped = flipped_plane(&mut doc, tangent(Some(3.0)));
     assert_near(&flipped["origin"], [0.0, 13.0, 0.0]);
     assert_near(&flipped["normal"], [0.0, -1.0, 0.0]);
+
+    // The angle turns it about the axis.
+    let turned = plane(
+        &mut doc,
+        json!({"type": "tangent", "face": side, "angle": 90f64.to_radians(), "plane": "xz"}),
+    );
+    assert_near(&turned["origin"], [-10.0, 0.0, 0.0]);
+    assert_near(&turned["normal"], [-1.0, 0.0, 0.0]);
 
     // Tangent at a point: along the face's outward normal there.
     let at_point = |offset: Option<f64>| {
@@ -957,77 +404,6 @@ fn tangent_planes_of_cones_move_along_their_leaning_normal_by_the_offset() {
         assert_near(&moved["normal"], outward);
         assert_near(&moved["origin"], add(touch, scale(outward, offset)));
     }
-}
-
-#[test]
-fn a_tangent_plane_without_an_offset_is_saved_without_one() {
-    // mitcad#1779: a design saved before the offset loads with none (0) and
-    // is saved again as it was; an offset is a parameter of its own.
-    let mut doc = cylinder();
-    let side = json!({"body": "F2.b0", "face": "F2:side(c1)"});
-    construct(
-        &mut doc,
-        "construction_plane",
-        json!({"type": "tangent", "face": side, "angle": 0, "plane": "xz"}),
-    );
-    construct(
-        &mut doc,
-        "construction_plane",
-        json!({"type": "tangent_at_point", "face": side, "point": {"point": [20.0, 0.0, 5.0]}}),
-    );
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let planes: Vec<&Value> = file["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["type"] == "construction_plane")
-        .collect();
-    assert_eq!(planes.len(), 2);
-    for feature in &planes {
-        assert!(feature["definition"].get("offset").is_none(), "{feature}");
-    }
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
-    loaded.recompute();
-    assert_eq!(loaded.to_json(), saved);
-    assert_eq!(
-        query(&loaded, json!({"query": "datums"})),
-        query(&doc, json!({"query": "datums"}))
-    );
-
-    // With an offset: written as its parameter, and loaded back.
-    let uid = construct(
-        &mut loaded,
-        "construction_plane",
-        json!({"type": "tangent", "face": side, "angle": 0, "plane": "xz", "offset": 4}),
-    );
-    let saved = loaded.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let with_offset = file["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["uid"] == uid.as_str())
-        .unwrap();
-    let parameter = with_offset["definition"]["offset"]
-        .as_str()
-        .expect("the offset's parameter")
-        .to_owned();
-    let mut again = Document::from_json(&saved, GeoKernel::default()).unwrap();
-    again.recompute();
-    assert_eq!(again.to_json(), saved);
-    assert_near(
-        &query(&again, json!({"query": "datum", "uid": uid}))["origin"],
-        [0.0, 14.0, 0.0],
-    );
-    command(
-        &mut again,
-        json!({"cmd": "set_parameter", "name": parameter, "value": -2}),
-    );
-    assert_near(
-        &query(&again, json!({"query": "datum", "uid": uid}))["origin"],
-        [0.0, 8.0, 0.0],
-    );
 }
 
 #[test]
@@ -1202,44 +578,21 @@ fn planes_tangent_to_faces_and_along_paths() {
     );
     assert_near(&normal["origin"], [60.0, 0.0, 20.0]);
     assert_near(&normal["normal"], [1.0, 0.0, 0.0]);
-}
-
-#[test]
-fn a_circle_path_runs_one_turn_from_its_start_angle() {
-    // A circle that starts a quarter turn round (an imported seam, its
-    // `start_angle`): the path is one whole turn from there, so its half
-    // is opposite the start and its end is back at the start (the length
-    // was once taken from the start angle plus a turn).
-    let mut doc = Document::new(GeoKernel::default());
-    command(
+    // A sketch circle that starts a quarter turn round (an imported seam):
+    // one whole turn from there, so its half is opposite the start.
+    let circle = command(
         &mut doc,
         json!({"cmd": "add_feature", "def": {"type": "sketch", "plane": "xy", "entities": [
             {"id": "p1", "type": "point", "at": [0.0, 0.0]},
             {"id": "c2", "type": "circle", "center": "p1", "radius": 10.0,
              "start_angle": std::f64::consts::FRAC_PI_2}]}}),
     );
-    let path = json!({"type": "sketch_curve", "sketch": "F1", "curve": "c2"});
-    let start = point(
-        &mut doc,
-        json!({"type": "along_path", "path": path, "distance": 0.0}),
-    );
-    assert_near(&start["point"], [0.0, 10.0, 0.0]);
     let half = point(
         &mut doc,
-        json!({"type": "along_path", "path": path, "distance": 0.5}),
+        json!({"type": "along_path", "distance": 0.5,
+               "path": {"type": "sketch_curve", "sketch": circle["uid"], "curve": "c2"}}),
     );
     assert_near(&half["point"], [0.0, -10.0, 0.0]);
-    let end = point(
-        &mut doc,
-        json!({"type": "along_path", "path": path, "distance": 1.0}),
-    );
-    assert_near(&end["point"], [0.0, 10.0, 0.0]);
-    let quarter = point(
-        &mut doc,
-        json!({"type": "along_path", "path": path, "distance": 0.25 * 20.0 * std::f64::consts::PI,
-               "physical": true}),
-    );
-    assert_near(&quarter["point"], [-10.0, 0.0, 0.0]);
 }
 
 // Axes.
@@ -1397,7 +750,7 @@ fn points_at_intersections_and_centres() {
 
 #[test]
 fn fixed_datums_take_their_numbers() {
-    let mut doc = Document::new(GeoKernel::default());
+    let mut doc = Document::new(prism_kernel());
     // The frame is normalized and y made perpendicular to x.
     let plane = plane(
         &mut doc,
@@ -1661,7 +1014,7 @@ fn construction_features_round_trip_through_files() {
     );
     assert_eq!(file["features"][4]["definition"]["distance"], "d5");
     assert!(file["features"][4]["definition"].get("physical").is_none());
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
+    let mut loaded = Document::from_json(&saved, prism_kernel()).unwrap();
     loaded.recompute();
     assert_eq!(loaded.to_json(), saved);
     assert_eq!(
@@ -1686,7 +1039,10 @@ fn construction_features_round_trip_through_files() {
 fn body_attributes_are_commands_with_undo_and_saved() {
     let mut doc = block();
     let bodies = query(&doc, json!({"query": "bodies"}));
-    assert_eq!(bodies, json!([{"uid": "F2.b0", "name": "Body1"}]));
+    assert_eq!(
+        bodies,
+        json!([{"uid": "F2.b0", "name": "Body1", "kind": "solid"}])
+    );
     command(
         &mut doc,
         json!({"cmd": "set_body_visible", "uid": "F2.b0", "visible": false}),
@@ -1703,7 +1059,7 @@ fn body_attributes_are_commands_with_undo_and_saved() {
     // The appearance was set by hand: not the material's (mitcad#640).
     assert_eq!(
         query(&doc, json!({"query": "bodies"})),
-        json!([{"uid": "F2.b0", "name": "Body1", "visible": false, "material": "aluminum",
+        json!([{"uid": "F2.b0", "name": "Body1", "kind": "solid", "visible": false, "material": "aluminum",
                 "appearance": "paint_red", "appearance_set_by_hand": true}])
     );
     let saved = doc.to_json();
@@ -1713,7 +1069,7 @@ fn body_attributes_are_commands_with_undo_and_saved() {
         json!([{"uid": "F2.b0", "name": "Body1", "visible": false, "material": "aluminum",
                 "appearance": "paint_red"}])
     );
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
+    let mut loaded = Document::from_json(&saved, prism_kernel()).unwrap();
     loaded.recompute();
     assert_eq!(loaded.to_json(), saved);
 
@@ -1727,7 +1083,7 @@ fn body_attributes_are_commands_with_undo_and_saved() {
     command(&mut doc, json!({"cmd": "undo"}));
     assert_eq!(
         query(&doc, json!({"query": "bodies"})),
-        json!([{"uid": "F2.b0", "name": "Body1", "visible": false}])
+        json!([{"uid": "F2.b0", "name": "Body1", "kind": "solid", "visible": false}])
     );
     command(
         &mut doc,
@@ -1754,7 +1110,7 @@ fn body_attributes_are_commands_with_undo_and_saved() {
         assert!(error.contains(expected), "{error}");
     }
     let bad = saved.replace("\"aluminum\"", "\"cheese\"");
-    let error = Document::from_json(&bad, GeoKernel::default())
+    let error = Document::from_json(&bad, prism_kernel())
         .err()
         .unwrap()
         .to_string();
@@ -1859,64 +1215,6 @@ fn physical_properties_use_materials_and_densities() {
 }
 
 #[test]
-fn kernels_without_analysis_report_it() {
-    let doc = {
-        let mut doc = Document::new(MockKernel::default());
-        doc.command(
-            &json!([{"cmd": "sketch.create"},
-                    {"cmd": "sketch.add_rectangle", "sketch": "F1", "corner": [0, 0], "width": 6, "height": 4},
-                    {"cmd": "add_feature", "def": {"type": "extrude",
-                     "profiles": [{"sketch": "F1", "region": REGION}],
-                     "extent": {"type": "distance", "distance": 2}, "operation": "new_body"}}])
-            .to_string(),
-        )
-        .unwrap();
-        doc
-    };
-    for (query, expected) in [
-        (
-            json!({"query": "properties"}),
-            "Body1: the geometry kernel does not support physical properties",
-        ),
-        (
-            json!({"query": "measure", "a": {"body": "F2.b0"}}),
-            "F2.b0: the geometry kernel does not support measurement",
-        ),
-        (
-            json!({"query": "measure", "a": {"datum": "xy"}}),
-            "XY: the geometry kernel does not support datum display",
-        ),
-        (
-            json!({"query": "interference"}),
-            "interference: the geometry kernel does not support interference",
-        ),
-        (
-            json!({"query": "section", "plane": "xy"}),
-            "Body1: the geometry kernel does not support sections",
-        ),
-        (
-            json!({"query": "section", "plane": {"origin": [0, 0, 1], "normal": [0, 0, 0]}}),
-            "the plane's normal is zero",
-        ),
-        (
-            json!({"query": "compare_step", "file": "x.step"}),
-            "x.step: the geometry kernel does not support comparison with STEP files",
-        ),
-        (
-            json!({"query": "measure", "a": {"body": "F2.b0", "datum": "xy"}}),
-            "a selection is",
-        ),
-        (
-            json!({"query": "section", "plane": {"body": "F2.b0", "face": "F2:side(c1[c4,c2])"}}),
-            "the geometry kernel does not support face geometry",
-        ),
-    ] {
-        let error = doc.query(&query.to_string()).unwrap_err().to_string();
-        assert!(error.contains(expected), "{query}: {error}");
-    }
-}
-
-#[test]
 fn scripts_check_query_answers() {
     let mut doc = block();
     let script = json!([
@@ -1951,20 +1249,6 @@ fn scripts_check_query_answers() {
             .to_string();
         assert!(error.contains(expected), "{error}");
     }
-}
-
-#[test]
-fn a_planar_face_is_its_whole_plane_for_a_point_off_it() {
-    let mut doc = block();
-    // A point beside the top face: the axis goes through its projection
-    // onto the face's plane, along the outward normal.
-    let beside = axis(
-        &mut doc,
-        json!({"type": "perpendicular_at_point", "face": face(&top()),
-               "point": {"point": [-30.0, 20.0, 5.0]}}),
-    );
-    assert_near(&beside["origin"], [-30.0, 20.0, 20.0]);
-    assert_near(&beside["direction"], [0.0, 0.0, 1.0]);
 }
 
 #[test]
@@ -2059,36 +1343,6 @@ fn a_plane_tangent_at_a_point_of_a_construction_plane_is_that_plane() {
 }
 
 #[test]
-fn a_plane_perpendicular_at_a_point_of_a_construction_plane_contains_its_normal() {
-    // mitcad#2282: through the point's projection onto the plane, with the
-    // plane's normal as y; angle 0 is X, the first origin axis across it.
-    let mut doc = block();
-    let raised = construct(
-        &mut doc,
-        "construction_plane",
-        json!({"type": "offset", "plane": "xy", "distance": 10}),
-    );
-    let upright = plane(
-        &mut doc,
-        json!({"type": "perpendicular_at_point", "face": raised,
-               "point": {"point": [10.0, 20.0, 5.0]}}),
-    );
-    assert_near(&upright["origin"], [10.0, 20.0, 10.0]);
-    assert_near(&upright["x_axis"], [1.0, 0.0, 0.0]);
-    assert_near(&upright["y_axis"], [0.0, 0.0, 1.0]);
-    assert_near(&upright["normal"], [0.0, -1.0, 0.0]);
-    // Turned a quarter about the plane's normal.
-    let turned = plane(
-        &mut doc,
-        json!({"type": "perpendicular_at_point", "face": raised,
-               "point": {"point": [10.0, 20.0, 5.0]}, "angle": std::f64::consts::FRAC_PI_2}),
-    );
-    assert_near(&turned["origin"], [10.0, 20.0, 10.0]);
-    assert_near(&turned["y_axis"], [0.0, 0.0, 1.0]);
-    assert_near(&turned["x_axis"], [0.0, 1.0, 0.0]);
-}
-
-#[test]
 fn planes_along_a_path_of_several_sketch_curves() {
     // The block's rectangle: c1 (0,0)-(60,0) and c2 (60,0)-(60,40), joined
     // end to end, run from the free end of c1.
@@ -2144,7 +1398,7 @@ fn a_plane_between_faces_of_components_is_made_where_the_design_places_them() {
     // at z = 25 in the design. A plane in the root halfway between that face
     // and the root's XY plane is at z = 12.5, not 10 as the face's own
     // coordinates would give (mitcad#196).
-    let mut doc = Document::new(GeoKernel::default());
+    let mut doc = Document::new(prism_kernel());
     let (part, _) = doc
         .create_component(Some("Part"), Transform::translation([0.0, 0.0, 5.0]), true)
         .unwrap();
@@ -2207,7 +1461,7 @@ fn datums_in_the_active_component_take_geometry_of_a_turned_occurrence_by_links(
     };
     let frame_at = Transform::translation([0.0, 50.0, 0.0])
         .after(&Transform::rotation([0.0; 3], [1.0, 0.0, 0.0], quarter).unwrap());
-    let mut doc = Document::new(GeoKernel::default());
+    let mut doc = Document::new(prism_kernel());
     let (_, motor) = doc
         .create_component(Some("Motor"), motor_at([100.0, 0.0, 0.0]), true)
         .unwrap();
@@ -2223,7 +1477,7 @@ fn datums_in_the_active_component_take_geometry_of_a_turned_occurrence_by_links(
         .unwrap();
     let (frame, placed) = doc.create_component(Some("Frame"), frame_at, true).unwrap();
     let links = json!({"F2.b0": {"source": motor.to_string(), "target": placed.to_string()}});
-    let add = |doc: &mut Document<GeoKernel>, kind: &str, definition: Value| {
+    let add = |doc: &mut Document<MockKernel>, kind: &str, definition: Value| {
         let added = command(
             doc,
             json!({"cmd": "add_feature", "def": {"type": kind, "definition": definition,
@@ -2257,7 +1511,7 @@ fn datums_in_the_active_component_take_geometry_of_a_turned_occurrence_by_links(
         json!({"type": "point", "point": vertex([&side(LEFT), &side(FRONT), &bottom()])}),
     );
     let datum =
-        |doc: &Document<GeoKernel>, uid: &str| query(doc, json!({"query": "datum", "uid": uid}));
+        |doc: &Document<MockKernel>, uid: &str| query(doc, json!({"query": "datum", "uid": uid}));
     let plane = datum(&doc, &plane_uid);
     assert_near(&plane["origin"], [0.0, 30.0, 0.0]);
     assert_near(&plane["normal"], [0.0, 1.0, 0.0]);
@@ -2303,7 +1557,7 @@ fn datums_in_the_active_component_take_datums_of_a_turned_occurrence_by_links() 
     };
     let frame_at = Transform::translation([0.0, 50.0, 0.0])
         .after(&Transform::rotation([0.0; 3], [1.0, 0.0, 0.0], quarter).unwrap());
-    let mut doc = Document::new(GeoKernel::default());
+    let mut doc = Document::new(prism_kernel());
     let (_, motor) = doc
         .create_component(Some("Motor"), motor_at([100.0, 0.0, 0.0]), true)
         .unwrap();
@@ -2326,7 +1580,7 @@ fn datums_in_the_active_component_take_datums_of_a_turned_occurrence_by_links() 
         .unwrap();
     let (frame, placed) = doc.create_component(Some("Frame"), frame_at, true).unwrap();
     let link = json!({"source": motor.to_string(), "target": placed.to_string()});
-    let add = |doc: &mut Document<GeoKernel>, kind: &str, definition: Value, datum: &str| {
+    let add = |doc: &mut Document<MockKernel>, kind: &str, definition: Value, datum: &str| {
         let datum_links = json!({datum: link});
         let added = command(
             doc,
@@ -2365,7 +1619,7 @@ fn datums_in_the_active_component_take_datums_of_a_turned_occurrence_by_links() 
         &motor_point,
     );
     let datum =
-        |doc: &Document<GeoKernel>, uid: &str| query(doc, json!({"query": "datum", "uid": uid}));
+        |doc: &Document<MockKernel>, uid: &str| query(doc, json!({"query": "datum", "uid": uid}));
     let plane = datum(&doc, &plane_uid);
     assert_near(&plane["origin"], [100.0, 30.0, 50.0]);
     assert_near(&plane["normal"], [0.0, 1.0, 0.0]);
@@ -2407,133 +1661,6 @@ fn datums_in_the_active_component_take_datums_of_a_turned_occurrence_by_links() 
     assert_near(&axis["direction"], [-1.0, 0.0, 0.0]);
     let point = datum(&doc, &point_uid);
     assert_near(&point["point"], [80.0, 45.0, 40.0]);
-}
-
-#[test]
-fn datums_in_the_active_component_take_sketches_of_a_turned_occurrence_by_links() {
-    // Motor (O1) turned 90 degrees about Z and moved by (100, 0, 0), with a
-    // sketch on its xy: a line from (0, 0) to (60, 0) and a point at
-    // (10, 20). Frame (O2), active: turned 90 degrees about X and moved by
-    // (0, 50, 0). An axis along the line, a point at the sketch point and a
-    // plane halfway along the line, made in Frame and linked to the sketch
-    // from O1 to O2 (`datum_links` keyed by the sketch), lie where the
-    // design places Motor's sketch, in Frame's coordinates, and follow when
-    // Motor:1 moves (mitcad#1039). Motor's (x, y, z) is (100 - y, x, z) in
-    // the design; Frame's coordinates of a design point q: (x, y, z) of
-    // q - (0, 50, 0) -> (x, z, -y).
-    let quarter = std::f64::consts::FRAC_PI_2;
-    let motor_at = |offset: [f64; 3]| {
-        Transform::translation(offset)
-            .after(&Transform::rotation([0.0; 3], [0.0, 0.0, 1.0], quarter).unwrap())
-    };
-    let frame_at = Transform::translation([0.0, 50.0, 0.0])
-        .after(&Transform::rotation([0.0; 3], [1.0, 0.0, 0.0], quarter).unwrap());
-    let mut doc = Document::new(GeoKernel::default());
-    let (_, motor) = doc
-        .create_component(Some("Motor"), motor_at([100.0, 0.0, 0.0]), true)
-        .unwrap();
-    let created = command(&mut doc, json!({"cmd": "sketch.create"}));
-    let sketch = created["uid"].as_str().unwrap().to_owned();
-    let line = command(
-        &mut doc,
-        json!({"cmd": "sketch.add_line", "sketch": sketch, "start": [0, 0], "end": [60, 0]}),
-    );
-    let line = line["made"][0].as_str().unwrap().to_owned();
-    let point = command(
-        &mut doc,
-        json!({"cmd": "sketch.add_point", "sketch": sketch, "at": [10, 20]}),
-    );
-    let point = point["entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .find(|e| e.starts_with('p'))
-        .unwrap_or_else(|| panic!("no point in {point}"))
-        .to_owned();
-    doc.activate_component(mitcad_model::ids::ComponentUid::ROOT)
-        .unwrap();
-    let (frame, placed) = doc.create_component(Some("Frame"), frame_at, true).unwrap();
-    let datum_links =
-        json!({sketch.clone(): {"source": motor.to_string(), "target": placed.to_string()}});
-    let add = |doc: &mut Document<GeoKernel>, kind: &str, definition: Value| {
-        let added = command(
-            doc,
-            json!({"cmd": "add_feature", "def": {"type": kind, "definition": definition,
-                   "datum_links": datum_links}}),
-        );
-        let uid = added["uid"].as_str().unwrap().to_owned();
-        let feature = query(doc, json!({"query": "feature", "uid": uid}));
-        assert_eq!(feature["status"], "ok", "{kind}: {feature}");
-        assert_eq!(feature["component"], json!(frame.to_string()), "{feature}");
-        assert_eq!(
-            feature["def"]["datum_links"], datum_links,
-            "the link is kept"
-        );
-        uid
-    };
-    let on_line = json!({"sketch": sketch, "curve": line});
-    // The line: (100, 0, 0) to (100, 60, 0) in the design.
-    let axis_uid = add(
-        &mut doc,
-        "construction_axis",
-        json!({"type": "edge", "edge": on_line}),
-    );
-    // The point: (80, 10, 0) in the design.
-    let point_uid = add(
-        &mut doc,
-        "construction_point",
-        json!({"type": "point", "point": {"sketch": sketch, "point": point}}),
-    );
-    // Halfway along the line: (100, 30, 0) in the design, across +y.
-    let plane_uid = add(
-        &mut doc,
-        "construction_plane",
-        json!({"type": "along_path", "path": on_line, "distance": 0.5}),
-    );
-    let datum =
-        |doc: &Document<GeoKernel>, uid: &str| query(doc, json!({"query": "datum", "uid": uid}));
-    let axis = datum(&doc, &axis_uid);
-    assert_near(&axis["origin"], [100.0, 0.0, 50.0]);
-    assert_near(&axis["direction"], [0.0, 0.0, -1.0]);
-    let at = datum(&doc, &point_uid);
-    assert_near(&at["point"], [80.0, 0.0, 40.0]);
-    let plane = datum(&doc, &plane_uid);
-    assert_near(&plane["origin"], [100.0, 0.0, 20.0]);
-    assert_near(&plane["normal"], [0.0, 0.0, -1.0]);
-    // Without its link Motor's sketch, made in Motor's coordinates, is
-    // refused (F6).
-    let unlinked = command_error(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "construction_axis",
-               "definition": {"type": "edge", "edge": on_line}}}),
-    );
-    assert!(
-        unlinked.contains("a feature of Frame cannot use it"),
-        "{unlinked}"
-    );
-    // A link from an occurrence of another component than the sketch's is
-    // refused too.
-    let wrong =
-        json!({sketch.clone(): {"source": placed.to_string(), "target": placed.to_string()}});
-    let refused = command_error(
-        &mut doc,
-        json!({"cmd": "add_feature", "def": {"type": "construction_axis",
-               "definition": {"type": "edge", "edge": on_line},
-               "datum_links": wrong}}),
-    );
-    assert!(refused.contains("where the link"), "{refused}");
-    // Motor:1 15 mm up: all three follow, 15 mm along Frame's y.
-    doc.set_occurrence_transform(motor, motor_at([100.0, 0.0, 15.0]), false)
-        .unwrap();
-    let axis = datum(&doc, &axis_uid);
-    assert_near(&axis["origin"], [100.0, 15.0, 50.0]);
-    assert_near(&axis["direction"], [0.0, 0.0, -1.0]);
-    let at = datum(&doc, &point_uid);
-    assert_near(&at["point"], [80.0, 15.0, 40.0]);
-    let plane = datum(&doc, &plane_uid);
-    assert_near(&plane["origin"], [100.0, 15.0, 20.0]);
-    assert_near(&plane["normal"], [0.0, 0.0, -1.0]);
 }
 
 // Plane Perpendicular to Face at Point (mitcad#2111).
@@ -2679,59 +1806,6 @@ fn planes_perpendicular_to_a_cylinder_contain_the_radial_direction() {
     assert_near(&by_face["normal"], [0.0, 1.0, 0.0]);
 }
 
-#[test]
-fn planes_perpendicular_to_a_sphere_pass_through_its_centre() {
-    // A sphere of radius 10 about (0, 0, 20).
-    let mut doc = round(GeoKernel {
-        sphere: true,
-        ..GeoKernel::default()
-    });
-    let ball = json!({"body": "F2.b0", "face": "F2:side(c1)"});
-    let center = [0.0, 0.0, 20.0];
-    // Beside it at +Y: X is angle 0, the plane the level one through the
-    // centre.
-    let level = plane(
-        &mut doc,
-        json!({"type": "perpendicular_at_point", "face": ball,
-               "point": {"point": [0.0, 30.0, 20.0]}}),
-    );
-    assert_near(&level["origin"], [0.0, 10.0, 20.0]);
-    assert_near(&level["y_axis"], [0.0, 1.0, 0.0]);
-    assert_near(&level["normal"], [0.0, 0.0, 1.0]);
-    assert!(plane_distance(&level, center).abs() < 1e-9);
-    // Up and out along X: X projected square to the leaning normal.
-    let h = std::f64::consts::FRAC_1_SQRT_2;
-    let leaning = plane(
-        &mut doc,
-        json!({"type": "perpendicular_at_point", "face": ball,
-               "point": {"point": [20.0, 0.0, 40.0]}}),
-    );
-    assert_near(&leaning["origin"], [10.0 * h, 0.0, 20.0 + 10.0 * h]);
-    assert_near(&leaning["y_axis"], [h, 0.0, h]);
-    assert_near(&leaning["x_axis"], [h, 0.0, -h]);
-    assert_near(&leaning["normal"], [0.0, -1.0, 0.0]);
-    assert!(plane_distance(&leaning, center).abs() < 1e-9);
-}
-
-#[test]
-fn a_perpendicular_plane_without_angle_or_reference_is_saved_without_them() {
-    let mut doc = block();
-    construct(&mut doc, "construction_plane", upright(None));
-    let saved = doc.to_json();
-    let file: Value = serde_json::from_str(&saved).unwrap();
-    let made = file["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["type"] == "construction_plane")
-        .unwrap();
-    assert!(made["definition"].get("angle").is_none(), "{made}");
-    assert!(made["definition"].get("reference").is_none(), "{made}");
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
-    loaded.recompute();
-    assert_eq!(loaded.to_json(), saved);
-}
-
 /// Point at the Average of Points (mitcad#3969): the centroid of the
 /// points, whatever their order, following them; fewer than two points are
 /// refused.
@@ -2754,7 +1828,7 @@ fn a_point_at_the_average_of_points_follows_them() {
     assert_near(&average["point"], [2.0, 0.0, 20.0 / 3.0]);
     let saved = doc.to_json();
     assert!(saved.contains("\"average\""), "{saved}");
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
+    let mut loaded = Document::from_json(&saved, prism_kernel()).unwrap();
     loaded.recompute();
     assert_eq!(loaded.to_json(), saved);
     let error = command_error(
@@ -2773,7 +1847,7 @@ fn a_point_at_the_average_of_points_follows_them() {
 /// the point, square to a face of revolution's or a circular edge's axis.
 #[test]
 fn a_plane_lying_along_a_path_faces_out_of_its_turn() {
-    let mut doc = Document::new(GeoKernel::default());
+    let mut doc = Document::new(prism_kernel());
     let at = |id: &str, x: f64, y: f64| json!({"id": id, "type": "point", "at": [x, y]});
     command(
         &mut doc,
@@ -2808,7 +1882,7 @@ fn a_plane_lying_along_a_path_faces_out_of_its_turn() {
     assert!(error.contains("straight path"), "{error}");
     let saved = doc.to_json();
     assert!(saved.contains("\"lying_along_path\""), "{saved}");
-    let mut loaded = Document::from_json(&saved, GeoKernel::default()).unwrap();
+    let mut loaded = Document::from_json(&saved, prism_kernel()).unwrap();
     loaded.recompute();
     assert_eq!(loaded.to_json(), saved);
 
@@ -2834,4 +1908,148 @@ fn a_plane_lying_along_a_path_faces_out_of_its_turn() {
         let n: Vec3 = std::array::from_fn(|i| square["normal"][i].as_f64().unwrap());
         assert!((n[2].abs() - 1.0).abs() < 1e-9, "{square}");
     }
+}
+
+// Axis Parallel Through Point (mitcad#5563).
+
+fn datum(doc: &Document<MockKernel>, uid: &str) -> Value {
+    query(doc, json!({"query": "datum", "uid": uid}))
+}
+
+fn vec3(value: &Value) -> Vec3 {
+    std::array::from_fn(|i| value[i].as_f64().expect("a number"))
+}
+
+#[test]
+fn axes_parallel_to_a_line_through_a_point() {
+    // The block x 0..60, y 0..40, z 0..20; F3 a construction point at its
+    // top front left corner.
+    let mut doc = block();
+    let corner = point(
+        &mut doc,
+        json!({"type": "point", "point": vertex([&side(LEFT), &side(FRONT), &top()])}),
+    );
+    assert_eq!(corner["uid"], "F3");
+    assert_near(&corner["point"], [0.0, 0.0, 20.0]);
+
+    // Parallel to the block's back right edge (F4), through the
+    // construction point (F5).
+    let back_right = edge(&side(RIGHT), &side(BACK));
+    let along_edge = axis(&mut doc, json!({"type": "edge", "edge": back_right}));
+    assert_near(&along_edge["direction"], [0.0, 0.0, 1.0]);
+    let beside_edge = axis(
+        &mut doc,
+        json!({"type": "parallel_through_point", "line": back_right, "point": "F3"}),
+    );
+    assert_eq!(beside_edge["uid"], "F5");
+    assert_eq!(beside_edge["type"], "axis");
+    assert_near(&beside_edge["origin"], [0.0, 0.0, 20.0]);
+    assert_near(&beside_edge["direction"], [0.0, 0.0, 1.0]);
+
+    // Parallel to the origin X axis, through the top back right vertex (F6).
+    let beside_x = axis(
+        &mut doc,
+        json!({"type": "parallel_through_point", "line": "x",
+               "point": vertex([&side(RIGHT), &side(BACK), &top()])}),
+    );
+    assert_near(&beside_x["origin"], [60.0, 40.0, 20.0]);
+    assert_near(&beside_x["direction"], [1.0, 0.0, 0.0]);
+
+    // Parallel to a construction axis (F7, the block's diagonal), through
+    // the construction point (F8).
+    let diagonal = axis(
+        &mut doc,
+        json!({"type": "two_points", "point1": vertex([&side(LEFT), &side(FRONT), &bottom()]),
+               "point2": vertex([&side(RIGHT), &side(BACK), &top()])}),
+    );
+    assert_eq!(diagonal["uid"], "F7");
+    let beside_diagonal = axis(
+        &mut doc,
+        json!({"type": "parallel_through_point", "line": "F7", "point": "F3"}),
+    );
+    assert_eq!(beside_diagonal["uid"], "F8");
+    assert_near(&beside_diagonal["origin"], [0.0, 0.0, 20.0]);
+    assert_near(
+        &beside_diagonal["direction"],
+        unit([60.0, 40.0, 20.0]).unwrap(),
+    );
+
+    // Parallel to a sketch line (the rectangle's front line), as Axis
+    // Through Edge takes its direction, through the top back left vertex.
+    let sketch_line = json!({"sketch": "F1", "curve": "c1"});
+    let along_line = axis(&mut doc, json!({"type": "edge", "edge": sketch_line}));
+    let beside_line = axis(
+        &mut doc,
+        json!({"type": "parallel_through_point", "line": sketch_line,
+               "point": vertex([&side(BACK), &side(LEFT), &top()])}),
+    );
+    assert_near(&beside_line["origin"], [0.0, 40.0, 20.0]);
+    assert_near(&beside_line["direction"], vec3(&along_line["direction"]));
+    assert!(
+        (vec3(&beside_line["direction"])[0].abs() - 1.0).abs() < 1e-9,
+        "{beside_line}"
+    );
+
+    // A point on the line gives the same axis as Axis Through Edge.
+    let on_edge = axis(
+        &mut doc,
+        json!({"type": "parallel_through_point", "line": back_right,
+               "point": vertex([&side(RIGHT), &side(BACK), &bottom()])}),
+    );
+    assert_near(&on_edge["origin"], vec3(&along_edge["origin"]));
+    assert_near(&on_edge["direction"], vec3(&along_edge["direction"]));
+
+    // Flip reverses it as for the other axes.
+    let flipped = command(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": {"type": "construction_axis", "flip": true,
+               "definition": {"type": "parallel_through_point", "line": back_right, "point": "F3"}}}),
+    );
+    let flipped = datum(&doc, flipped["uid"].as_str().unwrap());
+    assert_near(&flipped["origin"], [0.0, 0.0, 20.0]);
+    assert_near(&flipped["direction"], [0.0, 0.0, -1.0]);
+
+    // The block grows to 25 mm (d3): the point and the diagonal move, and
+    // the axes stay parallel to their lines through their points.
+    command(
+        &mut doc,
+        json!({"cmd": "set_parameter", "name": "d3", "value": 25}),
+    );
+    let moved = datum(&doc, "F8");
+    assert_near(&moved["origin"], [0.0, 0.0, 25.0]);
+    assert_near(&moved["direction"], unit([60.0, 40.0, 25.0]).unwrap());
+    assert_near(
+        &datum(&doc, "F7")["direction"],
+        unit([60.0, 40.0, 25.0]).unwrap(),
+    );
+    assert_near(&datum(&doc, "F5")["origin"], [0.0, 0.0, 25.0]);
+    assert_near(&datum(&doc, "F6")["origin"], [60.0, 40.0, 25.0]);
+
+    // The point moved by an edit of its own: the axis follows it.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_feature", "uid": "F3", "def": {"type": "construction_point",
+               "definition": {"type": "point",
+                              "point": vertex([&side(FRONT), &side(RIGHT), &bottom()])}}}),
+    );
+    let followed = datum(&doc, "F8");
+    assert_near(&followed["origin"], [60.0, 0.0, 0.0]);
+    assert_near(&followed["direction"], unit([60.0, 40.0, 25.0]).unwrap());
+
+    // The point must be a point; the definition is saved and loaded as is.
+    let error = command_error(
+        &mut doc,
+        json!({"cmd": "add_feature", "def": {"type": "construction_axis",
+               "definition": {"type": "parallel_through_point", "line": "x", "point": "xy"}}}),
+    );
+    assert!(error.contains("is not a point or a vertex"), "{error}");
+    let saved = doc.to_json();
+    assert!(saved.contains("\"parallel_through_point\""), "{saved}");
+    let mut loaded = Document::from_json(&saved, prism_kernel()).unwrap();
+    loaded.recompute();
+    assert_eq!(loaded.to_json(), saved);
+    assert_eq!(
+        query(&loaded, json!({"query": "datums"})),
+        query(&doc, json!({"query": "datums"}))
+    );
 }

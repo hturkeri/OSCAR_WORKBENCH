@@ -12,18 +12,21 @@
 // GPU takes from the system's memory). A dragged edge gives dozens of steps
 // a second. On Windows with Intel UHD Graphics the newly shown part of the
 // window was reported to stay black and MitCad to stop answering while it
-// was resized or maximized. While the size changes the view draws without
-// multisampling there (OCCT then needs no multisampled framebuffers at each
-// new size); once the size has rested for kLiveResizeRestMs it draws again
-// with its samples, and the log says what the resize cost, so that a
-// report's log tells a slow or stalled frame from a lost one:
+// was resized or maximized. From 0.81.0 the view drew without multisampling
+// there while the size changed; on Intel UHD/HD Graphics alone that left
+// the window white, black or showing the Start page after the first resize
+// (mitcad#2874), so every platform keeps its samples again
+// (OcctViewer's kLiveResizeWithoutSamples); on Windows with Intel's driver
+// that is none at all, also when Preferences asks for some (mitcad#7299,
+// view/ViewportSamples.hpp). Once the size has rested for
+// kLiveResizeRestMs the log says what the resize cost, so that a report's
+// log tells a slow or stalled frame from a lost one:
 //
-//   View resize: 6 size step(s) in 412 ms, 6 frame(s) with 0 sample(s), the
+//   View resize: 6 size step(s) in 412 ms, 6 frame(s) with 4 sample(s), the
 //   slowest 23.40 ms; drawn again at 1384x700 with 4 sample(s) in 9.10 ms,
 //   the view's size
 //
-// Pure, so that the unit test (tests/live_resize.cpp) checks it from given
-// times; OcctViewer::paintView feeds it.
+// Pure: OcctViewer::paintView feeds it the times.
 
 #include <optional>
 
@@ -35,8 +38,9 @@ namespace mitcad {
 // How long the drawn size keeps still before a resize counts as over.
 constexpr int kLiveResizeRestMs = 200;
 
-// The view's samples while a resize lasts: none on Windows (mitcad#2967),
-// elsewhere the configured ones (no change there).
+// The view's samples while a resize lasts: none when `windows` asks for it
+// (mitcad#2967; no platform does since mitcad#2874), else the configured
+// ones.
 constexpr int liveResizeSamples(int configured, bool windows) {
   return windows ? 0 : configured;
 }
@@ -94,6 +98,19 @@ private:
   long long m_first = 0;
   Summary m_summary;
 };
+
+// The log's line as a resize begins, `from` one size `to` another: with
+// which samples the view draws until the size rests. Logged at once, so that
+// the log a user sends shows a resize that never ended (a frame that stalled
+// in the driver).
+inline QString liveResizeBeganLine(QSize from, QSize to, int liveSamples) {
+  return QStringLiteral("View resize: began from %1x%2 to %3x%4, drawn with %5 sample(s) until the size rests")
+      .arg(from.width())
+      .arg(from.height())
+      .arg(to.width())
+      .arg(to.height())
+      .arg(liveSamples);
+}
 
 // The log's line once the view was drawn again after a resize: `drawn` the
 // size OCCT drew at, `device` the view's size in device pixels.

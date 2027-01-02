@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# check-all sources: app/browser app/framework/DialogFolders.cpp app/framework/DialogFolders.hpp core/model/src/parameters_csv.rs core/model/src/document/parameters_csv.rs core/model-api/src/parameters_csv.rs
+# check-all sources: app/browser app/framework/DialogFolders.cpp app/framework/DialogFolders.hpp core/model-leaves/src/parameters_csv.rs core/model-commands/src/document/parameters_csv.rs core/model-api/src/parameters_csv.rs
 # The parameters as CSV (mitcad#666) in Edit Parameters, on the demo
 # block (60 x 40 x 20 mm: d1, d2, d3), with Qt's own file dialogs
 # (--no-native-dialogs):
-#   - Export...: Mitcad's table written to a file (header, d1's row).
+#   - Export..., Export All Parameters...: MitCad's table written to a file
+#     (header, d1's row). The design has no user parameters, so Export User
+#     Parameters... is disabled (mitcad#6294).
 #   - Import... of a parameter table of the .f3d application: the preview
 #     lists what is added, changed, renamed, refused and skipped (a forward
 #     reference, a unitless count with floor, degrees as °, a quoted
@@ -13,7 +15,7 @@
 #     nothing; Cancel leaves the design as it is.
 #   - Import again, accepted: the values, the favourite and the block's
 #     new volume.
-#   - Mitcad's table with limits (mitcad#665): d2 gets a maximum that
+#   - MitCad's table with limits (mitcad#665): d2 gets a maximum that
 #     clamps it, shown in the preview; the block follows. An import is one
 #     undo step.
 #
@@ -36,7 +38,7 @@ printf '%s\r\n' \
   "Label,Text,'6qt','6qt',,false" \
   'Broken,mm,Unknown * 2,12.00,,false' \
   'Refused,mm,Unknown * 3,,,false' > "$WORK/table.csv"
-# Mitcad's own table: d2 gets a maximum below its value.
+# MitCad's own table: d2 gets a maximum below its value.
 printf '%s\r\n' \
   'name,kind,unit,expression,value,comment,favorite,min,max,step,strict' \
   'd2,model,mm,40 mm,40,,false,,35 mm,,false' > "$WORK/limits.csv"
@@ -65,18 +67,21 @@ ui_expect_new "Parameters export at" "Export's place is logged"
 
 echo "--- Export"
 ui_mark
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_step "Export..."                      ui_click_logged "Parameters export"
+ui_expect_new "Parameters export menu: Export User Parameters... (disabled) | Export All Parameters..." \
+  "the menu, without user parameters to export"
+ui_step "Export All Parameters..."       ui_logged_menu_choose "Parameters export menu: " "Export All Parameters..."
 ui_step "type the path, Enter"           ui_type_path "Export Parameters to CSV" "$WORK/exported.csv"
 ui_expect_new "Exported parameters to $WORK/exported.csv: 3 parameter(s)" "exported"
 head -1 "$WORK/exported.csv" | grep -q '^name,kind,unit,expression,value,comment,favorite,min,max,step,strict' ||
-  ui_fail "the exported file has no header of Mitcad's table"
+  ui_fail "the exported file has no header of MitCad's table"
 grep -q '^d1,model,mm,60 mm,60,' "$WORK/exported.csv" || ui_fail "the exported file has no row of d1"
 echo "ok   the file has the header and d1's row"
 
 echo "--- Import, previewed and cancelled"
 ui_mark
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_step "Import..."                      ui_click_logged "Parameters import"
 ui_step "type the path, Enter"           ui_type_path "Import Parameters from CSV" "$WORK/table.csv"
 ui_focus_dialog '^Import Parameters$'
@@ -102,7 +107,7 @@ echo "ok   nothing changed"
 
 echo "--- Import, accepted"
 ui_mark
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_step "Import..."                      ui_click_logged "Parameters import"
 ui_step "type the path, Enter"           ui_type_path "Import Parameters from CSV" "$WORK/table.csv"
 ui_focus_dialog '^Import Parameters$'
@@ -117,9 +122,20 @@ ui_expect_new "mil_1 = 2 mm (2 mm)" "the renamed parameter"
 ui_expect_new "Broken = 12 mm (12 mm)" "the value of the unknown name's row"
 ui_expect_new "Parameters favorites: Width" "Width is a favourite"
 
-echo "--- Limits from Mitcad's table (mitcad#665)"
+echo "--- Export User Parameters: the six imported, no model parameter (mitcad#6294)"
 ui_mark
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
+ui_step "Export..."                      ui_click_logged "Parameters export"
+ui_step "Export User Parameters..."      ui_logged_menu_choose "Parameters export menu: " "Export User Parameters..."
+ui_step "type the path, Enter"           ui_type_path "Export User Parameters to CSV" "$WORK/user.csv"
+ui_expect_new "Exported user parameters to $WORK/user.csv: 6 parameter(s), 0 using model parameters" "exported"
+grep -q '^Width,user,mm,30 mm,30,' "$WORK/user.csv" || ui_fail "the user-only file has no row of Width"
+grep -qE '^d[0-9]+,' "$WORK/user.csv" && ui_fail "the user-only file has a model parameter"
+echo "ok   the user parameters alone"
+
+echo "--- Limits from MitCad's table (mitcad#665)"
+ui_mark
+ui_focus_dialog '^Parameters( |$)'
 ui_step "Import..."                      ui_click_logged "Parameters import"
 ui_step "type the path, Enter"           ui_type_path "Import Parameters from CSV" "$WORK/limits.csv"
 ui_focus_dialog '^Import Parameters$'
@@ -131,7 +147,7 @@ ui_expect_new "Imported parameters from limits.csv: 1 to change" "imported"
 expect_volume 24500 "35 x 35 x 20"
 
 echo "--- One undo step"
-ui_focus_dialog '^Parameters$'
+ui_focus_dialog '^Parameters( |$)'
 ui_step "OK"                             ui_click_logged "Parameters OK"
 ui_focus_main
 ui_mark

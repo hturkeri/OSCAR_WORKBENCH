@@ -6,14 +6,12 @@
 # check-all sources: tools/ui-scripts/construction-size.mitcad-ui tools/ui-scripts/construction-size.json
 # Construction planes drawn at the size and shape of what they come from
 # (mitcad#1827, GitHub mitcad/Mitcad#321) through the real UI, the shared
-# input script tools/ui-scripts/construction-size.mitcad-ui (also run by
-# tools/ui-windows-construction-size-test.ps1 and
-# tools/ui-macos-construction-size-test.sh) on a design that mitcad-cli
-# makes (tools/ui-scripts/construction-size.json): a plane saved with a
-# size of its own opens unchanged; a plane off a long narrow face is a
-# rectangle over it, one over a small face is small; a corner handle's
-# drag stores a size, Reset Size in its context menu brings the fitted
-# rectangle back.
+# input script tools/ui-scripts/construction-size.mitcad-ui on a design that
+# mitcad-cli makes (tools/ui-scripts/construction-size.json): a plane saved
+# with a size of its own opens unchanged; a plane off a long narrow face is a
+# rectangle over it, one over a small face is small; a corner handle's drag
+# stores a size, Reset Size and Position in its context menu brings the
+# fitted rectangle back.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
 # Usage: tools/ui-construction-size-test.sh
@@ -23,7 +21,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-construction-size.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-construction-size.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=50 MITCAD_LOG_PICKS=1
 export MITCAD_TEST_INPUT=$here/ui-scripts/construction-size.mitcad-ui
@@ -41,6 +39,6 @@ ui_expect_log 'Datum F5 drawn 60 x 60 mm (display_size)' 'a plane saved with a s
 ui_expect_log 'Datum F3 drawn 220 x 30 mm (fitted)' 'a plane off a long narrow face is a rectangle over it'
 ui_expect_log 'Datum F4 drawn 16 x 16 mm (fitted)' 'a plane over a small face is small'
 ui_expect_log 'Datum handle F3 resized to ' "a corner handle's drag stored a size"
-ui_expect_log 'Datum handle F3 size reset' 'Reset Size in the handle'"'"'s menu'
+ui_expect_log 'Datum handle F3 size reset' 'Reset Size and Position in the handle'"'"'s menu'
 ui_expect_log 'TestDriver: done' 'construction planes fitted to their faces, resized and reset'
 ui_finish 'UI construction size'

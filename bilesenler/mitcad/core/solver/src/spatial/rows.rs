@@ -125,6 +125,18 @@ pub(super) enum Tan {
     /// `unit(n)`: an arc's or circle's normal as a direction (mitcad#1661:
     /// parallel, perpendicular and angle relations take it).
     Normal(Nrm),
+    /// `M t`: a direction turned by an orthogonal matrix (its rows;
+    /// mitcad#4707: an original's normal as its copy has it).
+    Mapped(Box<Tan>, [[f64; 3]; 3]),
+}
+
+/// `m v` for the rows `m` of a matrix.
+fn times<T: Scalar>(m: &[[f64; 3]; 3], v: V3<T>) -> V3<T> {
+    V3::new(
+        V3::cst(m[0]).dot(v),
+        V3::cst(m[1]).dot(v),
+        V3::cst(m[2]).dot(v),
+    )
 }
 
 impl Tan {
@@ -134,6 +146,7 @@ impl Tan {
             Tan::Round { n, c, p } => n.eval(x).cross(pt(x, *p).sub(pt(x, *c))).unit(),
             Tan::Spline { s, t } => s.eval(x, T::cst(*t), 1).d1.unit(),
             Tan::Normal(n) => n.eval(x).unit(),
+            Tan::Mapped(t, m) => times(m, t.eval(x)),
         }
     }
 }
@@ -215,7 +228,8 @@ pub(super) enum RowKind {
     Mid { m: usize, a: usize, b: usize },
     /// `k a - value` (a length, radius or diameter)
     Measure { a: Len, k: f64 },
-    /// `a - b`
+    /// `a - b - value` (value 0: equal lengths; else a line's extension past
+    /// a point, mitcad#8106)
     LenDiff { a: Len, b: Len },
     /// `l (n.n - 1) / 2`
     Unit { n: P3 },
@@ -325,6 +339,25 @@ pub(super) enum RowKind {
     /// `map` gives, each a spatial column or a point's coordinate along an
     /// in-plane axis of the plane's frame.
     FramePlanar { kind: EqKind, map: Vec<FrameVar> },
+    /// `n.b - m.a - value` (mitcad#4707: a copy point `b` the image of `a`
+    /// under a rigid map, along `n`; `m` the map's transpose times `n`,
+    /// `value` `n.t`).
+    Image {
+        n: [f64; 3],
+        m: [f64; 3],
+        a: P3,
+        b: P3,
+    },
+    /// `n.C_b'(tb) - m.C_a'(ta)` (mitcad#4707: a copy spline's end tangent
+    /// the image of its original's).
+    DerivImage {
+        a: SplineRef,
+        ta: f64,
+        b: SplineRef,
+        tb: f64,
+        n: [f64; 3],
+        m: [f64; 3],
+    },
 }
 
 /// A planar unknown of an in-plane relation of a rotated plane
@@ -366,7 +399,7 @@ impl RowKind {
             Diff { a, b } => x[*b] - x[*a] - T::cst(value),
             Mid { m, a, b } => x[*m].mulf(2.0) - x[*a] - x[*b],
             Measure { a, k } => a.eval(x).mulf(*k) - T::cst(value),
-            LenDiff { a, b } => a.eval(x) - b.eval(x),
+            LenDiff { a, b } => a.eval(x) - b.eval(x) - T::cst(value),
             Unit { n } => {
                 let n = pt(x, *n);
                 (n.dot(n) - T::cst(1.0)).mulf(0.5 * l)
@@ -452,6 +485,13 @@ impl RowKind {
             }
             TangentLength { s, t } => s.eval(x, T::cst(*t), 1).d1.norm() - T::cst(value),
             DirDiff { n, a, b } => V3::cst(*n).dot(pt(x, *b).sub(pt(x, *a))) - T::cst(value),
+            Image { n, m, a, b } => {
+                V3::cst(*n).dot(pt(x, *b)) - V3::cst(*m).dot(pt(x, *a)) - T::cst(value)
+            }
+            DerivImage { a, ta, b, tb, n, m } => {
+                V3::cst(*n).dot(b.eval(x, T::cst(*tb), 1).d1)
+                    - V3::cst(*m).dot(a.eval(x, T::cst(*ta), 1).d1)
+            }
             NormalDot { n, w } => pt(x, *n).dot(V3::cst(*w)).mulf(l),
             FramePlanar { kind, map } => {
                 let y: Vec<T> = map

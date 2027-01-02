@@ -340,6 +340,34 @@ impl<K: Kernel> Document<K> {
             .any(|set| face_members(set).next().is_some())
     }
 
+    /// The canonical names of faces of a body at the marker, each checked
+    /// to find a face there.
+    fn checked_faces(&self, uid: BodyUid, faces: &[String]) -> Result<Vec<String>, ModelError> {
+        if faces.is_empty() {
+            return Err(invalid("no faces are given"));
+        }
+        let shape = self
+            .body_shape(uid)
+            .ok_or_else(|| invalid(format!("body {uid} does not exist at the timeline marker")))?;
+        let mut names = Vec::with_capacity(faces.len());
+        for face in faces {
+            let name = FaceName::from_str(face.trim())
+                .map_err(|e| invalid(format!("{face} is no face name: {e}")))?;
+            match self.kernel().count_faces(shape, &name) {
+                Ok(0) => {
+                    return Err(invalid(format!(
+                        "{} has no face {name} at the timeline marker",
+                        self.body_name(uid)
+                    )));
+                }
+                Ok(_) | Err(crate::kernel::KernelError::Unsupported(_)) => {}
+                Err(e) => return Err(invalid(e.to_string())),
+            }
+            names.push(name.to_string());
+        }
+        Ok(names)
+    }
+
     /// Names faces of a body at the timeline marker: the set of the name
     /// takes them, after its other members, and every other set loses them.
     /// Without a name they only leave their sets. One undo step that

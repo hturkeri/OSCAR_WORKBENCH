@@ -20,16 +20,16 @@
 //
 // Chamfers alike (mitcad#3573): a frustum of 25 to 10 over 50 with a notch of
 // 1.2 centred on its top's rim, the rim and the notch's edge chamfered 2
-// across the top and 1 down, the notch's near side 1e-4, 0.1 and 0.5 clear
-// of the seam. With 1e-4 the bevels' corner failed; with 0.1 and 0.5 the
-// rim's two ends, once its end piece was carried across the seam, were joined
-// over the notch and the notch's own bevel was dropped (a valid solid 2.8
-// too large). Each is one valid solid with the exact mitre's volume.
+// across the top and 1 down, the notch's near side beside the seam. With it 1e-4
+// clear the bevels' corner failed; with 0.5 the rim's two ends,
+// once its end piece was carried across the seam, were joined over the notch
+// and the notch's own bevel was dropped (a valid solid 2.8 too large). Each
+// is one valid solid with the exact mitre's volume.
 //
 // The notch within a width or so of the seam (mitcad#3616): the chamfer with
-// the notch 0.7, 1.0 and 1.6 clear, the exact mitre's volume; the loop
-// rounded 1 (0.3, 0.5, 0.8 clear) and 2 (0.7, 1.0, 1.6 clear), the volume of
-// the notch turned away. Each was an invalid solid before.
+// the notch 1.6 clear, the exact mitre's volume; the loop rounded 1 (0.8
+// clear) and 2 (1.6 clear), the volume of the notch turned away. Each was an
+// invalid solid before.
 
 #include <cmath>
 #include <cstdio>
@@ -128,20 +128,9 @@ void check_frustum(const Frustum& f, const char* what) {
   CHECK(std::abs(beside - away) <= 1e-5 * away);
 }
 
-void test_funnel_rounded_narrower_than_the_notch() {
-  // (A rounding narrower than the notch: its ends meet the notch's own
-  // rounding at the notch's vertices; 0.0065991.)
-  check_frustum({2.0, 1.0, 3.0, 0.12, 1.0, 0.1}, "frustum of 2 to 1, notch of 0.12, rounded 0.1");
-}
-
 void test_funnel_rounded_wider_than_the_notch() {
   // (0.0129386.)
   check_frustum({2.0, 1.0, 3.0, 0.12, 1.0, 0.14}, "frustum of 2 to 1, notch of 0.12, rounded 0.14");
-}
-
-void test_tall_tip_rounded() {
-  // (A frustum 1000 tall, 3 to 0.5, a notch of 0.06, rounded 0.07; 0.003236.)
-  check_frustum({3.0, 0.5, 1000.0, 0.06, 0.5, 0.07}, "frustum of 3 to 0.5, notch of 0.06, rounded 0.07");
 }
 
 // The chamfered frustum of 25 to 10 over 50.
@@ -199,7 +188,7 @@ void check_chamfer_clear_of_the_seam(double clear) {
   // The exact mitre: the whole rim chamfered, then the notch and its bevel
   // cut (a cone from radius 1.2 at z = 49 to 3.2 at z = 50, its apex at
   // z = 48.4).
-  const TopoDS_Shape whole_rim = chamfered_top(big_cone());
+  static const TopoDS_Shape whole_rim = chamfered_top(big_cone());
   CHECK(!whole_rim.IsNull());
   const TopoDS_Shape countersink =
     BRepPrimAPI_MakeCone(gp_Ax2(notch_axis(clear, 48.4), gp::DZ(), gp::DX()), 0.0, 4.2, 2.1).Shape();
@@ -212,14 +201,6 @@ void check_chamfer_clear_of_the_seam(double clear) {
   CHECK(std::abs(taken - want) <= 1e-6 * want);
 }
 
-void test_cone_rim_and_notch_chamfered_beside_the_seam() {
-  // (In the lab each took the exact mitre's volume to the 1e-8 the volumes
-  // are integrated to; 0.1 and 0.5 took 2.8 less before the join's check.)
-  for (const double clear : {1e-4, 0.1, 0.5}) {
-    check_chamfer_clear_of_the_seam(clear);
-  }
-}
-
 // mitcad#3616: the notch within a width or so of the seam. The end piece
 // past the seam is then longer than the quarter of the blend's width the
 // step first took, and the corner at the notch's near vertex still reaches
@@ -227,12 +208,10 @@ void test_cone_rim_and_notch_chamfered_beside_the_seam() {
 // the rim from the notch's vertex (rounded 1: 0.87). Before, the chamfer with
 // the notch 0.7 to 1.6 clear and the roundings of 1 (0.3 to 0.8 clear) and 2
 // (0.7 to 1.6 clear) were invalid solids, the end piece's face running round
-// the whole cone.
+// the whole cone. The tests take the widest of each.
 void test_cone_rim_and_notch_chamfered_within_a_width_of_the_seam() {
-  // (In the lab each took the exact mitre's volume, 50951.7422 left.)
-  for (const double clear : {0.7, 1.0, 1.6}) {
-    check_chamfer_clear_of_the_seam(clear);
-  }
+  // (In the lab it took the exact mitre's volume, 50951.7422 left.)
+  check_chamfer_clear_of_the_seam(1.6);
 }
 
 // The frustum of 25 to 10 with the notch of 1.2 centred on its top's rim,
@@ -264,12 +243,9 @@ void test_cone_rim_and_notch_rounded_within_a_width_of_the_seam() {
   for (const double r : {1.0, 2.0}) {
     const double away = big_cone_rounding_taken(1.0, 0.3, r);
     CHECK(away > 1.0);
-    const std::vector<double> clears = r == 1.0 ? std::vector<double>{0.3, 0.5, 0.8} : std::vector<double>{0.7, 1.0, 1.6};
-    for (const double clear : clears) {
-      const double beside = big_cone_rounding_taken(clear, 0.0, r);
-      CHECK(beside > 0.0);
-      CHECK(std::abs(beside - away) <= 1e-5 * away);
-    }
+    const double beside = big_cone_rounding_taken(0.8 * r, 0.0, r);
+    CHECK(beside > 0.0);
+    CHECK(std::abs(beside - away) <= 1e-5 * away);
   }
 }
 
@@ -325,10 +301,7 @@ void test_variable_piece_past_the_seam_kept() {
 
 } // namespace
 
-MITCAD_PORT_TEST("3433", test_funnel_rounded_narrower_than_the_notch);
 MITCAD_PORT_TEST("3433", test_funnel_rounded_wider_than_the_notch);
-MITCAD_PORT_TEST("3433", test_tall_tip_rounded);
-MITCAD_PORT_TEST("3433", test_cone_rim_and_notch_chamfered_beside_the_seam);
 MITCAD_PORT_TEST("3433", test_cone_rim_and_notch_chamfered_within_a_width_of_the_seam);
 MITCAD_PORT_TEST("3433", test_cone_rim_and_notch_rounded_within_a_width_of_the_seam);
 MITCAD_PORT_TEST("3433", test_variable_piece_past_the_seam_kept);

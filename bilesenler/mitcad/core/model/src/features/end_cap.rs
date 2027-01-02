@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! End cap (mitcad#2243; `commands.md`, "BUILD: profile assemblies", *End
+//! End cap (mitcad#2243; `reference/build.md`, "BUILD: profile assemblies", *End
 //! caps*): a plate that closes an open end of a tube or a profile member,
 //! named `EndCap<n>`. Its outline is the member's outer section: a closed
 //! section's (mitcad#2270, mitcad#2287: a tube or a bar whose end face's
@@ -41,7 +41,7 @@
 
 mod outline;
 
-pub use outline::Outline;
+pub use outline::{Outline, any_outer_loop};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +49,10 @@ use super::face_refs::kernel_error;
 use super::geom_ref::{GeomRef, Want};
 use super::mapping::map_params;
 use super::pattern::none;
-use super::{BodyChange, CheckContext, EvalContext, Evaluate, FeatureInfo, FeatureOutput};
+use super::{
+    BodyChange, ChangedBodies, CheckContext, EvalContext, Evaluate, Extras, FeatureInfo,
+    FeatureOutput, RecomputeRole,
+};
 use super::{FeatureDef, References};
 use crate::datum::{CurveGeometry, SurfaceGeometry};
 use crate::ids::{BodyUid, ComponentUid, EntityUid, FeatureUid};
@@ -94,6 +97,14 @@ impl CapEnd {
 
     pub fn is_b(self) -> bool {
         self == Self::B
+    }
+
+    /// The member's other end.
+    pub fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
     }
 
     /// The end's letter as the panels show it.
@@ -239,6 +250,26 @@ impl FeatureInfo for EndCapDef {
 
     fn creates_bodies(&self) -> bool {
         true
+    }
+
+    fn changed_bodies(&self) -> ChangedBodies {
+        match &self.face {
+            // An inward cap cuts the picked face's body back.
+            Some(GeomRef::Face { body, .. }) if self.direction == CapDirection::Inward => {
+                ChangedBodies::these([*body]).making_own_bodies()
+            }
+            Some(GeomRef::Face { body, .. }) => ChangedBodies::uses([*body]),
+            _ => ChangedBodies::none(),
+        }
+    }
+
+    fn stored(&self) -> bool {
+        // Not stored: made again with the member it closes.
+        false
+    }
+
+    fn role(&self) -> RecomputeRole {
+        RecomputeRole::Waits
     }
 }
 
@@ -883,6 +914,7 @@ fn plate_solid<K: Kernel>(
                 walls: None,
             },
             side2: None,
+            direction_by_offset: false,
         })
         .map_err(kernel_error)
 }
@@ -905,7 +937,7 @@ impl<K: Kernel> Evaluate<K> for EndCapDef {
                 let angle = ctx.param(cut.angle)?;
                 if angle.abs() > 1e-12 {
                     return Err(format!(
-                        "end {} of {name} is mitered: an end cap goes on a square end",
+                        "End {} of {name} is mitered: an end cap goes on a square end",
                         end.letter()
                     ));
                 }
@@ -927,7 +959,7 @@ impl<K: Kernel> Evaluate<K> for EndCapDef {
             mounts.insert(SEAT.to_owned(), seat_frame());
             return Ok(FeatureOutput {
                 changes: vec![BodyChange::Set(BodyUid::new(uid, 0), shape)],
-                mounts,
+                extras: Extras::of_mounts(mounts),
                 ..FeatureOutput::default()
             });
         }
@@ -1045,7 +1077,7 @@ impl<K: Kernel> crate::document::Document<K> {
             .result(member_part)
             .filter(|r| r.status.is_ok())
             .and_then(|r| r.output.as_ref())
-            .and_then(|o| o.mounts.as_ref())
+            .and_then(|o| o.extras.mounts.as_ref())
             .and_then(|m| m.get(end.frame()).copied())?;
         let body = self.body_shape(BodyUid::new(member_part, 0))?;
         let section =

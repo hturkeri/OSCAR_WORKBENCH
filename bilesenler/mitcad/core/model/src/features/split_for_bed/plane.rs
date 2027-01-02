@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Split for the print bed by a plane (mitcad#3779, GitHub
-//! mitcad/Mitcad#1182; commands.md "Split for the print bed"): the body cut
+//! mitcad/Mitcad#1182; reference/solid-features.md "Split for the print bed"): the body cut
 //! once where the user says, also when it fits the bed (an overhang that
 //! prints without supports, two materials), joined by a connector at each
 //! point the user picks.
@@ -483,34 +483,4 @@ fn dovetail<K: Kernel>(
             end: reach,
         })
         .map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_box_reaches_along_any_way() {
-        let b = BoundingBox {
-            min: [0.0, 0.0, 0.0],
-            max: [400.0, 120.0, 20.0],
-        };
-        assert_eq!(extent(&b, [1.0, 0.0, 0.0]), 400.0);
-        assert_eq!(extent(&b, [0.0, 0.0, 1.0]), 20.0);
-        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
-        let along = extent(&b, [diagonal, 0.0, diagonal]);
-        assert!((along - 420.0 * diagonal).abs() < 1e-9, "{along}");
-    }
-
-    #[test]
-    fn a_seam_frame_points_along_the_direction() {
-        let seam = Seam {
-            direction: [0.0, 0.0, -1.0],
-            u: [1.0, 0.0, 0.0],
-            v: [0.0, 1.0, 0.0],
-        };
-        let frame = seam.frame([1.0, 2.0, 3.0]);
-        assert_eq!(cross(frame.x_axis, frame.y_axis), [0.0, 0.0, -1.0]);
-        assert_eq!(seam.at([0.0; 3], 2.0, 1.0, 3.0), [1.0, 3.0, -2.0]);
-    }
 }

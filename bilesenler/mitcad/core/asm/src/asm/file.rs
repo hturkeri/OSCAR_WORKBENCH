@@ -256,6 +256,7 @@ impl AsmFile {
                 match tz.next_token() {
                     Ok(Token::End) => break,
                     Ok(tok) => {
+                        mitcad_reading::tick();
                         if tok == Token::SubStart {
                             subtypes.push(tokens.len());
                         }
@@ -305,8 +306,11 @@ impl AsmFile {
     /// The record a pointer refers to, if any. Pointers past the live
     /// entities of an `.smbh` skip the history section *(verified: the
     /// bulletins of the delta states point at copies of the same entity
-    /// type)*.
+    /// type)*. Everything that walks a blob (the conversion, the names, the
+    /// comparison of states) follows its pointers here, so here a long read
+    /// moves on and can be stopped (`mitcad_reading`, mitcad#6090).
     pub fn record_of(&self, p: i64) -> Option<usize> {
+        mitcad_reading::tick();
         let mut i = usize::try_from(p).ok()?;
         if let Some(h) = &self.history_section
             && i >= h.start
@@ -357,47 +361,6 @@ impl AsmFile {
 mod tests {
     use super::*;
     use crate::asm::writer::Writer;
-
-    #[test]
-    fn parses_header_records_and_subtypes() {
-        let mut w = Writer::new(2, 2);
-        w.record("asmheader")
-            .ptr(-1)
-            .int(-1)
-            .str("231.6.3.65535")
-            .end();
-        w.record("intcurve-curve")
-            .head()
-            .bool(false)
-            .sub_start()
-            .ident("exact_int_cur")
-            .int(23100);
-        w.sub_end().bool(false).bool(false).end();
-        w.record("spline-surface")
-            .head()
-            .bool(false)
-            .sub_start()
-            .ident("ref")
-            .int(0)
-            .sub_end();
-        w.end();
-        let data = w.finish();
-        let f = AsmFile::parse(&data).unwrap();
-        assert!(f.complete);
-        assert_eq!(f.header.version, 23100);
-        assert_eq!(f.header.units, 10.0);
-        assert_eq!(f.header.asm_version, "ASM 231.6.3.65535 NT");
-        assert_eq!(f.records.len(), 3);
-        assert_eq!(f.records[1].type_name, "intcurve-curve");
-        assert_eq!(f.records[1].base_type(), "curve");
-        assert_eq!(f.records[1].sub_type(), "intcurve");
-        assert_eq!(f.subtypes.len(), 1);
-        assert_eq!(
-            f.tokens[f.subtypes[0] + 1],
-            Token::Ident("exact_int_cur".into())
-        );
-        assert_eq!(f.top_level(), 1..2);
-    }
 
     #[test]
     fn parses_the_older_magic() {

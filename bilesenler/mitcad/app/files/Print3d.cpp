@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../browser/DocumentSnapshot.hpp"
+#include "../framework/BackgroundCheck.hpp"
 #include "../framework/DialogFolders.hpp"
 #include "../framework/Dialogs.hpp"
 #include "../framework/Theme.hpp"
@@ -12,6 +13,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -25,6 +27,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QVariantMap>
@@ -47,7 +50,8 @@ namespace {
 // The slicers 3D Print knows by name.
 struct KnownSlicer {
   const char* name;
-  // In the registry's DisplayName and a desktop file's Name.
+  // In the registry's DisplayName and a desktop file's Name,
+  // comma-separated: Creality Print writes the two differently.
   const char* label;
   // Windows: the folder under Program Files ('*' ends a folder name that
   // goes on with a version) and the program in it.
@@ -74,6 +78,13 @@ const KnownSlicer kKnownSlicers[] = {
      "com.prusa3d.PrusaSlicer", "PrusaSlicer.app,Original Prusa Drivers/PrusaSlicer.app"},
     {"UltiMaker Cura", "Cura", "UltiMaker Cura*", "UltiMaker-Cura.exe", "cura,UltiMaker-Cura,ultimaker-cura",
      "com.ultimaker.cura", "UltiMaker Cura.app,Ultimaker Cura.app"},
+    // Creality Print (mitcad#4347), last so that the first one found stays
+    // what it was. The names are those of its sources' packaging (v7.3.3:
+    // package/package.cmake, package/macx.cmake, src/platform/unix, flatpak):
+    // "Creality\Creality Print 7.3" under Program Files, "Creality Print
+    // 7.3" in the registry, "CrealityPrint" in its desktop files.
+    {"Creality Print", "Creality Print,CrealityPrint", "Creality/Creality Print*", "CrealityPrint.exe", "CrealityPrint",
+     "io.github.crealityofficial.CrealityPrint", "CrealityPrint.app"},
 };
 
 const QString kGroup = QStringLiteral("print");
@@ -96,24 +107,75 @@ void addSlicer(QVector<Slicer>& found, Slicer slicer) {
   }
 }
 
+// Whether folder name `a` comes before `b` with their numbers compared as
+// numbers, so that "Cura 5.10" comes after "Cura 5.9" and "Creality Print
+// 7.10" after "Creality Print 7.3" (by name alone they would not).
+bool versionNameLess(const QString& a, const QString& b) {
+  qsizetype i = 0;
+  qsizetype j = 0;
+  while (i < a.size() && j < b.size()) {
+    if (a.at(i).isDigit() && b.at(j).isDigit()) {
+      qsizetype endA = i;
+      qsizetype endB = j;
+      while (endA < a.size() && a.at(endA).isDigit()) {
+        ++endA;
+      }
+      while (endB < b.size() && b.at(endB).isDigit()) {
+        ++endB;
+      }
+      while (i < endA - 1 && a.at(i) == QLatin1Char('0')) {
+        ++i;
+      }
+      while (j < endB - 1 && b.at(j) == QLatin1Char('0')) {
+        ++j;
+      }
+      if (endA - i != endB - j) {
+        return endA - i < endB - j;
+      }
+      const int order = a.mid(i, endA - i).compare(b.mid(j, endB - j));
+      if (order != 0) {
+        return order < 0;
+      }
+      i = endA;
+      j = endB;
+      continue;
+    }
+    const QChar x = a.at(i).toLower();
+    const QChar y = b.at(j).toLower();
+    if (x != y) {
+      return x < y;
+    }
+    ++i;
+    ++j;
+  }
+  return a.size() - i < b.size() - j;
+}
+
 // A program file in `dir`, following a '*' at the end of the folder's last
-// name (the newest version: the last name in order).
+// name (the newest version: the highest version number in the name).
 QString programIn(const QString& base, const KnownSlicer& known) {
   QString folder = QString::fromLatin1(known.folder);
   QString dir = base;
   if (folder.endsWith(QLatin1Char('*'))) {
     const QString parent = QFileInfo(base + QLatin1Char('/') + folder).path();
     const QString pattern = QFileInfo(folder).fileName();
-    QStringList versions = QDir(parent).entryList({pattern}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    const QStringList versions = QDir(parent).entryList({pattern}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     if (versions.isEmpty()) {
       return QString();
     }
-    dir = parent + QLatin1Char('/') + versions.last();
+    dir = parent + QLatin1Char('/') + *std::max_element(versions.cbegin(), versions.cend(), versionNameLess);
   } else {
     dir = base + QLatin1Char('/') + folder;
   }
   const QString program = dir + QLatin1Char('/') + QString::fromLatin1(known.windowsProgram);
   return QFileInfo(program).isFile() ? QDir::toNativeSeparators(program) : QString();
+}
+
+// Whether an installed program's or a desktop file's name is the slicer's.
+bool hasLabel(const KnownSlicer& known, const QString& name) {
+  const QStringList labels = QString::fromLatin1(known.label).split(QLatin1Char(','));
+  return std::any_of(labels.cbegin(), labels.cend(),
+                     [&name](const QString& label) { return name.contains(label, Qt::CaseInsensitive); });
 }
 
 #ifdef _WIN32
@@ -131,7 +193,7 @@ void searchRegistry(QVector<Slicer>& found) {
     for (const QString& entry : registry.childGroups()) {
       const QString name = registry.value(entry + QStringLiteral("/DisplayName")).toString();
       for (const KnownSlicer& known : kKnownSlicers) {
-        if (!name.contains(QString::fromLatin1(known.label), Qt::CaseInsensitive)) {
+        if (!hasLabel(known, name)) {
           continue;
         }
         QString program;
@@ -257,6 +319,42 @@ QString placementOf(const QJsonObject& instance) {
   return path.join(QLatin1Char('/'));
 }
 
+// What a slicer is recognized by, in lower case: its name, then its
+// program's file name (a program chosen by hand).
+QString slicerNames(const Slicer& slicer) {
+  return (slicer.name + QLatin1Char(' ') + QFileInfo(slicer.location()).fileName()).toLower();
+}
+
+// Creality Print (mitcad#4347), found or chosen by hand: a fork of
+// OrcaSlicer, whose print settings have no dialect here.
+bool isCrealityPrint(const Slicer& slicer) {
+  const QString names = slicerNames(slicer);
+  return slicerDialect(slicer).isEmpty() &&
+         (names.contains(QStringLiteral("creality print")) || names.contains(QStringLiteral("crealityprint")));
+}
+
+// Creality Print's settings files in the configuration folder `config`:
+// Creality/Creality Print/<version>/Creality.conf, a folder per version of
+// its data ("6.0", "7.0", "7.3"); the one written last, that of the version
+// used last, first.
+QStringList crealitySettingsFiles(const QString& config) {
+  QFileInfoList files;
+  const QDir root(config + QStringLiteral("/Creality/Creality Print"));
+  for (const QString& version : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+    const QFileInfo file(root.filePath(version + QStringLiteral("/Creality.conf")));
+    if (file.isFile()) {
+      files << file;
+    }
+  }
+  std::stable_sort(files.begin(), files.end(),
+                   [](const QFileInfo& a, const QFileInfo& b) { return a.lastModified() > b.lastModified(); });
+  QStringList paths;
+  for (const QFileInfo& file : std::as_const(files)) {
+    paths << file.filePath();
+  }
+  return paths;
+}
+
 } // namespace
 
 QString Slicer::describe() const {
@@ -277,9 +375,7 @@ QString Slicer::location() const {
 }
 
 QString slicerDialect(const Slicer& slicer) {
-  // By its name, else its program's file name (a program chosen by hand).
-  const QString name = slicer.name + QLatin1Char(' ') + QFileInfo(slicer.location()).fileName();
-  const QString lower = name.toLower();
+  const QString lower = slicerNames(slicer);
   if (lower.contains(QStringLiteral("bambu"))) {
     return QStringLiteral("bambu_studio");
   }
@@ -382,7 +478,7 @@ SlicerHandOver slicerHandOver(const Slicer& slicer) {
     return SlicerHandOver::SingleInstanceSwitch;
   }
   if (dialect == QStringLiteral("bambu_studio") || dialect == QStringLiteral("orcaslicer") ||
-      dialect == QStringLiteral("qidi_studio")) {
+      dialect == QStringLiteral("qidi_studio") || isCrealityPrint(slicer)) {
     return SlicerHandOver::OwnPreference;
   }
   return SlicerHandOver::BringForward;
@@ -425,30 +521,38 @@ QStringList slicerSettingsFiles(const Slicer& slicer) {
   if (slicerHandOver(slicer) != SlicerHandOver::OwnPreference) {
     return {};
   }
-  // The slicer's folder and file: BambuStudio/BambuStudio.conf, ….
-  const QString dialect = slicerDialect(slicer);
-  const QString name = dialect == QStringLiteral("bambu_studio") ? QStringLiteral("BambuStudio")
-                       : dialect == QStringLiteral("orcaslicer") ? QStringLiteral("OrcaSlicer")
-                                                                 : QStringLiteral("QIDIStudio");
-  const QString file = QStringLiteral("/%1/%1.conf").arg(name);
-  QStringList files;
-  // A Flatpak keeps its own: ~/.var/app/<id>/config.
+  // The configuration folders. A Flatpak keeps its own:
+  // ~/.var/app/<id>/config.
+  QStringList configs;
   const qsizetype forwarding = slicer.arguments.indexOf(QStringLiteral("--file-forwarding"));
   if (forwarding >= 0 && forwarding + 1 < slicer.arguments.size()) {
-    files << QDir::homePath() + QStringLiteral("/.var/app/") + slicer.arguments.at(forwarding + 1) +
-                 QStringLiteral("/config") + file;
+    configs << QDir::homePath() + QStringLiteral("/.var/app/") + slicer.arguments.at(forwarding + 1) +
+                   QStringLiteral("/config");
   }
 #ifdef _WIN32
   const QString appData = qEnvironmentVariable("APPDATA");
   if (!appData.isEmpty()) {
-    files << QDir::fromNativeSeparators(appData) + file;
+    configs << QDir::fromNativeSeparators(appData);
   }
 #elif defined(__APPLE__)
-  files << QDir::homePath() + QStringLiteral("/Library/Application Support") + file;
+  configs << QDir::homePath() + QStringLiteral("/Library/Application Support");
 #else
   const QString config = qEnvironmentVariable("XDG_CONFIG_HOME");
-  files << (config.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : config) + file;
+  configs << (config.isEmpty() ? QDir::homePath() + QStringLiteral("/.config") : config);
 #endif
+  const QString dialect = slicerDialect(slicer);
+  QStringList files;
+  for (const QString& folder : std::as_const(configs)) {
+    if (dialect.isEmpty()) {
+      files << crealitySettingsFiles(folder);
+      continue;
+    }
+    // The slicer's folder and file: BambuStudio/BambuStudio.conf, ….
+    const QString name = dialect == QStringLiteral("bambu_studio") ? QStringLiteral("BambuStudio")
+                         : dialect == QStringLiteral("orcaslicer") ? QStringLiteral("OrcaSlicer")
+                                                                   : QStringLiteral("QIDIStudio");
+    files << folder + QStringLiteral("/%1/%1.conf").arg(name);
+  }
   return files;
 }
 
@@ -533,7 +637,7 @@ QVector<Slicer> findSlicers(const SlicerSearch& search) {
     while (files.hasNext()) {
       const DesktopEntry entry = readDesktopEntry(files.next());
       for (const KnownSlicer& known : kKnownSlicers) {
-        if (!entry.name.contains(QString::fromLatin1(known.label), Qt::CaseInsensitive)) {
+        if (!hasLabel(known, entry.name)) {
           continue;
         }
         QStringList command = QProcess::splitCommand(entry.exec);
@@ -577,6 +681,7 @@ PrintSettings PrintSettings::load() {
   print.deviation = std::clamp(settings.value(QStringLiteral("deviation"), print.deviation).toDouble(), 0.001, 10.0);
   print.angle = std::clamp(settings.value(QStringLiteral("angle"), print.angle).toDouble(), 0.5, 90.0);
   print.reuseWindow = settings.value(QStringLiteral("reuseWindow"), print.reuseWindow).toBool();
+  print.mergeOnePart = settings.value(QStringLiteral("mergeOnePart"), print.mergeOnePart).toBool();
   return print;
 }
 
@@ -593,6 +698,7 @@ void PrintSettings::save() const {
   settings.setValue(QStringLiteral("deviation"), deviation);
   settings.setValue(QStringLiteral("angle"), angle);
   settings.setValue(QStringLiteral("reuseWindow"), reuseWindow);
+  settings.setValue(QStringLiteral("mergeOnePart"), mergeOnePart);
 }
 
 namespace {
@@ -650,6 +756,42 @@ QString safeFileName(const QString& name) {
     safe.prepend(QLatin1Char('_'));
   }
   return safe;
+}
+
+namespace {
+
+// "<design> - <item>" of a saved design, made safe, or the design's name
+// alone when the item is named as the design (as Windows and macOS compare
+// file names: ignoring case).
+QString joinDesignItem(const QString& designFile, const QString& item) {
+  const QString design = safeFileName(QFileInfo(designFile).completeBaseName());
+  if (safeFileName(item).compare(design, Qt::CaseInsensitive) == 0) {
+    return design;
+  }
+  return safeFileName(QStringLiteral("%1 - %2").arg(QFileInfo(designFile).completeBaseName(), item));
+}
+
+} // namespace
+
+QString designItemFileBase(const QString& designFile, const QString& item, int itemsOfKind) {
+  if (designFile.isEmpty()) {
+    return item;
+  }
+  if (itemsOfKind > 1) {
+    return joinDesignItem(designFile, item);
+  }
+  return safeFileName(QFileInfo(designFile).completeBaseName());
+}
+
+QString designDrawingFileBase(const QString& designFile, const QString& drawing, const QJsonArray& drawings) {
+  return designItemFileBase(designFile, drawing, static_cast<int>(drawings.size()));
+}
+
+QString designBodyFileBase(const QString& designFile, const QString& body) {
+  if (designFile.isEmpty()) {
+    return safeFileName(body);
+  }
+  return joinDesignItem(designFile, body);
 }
 
 QStringList printFileNames(const QStringList& bodies, const QString& extension) {
@@ -1001,11 +1143,53 @@ QComboBox* slicerComboBox(const QVector<Slicer>& found, const Slicer& current, c
     // The bundle's folder, not the inside of a bundle picked as "Name.app/";
     // a Flatpak launcher's, not flatpak's.
     rememberDialogFolder(DialogGroup::Program, slicerPickedFolderPath(program, chosenSlicer));
-    combo->insertItem(index, itemLabel(chosenSlicer), slicerData(chosenSlicer));
-    combo->setCurrentIndex(index);
-    combo->setProperty("previous", index);
+    // Before Other program…, the last entry: the found slicers may have
+    // come in while the file dialog was open (mitcad#5518).
+    const int at = combo->count() - 1;
+    combo->insertItem(at, itemLabel(chosenSlicer), slicerData(chosenSlicer));
+    combo->setCurrentIndex(at);
+    combo->setProperty("previous", at);
   });
   return combo;
+}
+
+void setFoundSlicers(QComboBox* combo, const QVector<Slicer>& found, const Slicer& current,
+                     const QString& noneLabel) {
+  // No change is told: the choice stays what it was (the Settings window
+  // saves on a change).
+  const QSignalBlocker blocker(combo);
+  const auto slicerAt = [combo](int index) {
+    const QVariant data = combo->itemData(index);
+    return index <= 0 || data.toString() == kBrowse ? Slicer{} : slicerFromData(data);
+  };
+  const bool onOther = combo->currentData().toString() == kBrowse;
+  const Slicer selected = slicerAt(combo->currentIndex());
+  const Slicer previous = slicerAt(combo->property("previous").toInt());
+  // As slicerComboBox lists them, and after them the programs chosen by
+  // hand meanwhile.
+  QVector<Slicer> listed = found;
+  if (current.isValid() && !listed.contains(current)) {
+    listed.prepend(current);
+  }
+  for (int i = 1; i < combo->count(); ++i) {
+    const Slicer slicer = slicerAt(i);
+    if (slicer.isValid() && !listed.contains(slicer)) {
+      listed << slicer;
+    }
+  }
+  const QString otherLabel = combo->itemText(combo->count() - 1);
+  combo->clear();
+  combo->addItem(noneLabel, slicerData(Slicer{}));
+  for (const Slicer& slicer : std::as_const(listed)) {
+    combo->addItem(itemLabel(slicer), slicerData(slicer));
+    combo->setItemData(combo->count() - 1, slicer.describe(), Qt::ToolTipRole);
+  }
+  combo->addItem(otherLabel, kBrowse);
+  const auto indexOf = [&listed](const Slicer& slicer) {
+    return slicer.isValid() ? static_cast<int>(listed.indexOf(slicer)) + 1 : 0;
+  };
+  combo->setCurrentIndex(onOther ? combo->count() - 1 : indexOf(selected));
+  combo->setProperty("previous", indexOf(previous));
 }
 
 Slicer slicerOf(const QComboBox* combo) {
@@ -1081,6 +1265,42 @@ Slicer panelSlicer(const PrintSettings& settings, const QVector<Slicer>& found) 
   return saved.isValid() ? saved : found.value(0);
 }
 
+namespace {
+
+// A placement the view shows: visible, and isolated while Isolate is on
+// (mitcad#2475).
+bool placementShown(const QJsonObject& instance, const QString& occurrence, const Selection& isolation) {
+  return instance.value(QStringLiteral("visible")).toBool() &&
+         DocumentSnapshot::isolationShows(isolation, instance.value(QStringLiteral("body")).toString(), occurrence);
+}
+
+bool placedIn(const QString& occurrence, const SelectionItem& component) {
+  return occurrence == component.occurrence || occurrence.startsWith(component.occurrence + QLatin1Char('/'));
+}
+
+} // namespace
+
+QJsonArray printStartReferences(const Selection& selection, bool selected, const Selection& start,
+                                const QJsonArray& instances, const Selection& isolation) {
+  QJsonArray references;
+  for (const QJsonValue& value : instances) {
+    const QJsonObject instance = value.toObject();
+    const QString occurrence = placementOf(instance);
+    const QString body = instance.value(QStringLiteral("body")).toString();
+    const bool stoodFor =
+        !selected || std::any_of(selection.cbegin(), selection.cend(), [&occurrence](const SelectionItem& item) {
+          return item.kind == SelectKind::Component && placedIn(occurrence, item);
+        });
+    const bool started = std::any_of(start.cbegin(), start.cend(),
+                                     [&body](const SelectionItem& item) { return item.owner == body; });
+    if (instance.value(QStringLiteral("reference")).toBool() && stoodFor && !started &&
+        placementShown(instance, occurrence, isolation)) {
+      references.append(instance);
+    }
+  }
+  return references;
+}
+
 Selection printStartBodies(const Selection& selection, const QJsonArray& instances, bool* selected,
                            const Selection& isolation) {
   Selection bodies;
@@ -1090,11 +1310,13 @@ Selection printStartBodies(const Selection& selection, const QJsonArray& instanc
       bodies.append(item);
     }
   };
-  // A placement the view shows: visible, and isolated while Isolate is on
-  // (mitcad#2475).
   const auto shown = [&isolation](const QJsonObject& instance, const QString& occurrence) {
-    return instance.value(QStringLiteral("visible")).toBool() &&
-           DocumentSnapshot::isolationShows(isolation, instance.value(QStringLiteral("body")).toString(), occurrence);
+    return placementShown(instance, occurrence, isolation);
+  };
+  // A wing that is only its structure's reference (mitcad#7196): picked
+  // itself it is taken, with its component or the design it is not.
+  const auto reference = [](const QJsonObject& instance) {
+    return instance.value(QStringLiteral("reference")).toBool();
   };
   for (const SelectionItem& item : selection) {
     if (item.kind == SelectKind::Body || item.kind == SelectKind::Face || item.kind == SelectKind::Edge ||
@@ -1104,8 +1326,7 @@ Selection printStartBodies(const Selection& selection, const QJsonArray& instanc
       for (const QJsonValue& value : instances) {
         const QJsonObject instance = value.toObject();
         const QString occurrence = placementOf(instance);
-        if (shown(instance, occurrence) &&
-            (occurrence == item.occurrence || occurrence.startsWith(item.occurrence + QLatin1Char('/')))) {
+        if (shown(instance, occurrence) && !reference(instance) && placedIn(occurrence, item)) {
           add(instance.value(QStringLiteral("body")).toString(), occurrence);
         }
       }
@@ -1116,7 +1337,7 @@ Selection printStartBodies(const Selection& selection, const QJsonArray& instanc
     for (const QJsonValue& value : instances) {
       const QJsonObject instance = value.toObject();
       const QString occurrence = placementOf(instance);
-      if (shown(instance, occurrence)) {
+      if (shown(instance, occurrence) && !reference(instance)) {
         add(instance.value(QStringLiteral("body")).toString(), occurrence);
       }
     }
@@ -1130,12 +1351,23 @@ bool printPlatesAtStart(int plates, bool printableSelection, bool isolated) {
 
 SlicerPreferencesBox::SlicerPreferencesBox(QWidget* parent) : QGroupBox(tr("3D Print"), parent) {
   auto* form = new QFormLayout(this);
-  const QVector<Slicer> found = findSlicers();
   const Slicer current = PrintSettings::load().slicer;
-  m_slicers = slicerComboBox(found, current,
-                             found.isEmpty() ? tr("Folder only")
-                                             : tr("Automatic: %1").arg(found.first().name),
-                             this);
+  // The saved choice at once; the slicers are looked for off the UI thread
+  // (mitcad#5518: a real-time scanner checks each folder and program
+  // probed), the first entry says "Looking…" until they are found.
+  m_slicers = slicerComboBox({}, current, tr("Looking…"), this);
+  runBackgroundCheck(
+      this, QStringLiteral("Preferences slicer search"), [] { return findSlicers(); },
+      [this, current](const QVector<Slicer>& found) {
+        setFoundSlicers(m_slicers, found, current,
+                        found.isEmpty() ? tr("Folder only") : tr("Automatic: %1").arg(found.first().name));
+        QStringList names;
+        for (const Slicer& slicer : found) {
+          names << slicer.name;
+        }
+        qDebug().noquote() << QStringLiteral("Preferences: slicers found: %1")
+                                  .arg(names.isEmpty() ? QStringLiteral("none") : names.join(QStringLiteral(", ")));
+      });
   m_slicers->setToolTip(tr("The program 3D Print sends the files to"));
   // Its entries name programs with their paths: a long path neither widens
   // Preferences nor sets its minimum width (mitcad#690); each entry's

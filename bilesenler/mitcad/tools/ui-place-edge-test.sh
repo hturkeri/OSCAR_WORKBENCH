@@ -6,13 +6,12 @@
 # check-all sources: tools/ui-scripts/place-edge.mitcad-ui tools/ui-scripts/place-edge.json
 # check-all sources: tools/ui-scripts/place-edge-board.json
 # Wall boards edge to edge in Place Component (mitcad#3997) through the real
-# UI, the shared input script tools/ui-scripts/place-edge.mitcad-ui (also
-# run by tools/ui-macos-place-edge-test.sh), with a library of one
-# synthetic 3 x 2 Lite board made here (mitcad-cli) and fetched from a local
-# git repository: its manifest lists its grid's system and the systems its
-# choice System offers; in a design with a grounded 10 x 2 Heavy board and
-# View > Show > Origins off, a click on the Heavy board's right side face
-# puts the Lite board beside it by its facing edge frame, the edge
+# UI, the shared input script tools/ui-scripts/place-edge.mitcad-ui, with a
+# library of one synthetic 3 x 2 Lite board made here (mitcad-cli) and fetched
+# from a local git repository: its manifest lists its grid's system and the
+# systems its choice System offers; in a design with a grounded 10 x 2 Heavy
+# board and View > Show > Origins off, a click on the Heavy board's right side
+# face puts the Lite board beside it by its facing edge frame, the edge
 # highlighted, and Place joins them rigidly, fronts flush.
 #
 # Runs headless on Xvfb (see ui-test-lib.sh).
@@ -23,7 +22,7 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-place-edge.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-place-edge.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
 export MITCAD_LIBRARIES_DIR=$work/cache
 lib=$work/test-edge
@@ -46,7 +45,7 @@ g "$lib" tag v1.0.0
   > "$work/cli.log" 2>&1 || { cat "$work/cli.log"; ui_fail 'mitcad-cli: the design'; }
 echo "ok   the library's board lists its systems; the design with the Heavy board"
 
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 export MITCAD_TEST_INPUT=$here/ui-scripts/place-edge.mitcad-ui
 ui_start_display
 ui_start_app --ui=qt --no-mcp --no-native-dialogs --open "$work/place-edge.mitcad"

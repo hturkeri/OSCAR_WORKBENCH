@@ -48,6 +48,9 @@ pub mod package;
 pub mod derive_sources;
 // The control cages of Form bodies (mitcad#1365).
 pub mod cage;
+// Which component each history blob is of (mitcad#6090), for the inputs
+// here and for the import's states alike (mitcad#6465).
+pub mod f3d_links;
 // The streams, records and sketches are decoded by `mitcad-f3d-decode`
 // (mitcad#779), re-exported here under their old paths: the learning
 // dump's raw records (mitcad#96), the synthetic design streams for tests
@@ -58,6 +61,9 @@ pub use mitcad_f3d_decode::{classes, curve, decode, learn, recipe, sketch, strea
 pub use mitcad_f3d_decode::mesh;
 // The components' folders' light bulbs (mitcad#2966).
 pub use mitcad_f3d_decode::folders;
+// The smooth curve through points at parameters, for the import's loops
+// (mitcad#6120).
+pub use mitcad_f3d_names::smooth;
 
 // Python's character tables, for the names `build` keeps.
 use mitcad_f3d_decode::unicode;
@@ -68,6 +74,9 @@ pub use ir::Dump;
 pub use stream::{MetaError, MetaStream, Segment};
 
 use mitcad_f3d_file::container::F3dFile;
+// The asset packages the appearances are read from (mitcad#8092: the
+// import's tests build one).
+pub use mitcad_f3d_file::protein;
 use mitcad_zip::ZipError;
 
 /// Folder names of the design segment.
@@ -76,7 +85,7 @@ pub const DESIGN_SEGMENTS: [&str; 2] = ["Design1", "FusionDesignSegmentType1"];
 /// The design segment's streams.
 #[derive(Clone, Debug)]
 pub struct DesignStreams {
-    /// `Design1` or `FusionDesignSegmentType1`.
+    /// The name of the design segment's folder, one of [`DESIGN_SEGMENTS`].
     pub segment_dir: String,
     pub meta: Vec<u8>,
     pub bulk: Vec<u8>,
@@ -109,8 +118,11 @@ pub fn read_redirections(doc: &F3dFile) -> Vec<stream::Redirection> {
         .unwrap_or_default()
 }
 
-/// The design segment of a document (`FusionAssetName.../Design1/` or
-/// `.../FusionDesignSegmentType1/`), the first in archive order.
+/// The design segment of a document (a folder of [`DESIGN_SEGMENTS`] in
+/// a design's asset folder), the first in archive order. Its
+/// streams are read with [`F3dFile::read_design_stream`]'s large limit:
+/// the BulkStream of a design with a long history or many components
+/// passes 256 MiB (mitcad#5136).
 pub fn find_design_streams(doc: &F3dFile) -> Result<Option<DesignStreams>, ZipError> {
     for e in doc.archive().entries() {
         let parts: Vec<&str> = e.name.split('/').collect();
@@ -119,8 +131,9 @@ pub fn find_design_streams(doc: &F3dFile) -> Result<Option<DesignStreams>, ZipEr
             && DESIGN_SEGMENTS.contains(&parts[1])
             && parts[2] == "MetaStream.dat"
         {
-            let meta = doc.archive().read(e)?;
-            let bulk = doc.read(&format!("{}/{}/BulkStream.dat", parts[0], parts[1]))?;
+            let meta = doc.read_design_stream(&e.name)?;
+            let bulk =
+                doc.read_design_stream(&format!("{}/{}/BulkStream.dat", parts[0], parts[1]))?;
             return Ok(Some(DesignStreams {
                 segment_dir: parts[1].to_string(),
                 meta,

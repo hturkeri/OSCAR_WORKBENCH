@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/files/MainWindowSaveAsMesh.cpp app/files/SaveAsMesh.cpp app/files/Print3d.cpp
-# check-all sources: app/MainWindowContextMenu.cpp app/browser core/model/src/exchange core/3mf geometry/io tools/cli
+# check-all sources: app/MainWindowContextMenu.cpp app/browser core/model/src/exchange core/model-leaves/src/exchange core/3mf geometry/io tools/cli
 # check-all sources: app/files/FileDialogs.cpp app/files/MainWindowFiles.cpp
 # Input-driven Windows UI test of Save As Mesh (mitcad#734) in the build VM
 # (tools/ui-windows-lib.ps1 says how the input is posted), as
@@ -184,10 +184,7 @@ Ui-Step 'OK (Enter)'                     { Ui-Key 'Return' }
 Ui-ExpectNew 'Save As Mesh dialog: obj, mm, a file per body, custom 0.03 mm 15 deg 1 mm' 'OBJ, a file per body, a 1 mm longest edge'
 Ui-Step 'the folder' {
   Ui-FocusDialog '^Save Meshes in Folder$'
-  Ui-Key 'ctrl+a'
-  Ui-Type $meshes
-  Start-Sleep -Milliseconds 300
-  Ui-Key 'Return'
+  Ui-TypePath $meshes
   Ui-FocusMain
 }
 Ui-ExpectNew "Saved as mesh $workLogged/meshes/Plate.obj: obj, mm, a file per body, custom 0.03 mm 15 deg 1 mm, 1 body(ies)" 'Plate''s file named after it' 60

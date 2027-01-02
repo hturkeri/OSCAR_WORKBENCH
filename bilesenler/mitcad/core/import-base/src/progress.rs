@@ -7,8 +7,10 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use mitcad_model::RecomputeMonitor;
+use mitcad_model::monitor::now;
 
 /// How far an import has come, shared with a watchdog: a kernel call
 /// cannot be interrupted, so a watchdog that sees no step for a long time
@@ -20,8 +22,8 @@ pub struct Progress {
     /// a fallback is evaluated).
     pub step: AtomicU64,
     /// The timeline index of the item being replayed, [`Progress::STARTING`]
-    /// before the first and [`Progress::FINISHING`] while the final bodies
-    /// are compared.
+    /// before the first, then [`Progress::FINISHING`],
+    /// [`Progress::DRESSING`] and [`Progress::TURNING`].
     pub item: AtomicI64,
     /// The timeline index of the item the import stopped at
     /// (`mitcad_import::Options::stop`), [`Progress::NOT_STOPPED`] before; a try run
@@ -52,6 +54,23 @@ pub struct Progress {
     /// command ([`Progress::recompute_monitor`]), whose features are its
     /// steps.
     recompute: std::sync::Mutex<Option<Arc<RecomputeMonitor>>>,
+    /// The kernel call running with a time limit of its own
+    /// ([`Progress::bounded_call`]): since when on the
+    /// wall clock, and until when on the import's ([`now`]) it may run.
+    bounded: std::sync::Mutex<Option<(Instant, Instant)>>,
+}
+
+/// While it lives, a kernel call with a time limit of its own is no hang
+/// ([`Progress::bounded_call`]).
+pub struct BoundedCall<'a>(&'a Progress);
+
+impl Drop for BoundedCall<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut bounded) = self.0.bounded.lock() {
+            *bounded = None;
+        }
+        self.0.tick();
+    }
 }
 
 /// What the memory guard told an import (mitcad#80).
@@ -78,7 +97,14 @@ struct Memory {
 
 impl Progress {
     pub const STARTING: i64 = -1;
+    /// The file's last bodies are brought in and compared.
     pub const FINISHING: i64 = -2;
+    /// The bodies are in: they get their names, appearances and light
+    /// bulbs, and the occurrences inside other documents their places
+    /// (mitcad#6827).
+    pub const DRESSING: i64 = -3;
+    /// The design is turned to stand on Z up (mitcad#6827).
+    pub const TURNING: i64 = -4;
     pub const NOT_STOPPED: i64 = i64::MIN;
 
     pub fn new() -> Self {
@@ -101,7 +127,25 @@ impl Progress {
             ahead: std::sync::Mutex::new(Arc::new(RecomputeMonitor::new())),
             helpers: Arc::default(),
             recompute: std::sync::Mutex::new(None),
+            bounded: std::sync::Mutex::new(None),
         }
+    }
+
+    /// A kernel call starts that its caller gives up after `limit` at the
+    /// latest (mitcad#6827): until then its time counts as progress, so
+    /// that a watchdog with a shorter hang limit leaves it to that limit
+    /// instead of giving the whole import up. Past it, a call that still
+    /// runs looks hung as any other. The limit is on the import's clock
+    /// ([`now`]), as the monitor's deadline that gives the call up is: on
+    /// the wall clock it ran out first on a loaded machine. The time until
+    /// then is the wall clock's, as the watchdog's hang limit is: however
+    /// slowly the import's clock moves under a load, a call within its
+    /// limit does not look hung.
+    pub fn bounded_call(&self, limit: Duration) -> BoundedCall<'_> {
+        if let Ok(mut bounded) = self.bounded.lock() {
+            *bounded = Some((Instant::now(), now() + limit));
+        }
+        BoundedCall(self)
     }
 
     /// A monitor for a recompute of the whole design that the import runs
@@ -124,9 +168,11 @@ impl Progress {
         monitor
     }
 
-    /// How far the import has come, for its watchdog: its [`Progress::step`]
-    /// and the features of a recompute it runs
-    /// ([`Progress::recompute_monitor`]); a value that changes is progress.
+    /// How far the import has come, for its watchdog: its
+    /// [`Progress::step`], the features of a recompute it runs
+    /// ([`Progress::recompute_monitor`]) and the time of a call with a limit
+    /// of its own ([`Progress::bounded_call`]); a value that changes is
+    /// progress.
     pub fn steps(&self) -> u64 {
         let recompute = self.recompute.lock().ok().and_then(|r| {
             r.as_ref().map(|m| {
@@ -134,9 +180,20 @@ impl Progress {
                 (p.position as u64).wrapping_add((p.evaluated as u64) << 32)
             })
         });
+        let bounded = self.bounded.lock().ok().and_then(|b| {
+            b.map(|(started, until)| {
+                // (Past its limit the same value always: no progress.)
+                if now() < until {
+                    started.elapsed().as_millis() as u64
+                } else {
+                    u64::MAX
+                }
+            })
+        });
         self.step
             .load(Ordering::Relaxed)
             .wrapping_add(recompute.unwrap_or(0))
+            .wrapping_add(bounded.unwrap_or(0))
     }
 
     /// Memory is getting tight (mitcad#80; `mitcad-ffi`'s memory guard,
@@ -423,7 +480,8 @@ pub const AHEAD_MEMORY: f64 = 0.5;
 /// The share of the tightest memory limit at which the definitions being
 /// evaluated ahead are cut short ([`Progress::set_memory_share`]): the
 /// import's own definition keeps the memory, as without workers.
-pub(crate) const AHEAD_STOP: f64 = 0.6;
+/// (Public for the words of the trace's body cuts it stops too, mitcad#5394.)
+pub const AHEAD_STOP: f64 = 0.6;
 
 // One budget of threads for the work beside the import's own (mitcad#103):
 // the definitions `mitcad-import` evaluates ahead, and the history's bodies
@@ -505,5 +563,33 @@ mod tests {
         let other = Progress::new().recompute_monitor(Some(Arc::clone(&user)));
         user.cancel();
         assert!(other.is_cancelled());
+    }
+
+    /// A kernel call with a time limit of its own moves the steps while it
+    /// may run, and no longer once it has run past that limit: then it
+    /// looks hung as any other call (mitcad#6827).
+    #[test]
+    fn a_call_with_its_own_limit_is_progress_until_that_limit() {
+        mitcad_model::monitor::wall_pace_for_tests();
+        let progress = Progress::new();
+        let call = progress.bounded_call(Duration::from_millis(600));
+        let started = progress.steps();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_ne!(progress.steps(), started);
+        std::thread::sleep(Duration::from_millis(700));
+        let past = progress.steps();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(progress.steps(), past);
+        drop(call);
+        assert_ne!(progress.steps(), past, "the call returned");
+        // Also however slowly the import's clock moves under a load: here
+        // not at all.
+        mitcad_model::monitor::pace_for_tests(Some(0.0));
+        let _call = progress.bounded_call(Duration::from_millis(600));
+        let started = progress.steps();
+        std::thread::sleep(Duration::from_millis(20));
+        let later = progress.steps();
+        mitcad_model::monitor::pace_for_tests(None);
+        assert_ne!(later, started, "the clock stands still, the call runs");
     }
 }

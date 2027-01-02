@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # check-all sources: app/commands/HoleCommands.cpp app/commands/HoleSizes.cpp app/commands/HoleSizes.hpp
 # check-all sources: app/commands/HolePresets.cpp app/commands/HolePresets.hpp app/framework/NoteRow.cpp
-# check-all sources: core/model/data/hole_sizes.json core/model/src/features/hole_sizes.rs
-# check-all sources: core/model/src/features/hole.rs core/model-api/src/hole_sizes.rs tools/cli
+# check-all sources: core/model-leaves/data/hole_sizes.json core/model-leaves/src/features/hole_sizes.rs
+# check-all sources: core/model/src/features/hole.rs core/model-api/src/hole_sizes.rs tools/cli app/OcctViewer.cpp
 # check-all sources: tools/ui-scripts/hole-presets-a.mitcad-ui tools/ui-scripts/hole-presets-a.json
 # check-all sources: tools/ui-scripts/hole-presets-b.mitcad-ui tools/ui-scripts/hole-presets-b.json
 # Heat-set insert holes and user presets of the Hole panel (mitcad#3865)
@@ -26,9 +26,9 @@ root=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 cli=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$root/build"
-work=$(mktemp -d "$root/build/ui-hole-presets.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-$root/build}/ui-hole-presets.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${work:?}"' EXIT
-export MITCAD_TEST_WORK=$work MITCAD_TEST_STEP_MS=100
+export MITCAD_TEST_WORK=$work
 "$cli" run "$here/ui-scripts/hole-presets-a.json" --save "$work/hole-presets-a.mitcad" || exit 1
 "$cli" run "$here/ui-scripts/hole-presets-b.json" --save "$work/hole-presets-b.mitcad" || exit 1
 ui_start_display
@@ -50,16 +50,20 @@ run_script() {
   UI_RUNNER=""
 }
 
+# In the Docked twin too: its pass applies and deletes the presets that this one
+# saved in the user's profile (mitcad#7779).
 run_script hole-presets-a.mitcad-ui hole-presets-a.mitcad --chrome=floating
 ui_expect_log 'Hole preset saved: Printed M3' 'a heat-set insert preset saved'
 ui_expect_log 'Hole preset renamed: Clearance M6 to Screw M6' 'a preset renamed'
 # The presets are in the user's profile, for the next start.
 grep -q 'Printed M3' "$UI_CONFIG/Mitcad/Mitcad.conf" || { ui_fail 'the presets were not kept in the profile'; exit 1; }
-run_script hole-presets-b.mitcad-ui hole-presets-b.mitcad --chrome=docked
-ui_expect_log 'Hole preset Printed M3 applied' 'a preset applied in another design after a restart'
-ui_expect_log 'Hole preset deleted: Printed M3' 'the presets deleted'
-if grep -q 'Printed M3\|Screw M6' "$UI_CONFIG/Mitcad/Mitcad.conf"; then
-  ui_fail 'a deleted preset is still in the profile'
-  exit 1
+if ui_layout_part docked; then
+  run_script hole-presets-b.mitcad-ui hole-presets-b.mitcad --chrome=docked
+  ui_expect_log 'Hole preset Printed M3 applied' 'a preset applied in another design after a restart'
+  ui_expect_log 'Hole preset deleted: Printed M3' 'the presets deleted'
+  if grep -q 'Printed M3\|Screw M6' "$UI_CONFIG/Mitcad/Mitcad.conf"; then
+    ui_fail 'a deleted preset is still in the profile'
+    exit 1
+  fi
 fi
 ui_finish 'UI heat-set insert holes and Hole user presets'

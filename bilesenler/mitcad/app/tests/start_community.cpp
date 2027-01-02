@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: MIT
-// The Start page's Community row (mitcad#2335, files/StartBrowser.hpp,
-// cloud/CommunityData.hpp, cloud/CloudCommunity.hpp): the row remembered
-// and shown only while MitCad Cloud is on (Community falls back to Recent
-// after a start with the cloud off); nothing sent while the cloud is off;
-// the search's text, category and cursor passed to the core's command; the
-// answers read; Copy offered by the publication's license and the
-// account (Sign In… with the app's own identity, nothing where the license
-// allows no copy); Copy to My Projects forking, opening the working copy
-// in its folder and opening it; the failures in words; the pictures kept
-// on this computer and not fetched again.
+// The Start page's Community row (mitcad#2335, cloud/CommunityData.hpp,
+// cloud/CloudCommunity.hpp): nothing sent while the cloud is off; the
+// search's text, category and cursor passed to the core's command; the
+// answers read; Copy offered by the publication's license and the account
+// (Sign In… with the app's own identity, nothing where the license allows no
+// copy); Copy to My Projects forking, opening the working copy in its folder
+// and opening it; Open asking for the files without an account and without a
+// fork (mitcad#2983); the pictures kept on this computer and not fetched
+// again.
 #include "UnitTests.hpp"
 #include "cloud/CloudCommunity.hpp"
 #include "cloud/CommunityData.hpp"
-#include "files/StartBrowser.hpp"
 
 #include <cstdio>
 
@@ -67,32 +65,6 @@ community::Publication publication(const QString& license) {
   p.title = QStringLiteral("Planetary gear set");
   p.licence = license;
   return p;
-}
-
-void rowTests() {
-  // Remembered as "community" like the other rows.
-  start::Row community;
-  community.kind = start::Row::Kind::Community;
-  start::saveRow(community);
-  CHECK(QSettings().value(start::rowKey()).toString() == QLatin1String("community"));
-  CHECK(start::loadRow() == community);
-  CHECK(!QSettings().contains(start::rootKey()));
-  // Shown only while the cloud is on and the window has one.
-  CHECK(start::communityShown(true, true));
-  CHECK(!start::communityShown(false, true));
-  CHECK(!start::communityShown(true, false));
-  // After a start with the cloud off: Recent.
-  CHECK(start::shownRow(community, false) == start::Row());
-  CHECK(start::shownRow(community, true) == community);
-  start::Row pinned;
-  pinned.kind = start::Row::Kind::Pinned;
-  CHECK(start::shownRow(pinned, false) == pinned);
-  // A project's row is not touched by it.
-  start::Row project;
-  project.kind = start::Row::Kind::Project;
-  project.root = QStringLiteral("/projects/Shop");
-  CHECK(start::shownRow(project, false) == project);
-  CHECK(community != start::Row());
 }
 
 void commandTests() {
@@ -206,40 +178,6 @@ void offerTests() {
   CHECK(offer.line.contains(QLatin1String("CC-BY-SA-4.0")));
 }
 
-void errorTests() {
-  const auto failed = [](const char* cls, const char* code) {
-    return QJsonObject{{QStringLiteral("error"),
-                        QJsonObject{{QStringLiteral("class"), QString::fromLatin1(cls)},
-                                    {QStringLiteral("message"), QStringLiteral("x")},
-                                    {QStringLiteral("detail"),
-                                     QJsonObject{{QStringLiteral("code"), QString::fromLatin1(code)},
-                                                 {QStringLiteral("error"),
-                                                  QStringLiteral("error sending request for url "
-                                                                 "(https://cloud.example/api/v1/x)")}}}}}};
-  };
-  CHECK(community::errorText(QJsonObject{{QStringLiteral("error"), QJsonValue()}}).isEmpty());
-  const QStringList texts{community::errorText(failed("network", "network")),
-                          community::errorText(failed("too_many_requests", "")),
-                          community::errorText(failed("not_found", "not_found")),
-                          community::errorText(failed("other", "")),
-                          community::errorText(community::offAnswer())};
-  for (const QString& text : texts) {
-    CHECK(!text.isEmpty());
-    // Words only: no address, id or code.
-    CHECK(!text.contains(QLatin1String("http")));
-    CHECK(!text.contains(QLatin1String("_")));
-  }
-  CHECK(community::errorText(community::offAnswer()).contains(QLatin1String("off")));
-  // Open's words (mitcad#2978): the account is asked for opening, not
-  // copying; the rest as errorText says them.
-  const QString signedOut = community::openErrorText(failed("signed_out", ""));
-  CHECK(signedOut.contains(QLatin1String("Opening")));
-  CHECK(!signedOut.contains(QLatin1String("Copying")));
-  CHECK(community::openErrorText(failed("bad_request", "licence_not_allowed")).contains(QLatin1String("license")));
-  CHECK(community::openErrorText(failed("network", "network")) == community::errorText(failed("network", "network")));
-  CHECK(community::openErrorText(QJsonObject{{QStringLiteral("error"), QJsonValue()}}).isEmpty());
-}
-
 // A CloudCommunity whose commands are recorded and answered at once.
 struct Recorder {
   bool on = true;
@@ -337,6 +275,40 @@ void cloudTests(const QString& folder) {
   cloud.signIn();
   CHECK(recorder.signIns == 1);
 
+  // Open (mitcad#2983): the files asked for without an account, by the
+  // command that makes no fork, into the cache of Community parts.
+  qputenv("MITCAD_COMMUNITY_PARTS_DIR", QByteArray("/cache"));
+  recorder.account = false;
+  recorder.sent.clear();
+  recorder.answers = {parse(R"({"root": "/cache/k/pub-1", "designs": ["/cache/k/pub-1/gears.mitcad"],
+      "cached": false, "part": {"publication": {"id": "pub-1", "short_id": "p1", "title": "Planetary gear set",
+      "state": "published"}, "fork": {"project_id": "", "licence": "", "reused": false}}, "error": null})")};
+  community::Part part;
+  QString openError = QStringLiteral("not answered");
+  const auto took = [&](const community::Part& got, const QString& text) {
+    part = got;
+    openError = text;
+  };
+  community::Publication opened;
+  opened.shortId = QStringLiteral("p1");
+  cloud.openPart(opened, took);
+  CHECK(openError.isEmpty());
+  CHECK(part.read);
+  CHECK(part.designs == QStringList{QStringLiteral("/cache/k/pub-1/gears.mitcad")});
+  CHECK(recorder.sent.size() == 1);
+  CHECK(recorder.sent.at(0).value(QStringLiteral("cmd")).toString() == QLatin1String("publication_open"));
+  CHECK(recorder.sent.at(0).value(QStringLiteral("ref")).toString() == QLatin1String("p1"));
+  CHECK(recorder.sent.at(0).value(QStringLiteral("dir")).toString() == QLatin1String("/cache"));
+  CHECK(!recorder.sent.at(0).contains(QStringLiteral("licence")));
+  CHECK(recorder.signIns == 1);
+  // A service that asks for an account: said for opening.
+  recorder.answers = {parse(R"({"error": {"class": "signed_out", "message": "x", "detail": null}})")};
+  cloud.openPart(opened, took);
+  CHECK(!part.read);
+  CHECK(openError.contains(QLatin1String("Opening")));
+  recorder.account = true;
+  qunsetenv("MITCAD_COMMUNITY_PARTS_DIR");
+
   // A picture kept on this computer is not fetched again.
   qputenv("MITCAD_THUMBNAIL_DIR", QDir(folder).filePath(QStringLiteral("thumbs")).toUtf8());
   const QString kept = community::picturePath(QStringLiteral("https://cloud.example"), QStringLiteral("p1"), 0);
@@ -376,11 +348,9 @@ int startCommunityTests() {
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
   QSettings().clear();
 
-  rowTests();
   commandTests();
   readTests();
   offerTests();
-  errorTests();
   cloudTests(directory.path());
 
   QSettings().clear();

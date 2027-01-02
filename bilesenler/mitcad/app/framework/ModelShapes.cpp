@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 
+#include <QDebug>
 #include <QHash>
 #include <QJsonArray>
 #include <QSet>
@@ -30,6 +32,8 @@
 #include <gp_Pln.hxx>
 #include <gp_XYZ.hxx>
 
+#include "../mcp/LogNames.hpp"
+#include "../sketch/SketchEntityPick.hpp"
 #include "../sketch/SketchSurface.hpp"
 #include "Json.hpp"
 
@@ -38,6 +42,10 @@ namespace {
 
 constexpr double kTiny = 1e-9;
 constexpr double kTwoPi = 6.283185307179586;
+// Why a sketch line is left out of the display (mitcad#5725,
+// sketch::sketchLineEdge): its ends are no farther apart than the kernel's
+// precision.
+constexpr const char* kLineTooShort = "its ends are too close together to draw a line between them";
 
 QString text(const QJsonObject& object, const char* key) {
   return object.value(QLatin1String(key)).toString();
@@ -79,10 +87,10 @@ TopoDS_Shape curveShape(const QString& type, const QJsonObject& g, const geometr
     return end;
   };
   if (type == QStringLiteral("line")) {
-    const gp_Pnt a = frame.point(point2(g.value(QStringLiteral("start"))));
-    const gp_Pnt b = frame.point(point2(g.value(QStringLiteral("end"))));
-    return a.Distance(b) > kTiny ? TopoDS_Shape(BRepBuilderAPI_MakeEdge(a, b).Edge())
-                                 : TopoDS_Shape();
+    // Null when shorter than the kernel's precision, which made it an
+    // edge without a curve (mitcad#5725).
+    return mitcad::sketch::sketchLineEdge(frame.point(point2(g.value(QStringLiteral("start")))),
+                                          frame.point(point2(g.value(QStringLiteral("end")))));
   }
   if (type == QStringLiteral("circle") || type == QStringLiteral("arc")) {
     const double radius = number(g, "radius");
@@ -294,10 +302,10 @@ TopoDS_Shape spatialReference(const SpatialFrame& frame, const QJsonObject& g) {
   if (kind == QStringLiteral("line")) {
     const auto start = xyzFrom(g.value(QStringLiteral("start")));
     const auto end = xyzFrom(g.value(QStringLiteral("end")));
-    if (!start || !end || (*end - *start).Modulus() <= kTiny) {
+    if (!start || !end) {
       return TopoDS_Shape();
     }
-    return BRepBuilderAPI_MakeEdge(frame.point(*start), frame.point(*end)).Edge();
+    return mitcad::sketch::sketchLineEdge(frame.point(*start), frame.point(*end)); // mitcad#5725
   }
   if (kind == QStringLiteral("conic")) {
     const auto center = xyzFrom(g.value(QStringLiteral("center")));
@@ -523,6 +531,22 @@ QJsonObject fixedPlaneDatum(const QJsonObject& plane) {
           {QStringLiteral("y_axis"), array(y.XYZ())}};
 }
 
+QJsonObject fixedAxisDatum(const QJsonObject& axis) {
+  const auto origin = pointFrom(axis.value(QStringLiteral("origin")));
+  const auto along = pointFrom(axis.value(QStringLiteral("direction")));
+  if (!origin || !along) {
+    return QJsonObject();
+  }
+  gp_Vec direction(along->XYZ());
+  if (direction.Magnitude() < 1e-12) {
+    return QJsonObject();
+  }
+  direction.Normalize();
+  return {{QStringLiteral("type"), QStringLiteral("axis")},
+          {QStringLiteral("origin"), QJsonArray{origin->X(), origin->Y(), origin->Z()}},
+          {QStringLiteral("direction"), QJsonArray{direction.X(), direction.Y(), direction.Z()}}};
+}
+
 TopoDS_Shape datumShape(const QJsonObject& datum, double size) {
   try {
     const QString type = text(datum, "type");
@@ -663,12 +687,59 @@ gp_Ax3 toAx3(const geometry::Frame& frame) {
   return gp_Ax3(frame.origin, frame.normal(), frame.x_axis);
 }
 
-std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const QJsonObject& onFace) {
+std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const QJsonObject& onFace,
+                                                SketchShapeCache* cache) {
   std::vector<SketchEntityDisplay> result;
+  if (cache != nullptr) {
+    cache->built = 0;
+    cache->kept = 0;
+  }
+  // The same inputs as the last build's (mitcad#5335): its entities taken
+  // whole. A refresh that changed nothing in the sketch (entering sketch
+  // mode, a selection, another feature's edit) read each of a dense
+  // drawing's 50 192 entities and made its signature again, half a second.
+  // The inputs are all this function reads.
+  const QString sketchUid = text(sketch, "uid");
+  const QJsonValue frameIn = sketch.value(QStringLiteral("frame"));
+  const QJsonValue surfaceIn = sketch.value(QStringLiteral("surface"));
+  const QJsonValue entitiesIn = sketch.value(QStringLiteral("entities"));
+  const QJsonValue textsIn = sketch.value(QStringLiteral("texts"));
+  if (cache != nullptr && cache->last && cache->uid == sketchUid && cache->frame == frameIn &&
+      cache->surface == surfaceIn && cache->onFace == onFace && cache->entities == entitiesIn &&
+      cache->texts == textsIn) {
+    cache->kept = static_cast<int>(cache->last->size());
+    return *cache->last;
+  }
+  if (cache != nullptr) {
+    cache->last.reset();
+  }
   geometry::Frame frame;
   if (!sketchFrame(sketch, frame)) {
     return result;
   }
+  // An entity built before from the same signature (mitcad#4813): the
+  // signature has everything its shape is made from (its solved geometry,
+  // the frame, a curved face's), so the shape is the same. A drag's step
+  // changes a few of a sketch's entities; the rest are not built again.
+  QHash<QString, std::pair<QString, TopoDS_Shape>> next;
+  const auto reused = [cache](SketchEntityDisplay& display) {
+    if (cache == nullptr) {
+      return false;
+    }
+    const auto known = cache->shapes.constFind(display.id);
+    if (known == cache->shapes.cend() || known->first != display.signature || known->second.IsNull()) {
+      return false;
+    }
+    display.shape = known->second;
+    return true;
+  };
+  const auto remember = [cache, &next](const SketchEntityDisplay& display, bool kept) {
+    if (cache == nullptr) {
+      return;
+    }
+    next.insert(display.id, std::make_pair(display.signature, display.shape));
+    ++(kept ? cache->kept : cache->built);
+  };
   const QString uid = text(sketch, "uid");
   // A sketch on a cylindrical or conical face (mitcad#1768): its curves
   // drawn on the face, from the `sketch_surface` query's polylines, and
@@ -751,6 +822,7 @@ std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const
     display.reference = entity.value(QStringLiteral("reference")).toBool();
     display.constrained = entity.value(QStringLiteral("fully_constrained")).toBool();
     const QString type = text(entity, "type");
+    bool kept = false;
     try {
       if (type == QStringLiteral("point")) {
         if (!entity.contains(QStringLiteral("at")) ||
@@ -765,23 +837,57 @@ std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const
         display.signature += display.centre ? QStringLiteral(" centre")
                              : display.lone ? QStringLiteral(" lone")
                                             : QStringLiteral(" on curve");
-        const gp_Pnt2d at = point2(entity.value(QStringLiteral("at")));
-        display.shape =
-            BRepBuilderAPI_MakeVertex(surface ? surface->point(mitcad::sketch::V2{at.X(), at.Y()}) : frame.point(at))
-                .Vertex();
+        kept = reused(display);
+        if (!kept) {
+          const gp_Pnt2d at = point2(entity.value(QStringLiteral("at")));
+          display.shape =
+              BRepBuilderAPI_MakeVertex(surface ? surface->point(mitcad::sketch::V2{at.X(), at.Y()}) : frame.point(at))
+                  .Vertex();
+        }
       } else {
         const QJsonObject geometry = entity.value(QStringLiteral("geometry")).toObject();
         if (geometry.isEmpty()) {
           continue;
         }
         display.geometry = type;
-        display.shape = curveOnSketch(type, geometry, display.id);
+        kept = reused(display);
+        if (!kept) {
+          display.shape = curveOnSketch(type, geometry, display.id);
+          // A line shorter than the kernel's precision (mitcad#5725): what
+          // a trim or a fillet left of a line whose ends met. Its edge had
+          // no curve before (mitcad#5659); left out, as a curve that
+          // cannot be built is.
+          if (display.shape.IsNull() && type == QStringLiteral("line")) {
+            qWarning().noquote() << QStringLiteral("Sketch %1: curve %2 is not shown: %3")
+                                        .arg(uid, display.id, QLatin1String(kLineTooShort));
+          }
+        }
       }
-    } catch (const Standard_Failure&) {
+    } catch (const Standard_Failure& failure) {
+      // A curve the kernel cannot build: the sketch's recompute names it in
+      // its warnings (mitcad#4817); the log says which one is left out.
+      if (type != QStringLiteral("point")) {
+        const char* reason = failure.what();
+        qWarning().noquote() << QStringLiteral("Sketch %1: curve %2 is not shown: %3")
+                                    .arg(uid, display.id, logname::text(QString::fromUtf8(reason ? reason : "")));
+      }
+      continue;
+    }
+    // A curve built with an edge the kernel left without a curve
+    // (mitcad#5659): nothing could draw, pick or place it, and a pick
+    // place read from it aborted the app (GitHub mitcad/Mitcad#1782). Left
+    // out as a curve that cannot be built is; one kept from the cache was
+    // checked when it was built. The one source found, a line shorter than
+    // the kernel's precision, is no longer built so (mitcad#5725); this
+    // stays as the guard for the display.
+    if (!kept && !display.shape.IsNull() && !mitcad::sketch::edgesHaveCurves(display.shape)) {
+      qWarning().noquote() << QStringLiteral("Sketch %1: curve %2 is not shown: an edge of it has no curve")
+                                  .arg(uid, display.id);
       continue;
     }
     if (!display.shape.IsNull()) {
       result.push_back(display);
+      remember(display, kept);
     }
   }
   // Texts as their glyph outlines (P3), one shape per text: a click picks
@@ -797,6 +903,11 @@ std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const
     display.id = text(t, "id");
     display.geometry = QStringLiteral("text");
     display.signature = QString::fromUtf8(compactJson(t)) + placed;
+    if (reused(display)) {
+      result.push_back(display);
+      remember(display, true);
+      continue;
+    }
     TopoDS_Compound compound;
     BRep_Builder builder;
     builder.MakeCompound(compound);
@@ -810,7 +921,8 @@ std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const
           // On a curved face's sketch, laid onto the face (mitcad#1768).
           const TopoDS_Shape edge = surface ? wrappedCurve(curveShape(pieceType, g, flat), *surface)
                                             : curveShape(pieceType, g, frame);
-          if (!edge.IsNull()) {
+          // A piece whose edge has no curve is left out (mitcad#5659).
+          if (!edge.IsNull() && mitcad::sketch::edgesHaveCurves(edge)) {
             builder.Add(compound, edge);
             any = true;
           }
@@ -821,7 +933,19 @@ std::vector<SketchEntityDisplay> sketchEntities(const QJsonObject& sketch, const
     if (any) {
       display.shape = compound;
       result.push_back(display);
+      remember(display, false);
     }
+  }
+  if (cache != nullptr) {
+    cache->shapes = std::move(next); // the entities gone leave it
+    // This build's inputs and entities, for the next (mitcad#5335).
+    cache->uid = sketchUid;
+    cache->frame = frameIn;
+    cache->surface = surfaceIn;
+    cache->entities = entitiesIn;
+    cache->texts = textsIn;
+    cache->onFace = onFace;
+    cache->last = std::make_shared<const std::vector<SketchEntityDisplay>>(result);
   }
   return result;
 }
@@ -913,8 +1037,13 @@ std::vector<SketchEntityDisplay> spatialSketchEntities(const QJsonObject& sketch
       if (type == QStringLiteral("line")) {
         const auto start = xyzFrom(g.value(QStringLiteral("start")));
         const auto end = xyzFrom(g.value(QStringLiteral("end")));
-        if (start && end && (*end - *start).Modulus() > kTiny) {
-          display.shape = BRepBuilderAPI_MakeEdge(frame.point(*start), frame.point(*end)).Edge();
+        if (start && end) {
+          display.shape = mitcad::sketch::sketchLineEdge(frame.point(*start), frame.point(*end));
+          if (display.shape.IsNull()) {
+            // Shorter than the kernel's precision (mitcad#5725).
+            qWarning().noquote() << QStringLiteral("Sketch %1: curve %2 is not shown: %3")
+                                        .arg(uid, display.id, QLatin1String(kLineTooShort));
+          }
         }
       } else if (type == QStringLiteral("arc") || type == QStringLiteral("circle")) {
         const auto center = pointAt(curve.value(QStringLiteral("center")));
@@ -976,6 +1105,12 @@ std::vector<SketchEntityDisplay> spatialSketchEntities(const QJsonObject& sketch
         display.shape = spatialReference(frame, g);
       }
     } catch (const Standard_Failure&) {
+      continue;
+    }
+    // An edge without a curve (mitcad#5659): left out, as in sketchEntities.
+    if (!display.shape.IsNull() && !mitcad::sketch::edgesHaveCurves(display.shape)) {
+      qWarning().noquote() << QStringLiteral("Sketch %1: curve %2 is not shown: an edge of it has no curve")
+                                  .arg(uid, display.id);
       continue;
     }
     if (!display.shape.IsNull()) {

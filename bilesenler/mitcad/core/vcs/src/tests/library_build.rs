@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use super::remote::{slashes, system_git};
 use super::*;
-use crate::library::manifest::Manifest;
 use crate::library::{LibraryCache, api};
 
 fn library_command(cache: &LibraryCache, git: Option<&GitCli>, command: Value) -> Value {
@@ -203,36 +202,6 @@ fn check(cache: &LibraryCache, dir: &Path) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn build_fields_are_kept_in_the_manifest() {
-    let mut manifest: Manifest = serde_json::from_value(json!({
-        "format": "mitcad-library", "version": 1, "id": "test-profiles", "name": "Test profiles",
-        "license": "MIT", "components": components()}))
-    .unwrap();
-    let profile = manifest.component("p30-b8").unwrap().clone();
-    assert_eq!(profile.supplier, "Profile Shop");
-    assert_eq!(profile.part_number, "P30_N8_B");
-    assert_eq!(profile.supplier_url, "https://example.org/p30");
-    // Unknown fields of the block survive a round trip.
-    let text = serde_json::to_string(&manifest).unwrap();
-    let again: Manifest = serde_json::from_str(&text).unwrap();
-    assert_eq!(again, manifest);
-    assert_eq!(
-        again.component("p30-b8").unwrap().build.as_ref().unwrap()["future_field"],
-        json!({"kept": true})
-    );
-    // The manifest's own rules hold for the good parts.
-    let problems = manifest.problems();
-    assert_eq!(problems.errors, Vec::<String>::new());
-    // A plain address is refused.
-    manifest.components[0].supplier_url = "http://example.org/p30".to_owned();
-    assert!(
-        manifest.problems().errors[0].contains("no https:// address"),
-        "{:?}",
-        manifest.problems()
-    );
-}
-
-#[test]
 fn build_parts_are_checked_with_their_designs() {
     let scratch = Scratch::new("library-build-check");
     let cache = LibraryCache::new(scratch.join("cache"));
@@ -420,10 +389,12 @@ fn build_candidates_fit_junctions_and_pickers() {
     assert_eq!(answer["components"][0]["supplier"], "Profile Shop");
     assert_eq!(answer["components"][0]["build"]["role"], "connector");
     assert_eq!(ids(&answer, "refused"), ["bracket-i5"], "{answer}");
-    // A greyed row is the part and the reason, nothing more.
+    // A greyed row is the part, its units, its standards' region (neither
+    // known here) and the reason, nothing more.
     assert_eq!(
         answer["refused"][0],
         json!({"id": "bracket-i5", "name": "Bracket 20 I5", "library": "test-profiles",
+               "unit_system": null, "standards_regions": null,
                "reason": "it is made for I-type slot 5 (20), not B-type slot 8 (30)"}),
         "{answer}"
     );
@@ -476,6 +447,59 @@ fn build_candidates_fit_junctions_and_pickers() {
     let answer = run(json!({"cmd": "library_build_candidates", "role": "linear", "kind": "rail"}));
     assert_eq!(ids(&answer, "components"), Vec::<String>::new());
     assert!(api::command(r#"{"cmd": "library_build_candidates"}"#, &cache, None, None).is_err());
+
+    // Clones that cannot be read are told, each with why, and hide nothing
+    // of the library that can: a manifest that is no JSON (its fetch fails,
+    // its clone stays), one whose HEAD names a commit that is not there, one
+    // written for a newer MitCad and a folder that is no repository.
+    let fetch = |name: &str, manifest: &str| {
+        let dir = scratch.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mitcad-library.json"), manifest).unwrap();
+        git(&dir, &["init", "-q"]).unwrap();
+        git(&dir, &["add", "-A"]).unwrap();
+        git(&dir, &["commit", "-q", "-m", "1.0"]).unwrap();
+        let command = json!({"cmd": "library_fetch", "url": slashes(&dir)});
+        api::command(&command.to_string(), &cache, Some(&cli), None)
+    };
+    let empty = r#"{"format": "mitcad-library", "version": 1, "id": "no-head",
+                    "name": "No head", "license": "MIT", "components": []}"#;
+    let newer = r#"{"format": "mitcad-library", "version": 1, "id": "newer", "name": "Newer",
+                    "license": "MIT", "min_mitcad": "999.0.0", "components": "elsewhere"}"#;
+    let _ = fetch("no-json", "{");
+    let no_head: Value = serde_json::from_str(&fetch("no-head", empty).unwrap()).unwrap();
+    let no_head = Path::new(no_head["dir"].as_str().unwrap()).join("HEAD");
+    fs::write(no_head, format!("{}\n", "1".repeat(40))).unwrap();
+    fetch("newer", newer).unwrap();
+    fs::create_dir(scratch.join("cache").join("no-repository.git")).unwrap();
+    let answer = run(json!({"cmd": "library_build_candidates", "junction": corner}));
+    assert_eq!(ids(&answer, "components"), ["bracket-b8"], "{answer}");
+    let unread = answer["unread"].as_array().unwrap();
+    assert_eq!(unread.len(), 4, "{answer}");
+    let why = |name: &str| {
+        unread
+            .iter()
+            .find(|clone| {
+                clone["url"].as_str().unwrap().ends_with(name)
+                    || clone["dir"].as_str().unwrap().ends_with(name)
+            })
+            .unwrap_or_else(|| panic!("{name}: {answer}"))
+    };
+    let reason = |name: &str| why(name)["reason"].as_str().unwrap().to_owned();
+    assert!(
+        reason("no-json").contains("mitcad-library.json"),
+        "{answer}"
+    );
+    assert!(!reason("no-head").is_empty(), "{answer}");
+    assert_eq!(
+        why("newer")["needs_mitcad"]["mitcad"],
+        "999.0.0",
+        "{answer}"
+    );
+    assert!(
+        reason("no-repository.git").contains("is not a git repository"),
+        "{answer}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -739,7 +763,7 @@ fn timber_parts_are_checked_and_picked() {
     assert_eq!(ids(&found, "components"), ["bracket-b8"], "{found}");
 
     // Every size its own entry (mitcad#484): the candidates carry their
-    // tables, a part without one is as before.
+    // tables, a part without one (not cut to length) is as before.
     let timber =
         run(json!({"cmd": "library_build_candidates", "role": "profile", "kind": "timber"}));
     let table = &timber["components"][0]["configurations"];
@@ -761,12 +785,19 @@ fn timber_parts_are_checked_and_picked() {
         timber["components"][0]["build"]["rows"]["22x50"]["availability"],
         "less common"
     );
+    // A profile cut to length whose design has no table offers its length
+    // as an open option all the same, with the manifest's limits
+    // (mitcad#4462).
     let profiles = run(json!({"cmd": "library_build_candidates", "role": "profile"}));
     assert_eq!(profiles["components"][0]["id"], "p30-b8", "{profiles}");
-    assert!(
-        profiles["components"][0].get("configurations").is_none(),
-        "{profiles}"
-    );
+    let length = &profiles["components"][0]["configurations"];
+    assert_eq!(length["options"], json!(["L"]), "{profiles}");
+    assert_eq!(length["closed"], false, "{profiles}");
+    assert_eq!(length["rows"], json!([]), "{profiles}");
+    let option = &profiles["components"][0]["options"][0];
+    assert_eq!(option["name"], "L", "{profiles}");
+    assert_eq!(option["domain"]["min"], 10.0, "{profiles}");
+    assert_eq!(option["domain"]["max"], 6000.0, "{profiles}");
     let sheets = run(json!({"cmd": "library_build_candidates", "role": "panel", "mount": "face"}));
     assert!(
         sheets["components"][0].get("configurations").is_none(),
@@ -886,118 +917,6 @@ fn profiled_boards_are_checked() {
 
 // ---------------------------------------------------------------------
 // The default framing fastener (mitcad#516).
-
-/// A library's `wood.default` marks the wood fastener Timber's frames and
-/// spacing sets start with: `library check` takes only true or false, and
-/// the wood picker lists the marked one first, before a pan-head connector
-/// screw whose name comes first.
-#[test]
-fn the_default_wood_fastener_comes_first() {
-    let scratch = Scratch::new("library-build-wood-default");
-    let cache = LibraryCache::new(scratch.join("cache"));
-    // The wood screw of the timber parts, marked; the connector screw.
-    let mut screw = timber_components()
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == "wood-screw")
-        .expect("the wood screw")
-        .clone();
-    screw["build"]["wood"]["seat"] = json!("head_top");
-    screw["build"]["wood"]["default"] = json!(true);
-    let mut all = json!([screw]);
-    all.as_array_mut().unwrap().push(json!(
-        {"id": "connector-screw", "path": "wood/connector-screw.mitcad", "name": "Connector screw",
-         "category": "connectors",
-         "build": {"role": "fastener",
-            "wood": {"kind": "screw", "head": "pan", "seat": "head_underside",
-                     "diameter": "5 mm", "length": "40 mm"},
-            "frames": [{"name": "axis", "kind": "shaft"}]}}
-    ));
-    let mut files: Vec<(&str, String)> = timber_designs()
-        .into_iter()
-        .filter(|(path, _)| *path == "wood/wood-screw.mitcad")
-        .collect();
-    files.push((
-        "wood/connector-screw.mitcad",
-        timber_design(&[("D", "5 mm"), ("K", "40 mm")], &["axis"], &[]),
-    ));
-    let good = scratch.join("good");
-    write_library(&good, all.clone(), &files);
-    let (errors, _) = check(&cache, &good);
-    assert_eq!(errors, Vec::<String>::new());
-
-    let mut broken = all.clone();
-    broken.as_array_mut().unwrap()[0]["build"]["wood"]["default"] = json!("yes");
-    let bad = scratch.join("bad");
-    write_library(&bad, broken, &files);
-    let (errors, _) = check(&cache, &bad);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e == "wood-screw: build.wood.default \"yes\" is neither true nor false"),
-        "{errors:#?}"
-    );
-
-    let Some(cli) = system_git() else {
-        return;
-    };
-    git(&good, &["init", "-q"]).unwrap();
-    git(&good, &["add", "-A"]).unwrap();
-    git(&good, &["commit", "-q", "-m", "Parts 1.0"]).unwrap();
-    git(&good, &["tag", "v1.0.0"]).unwrap();
-    let fetched = library_command(
-        &cache,
-        Some(&cli),
-        json!({"cmd": "library_fetch", "url": slashes(&good)}),
-    );
-    assert_eq!(fetched["error"], Value::Null, "{fetched}");
-    let answer = library_command(
-        &cache,
-        None,
-        json!({"cmd": "library_build_candidates", "role": "fastener", "kind": "wood"}),
-    );
-    let ids: Vec<&str> = answer["components"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["wood-screw", "connector-screw"], "{answer}");
-    assert_eq!(
-        answer["components"][0]["build"]["wood"]["default"], true,
-        "{answer}"
-    );
-}
-
-/// Mitcad's own wood fastener library (its group file, mitcad#516) marks
-/// exactly one default: the countersunk wood screw, seated by its head's
-/// top (flush, mitcad#512), not the pan-head connector screw.
-#[test]
-fn the_shipped_timber_fasteners_default_to_the_countersunk_wood_screw() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/libraries/profiles/timber-fasteners.json");
-    let group: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let parts = group["parts"].as_array().unwrap();
-    let defaults: Vec<&Value> = parts
-        .iter()
-        .filter(|p| p["build"]["wood"]["default"] == true)
-        .collect();
-    assert_eq!(defaults.len(), 1, "{defaults:#?}");
-    let default = defaults[0];
-    assert_eq!(default["id"], "wood-screw");
-    assert_eq!(default["name"], "Wood screw, countersunk");
-    assert_eq!(
-        default["build"]["wood"],
-        json!({"kind": "screw", "head": "countersunk", "seat": "head_top", "default": true})
-    );
-    let connector = parts
-        .iter()
-        .find(|p| p["id"] == "connector-screw")
-        .expect("the connector screw");
-    assert_eq!(connector["build"]["wood"]["seat"], "head_underside");
-    assert!(connector["build"]["wood"].get("default").is_none());
-}
 
 /// A profile without slots (a steel tube, mitcad#873) names no slot
 /// system and has no slot block; a profile with a slot frame still needs

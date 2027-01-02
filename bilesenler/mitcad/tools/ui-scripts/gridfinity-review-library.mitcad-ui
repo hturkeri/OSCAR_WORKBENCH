@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: MIT
+# The usability review's pictures of the library windows (mitcad#2866), the
+# input script of tools/ui-gridfinity-review-look.sh, on an empty design
+# with the look's Gridfinity library (review-gridfinity) fetched. The main
+# window and the dialog are resized to REVIEW_MAIN_W x REVIEW_MAIN_H and
+# REVIEW_DIALOG_W x REVIEW_DIALOG_H; the pictures go to REVIEW_SHOTS, named
+# with REVIEW_VARIANT (<layout>-<width>-<theme>). ASCII only.
+#   1. Insert from Library on the Gridfinity Bin, without its form
+#      (mitcad#6923); then scrolled to the details' end (the Linked or Copy
+#      choice).
+#   2. Insert: Place Component's card with the bin's options; then
+#      scrolled to the Base section's end, to the Walls section's end,
+#      then to the Interior section's.
+#   3. Height 4 on the card, Place without a pick: the bin dropped in at
+#      the origin.
+#   4. The Browser's gear on the bin: Edit Options as a tool card, then
+#      scrolled as Place Component's; closed without a change.
+# A picture that a scroll does not change (the form in sight whole) is set
+# aside by tools/ui-gridfinity-review-look.sh (mitcad#5612).
+# Each picture is taken once the app is idle and what it shows is logged
+# (the tiles' pictures read, the form, the card's rows), a short 300 ms
+# after (mitcad#5989: 800 ms before, 16 times in each of the look's eight
+# variants of this script and the design's).
+expect-ever 'View area' 600
+wait-idle 600
+window-resize ${REVIEW_MAIN_W} ${REVIEW_MAIN_H}
+wait-idle
+key F6
+wait-idle
+
+# 1. Insert from Library on the bin.
+mark
+command insert.library_component
+# Titled as its command since mitcad#4070 (mitcad#5490).
+focus-dialog '^Insert from Library$'
+focus-widget librarySearch
+type 'Gridfinity Bin'
+wait-log '^Library browser selected review-gridfinity/gridfinity-bin: version ' 60
+# The tiles' pictures read (the carry case has none): in the picture
+# with their thumbnails, not the loading squares.
+wait-log '^Part picker picture of review-gridfinity/gridfinity-bin.*: [0-9]+x[0-9]+$' 60
+wait-log '^Part picker picture of review-gridfinity/gridfinity-baseplate.*: [0-9]+x[0-9]+$' 60
+wait-log '^Part picker picture of review-gridfinity/gridfinity-drawer.*: [0-9]+x[0-9]+$' 60
+wait-idle
+dialog-resize ${REVIEW_DIALOG_W} ${REVIEW_DIALOG_H}
+wait-idle
+sleep 300
+screenshot-dialog '${REVIEW_SHOTS}/insert-from-library-${REVIEW_VARIANT}.png'
+# The details scrolled to their end, the Copy choice in sight (mitcad#5688:
+# in the narrow dialog it was in no picture).
+dialog-reveal-widget libraryCopy
+wait-idle
+sleep 300
+screenshot-dialog '${REVIEW_SHOTS}/insert-from-library-lower-${REVIEW_VARIANT}.png'
+
+# 2. Insert: Place Component's card with the bin's options.
+mark
+button '^Insert$' libraryPrimary
+wait-log '^Part picker chose review-gridfinity/gridfinity-bin$' 60
+focus-main
+wait-log '^Command Place Component started$' 60
+wait-log '^Placing options form of review-gridfinity/gridfinity-bin$' 60
+wait-log '^Pick places:' 60
+# Place On takes the picks: checked, in the accent and in words in both
+# layouts (mitcad#5732: the Floating card's said None, the Docked one was
+# the plain gray button). The "." is the ellipsis (ASCII only here).
+wait-log '^Panel Place Component selecting at shows the accent fill: Selecting.' 30
+expect-widget-property select_at checked true
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/placing-card-${REVIEW_VARIANT}.png'
+# The card scrolled to the Base section's end (Half grid): the Size
+# section's last rows and the Base section with its heading (mitcad#5688:
+# in the narrow window the top picture ended above them and the Walls one
+# began at Holes).
+reveal-widget parameterFormRow_Half_Grid
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/placing-card-base-${REVIEW_VARIANT}.png'
+# The card scrolled to the Walls section's end (its last row, Floor
+# thickness), then to the Interior section's (the label shelf): the Base,
+# Walls and Interior rows, where the logs tell of elided labels
+# (mitcad#5612: scrolled to the bin's Height, which was in sight already,
+# half of these pictures were the top one again).
+reveal-widget parameterFormRow_Floor_Thickness
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/placing-card-walls-${REVIEW_VARIANT}.png'
+reveal-widget parameterFormRow_Label
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/placing-card-interior-${REVIEW_VARIANT}.png'
+
+# 3. Height one more on the card, then Place without a pick: dropped in at
+#    the origin. With an option's value the bin is a component with options
+#    (its gear in the Browser); placed with the card as it opened it has
+#    them too since mitcad#5555 (tools/ui-component-options-card-test.sh),
+#    and the changed Height shows in the review's pictures (mitcad#5490).
+reveal-widget parameterFormRow_Height
+wait-idle
+mark
+focus-widget parameterFormField_Height
+key Up
+wait-log '^Place Component options: .*Height = ' 60
+wait-idle
+# The command's hint fades 6 s after it showed, and in the narrow window
+# the card then grows into the freed room and OK moves down (mitcad#5688:
+# the hint faded while OK was aimed at, and the click at its old place
+# missed). Clicked once the hint is gone and the card has settled.
+expect-ever '^Message band (freed|stub): hint Place Component' 30
+wait-idle
+sleep 300
+wait-idle
+mark
+click-logged '^Panel Place Component OK at '
+wait-log '^Inserted component .* from review-gridfinity .*dropped in' 120
+capture bin '^Inserted component (.*) \([a-z]+\) from review-gridfinity '
+wait-idle
+key Escape
+wait-idle
+
+# 4. The gear on the bin's row: Edit Options as a tool card.
+mark
+hover-logged '^Browser Root/${bin:re}:1 at '
+click-logged '^Browser gear Root/${bin:re}:1 at '
+wait-log '^Browser gear click Root/' 30
+wait-log '^Command Edit Options started$' 30
+wait-log '^Edit Options form of ' 60
+wait-log '^Panel Edit Options OK at ' 30
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/edit-options-card-${REVIEW_VARIANT}.png'
+reveal-widget parameterFormRow_Half_Grid
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/edit-options-card-base-${REVIEW_VARIANT}.png'
+reveal-widget parameterFormRow_Floor_Thickness
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/edit-options-card-walls-${REVIEW_VARIANT}.png'
+reveal-widget parameterFormRow_Label
+wait-idle
+sleep 300
+screenshot '${REVIEW_SHOTS}/edit-options-card-interior-${REVIEW_VARIANT}.png'
+mark
+focus-main
+key Escape
+wait-log '^Edit Options closed without a change$' 30
+wait-idle
+expect-never 'TestDriver: FAIL'

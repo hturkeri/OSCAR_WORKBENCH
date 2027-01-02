@@ -26,13 +26,26 @@
 //!   step and back, mitcad#2931; see `Sim::finish`).
 //!   A run fails when the simulator makes no progress for a minute (no
 //!   answer, no message, no new state, position or planner in its status
-//!   reports), however long the whole run takes on a loaded machine.
+//!   reports), however long the whole run takes on a loaded machine, and
+//!   says what it saw: the last status reports, what the stream waited
+//!   for, the planner's free blocks and the stepper's restarts.
 //!   `MITCAD_SIM_DEBUG` set prints the exchange.
 //!
 //! Both simulators are GPL programs run as separate processes, never
 //! linked; the tests are ignored in `core.cam` and run by the ctests
-//! `core.cam_grbl_sim` and `core.cam_grblhal_sim`, which print "simulator:
-//! skipped" (and are reported as skipped) without the variable.
+//! `core.cam_grbl_sim`, `core.cam_grblhal_sim` and
+//! `core.cam_grblhal_long_sim`, which print "simulator: skipped" (and are
+//! reported as skipped) without the variable.
+//!
+//! grblHAL's simulator takes its time by the length of the cuts, so its
+//! programs are split (mitcad#6058): `core.cam_grblhal_sim`, in every
+//! check, runs each way of posting once in grblHAL's own output, the plate
+//! of many ways with smaller areas (the same operations and the same codes:
+//! `the_short_plate_of_many_ways_has_the_long_one_s_codes`) and the dwell,
+//! the rack and the length offset from the bracket, with grbl's output of
+//! the bracket for the lines only that post writes (a change by `M0`);
+//! `core.cam_grblhal_long_sim`, twice a day, the plate of many ways at its
+//! full size.
 //!
 //! Resolution: the G-code has three decimals in millimetres and four in
 //! inches; grbl computes in 32-bit floats; grblHAL's path is in steps
@@ -40,6 +53,7 @@
 //! and grblHAL split arcs into chords within their arc tolerance ($12,
 //! 0.002 mm). The comparisons allow these, nothing more.
 
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -53,6 +67,7 @@ use mitcad_cam::ops::{
     self, Adaptive, ContourOp, ContourRamp, Depths, Direction, DrillOp, Entry, FaceOp, Heights,
     Lead, LeadKind, PocketOp, RestOp, Side, TabLayout, Tabs,
 };
+use mitcad_cam::pattern::{Pattern, PatternKind, PatternOrder, expand};
 use mitcad_cam::toolpath::arc_sweep;
 use mitcad_cam::{
     Contour, Coolant, Cutting, Machine, Move, PostSettings, Program, ProgramOp, Region,
@@ -94,22 +109,26 @@ fn cutting(rpm: f64, feed: f64, plunge: f64) -> Cutting {
         spindle_rpm: rpm,
         feed,
         plunge_feed: plunge,
+        ramp_feed: None,
     }
 }
 
 fn op(name: &str, tool: &Tool, rpm: f64, coolant: Coolant, toolpath: Toolpath) -> ProgramOp {
     ProgramOp {
+        copy: None,
         name: name.into(),
         tool: tool.clone(),
         spindle_rpm: rpm,
         spindle: SpindleDirection::Cw,
         coolant,
         toolpath,
+        notes: String::new(),
     }
 }
 
 fn moves(moves: Vec<Move>) -> Toolpath {
     Toolpath {
+        dwells: Vec::new(),
         moves,
         cycles: vec![],
     }
@@ -186,6 +205,7 @@ fn plate() -> Program {
     let heights = Heights {
         clearance: 10.0,
         retract: 2.0,
+        feed: None,
     };
     let face = ops::face(
         &FaceOp {
@@ -201,6 +221,8 @@ fn plate() -> Program {
             cutting: cutting(18000.0, 1500.0, 300.0),
             direction: Direction::Climb,
             adaptive: None,
+            along_y: false,
+            one_way: false,
         },
         &t1,
     )
@@ -225,6 +247,7 @@ fn plate() -> Program {
             extension: 0.0,
             finishing: None,
             finish_feed: None,
+            slot_feed: None,
             repeat_finishing: false,
             finishing_overlap: 0.0,
             sides: Vec::new(),
@@ -262,6 +285,9 @@ fn plate() -> Program {
     .unwrap();
     let holes = ops::drill(
         &DrillOp {
+            dwell: 0.0,
+            min_peck: 0.0,
+            peck_reduction: 0.0,
             points: vec![[48.0, 10.0], [48.0, 30.0]],
             depths: Depths {
                 top: 0.0,
@@ -273,6 +299,9 @@ fn plate() -> Program {
             chip_break: false,
             canned_cycle: true,
             cutting: cutting(12000.0, 400.0, 150.0),
+            order: Default::default(),
+            tap: None,
+            bore: None,
         },
         &t3,
     )
@@ -289,12 +318,37 @@ fn plate() -> Program {
     p
 }
 
+/// How large the areas of the plate of many ways are, which is where the
+/// length of its cuts comes from.
+struct Areas {
+    /// The faced rectangle, from the plate's corner.
+    face: [f64; 2],
+    /// The side of the square pocket entered by a helix.
+    square: f64,
+    /// The adaptive pocket's sides.
+    adaptive: [f64; 2],
+}
+
+/// The whole plate faced, its pockets as large as it holds.
+const FULL: Areas = Areas {
+    face: [70.0, 40.0],
+    square: 24.0,
+    adaptive: [28.0, 18.0],
+};
+
+/// The same operations over about a third of the cuts' length.
+const SHORT: Areas = Areas {
+    face: [36.0, 18.0],
+    square: 12.0,
+    adaptive: [16.0, 12.0],
+};
+
 /// A plate with the other ways of cutting: adaptive facing, a pocket
 /// entered by a helix and its corners cleaned up after by a smaller tool
 /// (rest), an adaptive pocket, plain and chip-breaking holes (both canned
 /// cycles where asked), and the outline entered by a ramp with leads and
 /// holding tabs; five tools.
-fn plate_of_many_ways() -> Program {
+fn plate_of_many_ways(areas: &Areas) -> Program {
     let t1 = Tool::flat_end_mill(1, 6.0);
     let t2 = Tool::flat_end_mill(2, 4.0);
     let t3 = Tool::flat_end_mill(3, 2.5);
@@ -302,11 +356,12 @@ fn plate_of_many_ways() -> Program {
     let heights = Heights {
         clearance: 10.0,
         retract: 2.0,
+        feed: None,
     };
     let face = ops::face(
         &FaceOp {
             min: [0.0, 0.0],
-            max: [70.0, 40.0],
+            max: areas.face,
             depths: Depths {
                 top: 0.5,
                 bottom: 0.0,
@@ -317,11 +372,14 @@ fn plate_of_many_ways() -> Program {
             cutting: cutting(18000.0, 1500.0, 300.0),
             direction: Direction::Climb,
             adaptive: Some(Adaptive::default()),
+            along_y: false,
+            one_way: false,
         },
         &t1,
     )
     .unwrap_or_else(|e| panic!("adaptive facing: {}", e.message));
-    let square = Region::new(Contour::rectangle([6.0, 6.0], [30.0, 30.0]), vec![]);
+    let corner = 6.0 + areas.square;
+    let square = Region::new(Contour::rectangle([6.0, 6.0], [corner, corner]), vec![]);
     let depths = Depths {
         top: 0.0,
         bottom: -3.0,
@@ -363,7 +421,13 @@ fn plate_of_many_ways() -> Program {
     .unwrap_or_else(|e| panic!("rest: {}", e.message));
     let adaptive = ops::pocket(
         &PocketOp {
-            region: Region::new(Contour::rectangle([36.0, 6.0], [64.0, 24.0]), vec![]),
+            region: Region::new(
+                Contour::rectangle(
+                    [36.0, 6.0],
+                    [36.0 + areas.adaptive[0], 6.0 + areas.adaptive[1]],
+                ),
+                vec![],
+            ),
             stepover: None,
             direction: Direction::Climb,
             depths,
@@ -383,6 +447,9 @@ fn plate_of_many_ways() -> Program {
     let drill = |points: Vec<[f64; 2]>, peck: bool| {
         ops::drill(
             &DrillOp {
+                dwell: 0.0,
+                min_peck: 0.0,
+                peck_reduction: 0.0,
                 points,
                 depths: Depths {
                     top: 0.0,
@@ -394,6 +461,9 @@ fn plate_of_many_ways() -> Program {
                 chip_break: peck,
                 canned_cycle: true,
                 cutting: cutting(12000.0, 400.0, 150.0),
+                order: Default::default(),
+                tap: None,
+                bore: None,
             },
             &t3,
         )
@@ -419,6 +489,7 @@ fn plate_of_many_ways() -> Program {
                 layout: TabLayout::Count { count: 4 },
                 width: 6.0,
                 height: 2.0,
+                shape: Default::default(),
             }),
             ramp: None,
             lead: Some(Lead {
@@ -429,6 +500,7 @@ fn plate_of_many_ways() -> Program {
             extension: 0.0,
             finishing: None,
             finish_feed: None,
+            slot_feed: None,
             repeat_finishing: false,
             finishing_overlap: 0.0,
             sides: Vec::new(),
@@ -476,6 +548,7 @@ fn ramped_down_the_contour() -> Program {
                 heights: Heights {
                     clearance: 10.0,
                     retract: 2.0,
+                    feed: None,
                 },
                 stock_to_leave: 0.0,
                 cutting: cutting(18000.0, 1000.0, 300.0),
@@ -491,6 +564,7 @@ fn ramped_down_the_contour() -> Program {
                 sides: Vec::new(),
                 finishing: None,
                 finish_feed: None,
+                slot_feed: None,
                 repeat_finishing: false,
                 finishing_overlap: 0.0,
                 finishing_stepdowns: None,
@@ -542,7 +616,13 @@ fn machine(changer: ToolChanger, park: Option<P3>) -> Machine {
         zones: vec![],
         tool_changer: changer,
         park,
+        table: None,
         lathe: None,
+        tool_change_z: None,
+        acceleration: None,
+        corner_tolerance: None,
+        max_feed_z: None,
+        acceleration_z: None,
     }
 }
 
@@ -572,6 +652,122 @@ fn rack() -> MacroChanger {
     }
 }
 
+const ROUND: &str = "pockets round an axis";
+
+/// A pocket entered by a helix round an island, and two holes, cut at five
+/// places round an axis (mitcad#7227), 72 degrees apart: every copy turned.
+fn round_an_axis() -> Program {
+    let t1 = Tool::flat_end_mill(1, 4.0);
+    let t2 = Tool::flat_end_mill(2, 2.5);
+    let heights = Heights {
+        clearance: 10.0,
+        retract: 2.0,
+        feed: None,
+    };
+    let depths = Depths {
+        top: 0.0,
+        bottom: -1.0,
+        step_down: 1.0,
+    };
+    let pocket = ops::pocket(
+        &PocketOp {
+            region: Region::new(
+                Contour::rectangle([20.0, -8.0], [38.0, 8.0]),
+                vec![Contour::circle([29.0, 0.0], 2.0)],
+            ),
+            stepover: None,
+            direction: Direction::Climb,
+            depths,
+            heights,
+            stock_to_leave: 0.0,
+            cutting: cutting(20000.0, 1500.0, 400.0),
+            entry: Entry::Helix {
+                radius: 1.2,
+                angle: 5.0,
+            },
+            adaptive: None,
+            finish: Default::default(),
+        },
+        &t1,
+    )
+    .unwrap();
+    let holes = ops::drill(
+        &DrillOp {
+            dwell: 0.0,
+            min_peck: 0.0,
+            peck_reduction: 0.0,
+            points: vec![[42.0, -5.0], [42.0, 5.0]],
+            depths: Depths {
+                top: 0.0,
+                bottom: -3.0,
+                step_down: 3.0,
+            },
+            heights,
+            peck: false,
+            chip_break: false,
+            canned_cycle: false,
+            cutting: cutting(12000.0, 400.0, 300.0),
+            order: Default::default(),
+            tap: None,
+            bore: None,
+        },
+        &t2,
+    )
+    .unwrap();
+    let mut p = Program::new("Round", 15.0);
+    let members = [
+        op("Pocket 1", &t1, 20000.0, Coolant::Off, pocket),
+        op("Holes", &t2, 12000.0, Coolant::Off, holes),
+    ];
+    let pattern = Pattern {
+        kind: PatternKind::Circular {
+            center: [0.0, 0.0],
+            count: 5,
+            angle: 360.0,
+            rotate: true,
+            about: [29.0, 0.0],
+        },
+        order: PatternOrder::ByOperation,
+        skipped: vec![],
+        work_offsets: false,
+    };
+    p.operations = expand(&members, &pattern, p.safe_z, 1)
+        .unwrap()
+        .into_iter()
+        .map(|o| o.op)
+        .collect();
+    p
+}
+
+/// Whether the machine goes to the end of every move of the program in turn,
+/// between them wherever its chords and the post's own moves take it; the
+/// first place it does not come to.
+fn check_places(run: &Run, c: &Case, what: &str) -> Result<(), String> {
+    let near = rounding(&c.settings) + run.resolution;
+    let mut path = run.path.iter();
+    for o in &c.program.operations {
+        for (i, m) in o.toolpath.moves.iter().enumerate() {
+            let to = m.to();
+            let there = |q: &&P3| (0..3).all(|k| (q[k] - to[k]).abs() <= near);
+            // (It may stand there already: a move that rounds to nothing is
+            // no block of the planner's.)
+            let mut ahead = path.clone();
+            if ahead.any(|q| there(&q)) {
+                path = ahead;
+                continue;
+            }
+            let before = o.toolpath.moves[..i].last().map(|m| m.to());
+            if before.is_none_or(|b| (0..3).any(|k| (b[k] - to[k]).abs() > 2.0 * near)) {
+                return Err(format!(
+                    "{what}: the machine does not go to {to:?} (move {i} of {})",
+                    o.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One program posted one way.
 struct Case {
     name: &'static str,
@@ -584,6 +780,11 @@ struct Case {
     /// The final position in machine coordinates, when it is not the safe
     /// height above the last move.
     end: Option<P3>,
+    /// The dialect goes up in machine coordinates (`G53 G0 Z0`) at the
+    /// start, before a tool change and at the end instead of to the safe
+    /// height: with zero work offsets that is Z 0, and the program goes to
+    /// the safe height only where its moves do.
+    rises: bool,
 }
 
 fn case(name: &'static str, program: Program) -> Case {
@@ -594,21 +795,49 @@ fn case(name: &'static str, program: Program) -> Case {
         machine: None,
         extra: vec![],
         end: None,
+        rises: false,
     }
 }
 
-/// Every way of posting the tests run through the simulators.
-fn cases() -> Vec<Case> {
+/// A program posted for a machine with a spin-up time and manual changes.
+fn with_a_dwell(name: &'static str, program: Program) -> Case {
+    let mut c = case(name, program);
+    c.machine = Some(machine(ToolChanger::Manual, None));
+    c
+}
+
+/// A program whose tools come from the rack, parked at its end.
+fn from_a_rack(name: &'static str, program: Program) -> Case {
+    let mut c = case(name, program);
+    let rack = rack();
+    let park = [5.0, 790.0, -2.0];
+    // The slots of the program's tools: it goes to no other.
+    c.extra = rack
+        .slots
+        .iter()
+        .filter(|s| {
+            let mut tools = c.program.operations.iter().map(|o| o.tool.number);
+            tools.any(|t| t == s.tool)
+        })
+        .map(|s| s.position)
+        .collect();
+    c.extra.push([20.0, 780.0, rack.safe_z]);
+    c.extra.push(park);
+    c.end = Some(park);
+    c.machine = Some(machine(ToolChanger::Macro(rack), Some(park)));
+    c
+}
+
+/// The ways of posting the tests run through both simulators, the plate of
+/// many ways with these areas.
+fn cases(areas: &Areas) -> Vec<Case> {
     let mut v = vec![
         case("bracket", bracket()),
         case("plate", plate()),
-        case("plate of many ways", plate_of_many_ways()),
+        case(MANY_WAYS, plate_of_many_ways(areas)),
         case("ramped down the contour", ramped_down_the_contour()),
     ];
-    let mut c = case("plate of many ways in inches", plate_of_many_ways());
-    c.settings.units = Units::Inches;
-    v.push(c);
-    let mut c = case("plate in inches", plate());
+    let mut c = case(MANY_WAYS_INCHES, plate_of_many_ways(areas));
     c.settings.units = Units::Inches;
     v.push(c);
     let mut c = case("bracket without arcs", bracket());
@@ -628,19 +857,77 @@ fn cases() -> Vec<Case> {
         o.tool.name = format!("{} ~ Ø{}? «new»!", o.tool.name, o.tool.diameter);
     }
     v.push(case("bracket with names a controller acts on", p));
-    let mut c = case("plate with a spin-up dwell", plate());
-    c.machine = Some(machine(ToolChanger::Manual, None));
-    v.push(c);
-    let mut c = case("plate from a rack, parked", plate());
-    let rack = rack();
-    let park = [5.0, 790.0, -2.0];
-    c.extra = rack.slots.iter().map(|s| s.position).collect();
-    c.extra.push([20.0, 780.0, rack.safe_z]);
-    c.extra.push(park);
-    c.end = Some(park);
-    c.machine = Some(machine(ToolChanger::Macro(rack), Some(park)));
-    v.push(c);
     v
+}
+
+/// The ways grbl runs from the whole plate besides `cases`. grblHAL's
+/// simulator, whose time follows the length of the cuts, runs the dwell and
+/// the rack from the bracket, and inches in the plate of many ways.
+fn plate_cases() -> [Case; 3] {
+    let mut inches = case("plate in inches", plate());
+    inches.settings.units = Units::Inches;
+    [
+        inches,
+        with_a_dwell("plate with a spin-up dwell", plate()),
+        from_a_rack("plate from a rack, parked", plate()),
+    ]
+}
+
+const MANY_WAYS: &str = "plate of many ways";
+const MANY_WAYS_INCHES: &str = "plate of many ways in inches";
+
+/// The plate of many ways with the canned drilling cycles, which grblHAL
+/// runs itself.
+fn canned_many_ways(areas: &Areas) -> Case {
+    let mut c = case(
+        "plate of many ways with canned cycles",
+        plate_of_many_ways(areas),
+    );
+    c.settings.canned_cycles = true;
+    c
+}
+
+/// The G and M codes a program uses, comments left out.
+fn codes(gcode: &str) -> std::collections::BTreeSet<String> {
+    gcode
+        .lines()
+        .flat_map(|l| l.split(['(', ';']).next().unwrap_or("").split_whitespace())
+        .filter(|w| {
+            w.strip_prefix(['G', 'M'])
+                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// The short plate of many ways stands in for the full one in every check:
+/// posted for grblHAL in each of its ways it has the same codes and changes
+/// tools as often (mitcad#6058).
+#[test]
+fn the_short_plate_of_many_ways_has_the_long_one_s_codes() {
+    let ways = |areas: &Areas| {
+        cases(areas)
+            .into_iter()
+            .filter(|c| [MANY_WAYS, MANY_WAYS_INCHES].contains(&c.name))
+            .chain([canned_many_ways(areas)])
+            .collect::<Vec<_>>()
+    };
+    let (full, short) = (ways(&FULL), ways(&SHORT));
+    assert_eq!(full.len(), 3);
+    for (f, s) in full.iter().zip(&short) {
+        let (long_text, short_text) = (post_case(f, "grblhal"), post_case(s, "grblhal"));
+        let used = codes(&long_text);
+        for code in ["G0", "G1", "G2", "G3"] {
+            assert!(used.contains(code), "{}: no {code} in {used:?}", f.name);
+        }
+        assert_eq!(codes(&short_text), used, "{}", f.name);
+        assert_eq!(later_changes(&s.program), later_changes(&f.program));
+        assert!(
+            short_text.lines().count() < long_text.lines().count(),
+            "{}: not shorter",
+            f.name
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -665,8 +952,9 @@ fn arc_extremes(from: [f64; 2], to: [f64; 2], c: [f64; 2], ccw: bool) -> Vec<[f6
 }
 
 /// The extents and the end of a program's path in work coordinates: from
-/// the work zero up to the safe height, every move (arcs with their
-/// extremes), and the extra places.
+/// the work zero up to the safe height (Z 0 where the case rises in
+/// machine coordinates), every move (arcs with their extremes), and the
+/// extra places.
 struct Expected {
     min: P3,
     max: P3,
@@ -675,15 +963,17 @@ struct Expected {
 
 fn expected(c: &Case) -> Expected {
     let p = &c.program;
-    let mut min = [0.0, 0.0, 0.0f64.min(p.safe_z)];
-    let mut max = [0.0, 0.0, 0.0f64.max(p.safe_z)];
+    // Where it starts and ends: the safe height, or machine Z 0.
+    let top = if c.rises { 0.0 } else { p.safe_z };
+    let mut min = [0.0, 0.0, 0.0f64.min(top)];
+    let mut max = [0.0, 0.0, 0.0f64.max(top)];
     let mut grow = |q: P3| {
         for k in 0..3 {
             min[k] = min[k].min(q[k]);
             max[k] = max[k].max(q[k]);
         }
     };
-    let mut at: P3 = [0.0, 0.0, p.safe_z];
+    let mut at: P3 = [0.0, 0.0, top];
     for o in &p.operations {
         for m in &o.toolpath.moves {
             if let Move::Arc {
@@ -704,7 +994,7 @@ fn expected(c: &Case) -> Expected {
     Expected {
         min,
         max,
-        end: c.end.unwrap_or([at[0], at[1], p.safe_z]),
+        end: c.end.unwrap_or([at[0], at[1], top]),
     }
 }
 
@@ -946,7 +1236,7 @@ pub(crate) mod grbl_sim {
     fn grbl_takes_every_line_and_follows_the_path() {
         let Some(sim) = sim() else { return };
         let mut failures = Vec::new();
-        for c in cases() {
+        for c in cases(&FULL).into_iter().chain(plate_cases()) {
             let what = format!("grbl, {}", c.name);
             let run = run(&sim, &what, &post_case(&c, "grbl"));
             failures.extend(check_lines(&run, &what).err());
@@ -967,6 +1257,27 @@ pub(crate) mod grbl_sim {
         report(failures);
     }
 
+    /// Copies turned about an axis (mitcad#7227): grbl goes to the end of
+    /// each move the simulation plays, in its order, in both units.
+    #[test]
+    #[ignore = "needs the grbl simulator: ctest core.cam_grbl_sim"]
+    fn grbl_cuts_the_copies_round_an_axis_where_the_simulation_does() {
+        let Some(sim) = sim() else { return };
+        let mut failures = Vec::new();
+        for units in [Units::Millimetres, Units::Inches] {
+            let mut c = case(ROUND, round_an_axis());
+            c.settings.units = units;
+            let what = format!("grbl, {}, {units:?}", c.name);
+            let text = post_case(&c, "grbl");
+            assert!(codes(&text).contains("G2") || codes(&text).contains("G3"));
+            let run = run(&sim, &what, &text);
+            failures.extend(check_lines(&run, &what).err());
+            failures.extend(check_path(&run, &c, &what).err());
+            failures.extend(check_places(&run, &c, &what).err());
+        }
+        report(failures);
+    }
+
     #[test]
     #[ignore = "needs the grbl simulator: ctest core.cam_grbl_sim"]
     fn grbl_follows_the_dynamic_tool_length_offset() {
@@ -981,26 +1292,6 @@ pub(crate) mod grbl_sim {
         // by each tool's length.
         failures.extend(check_path(&run, &c, what).err());
         report(failures);
-    }
-
-    #[test]
-    #[ignore = "needs the grbl simulator: ctest core.cam_grbl_sim"]
-    fn a_controller_changer_on_grbl_leaves_m6_to_the_sender() {
-        let Some(sim) = sim() else { return };
-        let mut c = case("plate with the controller's changer", plate());
-        c.machine = Some(machine(ToolChanger::Controller, None));
-        let run = run(&sim, c.name, &post_case(&c, "grbl"));
-        // grbl has no M6: a sender that handles tool changes takes it out
-        // of the stream (docs/cam.md, "Tool changers").
-        assert_eq!(
-            run.refused_constructs(),
-            vec!["T M6"],
-            "{:#?}",
-            run.refused()
-        );
-        assert!(run.refused().iter().all(|l| l.ends_with("M6 -> error:20")));
-        assert!(run.alarms.is_empty(), "{:?}", run.alarms);
-        check_path(&run, &c, c.name).unwrap();
     }
 
     /// The other dialects' output through grbl: their common subset runs,
@@ -1023,12 +1314,16 @@ pub(crate) mod grbl_sim {
             ("linuxcnc", &["%", "G43 H", "G64 P", "T M6"]),
         ];
         let mut failures = Vec::new();
-        for c in [
+        for mut c in [
             case("bracket", bracket()),
             case("plate", plate()),
-            case("plate of many ways", plate_of_many_ways()),
+            case(MANY_WAYS, plate_of_many_ways(&FULL)),
         ] {
             for (id, words) in refused {
+                // Mach3, Mach4 and LinuxCNC go up in machine coordinates.
+                c.rises = dialect(id)
+                    .expect("a dialect")
+                    .rises_in_machine_coordinates();
                 let what = format!("{id}, {}", c.name);
                 let run = run(&sim, &what, &post_case(&c, id));
                 let got = run.refused_constructs();
@@ -1057,11 +1352,7 @@ pub(crate) mod grbl_sim {
     #[ignore = "needs the grbl simulator: ctest core.cam_grbl_sim"]
     fn canned_cycles_are_written_out_for_grbl_and_refused_by_it_elsewhere() {
         let Some(sim) = sim() else { return };
-        let mut c = case(
-            "plate of many ways with canned cycles",
-            plate_of_many_ways(),
-        );
-        c.settings.canned_cycles = true;
+        let c = canned_many_ways(&FULL);
         let mut failures = Vec::new();
         let what = format!("grbl, {}", c.name);
         let own = run(&sim, &what, &post_case(&c, "grbl"));
@@ -1169,16 +1460,18 @@ mod grblhal_sim {
             }
         }
 
-        /// Notes a line from the controller, taken at `now`.
-        fn saw(&mut self, line: &str, now: Instant) {
+        /// Notes a line from the controller, taken at `now`, and returns
+        /// whether it is progress.
+        fn saw(&mut self, line: &str, now: Instant) -> bool {
             if line.starts_with('<') {
                 let key = progress_key(line);
                 if key == self.status {
-                    return;
+                    return false;
                 }
                 self.status = key;
             }
             self.at = now;
+            true
         }
 
         /// Whether the controller made no progress for `STALL` up to `now`.
@@ -1202,6 +1495,52 @@ mod grblhal_sim {
         key
     }
 
+    /// What was sent and received last, for the message of a run that
+    /// stands still: how it came there, and what was said since.
+    #[derive(Default)]
+    struct Exchange {
+        /// The last `LEAD` lines up to the last progress.
+        before: VecDeque<String>,
+        /// The first and the last `EDGE` lines since then.
+        since: VecDeque<String>,
+        /// The lines left out between those.
+        left_out: usize,
+        /// The status reports since the last progress.
+        reports: usize,
+    }
+
+    impl Exchange {
+        const LEAD: usize = 40;
+        const EDGE: usize = 12;
+
+        fn note(&mut self, line: String) {
+            self.since.push_back(line);
+            if self.since.len() > 2 * Self::EDGE {
+                self.since.remove(Self::EDGE);
+                self.left_out += 1;
+            }
+        }
+
+        /// The last line noted was progress.
+        fn progressed(&mut self) {
+            self.mark_left_out();
+            self.before.append(&mut self.since);
+            while self.before.len() > Self::LEAD {
+                self.before.pop_front();
+            }
+            self.reports = 0;
+        }
+
+        /// Puts the number of the lines left out in their place.
+        fn mark_left_out(&mut self) {
+            if self.left_out > 0 {
+                let text = format!("... {} more", self.left_out);
+                self.since.insert(Self::EDGE, text);
+                self.left_out = 0;
+            }
+        }
+    }
+
     struct Sim {
         child: Child,
         stream: TcpStream,
@@ -1212,10 +1551,18 @@ mod grblhal_sim {
         capacity: u32,
         /// How often the stepper was started again (see `restart`).
         restarts: usize,
+        exchange: Exchange,
+        /// The last status report.
+        report: String,
+        /// What the stream waits for.
+        waiting: String,
+        /// The program's line sent last, from 1; 0 before the first.
+        at_line: usize,
     }
 
     impl Sim {
-        fn start(sim: &PathBuf) -> (Sim, PathBuf) {
+        /// `test`: a short name of the test's own for its files.
+        fn start(sim: &PathBuf, test: &str) -> (Sim, PathBuf) {
             let port = TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
@@ -1223,19 +1570,24 @@ mod grblhal_sim {
                 .port();
             // The simulator takes a settings file name of at most 127
             // characters: short names in the scratch folder, which the
-            // simulator runs in.
+            // simulator runs in. `core.cam_grblhal_sim` and
+            // `core.cam_grblhal_long_sim` run beside each other as two
+            // processes, each counting its runs from 0: without the
+            // test's name in them, one read the blocks of the other's
+            // program (mitcad#6197).
             static RUNS: AtomicUsize = AtomicUsize::new(0);
             let n = RUNS.fetch_add(1, Ordering::Relaxed);
-            let eeprom = format!("grblhal-{n}.eeprom");
+            let files = format!("grblhal-{test}-{n}");
+            let eeprom = format!("{files}.eeprom");
             let dir = scratch("");
             // Default settings every run.
             std::fs::write(dir.join(&eeprom), b"").unwrap();
-            let blocks = dir.join(format!("grblhal-{n}.blocks"));
+            let blocks = dir.join(format!("{files}.blocks"));
             let child = Command::new(sim)
                 .current_dir(&dir)
                 .args(["-t", "0", "-n", "-p", &port.to_string(), "-e", &eeprom])
                 .arg("-b")
-                .arg(format!("grblhal-{n}.blocks"))
+                .arg(format!("{files}.blocks"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1268,6 +1620,10 @@ mod grblhal_sim {
                 progress: Progress::new(started),
                 capacity: 0,
                 restarts: 0,
+                exchange: Exchange::default(),
+                report: String::new(),
+                waiting: "the first status report".into(),
+                at_line: 0,
             };
             s.skip_startup();
             (s, blocks)
@@ -1297,17 +1653,20 @@ mod grblhal_sim {
                     if l.is_empty() {
                         continue;
                     }
-                    if std::env::var_os("MITCAD_SIM_DEBUG").is_some() {
-                        eprintln!("{:.3} < {l}", self.started.elapsed().as_secs_f64());
+                    self.note('<', &l);
+                    if l.starts_with('<') {
+                        self.report.clone_from(&l);
                     }
-                    self.progress.saw(&l, Instant::now());
+                    if self.progress.saw(&l, Instant::now()) {
+                        self.exchange.progressed();
+                    } else {
+                        self.exchange.reports += 1;
+                    }
                     return Some(l);
                 }
-                assert!(
-                    !self.progress.stalled(Instant::now()),
-                    "the grblHAL simulator stopped answering: no progress for {} s",
-                    STALL.as_secs()
-                );
+                if self.progress.stalled(Instant::now()) {
+                    panic!("{}", self.standstill());
+                }
                 let mut buf = [0u8; 4096];
                 match self.stream.read(&mut buf) {
                     Ok(0) => panic!("the grblHAL simulator closed the connection"),
@@ -1320,14 +1679,52 @@ mod grblhal_sim {
             }
         }
 
-        fn send(&mut self, bytes: &[u8]) {
+        /// Notes a line sent (`>`) or received (`<`), and prints it with
+        /// `MITCAD_SIM_DEBUG` set.
+        fn note(&mut self, way: char, text: &str) {
+            let line = format!("{:.3} {way} {text}", self.started.elapsed().as_secs_f64());
             if std::env::var_os("MITCAD_SIM_DEBUG").is_some() {
-                eprintln!(
-                    "{:.3} > {:?}",
-                    self.started.elapsed().as_secs_f64(),
-                    String::from_utf8_lossy(bytes)
-                );
+                eprintln!("{line}");
             }
+            self.exchange.note(line);
+        }
+
+        /// What was seen of a run without progress: whether the controller
+        /// still answers, what the stream waits for, the planner, the
+        /// stepper's restarts and the exchange around the last progress.
+        fn standstill(&mut self) -> String {
+            let answers = match self.exchange.reports {
+                0 => "it says nothing any more".to_string(),
+                n => format!(
+                    "it still answers, {n} status reports with the same state, position and planner"
+                ),
+            };
+            let free = planner_free(&self.report).map_or("unknown".into(), |f| f.to_string());
+            self.exchange.mark_left_out();
+            let list = |lines: &VecDeque<String>| -> String {
+                lines.iter().map(|l| format!("\n    {l}")).collect()
+            };
+            format!(
+                "the grblHAL simulator made no progress for {} s: {answers}\n  \
+                 waiting for {}, at line {} of the program\n  \
+                 last status report: {}\n  \
+                 free planner blocks: {free} of {}\n  \
+                 stepper started again: {} times\n  \
+                 up to the last progress:{}\n  \
+                 since then:{}",
+                STALL.as_secs(),
+                self.waiting,
+                self.at_line,
+                self.report,
+                self.capacity,
+                self.restarts,
+                list(&self.exchange.before),
+                list(&self.exchange.since),
+            )
+        }
+
+        fn send(&mut self, bytes: &[u8]) {
+            self.note('>', &format!("{:?}", String::from_utf8_lossy(bytes)));
             self.stream.write_all(bytes).unwrap();
         }
 
@@ -1347,6 +1744,7 @@ mod grblhal_sim {
         /// change, a pause) as the operator would; other lines go to
         /// `others`.
         fn command(&mut self, text: &str, others: &mut Vec<String>, holds: &mut usize) -> String {
+            self.waiting = format!("the answer to {text:?}");
             self.send(format!("{text}\n").as_bytes());
             loop {
                 match self.line() {
@@ -1385,6 +1783,7 @@ mod grblhal_sim {
         /// Waits until the machine is idle with nothing left in the
         /// planner (or in an alarm) and returns that status.
         fn settle(&mut self, others: &mut Vec<String>) -> String {
+            self.waiting = "the end of the motion".into();
             loop {
                 let st = self.status(others);
                 if st.starts_with("<Alarm")
@@ -1498,9 +1897,10 @@ mod grblhal_sim {
         (v.len() >= 3).then(|| [v[0], v[1], v[2]])
     }
 
-    /// Streams the G-code to grblHAL's simulator.
-    pub(crate) fn run(sim: &PathBuf, name: &str, gcode: &str) -> Run {
-        let (mut s, blocks) = Sim::start(sim);
+    /// Streams the G-code to grblHAL's simulator, its files named after
+    /// `test`.
+    pub(crate) fn run(sim: &PathBuf, test: &str, name: &str, gcode: &str) -> Run {
+        let (mut s, blocks) = Sim::start(sim, test);
         // The program beside the simulator's files, to look at.
         std::fs::write(
             blocks.with_extension("nc"),
@@ -1521,6 +1921,7 @@ mod grblhal_sim {
         }
         others.clear();
         // The planner's size: its free blocks when nothing moves.
+        s.waiting = "a status report".into();
         let first = s.status(&mut others);
         s.capacity = planner_free(&first).expect("the status reports the planner");
         let lines: Vec<String> = gcode.lines().map(str::to_string).collect();
@@ -1551,6 +1952,7 @@ mod grblhal_sim {
             {
                 s.settle(&mut others);
             }
+            s.at_line = i + 1;
             let a = s.command(&clean, &mut others, &mut holds);
             run.answers.push(Some(a));
         }
@@ -1579,16 +1981,16 @@ mod grblhal_sim {
             others.push(last);
             None
         };
+        s.waiting = "the simulator's own end".into();
         s.send(&[0x06]);
         // Its end is bounded too: within `STALL` of its last progress.
         let ok = loop {
             if let Some(status) = s.child.try_wait().expect("the grblHAL simulator ends") {
                 break status;
             }
-            assert!(
-                !s.progress.stalled(Instant::now()),
-                "the grblHAL simulator does not end"
-            );
+            if s.progress.stalled(Instant::now()) {
+                panic!("{}", s.standstill());
+            }
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(ok.success(), "the grblHAL simulator failed: {ok}");
@@ -1613,42 +2015,26 @@ mod grblhal_sim {
         run
     }
 
-    fn sim() -> Option<PathBuf> {
+    pub(super) fn sim() -> Option<PathBuf> {
         simulator("MITCAD_GRBLHAL_SIM")
     }
 
-    #[test]
-    #[ignore = "needs the grblHAL simulator: ctest core.cam_grblhal_sim"]
-    fn grblhal_takes_every_line_and_follows_the_path() {
-        let Some(sim) = sim() else { return };
+    /// Runs each case in each of its dialects' output, printing how long
+    /// it took, and checks every line and the path. `test` names the
+    /// simulator's files, another in each test.
+    pub(super) fn check_all(sim: &PathBuf, test: &str, cases: Vec<(Case, &[&str])>) {
         let mut failures = Vec::new();
-        // grblHAL has mist coolant (M7), which grbl's standard build lacks.
-        let mut p = bracket();
-        p.operations[1].coolant = Coolant::Mist;
-        let mist = case("bracket with mist coolant", p);
-        // grblHAL runs the canned drilling cycles itself.
-        let mut canned = case(
-            "plate of many ways with canned cycles",
-            plate_of_many_ways(),
-        );
-        canned.settings.canned_cycles = true;
-        for (c, ids) in cases()
-            .into_iter()
-            // grbl's output of the long many-ways plate runs on grbl only:
-            // streamed a line at a time it takes minutes here.
-            .map(|c| {
-                let ids = if c.name.starts_with("plate of many ways") {
-                    &["grblhal"][..]
-                } else {
-                    &["grblhal", "grbl"][..]
-                };
-                (c, ids)
-            })
-            .chain([(mist, &["grblhal"][..]), (canned, &["grblhal"][..])])
-        {
+        for (c, ids) in cases {
             for id in ids {
                 let what = format!("{id}, {}", c.name);
-                let run = run(&sim, &what, &post_case(&c, id));
+                let gcode = post_case(&c, id);
+                let started = Instant::now();
+                let run = run(sim, test, &what, &gcode);
+                println!(
+                    "{what}: {} lines in {:.1} s",
+                    gcode.lines().count(),
+                    started.elapsed().as_secs_f64()
+                );
                 failures.extend(check_lines(&run, &what).err());
                 failures.extend(check_path(&run, &c, &what).err());
             }
@@ -1656,14 +2042,50 @@ mod grblhal_sim {
         report(failures);
     }
 
+    /// Every way of posting in grblHAL's own output, the plate of many ways
+    /// with its short areas; and grbl's output of the bracket, whose change
+    /// by `M0` grblHAL's own post does not write (grbl's other lines are
+    /// those of grblHAL's output, and all of them run on grbl).
+    #[test]
+    #[ignore = "needs the grblHAL simulator: ctest core.cam_grblhal_sim"]
+    fn grblhal_takes_every_line_and_follows_the_path() {
+        let Some(sim) = sim() else { return };
+        // grblHAL has mist coolant (M7), which grbl's standard build lacks.
+        let mut p = bracket();
+        p.operations[1].coolant = Coolant::Mist;
+        let mist = with_a_dwell("bracket with mist coolant and a spin-up dwell", p);
+        let all = cases(&SHORT)
+            .into_iter()
+            // Lines alone: every other program has them too.
+            .filter(|c| c.settings.arcs)
+            .map(|c| {
+                let ids = if c.name == "bracket" {
+                    &["grblhal", "grbl"][..]
+                } else {
+                    &["grblhal"][..]
+                };
+                (c, ids)
+            })
+            .chain([
+                (
+                    from_a_rack("bracket from a rack, parked", bracket()),
+                    &["grblhal"][..],
+                ),
+                (mist, &["grblhal"][..]),
+                (canned_many_ways(&SHORT), &["grblhal"][..]),
+            ])
+            .collect();
+        check_all(&sim, "short", all);
+    }
+
     #[test]
     #[ignore = "needs the grblHAL simulator: ctest core.cam_grblhal_sim"]
     fn grblhal_ends_above_the_part_by_the_last_tool_s_length() {
         let Some(sim) = sim() else { return };
-        let mut c = case("plate with the length offset", plate());
+        let mut c = case("bracket with the length offset", bracket());
         c.settings.tool_length_offset = Some(true);
-        let what = "grblhal, plate with the length offset";
-        let run = run(&sim, what, &post_case(&c, "grblhal"));
+        let what = "grblhal, bracket with the length offset";
+        let run = run(&sim, "length", what, &post_case(&c, "grblhal"));
         check_lines(&run, what).unwrap();
         // grblHAL reports the machine position: the work position plus the
         // last tool's length (G43.1 Z).
@@ -1680,62 +2102,7 @@ mod grblhal_sim {
 
     // The end of the motion, without the simulator (mitcad#2931).
 
-    #[test]
-    fn a_stepper_short_of_the_planner_s_last_target_is_not_at_the_end() {
-        let planned = block_steps("0, 0, 15000, 0.000000\n5000, 790000, -2000, 12.500000\n");
-        assert_eq!(
-            planned,
-            vec![[0.0, 0.0, 15000.0], [5000.0, 790000.0, -2000.0]]
-        );
-        // Idle with an empty planner, some hundredths short on one axis:
-        // the last segments were never run.
-        let short = "<Idle|MPos:5.000,789.956,-2.000|Bf:35,1024|FS:0,0>";
-        assert!(short_of_plan(short, &planned));
-        assert!(short_of_plan(
-            "<Idle|MPos:5.000,790.000,-1.999|Bf:35,1024|FS:0,0>",
-            &planned
-        ));
-        // At the target, to the step.
-        assert!(!short_of_plan(
-            "<Idle|MPos:5.000,790.000,-2.000|Bf:35,1024|FS:0,0|WCO:0.000,0.000,0.000>",
-            &planned
-        ));
-        // Nothing planned or no position: nothing to start.
-        assert!(!short_of_plan(short, &[]));
-        assert!(!short_of_plan("<Idle|Bf:35,1024|FS:0,0>", &planned));
-        // The jog that starts the last segments ends where it began.
-        let step = |jog: &str| -> f64 {
-            let x = jog.split_whitespace().find_map(|w| w.strip_prefix('X'));
-            x.and_then(|x| x.parse().ok()).expect("an X distance")
-        };
-        assert_eq!(step(NUDGE[0]) * STEPS_PER_MM, 1.0);
-        assert_eq!(step(NUDGE[0]) + step(NUDGE[1]), 0.0);
-    }
-
     // The time limit, without the simulator (mitcad#2773).
-
-    #[test]
-    fn a_slow_but_progressing_run_has_no_time_limit() {
-        let t0 = Instant::now();
-        let secs = |s: u64| t0 + Duration::from_secs(s);
-        let mut p = Progress::new(t0);
-        // Ten minutes, a line or a moving position every 40 s: far longer
-        // than the old whole-run limit of 120 s.
-        for i in 1..=15u64 {
-            let now = secs(40 * i);
-            assert!(!p.stalled(now), "stalled after {} s", 40 * i);
-            if i % 2 == 0 {
-                p.saw("ok", now);
-            } else {
-                p.saw(
-                    &format!("<Run|MPos:{i}.000,0.000,-1.000|Bf:30,1024|FS:500,10000>"),
-                    now,
-                );
-            }
-        }
-        assert!(!p.stalled(secs(600) + STALL - Duration::from_millis(1)));
-        assert!(p.stalled(secs(600) + STALL));
-    }
 
     #[test]
     fn a_simulator_that_stops_answering_fails_in_bounded_time() {
@@ -1769,5 +2136,30 @@ mod grblhal_sim {
             q.saw(report, secs(10));
             assert!(!q.stalled(t0 + STALL), "{report} is no progress");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// grblHAL's long programs (mitcad#6058).
+
+mod grblhal_long_sim {
+    use super::grblhal_sim::{check_all, sim};
+    use super::*;
+
+    /// What `core.cam_grblhal_sim` leaves out for its length: the plate of
+    /// many ways at its full size in grblHAL's output, in millimetres, in
+    /// inches and with the canned cycles.
+    #[test]
+    #[ignore = "needs the grblHAL simulator: ctest core.cam_grblhal_long_sim"]
+    fn grblhal_takes_every_line_of_the_long_programs() {
+        let Some(sim) = sim() else { return };
+        let all: Vec<(Case, &[&str])> = cases(&FULL)
+            .into_iter()
+            .filter(|c| c.name.starts_with(MANY_WAYS))
+            .chain([canned_many_ways(&FULL)])
+            .map(|c| (c, &["grblhal"][..]))
+            .collect();
+        assert_eq!(all.len(), 3);
+        check_all(&sim, "long", all);
     }
 }

@@ -5,9 +5,11 @@
 // ...) are in MainWindowMcpUi.cpp (mitcad#265). document_new is the one
 // tool that makes another window's document (mitcad#1266).
 #include "MainWindow.hpp"
+#include "notebook/PagePanel.hpp"
 #include "WindowManager.hpp"
 #include "framework/CommandRegistry.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -20,6 +22,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QJsonValue>
 #include <QLabel>
 #include <QList>
@@ -30,9 +33,12 @@
 #include <QThread>
 #include <QTimer>
 
+#include "agent/AgentContent.hpp"
 #include "agent/ChatController.hpp"
 #include "browser/BrowserController.hpp"
+#include "drawings/DrawingWorkspace.hpp"
 #include "files/LockController.hpp"
+#include "files/NewDesignMaterial.hpp"
 #include "files/Projects.hpp"
 #include "framework/AppSettings.hpp"
 #include "framework/Json.hpp"
@@ -43,6 +49,8 @@
 #include "mcp/LiveErrors.hpp"
 #include "mcp/ModalGuard.hpp"
 #include "sketch/Sketch3dController.hpp"
+#include "mcp/LogNames.hpp"
+#include "view/QuickTodo.hpp"
 #ifdef MITCAD_MACOS_NATIVE_UI
 #include "platform/NativeDialogs.hpp"
 #include "platform/NativeMacWindow.hpp"
@@ -57,14 +65,16 @@ const QString kAgentSuffix = QStringLiteral(" (agent)");
 [[noreturn]] void refuse(const QString& reason) {
   // A refusal can repeat a client's text: its log line keeps the start
   // (mitcad#935).
-  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(mcp::echoed(agentText(reason), mcp::kRefusalLogChars));
+  qInfo().noquote() << QStringLiteral("MCP refused: %1")
+                           .arg(logname::text(mcp::echoed(agentText(reason), mcp::kRefusalLogChars)));
   throw std::runtime_error(reason.toStdString());
 }
 
 // A refusal with fields of its own beside the error (mitcad#689: which
 // entry of a command array).
 [[noreturn]] void refuseWith(const QString& reason, const QJsonObject& fields) {
-  qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(mcp::echoed(agentText(reason), mcp::kRefusalLogChars));
+  qInfo().noquote() << QStringLiteral("MCP refused: %1")
+                           .arg(logname::text(mcp::echoed(agentText(reason), mcp::kRefusalLogChars)));
   throw mcp::Refusal(reason, fields);
 }
 
@@ -90,7 +100,7 @@ void MainWindow::mcpRefuseBusy() const {
   }
   if (retry > 0) {
     const QString message = QStringLiteral("busy: %1; retry in %2 ms").arg(reason).arg(retry);
-    qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(message);
+    qInfo().noquote() << QStringLiteral("MCP refused: %1").arg(logname::text(message));
     throw mcp::Refusal(message, {{QStringLiteral("busy"), true}, {QStringLiteral("retry_after_ms"), retry}});
   }
 }
@@ -134,8 +144,8 @@ QString MainWindow::mcpBlockedReason(bool editing) const {
     return QStringLiteral("The design is waiting for a native command or dialog.");
   }
 #endif
-  if (editing && windowReadOnly()) {
-    return readOnlyReason();
+  if (editing && keepsNoChange()) { // read-only, or the Mode Play (mitcad#5279)
+    return keepsNoChangeReason();
   }
   return QString();
 }
@@ -213,19 +223,22 @@ QString MainWindow::mcpQueryStage(const QString& job) {
   if (job == QStringLiteral("interference")) {
     return tr("Checking the bodies for interference");
   }
+  if (job == QStringLiteral("manufacturing_check")) {
+    return tr("Checking whether the components can be made");
+  }
   if (job == QStringLiteral("assembly_path")) {
     return tr("Checking the path of the body");
   }
   if (job == QStringLiteral("contact_check")) {
     return tr("Checking the contacts of the joints");
   }
-  return tr("Analysing the design");
+  return tr("Analyzing the design");
 }
 
 QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   Q_ASSERT(QThread::currentThread() == thread());
   mcpRefuseBusy();
-  const QString refusal = mcpBlockedReason(true);
+  const QString refusal = mcpBlockedReason(false);
   if (!refusal.isEmpty()) {
     refuse(refusal);
   }
@@ -243,6 +256,15 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   if (entries.isEmpty()) {
     refuse(QStringLiteral("The command array is empty."));
   }
+  // A read-only window and the Mode Play (mitcad#5279): only what changes
+  // no design passes, as the UI's commands (a pose does).
+  if (keepsNoChange()) {
+    for (const QJsonObject& entry : std::as_const(entries)) {
+      if (!readOnlyModelCommand(entry.value(QStringLiteral("cmd")).toString())) {
+        refuse(keepsNoChangeReason());
+      }
+    }
+  }
   const auto entryName = [array](qsizetype i) {
     return array ? QStringLiteral("commands[%1]: ").arg(i) : QString();
   };
@@ -254,6 +276,16 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   // project (mitcad#2224).
   const bool printLibraries = mcp::agentsMayUsePrintLibraries();
   const QByteArray project = projectFolder().toUtf8();
+  // A refusal of entry i before anything of the call has run.
+  const auto refuseBefore = [&](qsizetype i, const QString& reason) {
+    if (!array) {
+      refuse(reason);
+    }
+    refuseWith(entryName(i) + reason, {{QStringLiteral("entry"), static_cast<qint64>(i)},
+                                       {QStringLiteral("applied"), false},
+                                       {QStringLiteral("undone"), 0}});
+  };
+  bool printImports = false;
   for (qsizetype i = 0; i < entries.size(); ++i) {
     if (entries.size() > 1 && isStep(entries[i])) {
       refuse(QStringLiteral("%1undo and redo run alone, not in a command array.").arg(entryName(i)));
@@ -261,19 +293,27 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
     // By class: file IO, remote and internal checkpoint commands stay
     // unavailable (mitcad#265, core/model-api/src/classes.rs), but for the
     // print libraries' forms with the preference (mitcad#2224), which come
-    // back bound to the design's project.
+    // back bound to the design's project, and a slicer's settings imported
+    // into the design (mitcad#4404).
     try {
       entries[i] = parseObject(idleDocument().validate_mcp_document_command(rustStr(compactJson(entries[i])),
                                                                           printLibraries, rustStr(project)));
     } catch (const std::exception& error) {
-      if (!array) {
-        refuse(modelText(error));
-      }
       // Nothing of the array has run.
-      refuseWith(entryName(i) + modelText(error),
-                 {{QStringLiteral("entry"), static_cast<qint64>(i)},
-                  {QStringLiteral("applied"), false},
-                  {QStringLiteral("undone"), 0}});
+      refuseBefore(i, modelText(error));
+    }
+    // import_print_profile and import_slicer_presets read only from the
+    // folders for designs (mitcad#4404), the user's permission for an
+    // agent's files, as document_open does: the model reads every source
+    // through them before the import, and nothing else.
+    const QString kind = entries[i].value(QStringLiteral("cmd")).toString();
+    if (kind == QStringLiteral("import_print_profile") || kind == QStringLiteral("import_slicer_presets")) {
+      const QStringList folders = mcp::agentFolders();
+      if (folders.isEmpty()) {
+        refuseBefore(i, mcp::noAgentFolderReason());
+      }
+      entries[i].insert(QStringLiteral("mcp_folders"), QJsonArray::fromStringList(folders));
+      printImports = true;
     }
   }
   // Names and references between the entries (mitcad#1897), checked before
@@ -303,6 +343,9 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   const bool hints = arguments.value(QStringLiteral("hints")).toBool(true);
   const QString mode = arguments.value(QStringLiteral("timeline")).toString(QStringLiteral("changed"));
   const QScopedValueRollback<bool> active(m_mcpRequestActive, true);
+  // A drawing sketch the user has open: an edit that is not the sketch's
+  // finishes it first, before the agent's steps are counted (mitcad#6820).
+  finishSheetSketchFor(listed);
   // What the result compares (mitcad#689): the document before, when only
   // the changes are answered.
   const QByteArray before = mode == QStringLiteral("changed") ? compactJson(mcpSnapshot(false, {}))
@@ -311,6 +354,9 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   const bool inSketch = m_mode == Mode::Sketch;
   const QString sketchUid = inSketch ? editingSketchUid() : QString();
   const int depth = undoDepth();
+  // What the request has taken (mitcad#7909), for mcp_diagnose_dressups.
+  QElapsedTimer taken;
+  taken.start();
   QJsonArray results;
   QJsonArray times;
   qsizetype stopped = -1;
@@ -320,7 +366,51 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   // its entries was refused, as a refusal undoes the entries before it.
   QStringList succeeded;
   const QScopedValueRollback<QStringList*> held(m_heldResolves, array ? &succeeded : m_heldResolves);
+  // Nothing of an array stays once its entry `at` is refused: the entries
+  // before it are undone.
+  const auto refuseEntry = [&](qsizetype at, const QString& why) {
+    const int undone = mcpUndoTo(depth);
+    refuseWith(QStringLiteral("%1%2; the %3 step(s) of the entries before it were undone").arg(entryName(at), why).arg(undone),
+               {{QStringLiteral("entry"), static_cast<qint64>(at)},
+                {QStringLiteral("applied"), false},
+                {QStringLiteral("undone"), undone}});
+  };
+  // The entries before this one were asked about as a run already.
+  qsizetype oneByOne = 0;
   for (qsizetype i = 0; i < entries.size(); ++i) {
+    if (i < results.size()) {
+      continue; // set with the run before it
+    }
+    // Entries that only set parameters, with one rebuild where they can be
+    // (mitcad#7909); a sketch's session takes its own commands one by one.
+    if (array && !inSketch && i >= oneByOne) {
+      const QJsonObject run = parseObject(mcp_parameter_run(rustStr(listText), static_cast<std::size_t>(i)));
+      const qsizetype count = static_cast<qsizetype>(run.value(QStringLiteral("count")).toInteger());
+      if (count > 0) {
+        QJsonObject together;
+        QString why;
+        if (!mcpModelStep(run.value(QStringLiteral("command")).toObject(), &together, why)) {
+          refuseEntry(i + count - 1, why); // stopped in the rebuild, which follows the last
+        }
+        const QByteArray togetherText = compactJson(together);
+        const QJsonArray own = parseJson(mcp_parameter_run_results(rustStr(togetherText))).array();
+        if (own.size() == count) {
+          if (mcp_recomputed(rustStr(togetherText))) {
+            times.append(query({{QStringLiteral("query"), QStringLiteral("recompute_times")}}));
+          }
+          for (qsizetype k = 0; k < count; ++k) {
+            QJsonObject plain = entries[i + k];
+            plain.remove(QStringLiteral("as"));
+            resolved.append(plain);
+            results.append(own.at(k));
+            // What the entry put right, as if it had run alone (mitcad#3715).
+            resolveCommand(plain);
+          }
+          continue;
+        }
+        oneByOne = i + count;
+      }
+    }
     QJsonObject answer;
     QString reason;
     // The entry without its name, its references to the results of the
@@ -344,17 +434,16 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
     if (ran) {
       resolved.append(entry);
       ran = inSketch ? mcpSketchStep(entry, &answer, reason) : mcpModelStep(entry, &answer, reason);
+      if (ran && inSketch) {
+        // The sketch session ran it, not runCommand (mitcad#7729).
+        resolveCommand(entry);
+      }
     }
     if (!ran) {
       if (!array) {
         refuse(reason);
       }
-      // Nothing of the array stays: the entries before it are undone.
-      const int undone = mcpUndoTo(depth);
-      refuseWith(QStringLiteral("%1%2; the %3 step(s) of the entries before it were undone").arg(entryName(i), reason).arg(undone),
-                 {{QStringLiteral("entry"), static_cast<qint64>(i)},
-                  {QStringLiteral("applied"), false},
-                  {QStringLiteral("undone"), undone}});
+      refuseEntry(i, reason);
     }
     const QByteArray answerText = compactJson(answer);
     if (mcp_recomputed(rustStr(answerText))) {
@@ -378,9 +467,12 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   for (const QString& subject : std::as_const(succeeded)) {
     resolveMessages(subject);
   }
-  // A library the agent wrote (mitcad#2224): the open managers read the
-  // libraries again, as after a manager's own change.
-  if (printLibraries && m_controller != nullptr) {
+  // A library the agent wrote (mitcad#2224), or printers, processes and
+  // materials it imported into the design (mitcad#4404): the open managers
+  // read them again, as after a manager's own change.
+  if (printImports && m_controller != nullptr) {
+    m_controller->librariesChanged();
+  } else if (printLibraries && m_controller != nullptr) {
     for (const QJsonObject& entry : std::as_const(resolved)) {
       if (mcp_uses_print_library(rustStr(compactJson(entry)))) {
         m_controller->librariesChanged();
@@ -413,7 +505,8 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
       }
     } catch (const std::exception& failure) {
       // Optional guidance does not change the outcome of the applied edits.
-      qWarning().noquote() << QStringLiteral("MCP modeling hints unavailable: %1").arg(agentErrorText(failure));
+      qWarning().noquote() << QStringLiteral("MCP modeling hints unavailable: %1")
+                                  .arg(logname::text(agentErrorText(failure)));
     }
   }
   if (inSketch) {
@@ -428,12 +521,13 @@ QJsonObject MainWindow::mcpCommand(const QJsonObject& arguments) {
   }
   // Which edges of a failed fillet or chamfer fail alone, tried in
   // previews (mitcad#1587); the answer as it was when that cannot be said.
-  if (!inSketch) {
+  if (!inSketch && documentFreeNow()) {
     try {
-      result = parseObject(m_document->mcp_diagnose_dressups(rustStr(compactJson(result))));
+      result = parseObject(m_document->mcp_diagnose_dressups(rustStr(compactJson(result)),
+                                                             static_cast<std::uint64_t>(taken.elapsed())));
     } catch (const std::exception& error) {
       qWarning().noquote() << QStringLiteral("MCP: the failed fillet's edges were not tried one at a time: %1")
-                                  .arg(agentErrorText(error));
+                                  .arg(logname::text(agentErrorText(error)));
     }
   }
   QStringList kinds;
@@ -454,6 +548,14 @@ bool MainWindow::mcpModelStep(const QJsonObject& request, QJsonObject* answer, Q
     command = parseObject(idleDocument().mcp_resolve_command(rustStr(compactJson(request))));
   } catch (const std::exception& error) {
     reason = modelText(error);
+    return false;
+  }
+  // The user's changes of a title block being edited are not in the design
+  // yet: no agent takes their sheet away (mitcad#6420).
+  if (drawingOpen() && !m_drawingWorkspace->beforeAgentCommand(command)) {
+    reason = QStringLiteral("The user is editing a drawing's title block, and this command would take its sheet away with "
+                            "changes that are not in the drawing yet: ask the user to choose Done or Cancel in the title "
+                            "block editor first.");
     return false;
   }
   if (!runModelCommand(command, answer)) {
@@ -492,13 +594,16 @@ bool MainWindow::mcpSketchStep(const QJsonObject& request, QJsonObject* answer, 
   // 3D Sketch box does: the 3D editor takes it.
   if (kind == QStringLiteral("sketch3d.convert") && request.value(QStringLiteral("sketch")).toString() == uid) {
     const int depth = undoDepth();
-    convertOpenSketchTo3d();
+    const QJsonArray lost = convertOpenSketchTo3d();
     if (undoDepth() == depth) {
       reason = lastError().isEmpty() ? QStringLiteral("The conversion was refused.") : lastError();
       return false;
     }
     m_mcpSketchEdited = true;
     *answer = queryObject({{QStringLiteral("query"), QStringLiteral("sketch3d")}, {QStringLiteral("uid"), uid}});
+    if (!lost.isEmpty()) {
+      answer->insert(QStringLiteral("not_kept"), lost); // beside the query's own warnings (mitcad#6467)
+    }
     return true;
   }
   const bool own =
@@ -523,10 +628,11 @@ bool MainWindow::mcpSketchStep(const QJsonObject& request, QJsonObject* answer, 
 
 int MainWindow::mcpUndoTo(int depth) {
   // An array's entries taken back after a later one was refused
-  // (mitcad#689), as Undo would, in a sketch too.
+  // (mitcad#689), as Undo would, in a sketch too, but kept for no Redo:
+  // nothing of the array stays (mitcad#6469).
   int undone = 0;
   for (int now = undoDepth(); now > depth; now = undoDepth()) {
-    undo();
+    undo(false);
     if (undoDepth() >= now) {
       break; // refused
     }
@@ -586,9 +692,27 @@ QJsonObject MainWindow::mcpExport(const QJsonObject& arguments) {
       refuse(reason);
     }
   }
-  const QJsonObject command = plan.value(QStringLiteral("command")).toObject();
+  QJsonObject command = plan.value(QStringLiteral("command")).toObject();
+  if (command.value(QStringLiteral("format")).toString() == QStringLiteral("urdf")) {
+    // A package's files are known once the export has prepared them: the
+    // model checks each against these folders before it writes the first
+    // (mitcad#6158, core/mcp/src/package_export.rs).
+    command.insert(QStringLiteral("mcp_folders"), QJsonArray::fromStringList(mcp::agentFolders()));
+    command.insert(QStringLiteral("mcp_overwrite"), overwrite);
+  }
   const QScopedValueRollback<bool> active(m_mcpRequestActive, true);
   QJsonObject result;
+  // A page of the Notebook on it that waits for the user's review is not
+  // written to a file (mitcad#8137).
+  if (const QString drawing = command.value(QStringLiteral("drawing")).toString();
+      plan.value(QStringLiteral("drawing")).toBool() && !drawing.isEmpty()) {
+    const QJsonObject shown = query({{QStringLiteral("query"), QStringLiteral("notebook_pieces")},
+                                     {QStringLiteral("drawing"), drawing}})
+                                  .toObject();
+    if (!agent::AgentContent::allApproved(shown, agentDisclosure())) {
+      refuse(agent::AgentContent::drawingWithheld());
+    }
+  }
   if (plan.value(QStringLiteral("drawing")).toBool()) {
     // A drawing checks each sheet's file before it writes any.
     try {
@@ -627,7 +751,7 @@ QJsonObject MainWindow::mcpInsertBoard(const QJsonObject& arguments) {
                       {QStringLiteral("path"), path},
                       {QStringLiteral("model_folders"), QJsonArray::fromStringList(mcp::agentFolders())}};
   if (!m_filePath.isEmpty()) {
-    command.insert(QStringLiteral("base"), QFileInfo(m_filePath).absolutePath());
+    command.insert(QStringLiteral("base"), QFileInfo(editedDesignFile()).absolutePath());
   }
   for (const QString& field : {QStringLiteral("holes"), QStringLiteral("copper"), QStringLiteral("silkscreen"),
                                QStringLiteral("stand_ins"), QStringLiteral("bom_excluded"), QStringLiteral("name")}) {
@@ -651,7 +775,67 @@ QJsonObject MainWindow::mcpInsertBoard(const QJsonObject& arguments) {
           {QStringLiteral("result"), result}};
 }
 
-QJsonObject MainWindow::mcpRender(const QJsonObject& arguments) const {
+QJsonObject MainWindow::mcpImport(const QJsonObject& arguments) {
+  mcpRefuseBusy();
+  // A mesh or CAD file read in with import_file (mitcad#4405), as File ›
+  // Import reads it: from a folder for designs, or its bytes sent inline,
+  // which the model writes to a private file of its own and removes after.
+  if (m_session || m_mode != Mode::Idle) {
+    refuse(QStringLiteral("Finish the sketch or command first (ui_command with finish ok or cancel)."));
+  }
+  if (const QString blocked = mcpBlockedReason(true); !blocked.isEmpty()) {
+    refuse(blocked);
+  }
+  // The checks shared with the headless server (core/mcp/src/model_import.rs).
+  QJsonObject plan;
+  try {
+    plan = parseObject(mcp_import_plan(rustStr(compactJson(arguments))));
+  } catch (const std::exception& error) {
+    refuse(modelText(error));
+  }
+  // The private file goes once the import is done, also when it is refused.
+  struct InlineFile {
+    QByteArray path;
+    ~InlineFile() {
+      if (!path.isEmpty()) {
+        mcp_import_done(rustStr(path));
+      }
+    }
+  } inlineFile{plan.value(QStringLiteral("temporary")).toString().toUtf8()};
+  QJsonObject command = plan.value(QStringLiteral("command")).toObject();
+  QString shown;
+  if (inlineFile.path.isEmpty()) {
+    QStringList extensions;
+    for (const QJsonValue& extension : plan.value(QStringLiteral("extensions")).toArray()) {
+      extensions << extension.toString();
+    }
+    QString reason;
+    const QString path = mcp::agentInputPath(plan.value(QStringLiteral("path")).toString(), extensions, reason);
+    if (path.isEmpty()) {
+      refuse(reason);
+    }
+    command.insert(QStringLiteral("path"), path);
+    shown = path;
+  } else {
+    shown = plan.value(QStringLiteral("filename")).toString();
+  }
+  const int depth = queryObject({{QStringLiteral("query"), QStringLiteral("document")}})
+                        .value(QStringLiteral("undo_depth"))
+                        .toInt();
+  const QScopedValueRollback<bool> active(m_mcpRequestActive, true);
+  QJsonObject result;
+  if (!runModelCommand(command, &result)) {
+    refuse(m_lastModelError.isEmpty() ? QStringLiteral("The file was not imported.") : m_lastModelError);
+  }
+  // Labelled (agent) in the undo text, as an agent's model commands.
+  mcpLabelAgentChange(depth);
+  qInfo().noquote() << QStringLiteral("MCP: an agent imported %1").arg(logname::file(shown));
+  QJsonObject answer{{QStringLiteral("document"), m_mcpDocumentId}, {QStringLiteral("result"), result}};
+  answer.insert(inlineFile.path.isEmpty() ? QStringLiteral("path") : QStringLiteral("filename"), shown);
+  return answer;
+}
+
+QJsonObject MainWindow::mcpRender(const QJsonObject& arguments) {
   Q_ASSERT(QThread::currentThread() == thread());
   // A read of the design at the marker (mitcad#1487), as model_query: also
   // with a sketch or command open; the window's view plays no part.
@@ -668,14 +852,38 @@ QJsonObject MainWindow::mcpRender(const QJsonObject& arguments) const {
       refuse(reason);
     }
   }
-  // The headless server's picture (core/ffi/src/mcp/render.rs).
-  QJsonObject result;
+  // The headless server's picture (core/ffi/src/mcp/render.rs), drawn as
+  // a model job (mitcad#5519), as a long model_query is (mitcad#2540): a
+  // large design, a large size or several views drew for long on the UI
+  // thread, and the window stopped drawing until the picture was done. The
+  // window draws meanwhile and shows the progress (the body being drawn)
+  // with its Cancel; the client's notifications/cancelled cancels it too
+  // (LiveServer), and the call then answers "the computation was canceled"
+  // (ComputationCancelled); the picture stops before its next body or
+  // drawing. Other model requests to the design are answered busy while it
+  // runs (mcpRefuseBusy). A short picture's job ends before the progress
+  // is due and logs nothing.
+  const QByteArray request = compactJson(arguments);
+  const QByteArray id = m_mcpDocumentId.toUtf8();
+  const QByteArray file = path.toUtf8();
+  Document& document = *m_document;
+  rust::String drawn;
+  bool done = false;
   try {
-    result = parseObject(idleDocument().mcp_render(rustStr(compactJson(arguments)), rustStr(m_mcpDocumentId.toUtf8()),
-                                                   rustStr(path.toUtf8())));
+    done = runJob(
+        QStringLiteral("model_render"), tr("Drawing a picture of the design"),
+        [&document, &request, &id, &file, &drawn](ModelJob& job) {
+          const AttachedJob attached(document, job);
+          drawn = document.mcp_render(rustStr(request), rustStr(id), rustStr(file));
+        },
+        JobLog::WhenSlow);
   } catch (const std::exception& error) {
     refuse(modelText(error));
   }
+  if (!done) {
+    throw ComputationCancelled();
+  }
+  QJsonObject result = parseObject(drawn);
   if (result.contains(QStringLiteral("error"))) {
     const QString error = result.take(QStringLiteral("error")).toString();
     refuseWith(error, result);
@@ -762,11 +970,17 @@ QJsonObject MainWindow::mcpSave(const QJsonObject& arguments) {
     refuse(m_statusLabel->text().isEmpty() ? QStringLiteral("The design was not saved.") : m_statusLabel->text());
   }
   qInfo().noquote() << QStringLiteral("MCP: an agent saved %1").arg(m_filePath);
-  return {{QStringLiteral("document"), m_mcpDocumentId},
-          {QStringLiteral("path"), m_filePath},
-          {QStringLiteral("saved"), true},
-          {QStringLiteral("status"), m_statusLabel->text()},
-          {QStringLiteral("state"), query({{QStringLiteral("query"), QStringLiteral("document")}})}};
+  QJsonObject answer{{QStringLiteral("document"), m_mcpDocumentId},
+                     {QStringLiteral("path"), m_filePath},
+                     {QStringLiteral("saved"), true},
+                     {QStringLiteral("status"), m_statusLabel->text()},
+                     {QStringLiteral("state"), query({{QStringLiteral("query"), QStringLiteral("document")}})}};
+  // The files of Export on Save (mitcad#7241) only when the agent asks.
+  if (arguments.value(QStringLiteral("export_on_save")).toBool(false)) {
+    answer.insert(QStringLiteral("exported"),
+                  exportSavedForAgent(arguments.value(QStringLiteral("overwrite")).toBool(false)));
+  }
+  return answer;
 }
 
 QJsonObject MainWindow::mcpOpen(const QJsonObject& arguments) {
@@ -803,6 +1017,12 @@ QJsonObject MainWindow::mcpOpen(const QJsonObject& arguments) {
   const bool discard = arguments.value(QStringLiteral("discard")).toBool(false);
   if (!discard && (windowReadOnly() ? m_locks->keptChanges() : isModified())) {
     refuse(QStringLiteral("%1 has unsaved changes: save them first (document_save), or pass discard: true to lose them.")
+               .arg(documentName()));
+  }
+  // Changes the design does not have yet (mitcad#6418).
+  if (!discard && titleBlockChanged()) {
+    refuse(QStringLiteral("A drawing's title block is being edited in %1 and has changes that are not in the drawing "
+                          "yet: choose Done in the application first, or pass discard: true to lose them.")
                .arg(documentName()));
   }
   const QString before = m_mcpDocumentId;
@@ -911,7 +1131,11 @@ QJsonObject MainWindow::mcpNew(const QJsonObject& arguments) {
                         {QStringLiteral("path"), relative},
                         {QStringLiteral("units"), GeneralSettings::load().newDesignUnits},
                         // The preferences' sketch display (mitcad#3618).
-                        {QStringLiteral("sketch_display"), newDesignSketchDisplay()}},
+                        {QStringLiteral("sketch_display"), newDesignSketchDisplay()},
+                        // Ground first component (mitcad#6033).
+                        {QStringLiteral("ground_first"), GeneralSettings::load().groundFirstComponent},
+                        // Default material (mitcad#6570).
+                        {QStringLiteral("material"), newDesignMaterialKey()}},
                        tr("New Design"), &refused);
       refreshProjectsPanel();
       if (!answer) {
@@ -968,8 +1192,9 @@ QJsonObject MainWindow::mcpNew(const QJsonObject& arguments) {
     target->showHint(tr("%1 is a new design of %2: every save records a version.")
                          .arg(QFileInfo(file).fileName(), QFileInfo(root).fileName()));
   }
+  target->showNewDesignMaterialNotice(); // mitcad#6570
   qInfo().noquote() << QStringLiteral("MCP: an agent made a new design %1 in %2 (beside %3)")
-                           .arg(file.isEmpty() ? QStringLiteral("(untitled)") : file,
+                           .arg(file.isEmpty() ? QStringLiteral("(untitled)") : logname::file(file),
                                 m_windowManager->handle(target.data()), m_windowManager->handle(this));
   QJsonObject result = target->mcpDocumentInfo();
   result.insert(QStringLiteral("created"), true);
@@ -1016,6 +1241,10 @@ void MainWindow::setMcpAgents(const QList<mcp::ConnectedAgent>& agents,
   }
 }
 
+void MainWindow::setMcpReleased(const QStringList& names) {
+  m_agentIndicator->setReleased(names);
+}
+
 void MainWindow::setMcpListener(const QString& instance, int port) {
   m_agentIndicator->setListener(instance, port);
 }
@@ -1024,7 +1253,64 @@ void MainWindow::setMcpUnavailable(const QString& reason) {
   m_agentIndicator->setUnavailable(reason);
 }
 
+namespace {
+
+// A call that leaves the window as it is: it reads, or moves the camera
+// alone.
+bool leavesWindow(const QString& name, const QJsonObject& arguments) {
+  static const QStringList reads{
+      QStringLiteral("document_list"), QStringLiteral("ui_state"),       QStringLiteral("ui_log"),
+      QStringLiteral("ui_screenshot"), QStringLiteral("ui_camera"),      QStringLiteral("ui_pick"),
+      QStringLiteral("ui_bounds"),     QStringLiteral("ui_navigate"),    QStringLiteral("model_query"),
+      QStringLiteral("model_export"),  QStringLiteral("model_reference"), QStringLiteral("model_render")};
+  if (reads.contains(name)) {
+    return true;
+  }
+  if (name == QStringLiteral("ui_guide")) {
+    return arguments.value(QStringLiteral("action")).toString(QStringLiteral("state")) == QStringLiteral("state");
+  }
+  if (name == QStringLiteral("ui_dialog")) {
+    return arguments.value(QStringLiteral("read")).toBool(false);
+  }
+  return name == QStringLiteral("ui_command") && arguments.contains(QStringLiteral("search"));
+}
+
+} // namespace
+
 QJsonObject MainWindow::mcpTool(const QString& name, const QJsonObject& arguments) {
+  const QPointer<MainWindow> window(this);
+  // What is written in the window while an agent uses its keyboard and mouse
+  // is not the user's alone (mitcad#8137): it waits for the review, whatever
+  // Share what I write with AI assistants says. Before the call, as its keys
+  // arrive during it, and after it, as they may arrive later.
+  static const QSet<QString> input{QStringLiteral("ui_click"), QStringLiteral("ui_type"), QStringLiteral("ui_dialog"),
+                                   QStringLiteral("ui_command")};
+  const auto noteInput = [this] {
+    ++m_agentUiActs;
+    if (m_page != nullptr) {
+      m_page->text()->noteAgentChange();
+    }
+  };
+  if (input.contains(name)) {
+    noteInput();
+  }
+  const QJsonObject answer = runMcpTool(name, arguments);
+  if (window && input.contains(name)) {
+    noteInput();
+  }
+  // Whatever else an agent did may have changed an open panel or moved its
+  // buttons (mitcad#7113). A refused call did not, but for a ui_command that
+  // filled some inputs before the refusal: scriptInputs notes it itself.
+  if (window && m_session && !leavesWindow(name, arguments)) {
+    m_session->noteAgentChange();
+  }
+  if (window && m_quickTodo != nullptr && !leavesWindow(name, arguments)) {
+    m_quickTodo->noteAgentChange();
+  }
+  return answer;
+}
+
+QJsonObject MainWindow::runMcpTool(const QString& name, const QJsonObject& arguments) {
   Q_ASSERT(QThread::currentThread() == thread());
   if (name == QStringLiteral("document_list")) {
     // With the folders document_save's path and document_open may use
@@ -1088,6 +1374,10 @@ QJsonObject MainWindow::mcpTool(const QString& name, const QJsonObject& argument
   if (name == QStringLiteral("model_insert_board")) {
     return mcpInsertBoard(arguments);
   }
+  // A mesh or CAD file, by path or inline (mitcad#4405).
+  if (name == QStringLiteral("model_import")) {
+    return mcpImport(arguments);
+  }
   // A picture of the design, not of the view (mitcad#1487).
   if (name == QStringLiteral("model_render")) {
     return mcpRender(arguments);
@@ -1118,6 +1408,10 @@ QJsonObject MainWindow::mcpTool(const QString& name, const QJsonObject& argument
   // filled; nothing is sent.
   if (name == QStringLiteral("feedback_refine")) {
     return mcpFeedbackRefine(arguments);
+  }
+  // The message band's close button, for an agent (mitcad#4286).
+  if (name == QStringLiteral("ui_close_message")) {
+    return mcpCloseMessage();
   }
   // Clicks, keys and dialogs for viewing (mitcad#1735), only in a run
   // started with --mcp-folder.

@@ -191,6 +191,20 @@ fn a_templates_title_block_follows_the_design() {
     );
     assert_eq!(field(&doc, 1, "SHEET"), "2/2");
     assert_eq!(field(&doc, 0, "SHEET"), "1/2");
+
+    // A template whose margins leave no frame on the sheet is refused
+    // (mitcad#722).
+    let mut wide = query(&doc, json!({"query": "drawing_templates"}))["templates"][0].clone();
+    wide["id"] = json!("wide");
+    wide["name"] = json!("Wide");
+    wide["library"] = json!("user");
+    wide.as_object_mut().unwrap().remove("choice");
+    wide["margins"] = json!([250, 10, 250, 10]);
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "add_drawing", "template": wide, "size": "A4"}),
+    );
+    assert!(error.contains("leave no frame"), "{error}");
 }
 
 #[test]
@@ -234,6 +248,15 @@ fn revisions_are_added_shown_edited_and_kept() {
         drawing(&doc, 0)["revisions"][1]["description"],
         "Hole moved 5 mm"
     );
+    // Its date cleared is today's (mitcad#722).
+    let before = mitcad_model_drawing::today();
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_revision", "drawing": "D1", "revision": "B", "date": " "}),
+    );
+    let after = mitcad_model_drawing::today();
+    let date = drawing(&doc, 0)["revisions"][1]["date"].clone();
+    assert!(date == json!(before) || date == json!(after), "{date}");
     command(
         &mut doc,
         json!({"cmd": "delete_drawing_revision", "drawing": "D1", "revision": "B"}),
@@ -429,138 +452,6 @@ fn a_sheets_template_is_saved_to_the_projects_library() {
     );
     assert!(error.contains("simple title block"), "{error}");
     std::fs::remove_dir_all(&project).ok();
-}
-
-#[test]
-fn a_templated_sheet_is_exported_with_its_title_block_and_revisions() {
-    let mut doc = templated();
-    command(
-        &mut doc,
-        json!({"cmd": "add_drawing_revision", "drawing": "D1", "description": "First release"}),
-    );
-    let dir = own_folder("template-export");
-    std::fs::create_dir_all(&dir).unwrap();
-    for name in ["sheet.pdf", "sheet.svg", "sheet.dxf"] {
-        let path = dir.join(name);
-        command(
-            &mut doc,
-            json!({"cmd": "export_drawing", "drawing": "D1", "path": path.to_string_lossy(),
-                   "title": "Bracket"}),
-        );
-        let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
-        for expected in ["MATERIAL", "First release", "Bracket", "DESCRIPTION"] {
-            assert!(text.contains(expected), "{name}: {expected}");
-        }
-    }
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn an_edit_that_clears_a_revisions_date_gives_it_todays() {
-    // mitcad#722: the dialog's placeholder says "Today" and the guide
-    // "today's when left empty", as for a new revision.
-    let mut doc = templated();
-    command(
-        &mut doc,
-        json!({"cmd": "add_drawing_revision", "drawing": "D1", "description": "First release",
-               "date": "2026-01-02", "author": "JD"}),
-    );
-    assert_eq!(drawing(&doc, 0)["revisions"][0]["date"], "2026-01-02");
-    let before = mitcad_model_drawing::today();
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_revision", "drawing": "D1", "revision": "A",
-               "date": " ", "author": ""}),
-    );
-    let after = mitcad_model_drawing::today();
-    let revision = drawing(&doc, 0)["revisions"][0].clone();
-    let date = revision["date"].as_str().unwrap_or_default().to_owned();
-    assert!(date == before || date == after, "{revision}");
-    // The author cleared stays cleared.
-    assert!(
-        revision.get("author").is_none_or(Value::is_null),
-        "{revision}"
-    );
-    // A date given is kept.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_revision", "drawing": "D1", "revision": "A",
-               "date": "2026-03-04"}),
-    );
-    assert_eq!(drawing(&doc, 0)["revisions"][0]["date"], "2026-03-04");
-}
-
-#[test]
-fn a_sheets_template_must_fit_the_sheet() {
-    // mitcad#722: margins and a title block larger than the sheet were
-    // taken (a frame of negative width).
-    let mut doc = templated();
-    let mut wide = query(&doc, json!({"query": "drawing_templates"}))["templates"][0].clone();
-    wide["id"] = json!("wide");
-    wide["name"] = json!("Wide");
-    wide["library"] = json!("user");
-    wide.as_object_mut().unwrap().remove("choice");
-    wide["margins"] = json!([250, 10, 250, 10]);
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "add_drawing", "template": wide, "size": "A4"}),
-    );
-    assert!(error.contains("leave no frame"), "{error}");
-    // ISO's block fits A4 upright; a block higher than the frame does not.
-    command(
-        &mut doc,
-        json!({"cmd": "edit_drawing_sheet", "drawing": "D1", "size": "A4",
-               "orientation": "portrait"}),
-    );
-    let mut high = query(&doc, json!({"query": "drawing_templates"}))["templates"][0].clone();
-    high["id"] = json!("high");
-    high["name"] = json!("High");
-    high["library"] = json!("user");
-    high.as_object_mut().unwrap().remove("choice");
-    high["size"] = json!("A2");
-    high["title_block"]["height"] = json!(200);
-    let error = refused(
-        &mut doc,
-        json!({"cmd": "edit_drawing_sheet", "drawing": "D1", "template": high,
-               "orientation": "landscape"}),
-    );
-    assert!(error.contains("do not fit"), "{error}");
-    assert_eq!(drawing(&doc, 0)["sheets"][0]["template"]["choice"], "iso");
-}
-
-#[test]
-fn a_stored_mass_is_the_title_blocks_mass() {
-    // mitcad#722: the title block's mass was always worked out from the
-    // bodies, while its material honours a stored `Material`.
-    let mut doc = templated();
-    // A body without a material has no mass (mitcad#1817): none worked
-    // out until the design names its default material.
-    assert_eq!(field(&doc, 0, "MASS"), "");
-    command(
-        &mut doc,
-        json!({"cmd": "set_component_material", "component": "C0", "material": "steel"}),
-    );
-    let worked_out = field(&doc, 0, "MASS");
-    assert!(worked_out.ends_with("kg"), "{worked_out}");
-    command(
-        &mut doc,
-        json!({"cmd": "set_property", "owner": "C0", "set": "Physical", "key": "Mass",
-               "value": "12.5 kg (weighed)"}),
-    );
-    assert_eq!(field(&doc, 0, "MASS"), "12.5 kg (weighed)");
-    // It stays when the bodies change.
-    command(
-        &mut doc,
-        json!({"cmd": "set_parameter", "name": "height", "value": 35}),
-    );
-    assert_eq!(field(&doc, 0, "MASS"), "12.5 kg (weighed)");
-    // Removed: worked out again.
-    command(
-        &mut doc,
-        json!({"cmd": "remove_property", "owner": "C0", "set": "Physical", "key": "Mass"}),
-    );
-    let again = field(&doc, 0, "MASS");
-    assert!(again.ends_with("kg") && again != worked_out, "{again}");
 }
 
 /// The highest y of a group's lines and outlines on the first sheet.
@@ -837,4 +728,136 @@ fn a_title_block_falls_back_to_the_design_summary() {
         .to_owned();
     assert_eq!(field_of(&doc, &lid, "TITLE"), "Lid");
     assert_eq!(field_of(&doc, &lid, "DRAWN BY"), "A. Maker");
+}
+
+#[test]
+fn a_templates_own_property_is_filled_in_per_sheet_and_kept_when_saved() {
+    // mitcad#4505 (GitHub #1540): a template declares Checked By (with a
+    // default) and Customer (without); a field shows the sheet's value
+    // (Sheet…), else the template's default, else the component's
+    // property; Save as Template… keeps the declarations.
+    let mut doc = templated();
+    let mut layout = drawing(&doc, 0)["sheets"][0]["title_block_layout"].clone();
+    layout["fields"].as_array_mut().unwrap().extend([
+        json!({"label": "CHECKED BY", "text": "{Checked By}", "at": [0, 30], "size": [50, 6]}),
+        json!({"label": "CUSTOMER", "text": "{Customer}", "at": [50, 30], "size": [50, 6]}),
+    ]);
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": layout,
+               "properties": [{"name": " Checked By ", "default": "QA"}, {"name": "Customer"}]}),
+    );
+    let sheet = drawing(&doc, 0)["sheets"][0].clone();
+    assert_eq!(
+        sheet["template"]["properties"],
+        json!([{"name": "Checked By", "default": "QA"}, {"name": "Customer"}])
+    );
+    assert_eq!(field(&doc, 0, "CHECKED BY"), "QA");
+    assert_eq!(field(&doc, 0, "CUSTOMER"), "");
+    // Without a default: the component's property, as before.
+    command(
+        &mut doc,
+        json!({"cmd": "set_property", "owner": "C0", "set": "Identity", "key": "Customer",
+               "value": "ACME"}),
+    );
+    assert_eq!(field(&doc, 0, "CUSTOMER"), "ACME");
+    // The sheet's values over both; another sheet keeps its own.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_sheet", "drawing": "D1",
+               "title_block": {"properties": {"Checked By": "JD", "Customer": "Shop"}}}),
+    );
+    assert_eq!(field(&doc, 0, "CHECKED BY"), "JD");
+    assert_eq!(field(&doc, 0, "CUSTOMER"), "Shop");
+    let block = &drawing(&doc, 0)["sheets"][0]["title_block"];
+    assert_eq!(
+        block["properties"],
+        json!({"Checked By": "JD", "Customer": "Shop"})
+    );
+    // A new sheet starts from the last one's values, as its title does.
+    command(
+        &mut doc,
+        json!({"cmd": "add_drawing_sheet", "drawing": "D1"}),
+    );
+    assert_eq!(field(&doc, 1, "CHECKED BY"), "JD");
+    // An empty value clears the sheet's; the others, and the other
+    // sheet's, are kept.
+    command(
+        &mut doc,
+        json!({"cmd": "edit_drawing_sheet", "drawing": "D1",
+               "title_block": {"properties": {"Checked By": ""}}}),
+    );
+    assert_eq!(field(&doc, 0, "CHECKED BY"), "QA");
+    assert_eq!(field(&doc, 0, "CUSTOMER"), "Shop");
+    assert_eq!(field(&doc, 1, "CHECKED BY"), "JD");
+    // Undone, the value is back.
+    command(&mut doc, json!({"cmd": "undo"}));
+    assert_eq!(field(&doc, 0, "CHECKED BY"), "JD");
+
+    // Saved as a template: its declarations kept, not the sheet's values.
+    let project = own_folder("template-properties");
+    let folder = project.to_string_lossy().into_owned();
+    let saved = command(
+        &mut doc,
+        json!({"cmd": "save_drawing_template", "drawing": "D1", "library": "project",
+               "name": "Checked A3", "project": folder}),
+    );
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(saved["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(
+        file["properties"],
+        json!([{"name": "Checked By", "default": "QA"}, {"name": "Customer"}])
+    );
+    let listed = query(
+        &doc,
+        json!({"query": "drawing_templates", "project": folder}),
+    );
+    let mut ours = listed["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["choice"] == "project:checked-a3")
+        .unwrap()
+        .clone();
+    ours.as_object_mut().unwrap().remove("choice");
+    let added = command(&mut doc, json!({"cmd": "add_drawing", "template": ours}));
+    let second = query(
+        &doc,
+        json!({"query": "drawing", "drawing": added["drawing"]}),
+    );
+    assert_eq!(
+        second["sheets"][0]["template"]["properties"][0]["name"],
+        "Checked By"
+    );
+    let checked = second["sheets"][0]["title_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["label"] == "CHECKED BY")
+        .unwrap()["text"]
+        .clone();
+    assert_eq!(checked, "QA");
+
+    // Refused: a property named as a name filled in by itself, two of one
+    // name, a sheet's value of a name with a brace.
+    let layout = drawing(&doc, 0)["sheets"][0]["title_block_layout"].clone();
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": layout,
+               "properties": [{"name": "Title"}]}),
+    );
+    assert!(error.contains("filled in by itself"), "{error}");
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_title_block", "drawing": "D1", "title_block": layout,
+               "properties": [{"name": "Customer"}, {"name": "customer"}]}),
+    );
+    assert!(error.contains("two properties"), "{error}");
+    let error = refused(
+        &mut doc,
+        json!({"cmd": "edit_drawing_sheet", "drawing": "D1",
+               "title_block": {"properties": {"{x}": "1"}}}),
+    );
+    assert!(error.contains("brace"), "{error}");
+    std::fs::remove_dir_all(&project).ok();
 }

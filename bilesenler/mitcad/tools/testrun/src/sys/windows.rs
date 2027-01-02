@@ -279,6 +279,9 @@ pub fn spawn(spec: &Spec) -> io::Result<Process> {
         .stdout(log)
         .stderr(errors)
         .creation_flags(CREATE_SUSPENDED);
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
     let mut child = command.spawn()?;
     let handle: Handle = child.as_raw_handle();
     let assigned = unsafe { AssignProcessToJobObject(job.0, handle) } != 0;
@@ -344,12 +347,22 @@ impl Process {
         None
     }
 
+    /// How long it waited for a processor: not known here.
+    pub fn waited(&self) -> f64 {
+        0.0
+    }
+
     /// Kills the whole tree.
     pub fn kill(&mut self) {
         unsafe {
             TerminateJobObject(self.job.0, 1);
         }
         let _ = self.child.kill();
+    }
+
+    /// Ends the whole tree: nothing here asks a process to end.
+    pub fn terminate(&mut self) {
+        self.kill();
     }
 
     /// What the tree used (after the exit).
@@ -377,6 +390,8 @@ impl Process {
             peak,
             over_memory: self.over_memory || at_limit,
             tree: true,
+            waited: 0.0,
+            late: false,
         }
     }
 }
@@ -452,6 +467,11 @@ pub fn disk_free(path: &Path) -> Option<u64> {
     let ok =
         unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, null_mut(), null_mut()) != 0 };
     ok.then_some(available)
+}
+
+/// The systemd slice of this process: Linux's.
+pub fn own_slice() -> Option<&'static str> {
+    None
 }
 
 /// Cgroups are Linux's.

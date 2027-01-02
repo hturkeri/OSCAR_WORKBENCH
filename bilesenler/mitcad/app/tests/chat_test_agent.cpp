@@ -20,12 +20,18 @@
 //              builds a 10 mm box in it without a handle and reads both
 //              designs again; chat-new-design.jsonl records it (mitcad#1266)
 //   "undo"     model_command undo (a step from before the message)
+//   "Plan the work of the page" writes two to-dos into the page of the
+//              Notebook the context names; "Work through the open to-dos"
+//              addresses each open one with a note (mitcad#8137)
 //   "wait"     streams a line, then waits for its turn to be stopped
 //   "account failure" (or the work folder's account-blocked file) an
 //              account error; with "slowly" it waits for account-go.png;
 //              the account check's probe fails for the network instead
 //              while network-down.png is there and network-up.png not
-//   otherwise  a plain answer naming what came with the message
+//   otherwise  a plain answer naming what came with the message; while the
+//              work folder has chat-reply.txt (the Korean round trip,
+//              mitcad#4011) that file's text, an empty line and the
+//              message's own text, for every agent below too (roundTrip)
 //
 // It records each start's arguments (chat-starts.jsonl) and each message's
 // text, context and pictures (chat-messages.jsonl) in the work folder, and
@@ -33,8 +39,10 @@
 // replaces one it could not resume (`handoff`, mitcad#2927); a session it
 // was given once (--session-id) can be resumed (--resume), an unknown one
 // cannot, and none can while the work folder has a file sessions-gone (as
-// when the agent's own data of its sessions was removed). Never installed
-// or linked into the application.
+// when the agent's own data of its sessions was removed). With the work
+// folder's chat-ends-slowly every agent takes 700 ms for its own ending
+// once its input is closed, and records it in chat-ends.jsonl (mitcad#6469).
+// Never installed or linked into the application.
 //
 // Copied as `codex` it stands in for Codex the same way: `--version`,
 // `login status` and `login` (the file codex-signed-in), and `app-server`,
@@ -53,7 +61,8 @@
 // that is not read-only and is marked destructive (by the bridge's
 // tools/list) without passing it on, unless the thread gives the bridge
 // default_tools_approval_mode "approve"; each such call is recorded in
-// codex-declined.jsonl.
+// codex-declined.jsonl. While the file codex-bridge-full.png is there, its
+// bridge fails as one refused by a full MitCad does (mitcad#6712).
 //
 // Copied as `acp-test-agent` it is a custom command that speaks the Agent
 // Client Protocol (mitcad#1198, core/mcp/src/chat/acp.rs) in the shapes of
@@ -82,6 +91,7 @@
 // script's output in terminal-output.txt, and ends no sooner than 3 s
 // after it started: later than MitCad's "returned at once" (2 s), so that
 // its end is the terminal's end.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -104,6 +114,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QUuid>
 
@@ -179,6 +190,17 @@ void appendLine(const QString& name, const QJsonObject& value) {
   }
 }
 
+// The input ended: with the work folder's chat-ends-slowly the agent takes a
+// moment for its own ending, as a real one writes its session file, and
+// records it (mitcad#6469). A killed one records nothing.
+void recordEnd(const QString& agent) {
+  if (!QFileInfo::exists(QDir(work()).filePath(QStringLiteral("chat-ends-slowly")))) {
+    return;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  appendLine(QStringLiteral("chat-ends.jsonl"), {{QStringLiteral("agent"), agent}});
+}
+
 // Sign in Again's commands (mitcad#1585): recorded with this copy's path.
 void recordSignIn(const QStringList& args) {
   QJsonObject command;
@@ -224,10 +246,60 @@ int testTerminal(const QStringList& args) {
   return ran && shell.exitStatus() == QProcess::NormalExit ? shell.exitCode() : 1;
 }
 
+// The Korean round trip (mitcad#4011, tools/ui-chat-hangul-test.py): while
+// the work folder has chat-reply.txt, a message that none of the words
+// above starts is answered with that file's text (UTF-8), an empty line and
+// the message's own text as it came; every answer is streamed in pieces of
+// three UTF-16 units (a piece may end between the jamo of a decomposed
+// syllable), and every line of output is written in two parts split inside
+// the UTF-8 bytes of its first character that is not ASCII, a moment apart,
+// so that the reader has to join bytes before it reads characters.
+bool roundTrip() { return QFileInfo::exists(QDir(work()).filePath(QStringLiteral("chat-reply.txt"))); }
+
+QString roundTripReply(const QString& text) {
+  QFile file(QDir(work()).filePath(QStringLiteral("chat-reply.txt")));
+  if (!file.open(QIODevice::ReadOnly)) {
+    return text;
+  }
+  return QString::fromUtf8(file.readAll()) + QStringLiteral("\n\n") + text;
+}
+
+// An answer's streamed pieces: its two halves, or for the round trip pieces
+// of three UTF-16 units (a surrogate pair kept whole).
+QStringList streamPieces(const QString& text) {
+  if (!roundTrip()) {
+    const qsizetype half = text.size() / 2;
+    return {text.left(half), text.mid(half)};
+  }
+  QStringList pieces;
+  for (qsizetype at = 0; at < text.size();) {
+    qsizetype length = std::min<qsizetype>(3, text.size() - at);
+    if (at + length < text.size() && text.at(at + length - 1).isHighSurrogate()) {
+      ++length;
+    }
+    pieces << text.mid(at, length);
+    at += length;
+  }
+  return pieces;
+}
+
 void emitLine(const QJsonObject& message) {
-  const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact);
-  std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
-  std::fputc('\n', stdout);
+  const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
+  qsizetype split = 0;
+  if (roundTrip()) {
+    // Right after the lead byte of the first character of several bytes.
+    for (qsizetype at = 0; at + 1 < line.size() && split == 0; ++at) {
+      if ((static_cast<unsigned char>(line.at(at)) & 0xC0) == 0xC0) {
+        split = at + 1;
+      }
+    }
+  }
+  if (split > 0) {
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(split), stdout);
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  std::fwrite(line.constData() + split, 1, static_cast<std::size_t>(line.size() - split), stdout);
   std::fflush(stdout);
 }
 
@@ -331,9 +403,8 @@ public:
     emitLine({{QStringLiteral("type"), QStringLiteral("stream_event")},
               {QStringLiteral("event"), QJsonObject{{QStringLiteral("type"), QStringLiteral("message_start")},
                                                     {QStringLiteral("message"), QJsonObject{{QStringLiteral("id"), id}}}}}});
-    // The text in two pieces, then the whole message.
-    const qsizetype half = text.size() / 2;
-    const QStringList pieces{text.left(half), text.mid(half)};
+    // The text in pieces (two, or the round trip's), then the whole message.
+    const QStringList pieces = streamPieces(text);
     for (const QString& piece : pieces) {
       emitLine({{QStringLiteral("type"), QStringLiteral("stream_event")},
                 {QStringLiteral("event"),
@@ -405,6 +476,13 @@ QJsonObject box(const QString& document, int x, int length, int width, int heigh
                                                            {QStringLiteral("width"), width},
                                                            {QStringLiteral("height"), height},
                                                            {QStringLiteral("operation"), QStringLiteral("new_body")}}}}}};
+}
+
+// The page of the Notebook that a message of Plan or Run is about: its
+// context says "the page N1 of the design's Notebook".
+QString pageOf(const QString& context) {
+  static const QRegularExpression named(QStringLiteral("the page (N[0-9]+) of"));
+  return named.match(context).captured(1);
 }
 
 // model_query's arguments: one query of a document.
@@ -521,6 +599,50 @@ int printMode(const QStringList& args) {
                 {QStringLiteral("error"), QStringLiteral("authentication_failed")},
                 {QStringLiteral("message"), QJsonObject{{QStringLiteral("content"), content}}}});
       conversation.end(true, QStringLiteral("error_during_execution"), accountFailure());
+    } else if (text.startsWith(QStringLiteral("Plan the work of the page"))) {
+      // The Notebook's Plan (mitcad#8137): the page read, two to-dos written.
+      const QString page = pageOf(context);
+      const QString document = conversation.document();
+      conversation.call(QStringLiteral("model_query"),
+                        {{QStringLiteral("document"), document},
+                         {QStringLiteral("query"), QJsonObject{{QStringLiteral("query"), QStringLiteral("notebook_page")},
+                                                               {QStringLiteral("id"), page}}}},
+                        &error);
+      conversation.call(QStringLiteral("model_command"),
+                        {{QStringLiteral("document"), document},
+                         {QStringLiteral("command"),
+                          QJsonObject{{QStringLiteral("cmd"), QStringLiteral("edit_page")},
+                                      {QStringLiteral("id"), page},
+                                      {QStringLiteral("append"),
+                                       QStringLiteral("\n## Plan\n\n- [ ] Make the rib 4 mm thick\n- [ ] Move the hole")}}}},
+                        &error);
+      conversation.answer(error ? QStringLiteral("The plan was not written.") : QStringLiteral("Two to-dos planned."));
+      conversation.end(error, error ? QStringLiteral("error_during_execution") : QStringLiteral("success"), QString());
+    } else if (text.startsWith(QStringLiteral("Work through the open to-dos"))) {
+      // Its Run: each open to-do of the page made To check, with a note.
+      const QString document = conversation.document();
+      const QJsonObject read = conversation.call(
+          QStringLiteral("model_query"),
+          {{QStringLiteral("document"), document},
+           {QStringLiteral("query"), QJsonObject{{QStringLiteral("query"), QStringLiteral("notebook_page")},
+                                                 {QStringLiteral("id"), pageOf(context)}}}},
+          &error);
+      const QJsonArray todos = read.value(QStringLiteral("result")).toObject().value(QStringLiteral("todos")).toArray();
+      for (const QJsonValue& value : todos) {
+        const QJsonObject todo = value.toObject();
+        if (error || todo.value(QStringLiteral("status")).toString() != QStringLiteral("open")) {
+          continue;
+        }
+        const QString note = QStringLiteral("Done: ") + todo.value(QStringLiteral("text")).toString();
+        conversation.call(QStringLiteral("model_command"),
+                          {{QStringLiteral("document"), document},
+                           {QStringLiteral("command"), QJsonObject{{QStringLiteral("cmd"), QStringLiteral("address_comment")},
+                                                                   {QStringLiteral("id"), todo.value(QStringLiteral("id"))},
+                                                                   {QStringLiteral("resolution"), note}}}},
+                          &error);
+      }
+      conversation.answer(error ? QStringLiteral("A to-do was not done.") : QStringLiteral("The to-dos are to be checked."));
+      conversation.end(error, error ? QStringLiteral("error_during_execution") : QStringLiteral("success"), QString());
     } else if (text.contains(QStringLiteral("new design"))) {
       // A design from a design (mitcad#1266): read the open one, make a
       // new one beside it, build in it without a handle (the call goes to
@@ -622,6 +744,10 @@ int printMode(const QStringList& args) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
       }
       conversation.end(true, QStringLiteral("error_during_execution"), QStringLiteral("Interrupted by the user."));
+    } else if (roundTrip()) {
+      const QString reply = roundTripReply(text);
+      conversation.answer(reply);
+      conversation.end(false, QStringLiteral("success"), reply);
     } else {
       if (text == QStringLiteral("second follow-up without view")) {
         emitLine({{QStringLiteral("type"), QStringLiteral("system")},
@@ -635,6 +761,7 @@ int printMode(const QStringList& args) {
       conversation.end(false, QStringLiteral("success"), reply);
     }
   }
+  recordEnd(QStringLiteral("claude"));
   return 0;
 }
 
@@ -780,8 +907,7 @@ public:
   void answer(const QString& text) {
     ++m_items;
     const QString item = QStringLiteral("msg_%1").arg(m_items);
-    const qsizetype half = text.size() / 2;
-    const QStringList pieces{text.left(half), text.mid(half)};
+    const QStringList pieces = streamPieces(text);
     for (const QString& piece : pieces) {
       notify(QStringLiteral("item/agentMessage/delta"), {{QStringLiteral("threadId"), m_thread},
                                                         {QStringLiteral("turnId"), m_turn},
@@ -861,7 +987,8 @@ private:
 };
 
 // The thread's configuration as MitCad must give it: its bridge as the only
-// MCP server (with the chat's marker), Codex's own tools off with the keys
+// MCP server that starts (with the chat's marker; the user's own servers
+// turned off, mitcad#5208), Codex's own tools off with the keys
 // the current Codex knows (none it dropped), nothing asked.
 bool expectedThread(const QJsonObject& params, QString* program, QStringList* arguments) {
   const QJsonObject config = params.value(QStringLiteral("config")).toObject();
@@ -881,7 +1008,18 @@ bool expectedThread(const QJsonObject& params, QString* program, QStringList* ar
       return false;
     }
   }
-  return servers.size() == 1 && !program->isEmpty() && arguments->contains(QStringLiteral("--chat-session")) &&
+  // The user's own servers (CODEX_HOME's config.toml) are there only turned
+  // off, each with its own table (mitcad#5208).
+  for (auto other = servers.begin(); other != servers.end(); ++other) {
+    const QJsonObject table = other.value().toObject();
+    if (other.key() != QStringLiteral("mitcad") &&
+        (table.value(QStringLiteral("enabled")) != QJsonValue(false) ||
+         (!table.contains(QStringLiteral("command")) && !table.contains(QStringLiteral("url"))))) {
+      return false;
+    }
+  }
+  return servers.contains(QStringLiteral("mitcad")) && !program->isEmpty() &&
+         arguments->contains(QStringLiteral("--chat-session")) &&
          params.value(QStringLiteral("approvalPolicy")).toString() == QStringLiteral("never") &&
          config.value(QStringLiteral("web_search")).toString() == QStringLiteral("disabled") &&
          config.value(QStringLiteral("sandbox_mode")).toString() == QStringLiteral("read-only") &&
@@ -956,7 +1094,10 @@ int appServer(const QStringList& args) {
       } else {
         thread = QStringLiteral("thr_") + QUuid::createUuid().toString(QUuid::Id128);
       }
-      if (!bridgeStarted) {
+      // A MitCad whose places are all taken (mitcad#6712): the bridge is
+      // refused, in the words Codex reports for it.
+      const bool full = QFileInfo::exists(QDir(work()).filePath(QStringLiteral("codex-bridge-full.png")));
+      if (!bridgeStarted && !full) {
         bridgeStarted = true;
         connected = bridge.start(program, arguments, QStringLiteral("codex-mcp-client"));
       }
@@ -966,9 +1107,23 @@ int appServer(const QStringList& args) {
                          {QStringLiteral("threadId"), thread},
                          {QStringLiteral("status"), connected ? QStringLiteral("ready") : QStringLiteral("failed")}};
       if (!connected) {
-        status.insert(QStringLiteral("error"), QStringLiteral("test agent: the bridge did not start"));
+        status.insert(QStringLiteral("error"),
+                      full ? QStringLiteral("MCP client for `mitcad` failed to start: handshaking with MCP server "
+                                            "failed: Mcp error: -32001: 8 assistants are working in MitCad, the most "
+                                            "it takes at once: try again when one of them has finished")
+                           : QStringLiteral("test agent: the bridge did not start"));
       }
       notify(QStringLiteral("mcpServer/startupStatus/updated"), status);
+      // A server of Codex's own that the thread did not turn off
+      // (mitcad#5208): the panel names it once per conversation.
+      if (QFileInfo::exists(QDir(work()).filePath(QStringLiteral("codex-other-server")))) {
+        for (const char* state : {"starting", "ready"}) {
+          notify(QStringLiteral("mcpServer/startupStatus/updated"),
+                 {{QStringLiteral("name"), QStringLiteral("codex_apps")},
+                  {QStringLiteral("threadId"), thread},
+                  {QStringLiteral("status"), QString::fromLatin1(state)}});
+        }
+      }
     } else if (method == QStringLiteral("turn/start")) {
       ++turns;
       const QString turnId = QStringLiteral("turn_%1").arg(turns);
@@ -1057,6 +1212,9 @@ int appServer(const QStringList& args) {
           reply(interrupt, QJsonObject());
         }
         turn.end(QStringLiteral("interrupted"), QString());
+      } else if (roundTrip()) {
+        turn.answer(roundTripReply(text));
+        turn.end(QStringLiteral("completed"), QString());
       } else {
         const QString answer = QStringLiteral("Hello from the test agent: %1 characters of context, %2 picture(s).")
                                    .arg(context.size())
@@ -1070,6 +1228,7 @@ int appServer(const QStringList& args) {
       replyError(id, QStringLiteral("test agent: %1 is not handled").arg(method));
     }
   }
+  recordEnd(QStringLiteral("codex"));
   return 0;
 }
 
@@ -1121,8 +1280,7 @@ public:
       : m_session(std::move(session)), m_bridge(bridge), m_inbox(inbox), m_next(next) {}
 
   void answer(const QString& text) {
-    const qsizetype half = text.size() / 2;
-    const QStringList pieces{text.left(half), text.mid(half)};
+    const QStringList pieces = streamPieces(text);
     for (const QString& piece : pieces) {
       acpUpdate(m_session, {{QStringLiteral("sessionUpdate"), QStringLiteral("agent_message_chunk")},
                             {QStringLiteral("content"), acpText(piece)}});
@@ -1397,6 +1555,9 @@ int acpAgent(const QStringList& args) {
           return candidate.value(QStringLiteral("method")).toString() == QStringLiteral("session/cancel");
         }, 60000, &cancel);
         stopped(asked ? QStringLiteral("cancelled") : QStringLiteral("end_turn"));
+      } else if (roundTrip()) {
+        turn.answer(roundTripReply(text));
+        stopped(QStringLiteral("end_turn"));
       } else {
         turn.answer(QStringLiteral("Hello from the test agent: %1 characters of context, %2 picture(s).")
                         .arg(context.size())
@@ -1409,6 +1570,7 @@ int acpAgent(const QStringList& args) {
       acpError(id, -32601, QStringLiteral("test agent: %1 is not handled").arg(method));
     }
   }
+  recordEnd(QStringLiteral("acp"));
   return 0;
 }
 

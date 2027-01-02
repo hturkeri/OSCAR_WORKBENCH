@@ -40,7 +40,8 @@ namespace {
 // The export's options for other formats, which a glTF file has no use
 // for: it is in metres, holds the component tree as placed, and is no STEP
 // or STL file.
-const char* const kNotForGltf[] = {"--unit", "--schema", "--ascii", "--coordinates", "--occurrence"};
+const char* const kNotForGltf[] = {"--unit", "--schema", "--ascii", "--print-textures", "--coordinates",
+                                   "--occurrence"};
 
 std::string lower(std::string text) {
   std::transform(text.begin(), text.end(), text.begin(),
@@ -193,7 +194,8 @@ int export_gltf(const Arguments& a) {
                            {QStringLiteral("triangles"), written.triangles},
                            {QStringLiteral("files"), QJsonArray::fromStringList(files)},
                            {QStringLiteral("bytes"), written.bytes},
-                           {QStringLiteral("warnings"), QJsonArray::fromStringList(written.warnings)}};
+                           {QStringLiteral("warnings"),
+                            QJsonArray::fromStringList(written.warnings + written.leftOut)}};
   const std::string text = QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString();
   std::cout << (a.flag("--json") ? text : "Exported: " + text) << "\n";
   return 0;

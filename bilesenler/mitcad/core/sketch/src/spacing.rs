@@ -110,14 +110,19 @@ pub fn check(
         let entity = index
             .get(r.uid())
             .ok_or_else(|| format!("{what}: {r} does not exist"))?;
+        // Whole messages, without the entity's kind as a word in them
+        // (mitcad#4798).
         if entity.is_point() != r.is_point() {
-            return Err(format!("{what}: {r} is a {}", entity.kind.type_name()));
+            return Err(crate::def::point_or_curve(
+                what,
+                &r.to_string(),
+                entity.is_point(),
+            ));
         }
         let points = anchor_points(index, *r).ok_or_else(|| {
             format!(
-                "{what}: {r} is a {}; anchors are points, circles and arcs (their centers) and \
-                 lines (their midpoints)",
-                entity.kind.type_name()
+                "{what}: {r} is no anchor: anchors are points, circles and arcs (their centers) \
+                 and lines (their midpoints)"
             )
         })?;
         if let Some((other, _)) = seen.iter().find(|(other, p)| *other == *r || *p == points) {
@@ -136,12 +141,8 @@ pub fn check(
         (SpacingMode::Along, Some(line)) => {
             match index.get(line).map(|e| &e.kind) {
                 Some(EntityKind::Line { .. }) => {}
-                Some(other) => {
-                    return Err(format!(
-                        "{what}: the direction c{} is a {}, not a line",
-                        line.0,
-                        other.type_name()
-                    ));
+                Some(_) => {
+                    return Err(format!("{what}: the direction c{} is not a line", line.0));
                 }
                 None => return Err(format!("{what}: the direction c{} does not exist", line.0)),
             }
@@ -172,6 +173,8 @@ pub fn anchor_at(solved: &Solved, anchor: Ref) -> Option<P2> {
         },
         // No anchor of an equal spacing (mitcad#3356), but where it is.
         Ref::Mid(c) => solved.curves.get(&c)?.middle(),
+        // Nor is a handle's tip (mitcad#6707).
+        Ref::Tip(h) => crate::spline_handles::handle_tip(&solved.fit_handles, h),
     }
 }
 

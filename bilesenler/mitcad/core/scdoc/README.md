@@ -6,7 +6,7 @@ parts, the components that place them, the bodies as the neutral B-rep
 model of `core/asm` in millimetres, their names and colours, and the named
 selections. The geometry kernel builds the bodies
 (`core/ffi/src/kernel/scdoc.rs`); `import_file` brings them in
-([commands.md](../model-api/src/commands.md#spaceclaim-import)).
+([mihad-additions.md](../model-api/src/reference/mihad-additions.md#spaceclaim-import)).
 
     cargo run -p mitcad-scdoc --bin mitcad-scdoc-inspect -- <file>...
     cargo run -p mitcad-scdoc --bin mitcad-scdoc-inspect -- --write-test <out.scdocx>
@@ -18,7 +18,7 @@ were compared with those of the display triangles that SpaceClaim keeps in
 the same document. The node layouts of Parasolid XT follow the published
 XT format reference. No code of the programs or of other readers was used,
 and no document is kept in this repository: the tests write their own
-(`src/testfile.rs`, `core/xt/src/testfile.rs`).
+(`src/testfile.rs`, `core/scxt/src/testfile.rs`).
 
 ## The package
 
@@ -74,7 +74,7 @@ that:
 
 ## Parasolid XT
 
-`core/xt` reads the binary form, neutral (`PS`, big-endian) and
+`core/scxt` reads the binary form, neutral (`PS`, big-endian) and
 little-endian (`B`), of schemas with embedded node descriptions
 (`SCH_<version>_<schema>_13006`). `src/file.rs` describes the bytes. What
 took finding out:

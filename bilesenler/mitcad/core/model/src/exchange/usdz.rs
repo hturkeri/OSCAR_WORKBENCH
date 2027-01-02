@@ -32,7 +32,7 @@ use mitcad_vec3::{cross, dot, sub};
 
 use super::usdz_animation::{MeshPlaces, UsdzAnimation};
 use super::{BodyKind, Exported, FaceMeshes, MeshTolerance, invalid, kernel_error};
-use crate::appearance::{Appearance, Projection, Texture, image_format};
+use crate::appearance::{Appearance, ImageData, Projection, Texture, image_format};
 use crate::document::{BodyView, Document, InstanceView, ModelError, PrintColors};
 use crate::ids::{BodyUid, OccurrenceUid};
 use crate::kernel::Kernel;
@@ -78,7 +78,9 @@ impl Materials {
         }
         let index = self.materials.len();
         let mut texture = None;
-        if let Some(t) = &appearance.texture {
+        // Only the base colour image is written; a set without one
+        // (mitcad#4093: other maps only) writes the colour.
+        if let Some(t) = appearance.texture.as_ref().filter(|t| t.has_base_image()) {
             match texture_image(t, folder) {
                 Ok((data, extension)) => {
                     texture = Some(self.images.len());
@@ -94,7 +96,7 @@ impl Materials {
                     self.textures.insert(index, t.clone());
                 }
                 Err(why) => self.warnings.push(format!(
-                    "{}: {why}; its base colour is written",
+                    "{}: {why}; its base color is written",
                     if appearance.name.is_empty() {
                         key
                     } else {
@@ -141,10 +143,19 @@ fn texture_image(
     texture: &Texture,
     folder: Option<&Path>,
 ) -> Result<(Vec<u8>, &'static str), String> {
-    let bytes = match &texture.data {
+    image_file(texture.data.as_ref(), &texture.path, folder)
+}
+
+/// [`texture_image`] of any map of a texture set.
+pub(super) fn image_file(
+    data: Option<&ImageData>,
+    file: &str,
+    folder: Option<&Path>,
+) -> Result<(Vec<u8>, &'static str), String> {
+    let bytes = match data {
         Some(data) => data.bytes()?,
         None => {
-            let path = Path::new(&texture.path);
+            let path = Path::new(file);
             let path = if path.is_absolute() {
                 path.to_path_buf()
             } else {
@@ -152,8 +163,7 @@ fn texture_image(
                     Some(folder) => folder.join(path),
                     None => {
                         return Err(format!(
-                            "the texture image {} is relative to the design's folder, which is not known",
-                            texture.path
+                            "the texture image {file} is relative to the design's folder, which is not known"
                         ));
                     }
                 }
@@ -165,10 +175,7 @@ fn texture_image(
     match image_format(&bytes) {
         Some("png") => Ok((bytes, "png")),
         Some(_) => Ok((bytes, "jpg")),
-        None => Err(format!(
-            "the texture image {} is no PNG or JPEG file",
-            texture.path
-        )),
+        None => Err(format!("the texture image {file} is no PNG or JPEG file")),
     }
 }
 
@@ -179,7 +186,8 @@ fn texture_image(
 /// rotation and divided by the size of one repeat. Along the grain
 /// (mitcad#2186) by the directions of the point's face (`grain`,
 /// `appearance::grain_axes`; box where none are given), shifted by the
-/// placed body's `grain_offset` (mm, mitcad#2605).
+/// placed body's `grain_offset` (mm, mitcad#2605). A texture around an axis
+/// has its place from [`split_rings`].
 fn project(
     texture: &Texture,
     p: [f64; 3],
@@ -187,23 +195,143 @@ fn project(
     grain: Option<&([f64; 3], [f64; 3])>,
     grain_offset: [f64; 2],
 ) -> [f32; 2] {
+    repeats_at(texture, projected(texture, p, normal, grain, grain_offset)).map(|v| v as f32)
+}
+
+/// Where [`project`] puts a point, in mm: before the rotation and the
+/// repeat's size.
+pub(super) fn projected(
+    texture: &Texture,
+    p: [f64; 3],
+    normal: [f64; 3],
+    grain: Option<&([f64; 3], [f64; 3])>,
+    grain_offset: [f64; 2],
+) -> [f64; 2] {
     let [x, y, z] = normal.map(f64::abs);
-    let (a, b) = match (texture.projection, grain) {
+    match (texture.projection, grain) {
         (Projection::Grain, Some(axes)) => {
             let [a, b] = crate::appearance::grain_point(axes, p);
-            (a + grain_offset[0], b + grain_offset[1])
+            [a + grain_offset[0], b + grain_offset[1]]
         }
-        (Projection::Planar, _) => (p[0], p[1]),
+        (Projection::Planar, _) => [p[0], p[1]],
         // A body without texture coordinates of its own (mitcad#1862;
         // `export_usdz` writes them where the mesh has them): as box.
-        _ if x >= y.max(z) => (p[1], p[2]),
-        _ if y >= z => (p[0], p[2]),
-        _ => (p[0], p[1]),
-    };
+        _ if x >= y.max(z) => [p[1], p[2]],
+        _ if y >= z => [p[0], p[2]],
+        _ => [p[0], p[1]],
+    }
+}
+
+/// The texture coordinates of a place laid out in mm ([`projected`]): turned
+/// back by the rotation and divided by the size of one repeat.
+pub(super) fn repeats_at(texture: &Texture, [a, b]: [f64; 2]) -> [f64; 2] {
     let (sin, cos) = texture.rotation.sin_cos();
     let u = (a * cos + b * sin) / texture.size[0];
     let v = (-a * sin + b * cos) / texture.size[1];
-    [u as f32, v as f32]
+    [u, v]
+}
+
+/// Texture coordinates (mm) of the triangles that lie around an axis
+/// (mitcad#8222), None for the others; empty when the mesh has none.
+type RingCoords = Vec<Option<[[f64; 2]; 3]>>;
+
+/// Splits the triangles whose texture lies around an axis
+/// ([`Projection::Rings`]) so that the image can be read in a straight line
+/// between their corners; what else is kept per triangle or by triangle
+/// follows. `along` is the body's grain direction.
+fn split_rings(
+    faces: &mut FaceMeshes,
+    starts: &mut [u32],
+    triangle_material: &mut Vec<usize>,
+    subsets: &mut [Subset],
+    textures: &BTreeMap<usize, Texture>,
+    along: impl FnOnce() -> Option<[f64; 3]>,
+) -> RingCoords {
+    let size_of = |material: &usize| {
+        textures
+            .get(material)
+            .filter(|t| t.projection == Projection::Rings)
+            .map(|t| t.size)
+    };
+    if triangle_material.iter().all(|m| size_of(m).is_none()) {
+        return Vec::new();
+    }
+    let corners = |t: &[u32; 3]| t.map(|i| faces.vertices[i as usize]);
+    let per_face: Vec<Vec<[[f64; 3]; 3]>> = starts
+        .windows(2)
+        .map(|range| {
+            faces
+                .triangles
+                .get(range[0] as usize..range[1] as usize)
+                .unwrap_or_default()
+                .iter()
+                .map(corners)
+                .collect()
+        })
+        .collect();
+    let rings = crate::appearance::ring_faces(&per_face, along());
+    let own = faces.uvs.len() == faces.vertices.len();
+    let mut triangles = Vec::with_capacity(faces.triangles.len());
+    let mut materials = Vec::with_capacity(faces.triangles.len());
+    let mut coords = Vec::with_capacity(faces.triangles.len());
+    // Where each old triangle's pieces begin.
+    let mut moved = Vec::with_capacity(faces.triangles.len() + 1);
+    let mut face = 0;
+    for (index, t) in std::mem::take(&mut faces.triangles).into_iter().enumerate() {
+        while face + 1 < rings.len() && starts[face + 1] as usize <= index {
+            face += 1;
+        }
+        moved.push(triangles.len() as u32);
+        let material = triangle_material[index];
+        let Some(size) = size_of(&material) else {
+            triangles.push(t);
+            materials.push(material);
+            coords.push(None);
+            continue;
+        };
+        let at = t.map(|i| i as usize);
+        let points = at.map(|i| faces.vertices[i]);
+        let normals = at.map(|i| faces.normals.get(i).copied().unwrap_or_default());
+        for piece in rings[face].split(points, size) {
+            let first = faces.vertices.len() as u32;
+            for w in piece.weights {
+                let mixed = |of: &[[f64; 3]; 3]| -> [f64; 3] {
+                    std::array::from_fn(|k| (0..3).map(|c| w[c] * of[c][k]).sum())
+                };
+                faces.vertices.push(mixed(&points));
+                let normal = mixed(&normals);
+                faces
+                    .normals
+                    .push(mitcad_vec3::unit(normal).unwrap_or(normals[0]));
+                if own {
+                    let uvs = at.map(|i| faces.uvs[i]);
+                    faces.uvs.push(std::array::from_fn(|k| {
+                        (0..3).map(|c| w[c] * uvs[c][k]).sum()
+                    }));
+                }
+            }
+            triangles.push([first, first + 1, first + 2]);
+            materials.push(material);
+            coords.push(Some(piece.points.map(|p| p.at)));
+        }
+    }
+    moved.push(triangles.len() as u32);
+    for start in starts.iter_mut() {
+        *start = moved[(*start as usize).min(moved.len() - 1)];
+    }
+    for (count, range) in faces.face_triangles.iter_mut().zip(starts.windows(2)) {
+        *count = range[1] - range[0];
+    }
+    for subset in subsets {
+        subset.triangles = subset
+            .triangles
+            .iter()
+            .flat_map(|&t| moved[t as usize]..moved[t as usize + 1])
+            .collect();
+    }
+    faces.triangles = triangles;
+    *triangle_material = materials;
+    coords
 }
 
 impl<K: Kernel> Document<K> {
@@ -297,7 +425,7 @@ impl<K: Kernel> Document<K> {
                     }
                 }
             };
-            let faces = self
+            let mut faces = self
                 .kernel()
                 .face_meshes(body.shape, tolerance)
                 .map_err(|e| invalid(super::body_failure(&body.name, body.uid, &e)))?;
@@ -360,7 +488,7 @@ impl<K: Kernel> Document<K> {
                 }
             };
             let (key, look) = match self
-                .body_appearance(body.uid)
+                .shown_appearance(body.uid)
                 .and_then(|id| self.appearance(id))
             {
                 Some(appearance) => (appearance.id.clone(), appearance.clone()),
@@ -399,6 +527,14 @@ impl<K: Kernel> Document<K> {
                     material: face_material,
                 });
             }
+            let rings = split_rings(
+                &mut faces,
+                &mut starts,
+                &mut triangle_material,
+                &mut subsets,
+                &materials.textures,
+                || self.body_grain(body.uid),
+            );
             // Texture coordinates when a material of the mesh has an image:
             // per corner, each triangle by its own material's projection and
             // its facet's normal; by the mesh's own coordinates where the
@@ -455,10 +591,15 @@ impl<K: Kernel> Document<K> {
                         }
                         let [a, b, c] = t.map(|i| faces.vertices[i as usize]);
                         let normal = cross(sub(b, a), sub(c, a));
+                        let around = rings.get(index).copied().flatten();
                         for (k, p) in [a, b, c].into_iter().enumerate() {
                             st.push(match materials.textures.get(m) {
                                 Some(texture) if own && texture.projection == Projection::Uv => {
                                     faces.uvs[t[k] as usize].map(|v| v as f32)
+                                }
+                                Some(texture) if around.is_some() => {
+                                    let at = around.unwrap_or_default()[k];
+                                    repeats_at(texture, at).map(|v| v as f32)
                                 }
                                 Some(texture) => {
                                     project(texture, p, normal, grain.get(face), offset)
@@ -571,7 +712,7 @@ impl<K: Kernel> Document<K> {
             root,
             materials: made,
             images,
-            documentation: format!("MitCad {}", env!("CARGO_PKG_VERSION")),
+            documentation: mitcad_appinfo::program(),
             animation: animation.map(|a| mitcad_usdz::Animation {
                 fps: a.fps,
                 times: a.times.clone(),

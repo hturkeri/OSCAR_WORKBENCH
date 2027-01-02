@@ -3,7 +3,7 @@
 # check-all sources: app/commands/MoveCommands.cpp app/commands/CommandSupport.cpp
 # check-all sources: app/framework/CommandSession.cpp app/framework/CommandSessionPicks.cpp
 # check-all sources: core/model/src/features/combine.rs core/model/src/features/extrude_scope.rs
-# check-all sources: core/model/src/assembly_cut.rs core/model/src/sheet tools/cli
+# check-all sources: core/model-leaves/src/assembly_cut.rs core/model/src/sheet core/model-leaves/src/sheet tools/cli
 # Combine Cut of Target Bodies picked one by one (mitcad#3486, the UI test
 # of mitcad#3230), through the real UI. Cover:1 is a folded sheet, Bracket
 # a solid block placed twice (Bracket:1, Bracket:2), the root has a Plate,
@@ -73,18 +73,18 @@ not_new() {
   echo "ok   $2"
 }
 
-# The rules (F1) of the root: 1 mm sheet, as cli.combine_target_bodies_cut.
-# Cover (C1, O1): a 60 x 30 face (F3.b0, F2's rectangle) at x in [0, 60],
-# y in [5, 35], z in [0, 1], a flange at 70 degrees on its far edge (F4).
-# Bracket (C2): a block of 30 x 30 x 10 (F5.b0) at x in [80, 110], y in
-# [5, 35], placed at the origin (Bracket:1, O2) and 40 along X (Bracket:2,
-# O3). The root, active: Plate (F6.b0) at x in [160, 190], Spare (F7.b0)
-# at x in [200, 230], both 30 x 30 x 10 like the block, and the tool
-# (F8.b0), a bar of 250 x 10 x 60 at x in [-10, 240], y in [0, 10]: it
-# takes the strip y in [5, 10] off each body. Each body's middle lies
-# outside the bar, so a click there in the top view picks that body.
-# Body names in timeline order: Body1 the sheet, Body2 the block, Body3
-# the Plate, Body4 the Spare, Body5 the tool.
+# The rules (F1) of the root: 1 mm sheet. Cover (C1, O1): a 60 x 30 face
+# (F3.b0, F2's rectangle) at x in [0, 60], y in [5, 35], z in [0, 1], a
+# flange at 70 degrees on its far edge (F4). Bracket (C2): a block of 30 x
+# 30 x 10 (F5.b0) at x in [80, 110], y in [5, 35], placed at the origin
+# (Bracket:1, O2) and 40 along X (Bracket:2, O3). The root, active: Plate
+# (F6.b0) at x in [160, 190], Spare (F7.b0) at x in [200, 230], both 30 x
+# 30 x 10 like the block, and the tool (F8.b0), a bar of 250 x 10 x 60 at x
+# in [-10, 240], y in [0, 10]: it takes the strip y in [5, 10] off each
+# body. Each body's middle lies outside the bar, so a click there in the
+# top view picks that body. Body names in timeline order: Cover the sheet
+# and Bracket the block (each its component's only body, named after it,
+# mitcad#5791), Body1 the Plate, Body2 the Spare, Body3 the tool.
 R='r{c1[c4,c2],c2[c1,c3],c3[c2,c4],c4[c3,c1]}'
 cat > "$WORK/model.json" << EOF
 [
@@ -160,7 +160,7 @@ ui_expect_new "Combine Target Bodies: 3 bodies [body F6.b0; body F3.b0 in O1; bo
 ui_step "pick the block in Bracket:2"    ui_click_logged "Body F5.b0 in O3"
 ui_expect_new "Combine Target Bodies: 4 bodies [body F6.b0; body F3.b0 in O1; body F5.b0 in O2; body F5.b0 in O3]" \
   "the same block picked where Bracket:2 shows it: a target of its own"
-ui_expect_new "Combine Target Bodies listed: Body3, Body1 (Cover:1), Body2 (Bracket:1), Body2 (Bracket:2)" \
+ui_expect_new "Combine Target Bodies listed: Body1, Cover (Cover:1), Bracket (Bracket:1), Bracket (Bracket:2)" \
   "the field names each body with its occurrence"
 not_new "Activated " "picking the targets activates no component"
 
@@ -187,7 +187,7 @@ ui_step "OK"                             ui_click_logged "Panel Combine OK"
 ui_expect_volume "(F6.b0): volume 9000.000 -> \([0-9.]*\) mm3" 7500 "the Plate cut in its definition"
 # Off the sheet's flat face, square to it: 60 x 5 x 1 mm3.
 expect_removed "F3.b0" 300 "the sheet cut in its definition"
-ui_expect_new "Removed body Body5 (F8.b0)" "the tool consumed"
+ui_expect_new "Removed body Body3 (F8.b0)" "the tool consumed"
 # Bracket's own design stays as it is: each occurrence is machined
 # (checked on the file below), and the Spare block was not picked.
 not_new "(F5.b0): volume" "Bracket's block kept in its design"
@@ -225,22 +225,30 @@ EOF
 "$CLI" run "$WORK/check.json" --open "$FILE" > "$WORK/check.log" 2>&1 || { cat "$WORK/check.log"; ui_fail "the saved cut"; }
 echo "ok   the sheet keeps its Flat Pattern, each Bracket occurrence cut, only the picked bodies changed"
 
-# expect_edit description: Combine1 edited shows the cut as OK wrote it,
-# then Esc leaves it as it is.
+# expect_edit description [menu]: Combine1 edited, by a double-click or by
+# its menu's Edit Feature, shows the cut as OK wrote it, then Esc leaves it
+# as it is.
 expect_edit() {
   ui_mark
-  ui_step "double-click Combine1"        ui_double_click_logged "Timeline Combine1"
+  if [ "${2:-}" = menu ]; then
+    ui_step "right-click Combine1"       ui_click_logged "Timeline Combine1" 3
+    ui_expect_new "Context menu: Edit Feature" "the timeline menu ($1)"
+    ui_step "Edit Feature"               ui_logged_menu_choose "Context menu: " "Edit Feature"
+  else
+    ui_step "double-click Combine1"      ui_double_click_logged "Timeline Combine1"
+  fi
   ui_expect_new "Editing F9 with Combine" "editing the combine ($1)"
   ui_expect_new "Panel Combine choices: operation=cut, targets=bodies, sheet_walls=square" "Cut of Bodies ($1)"
   ui_expect_new "Combine Target Bodies: 4 bodies [body F6.b0; body F3.b0 in O1; body F5.b0 in O2; body F5.b0 in O3]" \
     "the same Target Bodies ($1)"
-  ui_expect_new "Combine Target Bodies listed: Body3, Body1 (Cover:1), Body2 (Bracket:1), Body2 (Bracket:2)" \
+  ui_expect_new "Combine Target Bodies listed: Body1, Cover (Cover:1), Bracket (Bracket:1), Bracket (Bracket:2)" \
     "named with their occurrences ($1)"
   ui_expect_new "Combine Tool Bodies: 1 body [body F8.b0]" "the same tool ($1)"
   ui_expect_new "Preview Combine: ok" "previewed ($1)"
   ui_step "cancel (Esc)"                 ui_key Escape
   ui_sync
   not_new "Edited F9" "left as it was ($1)"
+  not_new "no edit panel" "its panel, not the notice of a feature without one ($1)"
 }
 
 echo "--- Edit reopens it with Bodies and the same Target Bodies"
@@ -251,6 +259,7 @@ ui_stop_app
 ui_start_app --open "$FILE"
 ui_expect_log "Timeline Combine1 at " "the combine in the timeline"
 expect_edit "opened again"
+expect_edit "opened again, Edit Feature" menu
 grep -q "Recompute failed" "$UI_LOG" && ui_fail "a recompute failed"
 
 echo "--- A picked body gone: the cut fails before it cuts anything"

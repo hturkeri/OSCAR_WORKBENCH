@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Purchased items of a design (mitcad#2913; `commands.md`, "Purchased
+//! Purchased items of a design (mitcad#2913; `reference/linked-designs.md`, "Purchased
 //! items of a design"): what is bought or cut beside the design's bodies
 //! (magnets, pins cut from filament, screws), each a row with a
 //! designation, a quantity and optionally a length, the quantity and the
@@ -23,8 +23,8 @@
 //!   number is in the design's length unit), more than 0; it is evaluated
 //!   only while the quantity is more than 0.
 //! - Their expressions are kept as bindings' are (`bindings.rs`): renames
-//!   of parameters and tables rewrite them, and a parameter they use cannot
-//!   be deleted.
+//!   of parameters and tables rewrite them, and a parameter or a table they
+//!   use cannot be deleted.
 //! - The commands `add_purchased_item`, `edit_purchased_item` and
 //!   `remove_purchased_item` are each one undo step that recomputes
 //!   nothing; a designation names one item of the design.
@@ -44,10 +44,6 @@ pub const MAX_PURCHASED_QUANTITY: f64 = 1_000_000.0;
 /// How far below a whole number a count may be and still be that number
 /// (a quantity computed from lengths).
 const COUNT_TOLERANCE: f64 = 1e-6;
-
-/// The purchased rows a component lists, for a link's component to take
-/// (mitcad#2950).
-pub(super) type StaleRows = (ComponentUid, Vec<PurchasedRow>);
 
 /// A purchased item of a design as it keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +130,7 @@ fn merged(rows: impl IntoIterator<Item = PurchasedRow>) -> Vec<PurchasedRow> {
 /// How many times a design places a component, through every occurrence
 /// of the components it is in (the root once), as the parts list counts
 /// them.
-fn placements(
+pub(super) fn placements(
     assembly: &crate::assembly::Assembly,
     component: ComponentUid,
     memo: &mut std::collections::BTreeMap<ComponentUid, usize>,
@@ -145,6 +141,13 @@ fn placements(
     }
     if let Some(n) = memo.get(&component) {
         return *n;
+    }
+    // A Remove Component step can end one path of several through the same
+    // occurrence (mitcad#8216): each path by itself then.
+    if !assembly.ended().is_empty() {
+        let n = assembly.paths_to(component).len();
+        memo.insert(component, n);
+        return n;
     }
     let parents: Vec<ComponentUid> = assembly
         .occurrences_of(component)
@@ -238,10 +241,10 @@ impl PurchasedItem {
         }
     }
 
-    /// Whether an expression of the item refers to the parameter `name`.
-    fn uses(&self, name: &str) -> bool {
+    /// Whether `uses` holds for an expression of the item.
+    fn any_expression(&self, uses: &dyn Fn(&Expr) -> bool) -> bool {
         self.texts()
-            .any(|text| Expr::parse(text).is_ok_and(|expr| expr.references().contains(&name)))
+            .any(|text| Expr::parse(text).is_ok_and(|expr| uses(&expr)))
     }
 
     /// The item as `parameters` give it, or why they give nothing. The
@@ -320,12 +323,13 @@ impl DocState {
         Ok(item)
     }
 
-    /// The purchased items that use a parameter, for refusing its delete:
-    /// `the purchased item Magnet`.
-    pub(crate) fn purchased_item_users(&self, name: &str) -> Vec<String> {
+    /// The purchased items with an expression for which `uses` holds (it
+    /// names a parameter, or looks a value up in a table), for refusing the
+    /// delete of what they use: `the purchased item Magnet`.
+    pub(crate) fn purchased_item_users(&self, uses: &dyn Fn(&Expr) -> bool) -> Vec<String> {
         self.purchased_items
             .iter()
-            .filter(|item| item.uses(name))
+            .filter(|item| item.any_expression(uses))
             .map(|item| format!("the purchased item {}", item.designation))
             .collect()
     }
@@ -334,7 +338,10 @@ impl DocState {
     /// part's (inserted with options, a BUILD part), or a design linked
     /// with its components and options (mitcad#2695). None for another
     /// component.
-    fn options_source_of(&self, component: ComponentUid) -> Option<crate::build::SourceId> {
+    pub(super) fn options_source_of(
+        &self,
+        component: ComponentUid,
+    ) -> Option<crate::build::SourceId> {
         if let Some(part) = self.options_part(component) {
             return match &self.entry(part)?.def {
                 FeatureDef::DerivedPart(def) => Some(def.source),
@@ -453,7 +460,8 @@ impl DocState {
     /// component standing for `from` (mitcad#2941): the root's own items
     /// with the design's parameters, and those of `from` when the insert
     /// stands for the design's one component (mitcad#2429).
-    pub(crate) fn inserted_purchased_rows(&self, from: ComponentUid) -> Vec<PurchasedRow> {
+    #[doc(hidden)]
+    pub fn inserted_purchased_rows(&self, from: ComponentUid) -> Vec<PurchasedRow> {
         let mut rows = self.purchased_rows_of(ComponentUid::ROOT);
         if !from.is_root() {
             rows.extend(self.purchased_rows_of(from));
@@ -476,6 +484,7 @@ impl DocState {
     /// what the designs inside it add when it is taken whole, as one base
     /// feature or one derived part.
     pub(crate) fn nested_purchased_rows(&self) -> Vec<PurchasedRow> {
+        let live = self.live_assembly();
         let mut memo = std::collections::BTreeMap::new();
         let mut rows = Vec::new();
         for component in self.assembly.components.iter().map(|c| c.uid) {
@@ -486,7 +495,7 @@ impl DocState {
             if own.is_empty() {
                 continue;
             }
-            let placed = placements(&self.assembly, component, &mut memo, 0);
+            let placed = placements(&live, component, &mut memo, 0);
             for mut row in own {
                 row.quantity = row.quantity.saturating_mul(placed);
                 if row.quantity > 0 {
@@ -517,87 +526,6 @@ impl DocState {
         self.options_part(component)
             .and_then(|part| self.entry(part))
             .is_some_and(|e| matches!(&e.def, FeatureDef::DerivedPart(d) if d.bodies.is_empty()))
-    }
-
-    /// The rows the link of `component` gives its components as `source`
-    /// (the linked design as read for it: its file's, in its row and
-    /// options) lists them (mitcad#2950), as reading the link again gives
-    /// them: linked as one base feature, every row of the design; linked
-    /// with its components, the root's (with its one component's when it
-    /// stands for that) of the linked component and each component's of
-    /// the component made for it; chosen parts, the root none.
-    pub(super) fn link_purchased_rows(
-        component: ComponentUid,
-        link: &crate::assembly::ExternalLink,
-        source: &DocState,
-    ) -> Vec<StaleRows> {
-        let Some(tree) = &link.tree else {
-            let rows = match link.parts {
-                Some(_) => Vec::new(),
-                None => source.all_purchased_rows(),
-            };
-            return vec![(component, rows)];
-        };
-        let root = match link.parts {
-            Some(_) => Vec::new(),
-            None => {
-                source.inserted_purchased_rows(tree.top.map_or(ComponentUid::ROOT, |t| t.component))
-            }
-        };
-        std::iter::once((component, root))
-            .chain(
-                tree.components
-                    .iter()
-                    .filter(|record| !record.gone)
-                    .map(|record| (record.component, source.purchased_rows_of(record.source))),
-            )
-            .collect()
-    }
-
-    /// [`DocState::link_purchased_rows`] where they differ from the rows
-    /// the components keep (mitcad#2950): a link saved before its
-    /// components kept rows (mitcad#2941) takes them when its unchanged
-    /// file is read on opening. Empty when every one keeps its rows.
-    pub(super) fn stale_purchased_rows(
-        &self,
-        component: ComponentUid,
-        link: &crate::assembly::ExternalLink,
-        source: &DocState,
-    ) -> Vec<StaleRows> {
-        Self::link_purchased_rows(component, link, source)
-            .into_iter()
-            .filter(|(c, rows)| {
-                self.assembly
-                    .component(*c)
-                    .is_some_and(|def| def.purchased != *rows)
-            })
-            .collect()
-    }
-
-    /// Whether a link's components keep any purchased rows now.
-    pub(super) fn link_keeps_purchased(
-        &self,
-        component: ComponentUid,
-        link: &crate::assembly::ExternalLink,
-    ) -> bool {
-        let tree = link
-            .tree
-            .iter()
-            .flat_map(|t| t.components.iter().map(|r| r.component));
-        std::iter::once(component).chain(tree).any(|c| {
-            self.assembly
-                .component(c)
-                .is_some_and(|def| !def.purchased.is_empty())
-        })
-    }
-
-    /// Gives components the rows [`DocState::stale_purchased_rows`] found.
-    pub(super) fn take_purchased_rows(&mut self, rows: Vec<StaleRows>) {
-        for (component, rows) in rows {
-            if let Some(def) = self.assembly.component_mut(component) {
-                def.purchased = rows;
-            }
-        }
     }
 }
 

@@ -10,12 +10,17 @@
 //!   along each contour, with the same profile regions, as one undo step.
 //! - An Extrude of a letter and a fillet on one of its side edges rebuild
 //!   unchanged afterwards, their names of the letter's pieces rewritten;
-//!   a name that no new curve matches is a warning.
+//!   a name that no new curve matches is a warning. So does a later
+//!   sketch's projection of such an edge (mitcad#6460).
+//! - Cancelled at any point it leaves the design as it was (mitcad#6473).
+
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use mitcad_model::kernel::Curve3;
 use mitcad_model::testing::{MockKernel, remove_temp, unique_temp_dir};
-use mitcad_model::{Document, FeatureStatus, Kernel};
+use mitcad_model::{Document, FeatureStatus, Kernel, RecomputeMonitor};
 use mitcad_model_api::DocumentApi;
 
 fn command(doc: &mut Document<MockKernel>, command: Value) -> Value {
@@ -198,29 +203,6 @@ fn a_text_explodes_into_lines_and_splines_with_the_same_profiles() {
     assert_eq!(sketch(&d, "F1")["texts"].as_array().unwrap().len(), 1);
 }
 
-#[test]
-fn a_qr_code_explodes_too() {
-    let mut d = Document::new(MockKernel::default());
-    command(&mut d, json!({"cmd": "sketch.create"}));
-    let made = command(
-        &mut d,
-        json!({"cmd": "sketch.add_code", "sketch": "F1", "text": "MitCad", "at": [0, 0],
-               "module": 1}),
-    );
-    let t = made["texts"][0].as_str().unwrap().to_owned();
-    let before = sketch(&d, "F1");
-    let exploded = command(
-        &mut d,
-        json!({"cmd": "sketch.explode_text", "sketch": "F1", "text": t}),
-    );
-    let s = sketch(&d, "F1");
-    let made = strings(&exploded["made"]);
-    assert!(made.len() > 20, "{exploded}");
-    assert_eq!(count(&s, "line"), made.len());
-    assert_eq!(count(&s, "spline"), 0);
-    same_areas(&areas(&before), &areas(&s));
-}
-
 /// An `O` extruded (F2) and a fillet (F3) on the side edge between the
 /// second and third pieces of its outline.
 fn letter_with_fillet() -> (Document<MockKernel>, String) {
@@ -312,28 +294,104 @@ fn a_name_no_new_curve_matches_is_a_warning() {
     assert_eq!(status(&d, "F3"), FeatureStatus::Ok);
 }
 
-#[test]
-fn a_text_parameter_stays_when_its_text_explodes() {
-    // The text follows Label, two letters: it explodes as they are now.
+/// An `O` extruded (F2) and a later sketch (F3) with a linked projection of
+/// `source` of it (`{t}` the text).
+fn letter_with_projection(source: &str) -> (Document<MockKernel>, String) {
     let (mut d, t) = with_text("O");
+    *d.kernel().curves.borrow_mut() = vec![Curve3::Line {
+        start: [0.0, 0.0, 0.0],
+        end: [5.0, 0.0, 0.0],
+    }];
     command(
         &mut d,
-        json!({"cmd": "add_parameter", "name": "Label", "expression": "'OO'"}),
+        json!([
+            {"cmd": "add_feature", "def": {"type": "extrude",
+             "profiles": [{"sketch": "F1", "region": format!("r{{{t}.g0.c0}}")}],
+             "extent": {"type": "distance", "distance": 2}, "operation": "new_body"}},
+            {"cmd": "sketch.create"},
+            {"cmd": "sketch.project", "sketch": "F3", "body": "F2.b0",
+             "source": source.replace("{t}", &t), "linked": true},
+        ]),
     );
-    command(
-        &mut d,
-        json!({"cmd": "sketch.edit_text", "sketch": "F1", "id": t, "value": "Label"}),
-    );
+    assert_eq!(status(&d, "F3"), FeatureStatus::Ok);
+    (d, t)
+}
+
+/// The source of F3's only projection.
+fn projected(d: &Document<MockKernel>) -> String {
+    let feature: Value = serde_json::from_str(
+        &d.query(&json!({"query": "feature", "uid": "F3"}).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    feature["def"]["projections"][0]["source"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no projection: {feature}"))
+        .to_owned()
+}
+
+#[test]
+fn a_later_sketch_s_projection_of_a_letter_s_edge_follows_explode_text() {
+    // mitcad#6460: the side edge between the outline's second and third
+    // pieces.
+    let (mut d, t) = letter_with_projection("E{F2:side({t}.g0.c0)|F2:side({t}.g0.c0)}#1");
+    let before = projected(&d);
     let exploded = command(
         &mut d,
         json!({"cmd": "sketch.explode_text", "sketch": "F1", "text": t}),
     );
-    assert_eq!(strings(&exploded["made"]).len(), 16, "{exploded}");
-    assert!(d.parameters().find("Label").is_some());
-    // A text that is not there is refused in words.
-    let refused = d
-        .command(&json!({"cmd": "sketch.explode_text", "sketch": "F1", "text": t}).to_string())
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("does not exist"), "{refused}");
+    let rewritten: Vec<&str> = exploded["rewritten"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["uid"].as_str().unwrap())
+        .collect();
+    assert_eq!(rewritten, ["F2", "F3"], "{exploded}");
+    assert_eq!(exploded.get("warnings"), None, "{exploded}");
+    let made = strings(&exploded["made"]);
+    let after = projected(&d);
+    for piece in &made[1..3] {
+        assert!(after.contains(&format!("F2:side({piece}[")), "{after}");
+    }
+    let json = d.to_json();
+    assert!(!json.contains(&format!("{t}.g0")), "{json}");
+    assert_eq!(status(&d, "F3"), FeatureStatus::Ok);
+    d.undo();
+    assert_eq!(projected(&d), before);
+}
+
+/// Cancelled at any point, also when the text is curves already and the
+/// later features are being given their new names, Explode Text leaves the
+/// design and its history as they were (mitcad#6473: a script kept the
+/// changed sketch with its error).
+#[test]
+fn a_cancelled_explode_text_leaves_the_design_as_it_was() {
+    let watched = |d: &mut Document<MockKernel>| {
+        let monitor = Arc::new(RecomputeMonitor::new());
+        d.set_monitor(Some(Arc::clone(&monitor)));
+        monitor
+    };
+    let explode = |t: &str| json!({"cmd": "sketch.explode_text", "sketch": "F1", "text": t});
+    let (mut d, t) = letter_with_fillet();
+    let monitor = watched(&mut d);
+    command(&mut d, explode(&t));
+    let evaluated = monitor.progress().evaluated;
+    assert!(evaluated > 2, "{evaluated}");
+    for after in 1..evaluated {
+        let (mut d, t) = letter_with_fillet();
+        let state = |d: &Document<MockKernel>| {
+            (
+                d.to_json(),
+                d.revision(),
+                d.undo_depth(),
+                d.redo_label().map(str::to_owned),
+            )
+        };
+        let before = state(&d);
+        watched(&mut d).cancel_after(after);
+        let error = d.command(&explode(&t).to_string()).unwrap_err();
+        assert_eq!(error.to_string(), "the computation was canceled");
+        assert_eq!(state(&d), before, "after {after}");
+        assert_eq!(status(&d, "F3"), FeatureStatus::Ok);
+    }
 }

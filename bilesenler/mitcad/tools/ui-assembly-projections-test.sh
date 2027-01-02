@@ -4,7 +4,7 @@
 # check-all sources: app/MainWindowContextMenu.cpp app/sketch/SketchController.cpp app/sketch/SketchModel.cpp
 # check-all sources: app/framework/TestDriver.cpp app/framework/TestDriverCommands.cpp
 # check-all sources: app/framework/TestDriverModel.cpp app/framework/TestDriverSketch.cpp
-# check-all sources: core/model/src/document/assembly_projections.rs core/model/src/document/assembly_projection_cycles.rs
+# check-all sources: core/model-commands/src/document/assembly_projections.rs core/model/src/document/assembly_projection_cycles.rs
 # check-all sources: core/model/src/document/edit_in_place.rs core/model-api/src/sketch.rs
 # check-all sources: core/model-api/src/edit_in_place.rs core/sketch/src/assembly_projection.rs tools/cli
 # check-all sources: tools/ui-scripts/assembly-projections.mitcad-ui tools/ui-scripts/edit-in-place-part.json
@@ -28,9 +28,8 @@ ROOT=$(cd "$here/.." && pwd)
 . "$here/ui-test-lib.sh"
 CLI=${UI_CLI:-$(cd "$(dirname "$UI_APP")/.." && pwd)/tools/cli/mitcad-cli}
 mkdir -p "$ROOT/build"
-WORK=$(mktemp -d "$ROOT/build/ui-assembly-projections.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-$ROOT/build}/ui-assembly-projections.XXXXXX") || exit 2
 trap 'ui_cleanup; rm -rf -- "${WORK:?}"' EXIT
-export MITCAD_TEST_STEP_MS=100
 export MITCAD_TEST_INPUT=$here/ui-scripts/assembly-projections.mitcad-ui
 ui_start_display
 
@@ -42,7 +41,6 @@ projections() {
   echo "=== Assembly projections, $name"
   local files=$WORK/$name
   mkdir -p "$files"
-  export MITCAD_TEST_WORK=$files
   "$CLI" run "$here/ui-scripts/edit-in-place-part.json" --save "$files/part.mitcad" || exit 1
   # The holder made in the part's folder: the link is part.mitcad.
   (cd "$files" && "$CLI" run "$here/ui-scripts/edit-in-place-holder.json" --save "$files/holder.mitcad") || exit 1
@@ -61,6 +59,11 @@ projections() {
   ui_expect_log 'TestDriver: quit' "$name: the menus, the update, Freeze Projection and Undo ran"
 }
 
-projections "Floating" --chrome=floating
-projections "Docked" --chrome=docked
+# Not in the Docked twin, whose pass uses nothing this one leaves (mitcad#7777).
+if ui_layout_pass floating; then
+  projections "Floating" --chrome=floating
+fi
+if ui_layout_part docked; then
+  projections "Docked" --chrome=docked
+fi
 ui_finish 'UI Assembly projections'

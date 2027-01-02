@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use mitcad_model::library::{DesignPart, LibraryRow, NON_STANDARD, SupplierPart};
+pub use mitcad_model::library::{
+    DesignPart, LibraryRow, NON_STANDARD, PART_LIBRARY_LICENSE, PART_LIBRARY_LICENSE_NAME,
+    PART_LIBRARY_LICENSE_URL, SupplierPart, is_part_library_license,
+};
 
 /// The manifest at a library repository's root.
 pub const LIBRARY_MANIFEST: &str = "mitcad-library.json";
@@ -61,8 +64,31 @@ pub const ACCEPTED_LICENSES: [(&str, &str); 10] = [
     ),
 ];
 
-/// What a user should know about a licence, when it is an accepted one.
+/// What a user of a part of MitCad's own closed or free libraries should
+/// know (mitcad#6093, mitcad#6936).
+/// The licence is known, shown and searched as the accepted ones are, but
+/// offered for no library or project: only MitCad's own subscriber
+/// libraries carry it.
+pub const PART_LIBRARY_NOTE: &str = "Use the components in your designs with no conditions; do not pass on the library, or its \
+     components on their own.";
+
+/// The licences a component of a subscriber library may have of its own
+/// beside the library's: those that ask nothing of the work they are part
+/// of (MitCad Cloud takes the same).
+const PART_LIBRARY_COMPONENT_LICENSES: [&str; 5] = [
+    "CC0-1.0",
+    "CC-BY-4.0",
+    "MIT",
+    "Apache-2.0",
+    "CERN-OHL-P-2.0",
+];
+
+/// What a user should know about a licence, when it is an accepted one or
+/// the subscriber libraries'.
 pub fn license_note(license: &str) -> Option<&'static str> {
+    if is_part_library_license(license) {
+        return Some(PART_LIBRARY_NOTE);
+    }
     ACCEPTED_LICENSES
         .iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(license.trim()))
@@ -224,6 +250,29 @@ pub struct ManifestComponent {
     /// in [`super::parts`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<DesignPart>,
+    /// What the Piping tool needs of the component (mitcad#7161,
+    /// `docs/libraries.md`, *Piping components*), kept as written; read
+    /// with [`super::piping`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piping: Option<serde_json::Value>,
+    /// Metric, inch or both (mitcad#7713), for the pickers' Units filter;
+    /// left out: read from its standards and keywords
+    /// ([`Manifest::unit_system_of`]).
+    #[serde(
+        default,
+        deserialize_with = "super::units::unit_system_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unit_system: Option<super::units::UnitSystem>,
+    /// Which part of the world its standards are of (mitcad#7833), for the
+    /// pickers' Standards filter; left out: read from the standards it and
+    /// its rows name ([`ManifestComponent::regions`]).
+    #[serde(
+        default,
+        deserialize_with = "super::regions::standards_regions_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub standards_regions: Option<Vec<super::regions::Region>>,
 }
 
 /// A manifest's `non_printable` (mitcad#2214): `true` or `false`; any
@@ -350,7 +399,7 @@ pub fn valid_date(text: &str) -> bool {
 
 /// The names of a category's own path (`Wood/Dimensioned timber`): its
 /// parts between the slashes, trimmed, the empty ones left out.
-fn path_names(text: &str) -> Vec<String> {
+pub(super) fn path_names(text: &str) -> Vec<String> {
     text.split('/')
         .map(str::trim)
         .filter(|name| !name.is_empty())
@@ -381,7 +430,13 @@ pub struct Manifest {
     /// their licences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The oldest MitCad that can use the library (`0.97.0`,
+    /// [`super::needs`]). A value that is no version stops nothing.
+    #[serde(
+        default,
+        deserialize_with = "version_text",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub min_mitcad: String,
     #[serde(default = "millimetres")]
     pub units: String,
@@ -424,6 +479,10 @@ pub struct Manifest {
         skip_serializing_if = "Option::is_none"
     )]
     pub not_sectioned: Option<bool>,
+    /// Ways of joining two profiles (mitcad#7472, [`super::connections`]),
+    /// kept as they are written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<serde_json::Value>,
 }
 
 /// A material or print profile a manifest lists (mitcad#640): its id and
@@ -432,6 +491,17 @@ pub struct Manifest {
 pub struct ManifestItem {
     pub id: String,
     pub path: String,
+}
+
+/// A version given as a text; any other value as the text it is written
+/// with, which is no version and is told (mitcad#7272).
+pub(super) fn version_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text,
+        serde_json::Value::Number(number) => format!("{number} (a number)"),
+        other => other.to_string(),
+    })
 }
 
 fn millimetres() -> String {
@@ -446,6 +516,10 @@ pub const LIBRARY_FORMAT: &str = "mitcad-library";
 pub struct Problems {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// The drop of each path of the designs' flow data at 1 m/s
+    /// (mitcad#7193), for a person to see a wrong unit by: no problem.
+    #[serde(skip)]
+    pub drops: Vec<String>,
 }
 
 impl Problems {
@@ -666,6 +740,13 @@ impl Manifest {
             )),
             Some(_) => {}
         }
+        if !self.min_mitcad.trim().is_empty() && !super::needs::is_mitcad_version(&self.min_mitcad)
+        {
+            out.warn(format!(
+                "min_mitcad is {}, which is not a version of MitCad (such as 0.97.0)",
+                self.min_mitcad.trim()
+            ));
+        }
         if self.units != "mm" {
             out.warn(format!(
                 "the library's units are {}; MitCad's libraries are in mm",
@@ -731,6 +812,29 @@ impl Manifest {
                      libraries"
                 ));
             }
+            // A subscriber library's components and an open library's do
+            // not mix their licences (mitcad#6093).
+            if let Some(license) = c.license.as_deref().map(str::trim)
+                && license_note(license).is_some()
+            {
+                let subscriber = self.license.as_deref().is_some_and(is_part_library_license);
+                if subscriber
+                    && !is_part_library_license(license)
+                    && !PART_LIBRARY_COMPONENT_LICENSES
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(license))
+                {
+                    out.warn(format!(
+                        "{label}: a subscriber library takes no component under the license \
+                         {license}"
+                    ));
+                } else if !subscriber && is_part_library_license(license) {
+                    out.warn(format!(
+                        "{label}: only a library under the MitCad Part Library Licence has \
+                         components under it"
+                    ));
+                }
+            }
             if !c.supplier_url.is_empty() && !c.supplier_url.starts_with("https://") {
                 out.error(format!(
                     "{label}: the supplier_url {} is no https:// address",
@@ -749,7 +853,11 @@ impl Manifest {
             self.row_problems(c, &label, &mut out);
             // The parts of a design of several parts (mitcad#2909).
             super::parts::check_component(c, &label, &mut out);
+            // Piping components (mitcad#7161).
+            super::piping::check_component(c, &label, &mut out);
         }
+        // Ways of joining profiles (mitcad#7472).
+        super::connections::check(self, &mut out);
         self.supplier_problems(&mut out);
         // Materials and print profiles (mitcad#640): files in their
         // folders, each id once per list.
@@ -875,9 +983,16 @@ impl Manifest {
             .unwrap_or_default()
     }
 
-    /// An article with its supplier's name from `suppliers`.
+    /// An article with its supplier's name from `suppliers`. What only the
+    /// user's own list gives an article (mitcad#6168) is no field of a
+    /// manifest.
     pub fn named_part(&self, part: &SupplierPart) -> SupplierPart {
-        let mut named = part.clone();
+        let mut named = SupplierPart {
+            own: false,
+            pack: None,
+            product_page: String::new(),
+            ..part.clone()
+        };
         if named.supplier_name.trim().is_empty()
             && let Some(supplier) = self.suppliers.iter().find(|s| s.id == part.supplier)
         {
@@ -917,19 +1032,4 @@ impl Manifest {
 
 fn is_non_standard_tag(standard: &str) -> bool {
     mitcad_model::library::is_non_standard(standard)
-}
-
-/// Words of a search: lowercase, split at spaces.
-pub fn search_words(text: &str) -> Vec<String> {
-    text.split_whitespace().map(str::to_lowercase).collect()
-}
-
-/// Whether every word is in one of the texts (case-insensitive).
-pub fn matches(words: &[String], texts: &[&str]) -> bool {
-    let haystack: String = texts
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
-    words.iter().all(|w| haystack.contains(w.as_str()))
 }

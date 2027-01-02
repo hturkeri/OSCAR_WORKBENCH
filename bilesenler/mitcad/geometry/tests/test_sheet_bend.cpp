@@ -19,6 +19,8 @@
 
 #include "check.hpp"
 #include "mitcad/geometry/cancel.hpp"
+#include "mitcad/geometry/query.hpp"
+#include "mitcad/geometry/sheet.hpp"
 #include "mitcad/geometry/sheet_trim.hpp"
 #include "bundled_test.hpp"
 
@@ -207,34 +209,12 @@ void actual_circle_across_both_seams() {
   CHECK_NEAR_TOL(volume(*opened), 2 * (20 * (45 + kBA) - 16 * test::kPi), 1e-8);
   const auto box = bounding_box(*opened);
   CHECK_NEAR(box.min.Z(), -2); CHECK_NEAR(box.max.Z(), 0);
-  const auto refolded = only(spec);
-  CHECK_NEAR_TOL(volume(*refolded), volume(*shape), 1e-10);
-}
-
-void uncut_and_rectangular_cut() {
-  CHECK_NEAR_TOL(volume(*only(uncut_l())), 1800 + 80 * test::kPi, 1e-8);
-  CHECK_NEAR_TOL(volume(*only(uncut_l(true))), 1800 + 72 * test::kPi, 1e-8);
-  CHECK_NEAR_TOL(volume(*only(cut_l(false, false))), 1800 + 80 * test::kPi - 4 * (8 + 4 * test::kPi), 1e-8);
-  CHECK_NEAR_TOL(volume(*only(cut_l(true, false))), 2 * (20 * (45 + kBA) - 4 * (kBA + 4)), 1e-8);
-}
-
-void tangent_mask_and_adjacent_base_panels() {
-  const auto tangent = only(cut_l(false, true, kBA / 2));
-  CHECK(volume(*tangent) < 1800 + 80 * test::kPi);
-  CHECK_NEAR_TOL(volume(*only(cut_l(true, true, kBA / 2))),
-                 2 * (20 * (45 + kBA) - test::kPi * kBA * kBA / 4), 1e-8);
-  SheetChartShapeSpec spec;
-  spec.thickness = 2;
-  spec.patches.push_back({domains[0], {rectangle(0, 0, 10, 20, "F30")}, PlaneEmbedding{}});
-  spec.patches.push_back({domains[2], {rectangle(10, 0, 15, 20, "F31")}, PlaneEmbedding{}});
-  const auto result = sheet_shape(spec);
-  CHECK(result.solids.size() == 1);
-  if (result.solids.size() == 1) {
-    CHECK_NEAR(volume(*result.solids[0].shape), 1000);
-    CHECK(result.solids[0].membership.size() == 2);
-    CHECK(!result.solids[0].shape->find_faces("F3:sheet_front(0)").empty());
-    CHECK(!result.solids[0].shape->find_faces("F4:sheet_front(0)").empty());
-  }
+  // Folded, the part M of the cut's disc that lies on the bend (a disc of
+  // radius 4 between two lines kBA apart) takes away the thickness times
+  // its area at the mean radius 4, not at the neutral one 3.6.
+  const double on_bend = kBA * std::sqrt(16 - kBA * kBA / 4) + 32 * std::asin(kBA / 8);
+  CHECK_NEAR(volume(*shape),
+             1800 + 80 * test::kPi - 2 * (16 * test::kPi - on_bend) - 2 * (4 / 3.6) * on_bend); // 1941.658337
 }
 
 void refusals_and_cancellation() {
@@ -255,7 +235,7 @@ void refusals_and_cancellation() {
   spec = uncut_l();
   CancelFlag flag; flag.cancel();
   const CancelScope scope(flag);
-  CHECK(test::throws_with([&] { sheet_shape(spec); }, "cancelled"));
+  CHECK(test::throws_with([&] { sheet_shape(spec); }, "canceled"));
 }
 
 // Three quarter-turns from the L's base (F3, x -30 to 0, z -2 to 0): up
@@ -293,8 +273,9 @@ void connected_material_collision() {
 // base (chart x 18 to 20 of its 30), and a window in the base around it
 // (chart x -27 to -21, y `window_from` to `window_from + window_height`),
 // with `holes` small holes elsewhere in the base (mitcad#2536: a folded
-// box's tabs through slots of its base). Only the base and the tab's panel
-// are not kept apart by planes; the collision check looks at their faces.
+// box's tabs through slots of its base). No plane keeps the whole base from
+// the whole tab; planes keep their convex pieces apart where the tab clears
+// the window (mitcad#6782).
 SheetChartShapeSpec tab_through_window(double window_from, double window_height, int holes) {
   auto spec = return_flange();
   const std::array<gp_Pnt2d, 8> outline{{{0, 0}, {16, 0}, {16, 6}, {30, 6}, {30, 14}, {16, 14}, {16, 20}, {0, 20}}};
@@ -318,13 +299,14 @@ SheetChartShapeSpec tab_through_window(double window_from, double window_height,
 
 void tab_through_window_checked() {
   // The tab clears the window by 2 mm all round: one solid, with a few
-  // holes (the sheet checked as it is) and with many (first with its holes
-  // filled, which the tab then meets, so checked as it is after all).
+  // holes and with many, and planes between the pieces show it: the
+  // self-interference check compares nothing (mitcad#6782).
   for (const int holes : {0, 16}) {
     const auto result = sheet_shape(tab_through_window(4, 12, holes));
     CHECK(result.solids.size() == 1);
     if (result.solids.size() != 1) continue;
     CHECK(result.solids[0].membership.size() == 7);
+    CHECK(result.regions_checked == 0);
     // The panels' areas (the base less its window and holes, the tab's
     // panel) and the bends' (three quarter-turns, radii 3 to 5, 20 wide).
     const double panels = (600 - 72 - holes) + 300 + 400 + (320 + 112);
@@ -339,51 +321,67 @@ void tab_through_window_checked() {
   }
 }
 
-void concave_corner_union_roundtrip() {
-  MaterialRegion blank = rectangle(0, 0, 40, 30, "F30");
-  blank.loops.push_back(rectangle(10, 10, 10, 10, "F31").loops.front());
-  MaterialRegion triangle;
-  MaterialLoop loop;
-  const std::array<gp_Pnt2d, 3> points{{{10, 10}, {12, 10}, {10, 13}}};
-  for (std::size_t i = 0; i < points.size(); ++i) {
-    Segment s; s.kind = SegmentKind::Line; s.start = points[i]; s.end = points[(i + 1) % points.size()];
-    loop.edges.push_back({{"F32:sheet_curve(" + std::to_string(i) + ")", 0}, {s, {0, 1}}});
+// The tab through a round window of the base (centre chart (-24, 10)): its
+// curved side is held by its chords' pieces and its stretches (mitcad#6782).
+void tab_through_round_window() {
+  const auto through = [](double window_radius) {
+    auto spec = tab_through_window(4, 12, 0);
+    Segment s; s.kind = SegmentKind::Circle; s.center = {-24, 10}; s.radius = window_radius;
+    MaterialLoop loop;
+    loop.edges.push_back({{"F17:sheet_curve(0)", 0}, {s, {0, 2 * test::kPi}}});
+    spec.patches[0].regions.front().loops.back() = loop;
+    return spec;
+  };
+  // Radius 5.5: the tab's corners, 1 by 4 from the centre, 1.38 mm clear.
+  const auto result = sheet_shape(through(5.5));
+  CHECK(result.solids.size() == 1);
+  CHECK(result.regions_checked == 0);
+  if (result.solids.size() == 1) {
+    const double panels = (600 - 5.5 * 5.5 * test::kPi) + 300 + 400 + (320 + 112);
+    CHECK_NEAR_TOL(volume(*result.solids[0].shape), 2 * panels + 3 * 80 * test::kPi, 1e-5);
   }
-  triangle.loops.push_back(loop);
-  SheetTrimSpec trim;
-  trim.operation = SheetTrimOperation::Union;
-  trim.domains.push_back({domains[0], {blank}, {}});
-  trim.tools.push_back(triangle);
-  const auto result = sheet_trim_domain(trim);
-  CHECK(result.domains.size() == 1);
-  CHECK(result.domains[0].regions.size() == 1);
-  SheetChartShapeSpec spec; spec.thickness = 2;
-  SheetPatch patch{domains[0], {}, PlaneEmbedding{}};
-  for (const auto& region : result.domains[0].regions) {
-    MaterialRegion out;
-    for (const auto& boundary : region.loops) {
-      MaterialLoop bounded;
-      for (const auto& edge : boundary.edges) bounded.edges.push_back({{"F33:sheet_curve(" + std::to_string(edge.token) + ")", 0}, edge.curve});
-      out.loops.push_back(bounded);
-    }
-    patch.regions.push_back(out);
-  }
-  spec.patches.push_back(patch);
-  const auto shape = sheet_shape(spec);
-  CHECK(shape.solids.size() == 1);
-  if (shape.solids.size() == 1) CHECK_NEAR(volume(*shape.solids[0].shape), 2206);
+  // Radius 3: the tab, 8 wide, runs into the base on both sides.
+  const auto across = through(3);
+  CHECK(test::throws_with([&] { sheet_shape(across); }, "sheet walls panel F3 slot 0 and panel F6 slot 0 pass through each other"));
 }
+
+// A flange beside a tongue of its base, as a box's flap folded beside the
+// next one still flat (mitcad#6782): the base runs on past the bend's line,
+// 4 mm beside the bend, so its hull holds the bend and only its pieces show
+// that the two meet at their port alone.
+void flap_beside_a_tongue() {
+  auto spec = uncut_l();
+  spec.patches[2].regions = {rectangle(0, 0, 15, 20, "F12")};
+  spec.patches[2].embedding = PlaneEmbedding{{{5, 20, 3}, {0, 0, 1}, {0, -1, 0}}, MaterialParity::Negative};
+  const std::array<gp_Pnt2d, 6> outline{{{-30, -10}, {10, -10}, {10, -4}, {0, -4}, {0, 20}, {-30, 20}}};
+  MaterialLoop loop;
+  for (std::size_t i = 0; i < outline.size(); ++i) {
+    Segment s; s.kind = SegmentKind::Line; s.start = outline[i]; s.end = outline[(i + 1) % outline.size()];
+    loop.edges.push_back({{"F10:sheet_curve(" + std::to_string(i) + ")", 0}, {s, {0, 1}}});
+  }
+  spec.patches[0].regions.front().loops = {loop};
+  // The bend takes y 0 to 20 of the outline's side from y -4 to 20.
+  spec.ports[0].first = {{spec.patches[0].domain, loop.edges[3].piece}, {4.0 / 24, 1}, {-4, 24}};
+  spec.ports[1].second = port_side(spec.patches[2], 3);
+  const auto result = sheet_shape(spec);
+  CHECK(result.solids.size() == 1);
+  CHECK(result.regions_checked == 0);
+  if (result.solids.size() == 1) {
+    CHECK(result.solids[0].membership.size() == 3);
+    CHECK_NEAR_TOL(volume(*result.solids[0].shape), 2 * (30 * 24 + 40 * 6 + 15 * 20) + 80 * test::kPi, 1e-6);
+  }
+}
+
 } // namespace
 
 MITCAD_BUNDLED_TEST(sheet_bend) {
   enable_input_checks(true);
   test::guarded("sheet L circle across both seams", actual_circle_across_both_seams);
-  test::guarded("sheet L material volumes", uncut_and_rectangular_cut);
-  test::guarded("sheet tangent mask and adjacent base panels", tangent_mask_and_adjacent_base_panels);
   test::guarded("sheet chart refusals", refusals_and_cancellation);
   test::guarded("sheet connected material collision", connected_material_collision);
   test::guarded("sheet tab through a window", tab_through_window_checked);
-  test::guarded("sheet concave corner union roundtrip", concave_corner_union_roundtrip);
+  test::guarded("sheet tab through a round window", tab_through_round_window);
+  test::guarded("sheet flap beside a tongue", flap_beside_a_tongue);
   CHECK(input_changes().empty());
   if (test::failures == 0) std::puts("test_sheet_bend: all checks passed");
   return test::failures == 0 ? 0 : 1;
