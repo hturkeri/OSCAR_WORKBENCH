@@ -176,7 +176,8 @@ sonra CMake `dev` ön ayarı; Rust 1.99, OCCT 8.0.1 vcpkg ile, Qt 6.12).
 
 Bu sürüm (0.100.0 + MiHAD ekleri) Linux'ta bulutta derlendi: OCCT 8.0.1 kaynaktan 935 yamasıyla, sonra
 `mitcad-cli`, geometri testleri, pencere (`mitcad`) ve `test_app`. Render işçisi (Cycles) bulutta derlenmedi, yerine
-boş bir parça kondu. Windows derlemesi bu sürümle henüz yapılmadı; exe'ler Windows bilgisayarında derlenmeli.
+boş bir parça kondu. Windows derlemesini `.github/workflows/mitcad-windows.yml` GitHub'da yapar; çıktıları
+`mitcad_windows` (taşınabilir klasör) ve `mitcad_kurulum` (kurulum exe'si).
 
 - Geometri: `ctest` `geometry` klasöründe (1197 test).
 - Rust: `cd core && cargo test -j1 --workspace` (`mitcad-model` derlenirken 7 GB bellek ister; iki tanesi 15 GB'a sığmaz).
