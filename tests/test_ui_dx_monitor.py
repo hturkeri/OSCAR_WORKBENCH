@@ -533,7 +533,8 @@ def test_real_core_stream_drives_monitor(win, monkeypatch):
     view.reload()
     view.max_evals.setValue(6)
     seen = []
-    c.dx_hub.changed.connect(lambda u: seen.append(c.dx_hub.states[u].status))
+    # `changed` ~8 Hz'de birleştirilir: hızlı koşuda yalnız son durumu bildirebilir
+    c.dx_hub.runStarted.connect(lambda u: seen.append(c.dx_hub.states[u].status))
     view.btn_run.click()
     assert c.wait(120000)
     flush(win)
