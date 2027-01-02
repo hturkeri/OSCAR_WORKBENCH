@@ -35,6 +35,7 @@ _spec = importlib.util.spec_from_file_location("_oscar_mcp_conftest", REPO / "mc
                                                "conftest.py")
 _cf = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_cf)
+sys.path.insert(0, str(GUI))        # conftest MiHAD Corrected'ı öne koyar; bu test bu klasördeki pencereyi dener
 write_box_mesh = _cf.write_box_mesh
 fake_foam = _cf.fake_foam          # pytest fixture (sahte OpenFOAM kökü)
 
