@@ -81,6 +81,22 @@ def test_fallback_patch_scalar(tmp_path):
     assert read_patch_scalar(f, "inlet", 3) is None and read_patch_scalar(f, "yok", 2) is None
 
 
+def test_fallback_binary_fields(tmp_path):
+    import struct
+    from workbench.engines.foam_fallback import read_internal_scalar
+    dbl = lambda *v: struct.pack(f"<{len(v)}d", *v)  # noqa: E731
+    f = tmp_path / "p"
+    f.write_bytes(b'FoamFile\n{\n version 2.0;\n format binary;\n arch "LSB;label=32;scalar=64";\n'
+                  b" class volScalarField;\n object p;\n}\ndimensions [0 2 -2 0 0 0 0];\n"
+                  b"internalField nonuniform List<scalar> 3(" + dbl(1.5, 2.5, 3.5) + b");\nboundaryField\n{\n inlet\n {\n"
+                  b"  type fixedValue;\n  value nonuniform List<scalar> 2(" + dbl(1, 3) + b");\n }\n"
+                  b" outlet\n {\n  value uniform 5;\n }\n wall\n {\n  type zeroGradient;\n }\n}\n")
+    assert read_internal_scalar(f) == ("list", [1.5, 2.5, 3.5])
+    assert read_patch_scalar(f, "inlet", 2) == [1.0, 3.0] and read_patch_scalar(f, "inlet", 3) is None
+    assert read_patch_scalar(f, "outlet", 3) == [5.0] * 3
+    assert read_patch_scalar(f, "wall", 2) is None and read_patch_scalar(f, "yok", 2) is None
+
+
 def test_fallback_reports(tmp_path, monkeypatch):
     import json
     import numpy as np
@@ -125,3 +141,16 @@ def test_bundled_windows_runtime_skipped_on_linux(tmp_path, monkeypatch):
     monkeypatch.setattr(oc, "foam_root_candidates", lambda s: [win])
     monkeypatch.setattr(oc, "_linux_installation", lambda s: "linux")
     assert oc.find_installation(None, fs) == "linux" and called == []
+
+
+def test_external_model_keeps_schema(tmp_path):
+    """Sürüm numarası atılsaydı MiHAD'da seçilen "keep all" / ASCII her kurulumda yeni varsayılana dönerdi."""
+    import json
+    from types import SimpleNamespace
+    from workbench.engines.setup_oscar import OscarSetupEngine
+    model = {"schema": 3, "run": {"retain_files": 0, "write_format": "ascii"}, "models": {}}
+    f = tmp_path / "foamstudio.json"
+    f.write_text(json.dumps(model))
+    ctx = SimpleNamespace(cell=SimpleNamespace(settings={"model": {}}), workdir=tmp_path, log=lambda s: None)
+    OscarSetupEngine()._adopt_external_model(ctx, f)
+    assert ctx.cell.settings["model"] == model
