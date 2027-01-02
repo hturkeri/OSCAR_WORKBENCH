@@ -128,6 +128,8 @@ jobs:
             /bilesenler/polymesher/*.hpp
             /bilesenler/polymesher/polyMesher.cpp
             /bilesenler/polymesher/mimesh/
+            /bilesenler/polymesher/quality/
+            /bilesenler/polymesher/review*/src/
             /bilesenler/polymesher/tests/mimesh_kapi.sh
             /bilesenler/polymesher/tests/data/periyodik/
             /bilesenler/polymesher/run/accept/*.cfg
