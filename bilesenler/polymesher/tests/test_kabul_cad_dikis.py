@@ -18,6 +18,12 @@ import unittest
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 ACC = os.path.join(REPO, "run", "accept")
 BACKEND = os.environ.get("PM_BACKEND", os.path.join(REPO, "polyMesher"))
+
+
+def env():
+    """Environment without PM_MESHER: GUI tests of the same run leave the GUI's mesher there; a build without OCCT stops on it."""
+    return {k: v for k, v in os.environ.items() if k != "PM_MESHER"}
+
 CASES = ("cad_dikis", "cad_dikis_bl_yok", "cad_dikis_dar")
 CFGS = ["cad_dikis.cfg", "cad_dikis_first.cfg", "cad_dikis_ar.cfg", "cad_dikis_bl_yok.cfg", "cad_dikis_bl_yok_first.cfg",
         "cad_dikis_dar.cfg", "cad_dikis_dar_first.cfg", "cad_dikis_dar_ar.cfg"]
@@ -112,7 +118,7 @@ def kos(cfg, nt):
     shutil.copy(os.path.join(ACC, step), d)
     with open(os.path.join(d, "c.cfg"), "w") as f:
         f.write("".join(l for l in open(os.path.join(ACC, cfg)) if not l.startswith("threads")) + f"threads {nt}\n")
-    p = subprocess.run([BACKEND, "c.cfg"], cwd=d, capture_output=True, text=True, timeout=300)
+    p = subprocess.run([BACKEND, "c.cfg"], cwd=d, env=env(), capture_output=True, text=True, timeout=300)
     files = {}
     pdir = os.path.join(d, out, "constant", "polyMesh")
     if os.path.isdir(pdir):
@@ -128,7 +134,7 @@ class Kosu(unittest.TestCase):
         if not tool:
             self.skipTest("feat_ihlal.py yok")
         vtk = os.path.join(d, "cad.vtk")
-        subprocess.run([BACKEND, "--tessellate", os.path.join(ACC, step), vtk], capture_output=True, timeout=120)
+        subprocess.run([BACKEND, "--tessellate", os.path.join(ACC, step), vtk], env=env(), capture_output=True, timeout=120)
         r = subprocess.run([sys.executable, tool, "--mesh", os.path.join(d, out), "--cad", vtk], capture_output=True, text=True,
                            timeout=300)
         m = re.search(r"IHLAL toplam=(\d+) keskin=(\d+) yumusak=(\d+) teget=(\d+)", r.stdout)
